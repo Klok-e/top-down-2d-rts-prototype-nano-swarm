@@ -649,6 +649,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn completed_frontline_forecast_does_not_spend_work_on_dry_release() {
+        let tuning = Tuning::default();
+        let pulse = |id, arrival, work_from, at| {
+            let entity = Entity::from_bits(id);
+            ScheduledPulse {
+                defender: ForecastDefender {
+                    state: ChargerServiceDefender {
+                        entity,
+                        position: Vec2::X * 200.,
+                        charge: Charge::default(),
+                    },
+                    priority: DefenderRotationCandidate {
+                        entity,
+                        combat_key: id,
+                        charge: tuning.charge.max_charge,
+                        duty: DefenderRotationDuty::Staged,
+                    },
+                    charge_tick: 0.,
+                    empty_life: f32::INFINITY,
+                    needs_first_pulse: true,
+                },
+                site: 0,
+                at,
+                departure: 0.,
+                arrival,
+                trip: None,
+                work_from,
+                timely: true,
+                complete: false,
+            }
+        };
+        let active = vec![pulse(1, 0., 0., 1.), pulse(2, 100., 101., 220.)];
+        let expected = active[0].defender.state.entity;
+        let targets = active.iter().map(|p| p.defender.state.entity).collect();
+        let sites = [(3, 0., 2), (4, 500., 0)]
+            .map(|(id, x, slots_used)| StockedSite {
+                entity: Entity::from_bits(id),
+                key: id,
+                region: InteractionRegion::structure(&Transform::from_xyz(x, 0., 0.)),
+                minerals: 1,
+                accepts_new: true,
+                slots_used,
+                last_consumer: None,
+            })
+            .into();
+        let mut queue = RotationQueue {
+            sites,
+            active,
+            // The population has fallen since the two rotations were admitted.
+            living: 2,
+            ..default()
+        };
+        let mut work = 0;
+        let supported = queue.forecast(
+            &Navigation::new(&IntentGrid::new(4, 4), Vec::new()),
+            &tuning,
+            &targets,
+            ServiceForecast::Frontline,
+            &mut || {
+                work += 1;
+                work <= 6
+            },
+        );
+        assert_eq!(supported, [expected]);
+    }
+
+    #[test]
     fn withdrawal_admission_skips_a_defender_due_to_die_before_rotation() {
         let expired = Entity::from_bits(1);
         let survivor = Entity::from_bits(2);
