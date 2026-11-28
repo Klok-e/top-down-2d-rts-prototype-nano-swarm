@@ -1,6 +1,8 @@
 use bevy::{ecs::system::RunSystemOnce, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    Presentation, build_app_with_presentation,
+    Presentation,
+    battle_statistics::BattleCounters,
+    build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, ClearingEvacuation, DirectMovementComponent, HaulerAssignment, HaulerLoading,
@@ -69,6 +71,7 @@ fn build_paint_across_facility(app: &mut App) {
 #[test]
 fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing() {
     let (mut app, owner) = sandbox();
+    app.init_resource::<BattleCounters>();
     build_paint_across_facility(&mut app);
     let facility = app
         .world_mut()
@@ -201,6 +204,15 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
         grid.cell(NEIGHBOR)
             .unwrap()
             .has_owned(IntentKind::Build, OPPONENT)
+    );
+    let counters = app.world().resource::<BattleCounters>();
+    let player = counters.totals_for(SwarmId::PLAYER);
+    assert_eq!(player.charger_plans_paint_cancelled, 1);
+    assert_eq!(player.charger_plans_access_cancelled, 0);
+    assert_eq!(player.chargers_built, 0);
+    assert_eq!(
+        counters.totals_for(OPPONENT).charger_plans_paint_cancelled,
+        0
     );
 }
 

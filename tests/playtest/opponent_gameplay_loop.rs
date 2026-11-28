@@ -877,7 +877,7 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
 
     use bevy::time::TimeUpdateStrategy;
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{ChargePlugin, Structure, StructureKind},
+        nanobot::{Charge, ChargePlugin, Charger, Health, Structure, StructureKind, world_to_cell},
         resources::{ResourceKind, ResourceLedger},
         strategic_runtime::ControllerTelemetry,
         tuning::Tuning,
@@ -898,6 +898,8 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
     app.update();
     app.insert_resource(Tuning::default());
 
+    let owner = SwarmId::PLAYER;
+    let support_cell = IVec2::NEG_X;
     let home = common::cell_world_center(IVec2::ZERO);
     let target_cell = IVec2::new(6, 0);
     let target = common::cell_world_center(target_cell);
@@ -912,12 +914,10 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
         },
     );
     let own = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Defender, 8)]);
-    app.world_mut().resource_mut::<ResourceLedger>().add_for(
-        SwarmId::PLAYER,
-        ResourceKind::Minerals,
-        2_000,
-    );
-    stock_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
+    app.world_mut()
+        .resource_mut::<ResourceLedger>()
+        .add_for(owner, ResourceKind::Minerals, 2_000);
+    let support = stock_charger(&mut app, own, owner, support_cell);
 
     let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, target, &[]);
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
@@ -972,13 +972,22 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
     );
     app.world_mut()
         .entity_mut(own)
-        .insert(StrategicController::new(SwarmId::PLAYER));
+        .insert(StrategicController::new(owner));
     install_empty_reachability(&mut app);
 
     let mut first_birth_tick = None;
+    let mut front_at_birth = None;
     let mut facility_health_at_birth = None;
     let mut facility_progressed_after_birth = false;
     let mut victory_tick = None;
+    let mut previous = owned_defend(&app, owner);
+    let mut leading_x = 0;
+    let mut reached_after_birth = None;
+    let mut defenders = app.world_mut().query_filtered::<
+        (&SwarmMember, &NanobotType, &Transform, &Health, &Charge),
+        With<Nanobot>,
+    >();
+    let rotation_threshold = app.world().resource::<Tuning>().charge.low_threshold;
     for tick in 1..=3_600 {
         app.update();
         if tick == 1 {
@@ -986,11 +995,11 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
                 !app.world()
                     .resource::<IntentGrid>()
                     .cell(neutral)
-                    .is_some_and(|intent| intent.has_owned(IntentKind::Gather, SwarmId::PLAYER)),
+                    .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner)),
                 "the tiny neutral deposit should remain unclaimed"
             );
             let controller = app.world().resource::<ControllerTelemetry>();
-            let review = &controller.profiles()[&SwarmId::PLAYER.0];
+            let review = &controller.profiles()[&owner.0];
             assert!(
                 review
                     .last_explanation
@@ -999,6 +1008,51 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
             );
         }
 
+        let paint = owned_defend(&app, owner);
+        let next_leading_x = paint.iter().map(|cell| cell.x).max().unwrap_or(0);
+        if next_leading_x > leading_x {
+            assert_eq!(
+                next_leading_x,
+                leading_x + 1,
+                "advance must follow neighboring tiles",
+            );
+            assert!(
+                paint
+                    .iter()
+                    .any(|cell| cell.x == next_leading_x && previous.contains(&(*cell - IVec2::X))),
+                "the new leading edge must connect to the previous Frontline",
+            );
+            assert!(
+                paint.contains(&support_cell)
+                    && app
+                        .world()
+                        .get::<Structure>(support)
+                        .is_some_and(Structure::is_operational)
+                    && app
+                        .world()
+                        .get::<Charger>(support)
+                        .is_some_and(Charger::has_supply),
+                "the advance must keep its supplied Charger in owner Defend paint",
+            );
+        }
+        if let Some(front_at_birth) = front_at_birth
+            && reached_after_birth.is_none()
+        {
+            reached_after_birth = defenders
+                .iter(app.world())
+                .filter(|(member, kind, _, health, charge)| {
+                    member.0 == owner
+                        && **kind == NanobotType::Defender
+                        && health.current > 0
+                        && charge.current > rotation_threshold
+                })
+                .map(|(_, _, transform, _, _)| world_to_cell(transform.translation.truncate()))
+                .find(|cell| cell.x > front_at_birth && paint.contains(cell))
+                .map(|cell| (tick, cell));
+        }
+        leading_x = next_leading_x;
+        previous = paint;
+
         let enemy_population = app
             .world_mut()
             .query_filtered::<&SwarmMember, With<Nanobot>>()
@@ -1006,6 +1060,7 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
             .filter(|member| member.0 == enemy_id)
             .count();
         if first_birth_tick.is_none() && enemy_population > 0 {
+            front_at_birth = Some(leading_x);
             first_birth_tick = Some(tick);
             facility_health_at_birth = app
                 .world()
@@ -1029,6 +1084,10 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
         "the underway real production cycle must release a reinforcement after attack intent starts"
     );
     assert!(
+        reached_after_birth.is_some(),
+        "a charged Defender must physically reach new owned Defend paint beyond the Frontline at reinforcement",
+    );
+    assert!(
         facility_progressed_after_birth,
         "the attack must continue damaging the exposed producer after a new target appears"
     );
@@ -1041,10 +1100,11 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
         MatchOutcome::Winner(SwarmId::PLAYER),
         "producer and natural reinforcements must be eliminated within sixty simulated seconds"
     );
+    let (advance_tick, advanced_cell) = reached_after_birth.unwrap();
     println!(
-        "reinforcement at tick {}, natural victory at tick {}",
+        "reinforcement at tick {}, Defender reached {advanced_cell} at tick {advance_tick}, victory at tick {}",
         first_birth_tick.unwrap(),
-        victory_tick.unwrap()
+        victory_tick.unwrap(),
     );
 }
 
@@ -1278,6 +1338,13 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
             .all(|cell| owned_defend(&app, owner).contains(cell))
     );
 
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(advanced, IntentKind::Defend, enemy_id);
+    let mut previous = owned_defend(&app, owner);
+    let initial_erasures =
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].defend_erased;
+    let mut erased = 0;
     let rotating = common::spawn_defender_at(&mut app, old_position + Vec2::Y * 150.);
     app.world_mut().get_mut::<Charge>(rotating).unwrap().current = 0.45;
     app.world_mut().get_mut::<Charger>(old).unwrap().amount = 2;
@@ -1301,6 +1368,7 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
         app.update();
         accepted |= old_in_use(&app);
         let paint = owned_defend(&app, owner);
+        erased += previous.iter().filter(|cell| !paint.contains(cell)).count() as u64;
         assert!(old_cells.iter().all(|cell| paint.contains(cell)));
         if !paint.contains(&advanced) {
             assert!(
@@ -1310,6 +1378,7 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
             withdrew = true;
             break;
         }
+        previous = paint;
     }
     assert!(
         accepted,
@@ -1321,6 +1390,13 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
         app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
     );
     assert!(old_in_use(&app));
+    assert!(erased > 0);
+    assert_eq!(
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].defend_erased,
+        initial_erasures + erased,
+        "record each successful owner erasure once during the withdrawal",
+    );
+    assert!(owned_defend(&app, enemy_id).contains(&advanced));
 
     let exposed = owned_defend(&app, owner)
         .into_iter()

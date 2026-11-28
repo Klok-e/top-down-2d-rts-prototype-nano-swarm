@@ -237,13 +237,11 @@ fn normal_rotation_consumes_exact_minerals() {
             .abs()
             < 1e-6
     );
-    assert_eq!(
-        app.world()
-            .resource::<BattleCounters>()
-            .totals_for(SwarmId::PLAYER)
-            .minerals_consumed,
-        90
-    );
+    let counters = app.world().resource::<BattleCounters>();
+    let player = counters.totals_for(SwarmId::PLAYER);
+    assert_eq!(player.minerals_consumed, 90);
+    assert_eq!(player.charger_pulses, 45);
+    assert_eq!(counters.totals_for(SwarmId(1)).charger_pulses, 0);
 }
 
 #[test]
@@ -758,6 +756,7 @@ fn released_charger_slot_is_claimed_deterministically() {
 #[test]
 fn low_charge_defender_plans_charger_in_owned_defend_paint() {
     let mut app = build_app();
+    app.init_resource::<BattleCounters>();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
     let swarm = common::spawn_swarm_at(&mut app, Vec2::new(0.0, 0.0));
     let cell = IVec2::new(1, 0);
@@ -817,6 +816,12 @@ fn low_charge_defender_plans_charger_in_owned_defend_paint() {
         ) == cell,
         "the plan's aligned position must lie in the authorized Defend cell"
     );
+    let counters = world.resource::<BattleCounters>();
+    assert_eq!(
+        counters.totals_for(SwarmId::PLAYER).charger_plans_started,
+        1
+    );
+    assert_eq!(counters.totals_for(SwarmId(1)).charger_plans_started, 0);
 }
 
 #[test]
