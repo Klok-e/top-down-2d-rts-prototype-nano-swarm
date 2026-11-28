@@ -338,6 +338,8 @@ impl RotationQueue {
                 {
                     supported.push(pulse.defender.state.entity);
                     if supported.len() == targets.len()
+                        || matches!(forecast, ServiceForecast::Frontline)
+                            && supported.len() == capacity
                         || matches!(forecast, ServiceForecast::Withdrawal { .. })
                     {
                         return supported;

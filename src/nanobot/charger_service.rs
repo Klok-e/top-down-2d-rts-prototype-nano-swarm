@@ -259,3 +259,22 @@ pub(super) fn route_to(
         waypoints: route.waypoints,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_trip_projects_along_the_route_through_a_turn() {
+        let endpoint = Vec2::splat(20.);
+        let trip = Trip {
+            ticks: 8.,
+            endpoint,
+            waypoints: vec![Vec2::X * 20., endpoint],
+        };
+        assert_eq!(
+            trip.position_after(Vec2::ZERO, 25., &mut || true),
+            Some(Vec2::new(20., 5.))
+        );
+    }
+}
