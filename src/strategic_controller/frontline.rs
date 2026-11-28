@@ -223,10 +223,7 @@ impl<'a> FrontlineReview<'a> {
                 return None;
             }
             if is_local_defender(bot, owner, front.edge) {
-                local_defenders.push(WithdrawalServiceDefender {
-                    bot,
-                    admission_deadline: withdrawal_admission_deadline(bot, state.charge),
-                });
+                local_defenders.push(bot);
                 local_ids.insert(bot.id);
             }
         }
@@ -287,13 +284,12 @@ impl<'a> FrontlineReview<'a> {
                 continue;
             }
             if let Some(site) = site
-                && (target == front.edge
-                    || !state
-                        .frontline_support
-                        .withdrawal_service
-                        .is_some_and(|service| {
-                            service(owner, site.id, &local_defenders, &mut || budget.spend(1))
-                        }))
+                && !state
+                    .frontline_support
+                    .withdrawal_service
+                    .is_some_and(|service| {
+                        service(owner, site.id, &local_defenders, &mut || budget.spend(1))
+                    })
             {
                 continue;
             }
@@ -325,21 +321,6 @@ fn is_local_defender(bot: &BotState, owner: SwarmId, edge: IVec2) -> bool {
             .abs()
             .max_element()
             <= 1
-}
-
-fn withdrawal_admission_deadline(bot: &BotState, charge: &crate::tuning::ChargeTuning) -> f32 {
-    if charge.empty_health_damage == 0 || (charge.drain_per_tick == 0.0 && bot.charge > 0.0) {
-        return f32::INFINITY;
-    }
-    let pulses_to_death = bot.health.div_ceil(charge.empty_health_damage);
-    let pulse_interval = f32::from(charge.empty_damage_interval_ticks);
-    // An empty Defender may be due for its next damage pulse immediately.
-    // Admission to a rotation stops empty-Charge damage during travel and recharge.
-    if bot.charge <= 0.0 {
-        pulses_to_death.saturating_sub(1) as f32 * pulse_interval
-    } else {
-        bot.charge / charge.drain_per_tick + pulses_to_death as f32 * pulse_interval
-    }
 }
 
 fn next_ground(

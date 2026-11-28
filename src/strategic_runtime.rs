@@ -18,17 +18,17 @@ use crate::{
         Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ChargerServiceReservation,
         ClearingEvacuation, Commitment, DefenderDisengagement, DefenderEngagements,
         DefenderResponse, DefenderRout, DefenderStagingAssignments, DirectMovementComponent,
-        DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS,
-        HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
+        DropOffArea, EmptyChargeProgress, ExtractProgress, GatherAssignment, GatherQuotas,
+        HAUL_WINDOW_TICKS, HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
         NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
         PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
         ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId,
-        SwarmMember, TerritorySnapshot, WorkBlocked,
+        SwarmMember, WorkBlocked,
         charger_service::{ChargerService, ServiceForecast},
         construction_access::ConstructionAccess,
-        effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
-        gather_worker_slots,
+        effective_attack, empty_charge_death_tick, find_deposit_source_stockpile_placement,
+        footprint_intent_cells, gather_worker_slots,
     },
     navigation::{Navigation, Obstacle, RouteGoal, RouteOutcome},
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -40,7 +40,6 @@ use crate::{
         BotState, BuildFootprint, ChargerSupport, Controller, DefenderDuty, DepositState,
         EconomyObservation, FrontlineSupport, GameState, IntentEditAction, MineObservationAt,
         SourceCheck, StructureKind, StructureState, SupplyState, SwarmState,
-        WithdrawalServiceDefender,
     },
     terrain::RockFormation,
 };
@@ -297,12 +296,13 @@ fn strategic_intent_system(
     ledger: Res<ResourceLedger>,
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
-    (navigation, staging_assignments, construction, charger_service, engagements): (
+    (navigation, staging_assignments, construction, charger_service, engagements, empty_charge): (
         Res<Navigation>,
         Option<Res<DefenderStagingAssignments>>,
         ConstructionAccess,
         ChargerService,
         Option<Res<DefenderEngagements>>,
+        Query<&EmptyChargeProgress>,
     ),
     (time, mut combat): (Res<Time<Fixed>>, MessageReader<ResolvedCombatFact>),
     economy: (
@@ -310,13 +310,12 @@ fn strategic_intent_system(
         Option<Res<GatherQuotas>>,
         Option<Res<HaulQuotas>>,
         Option<Res<PopulationDemand>>,
-        Option<Res<TerritorySnapshot>>,
     ),
     mut telemetry: ResMut<ControllerTelemetry>,
     mut observations: Local<StrategicObservations>,
     mut mineral_flows: Local<BTreeMap<Entity, SwarmMineralFlows>>,
 ) {
-    let (outcome, gather_quotas, haul_quotas, population_demand, territory) = economy;
+    let (outcome, gather_quotas, haul_quotas, population_demand) = economy;
     if controllers.is_empty()
         || outcome
             .as_deref()
@@ -516,9 +515,6 @@ fn strategic_intent_system(
                 HAUL_WINDOW_TICKS,
                 HAUL_WINDOW_TICKS as f32 / crate::SIMULATION_HZ as f32,
             );
-        entry.threats = territory
-            .as_ref()
-            .map_or(0, |territory| territory.threat_count(owner));
         let Some(gather) = gather_quotas
             .as_ref()
             .and_then(|quotas| quotas.economy(owner))
@@ -998,29 +994,32 @@ fn strategic_intent_system(
         |owner, sites: &[u64], bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
             estimate_service(owner, Some(sites), bots, work).len()
         };
-    let withdrawal_service =
-        |owner, site, bots: &[WithdrawalServiceDefender<'_>], work: &mut dyn FnMut() -> bool| {
-            let mut deadlines = HashMap::new();
-            let mut ids = Vec::with_capacity(bots.len());
-            for request in bots {
-                if !work() {
-                    return false;
-                }
-                let id = Entity::from_bits(request.bot.id);
-                ids.push(id);
-                deadlines.insert(id, request.admission_deadline);
+    let withdrawal_service = |owner, site, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+        let mut deadlines = HashMap::new();
+        let mut ids = Vec::with_capacity(bots.len());
+        for bot in bots {
+            if !work() {
+                return false;
             }
-            !charger_service
-                .timely_defenders_at(
-                    owner,
-                    &grid,
-                    &ids,
-                    |entity| entity.to_bits() == site,
-                    ServiceForecast::Withdrawal(&deadlines),
-                    work,
-                )
-                .is_empty()
-        };
+            let id = Entity::from_bits(bot.id);
+            let progress = empty_charge.get(id).map_or(0, |p| p.ticks_elapsed);
+            ids.push(id);
+            deadlines.insert(
+                id,
+                empty_charge_death_tick(bot.charge, bot.health, progress, &tuning.charge),
+            );
+        }
+        !charger_service
+            .timely_defenders_at(
+                owner,
+                &grid,
+                &ids,
+                |entity| entity.to_bits() == site,
+                ServiceForecast::Withdrawal(&deadlines),
+                work,
+            )
+            .is_empty()
+    };
     let rout_safe = |owner, cell| {
         engagements
             .as_ref()

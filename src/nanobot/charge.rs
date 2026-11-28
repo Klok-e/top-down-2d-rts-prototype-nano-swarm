@@ -329,6 +329,27 @@ pub fn defender_charge_drain_system(
     }
 }
 
+/// Earliest lethal tick for an unassigned Defender under empty-Charge damage alone.
+pub(crate) fn empty_charge_death_tick(
+    charge: f32,
+    health: u32,
+    empty_ticks: u8,
+    tuning: &ChargeTuning,
+) -> f32 {
+    if tuning.empty_health_damage == 0 || (charge > 0.0 && tuning.drain_per_tick == 0.0) {
+        return f32::INFINITY;
+    }
+    let (first_empty_tick, elapsed) = if charge > 0.0 {
+        ((charge / tuning.drain_per_tick).ceil().max(1.0) - 1.0, 0)
+    } else {
+        (0.0, empty_ticks)
+    };
+    let pulses_to_death = health.div_ceil(tuning.empty_health_damage);
+    let damage_ticks = pulses_to_death as f32 * f32::from(tuning.empty_damage_interval_ticks);
+    // Charge drain and health loss both happen before rotation admission at tick zero.
+    first_empty_tick + (damage_ticks - f32::from(elapsed) - 1.0).max(0.0)
+}
+
 /// Apply configured periodic health damage to an empty Defender
 /// that is neither en route to nor charging at a Charger.
 #[allow(clippy::type_complexity)]
@@ -942,6 +963,25 @@ mod tests {
     use approx::assert_abs_diff_eq;
 
     use super::*;
+
+    #[test]
+    fn empty_charge_survival_allows_admission_until_the_lethal_tick() {
+        let charge = Tuning::default().charge;
+        let pulse = charge.empty_damage_interval_ticks;
+        let health = charge.empty_health_damage;
+        assert_eq!(
+            empty_charge_death_tick(0.0, health, 0, &charge),
+            f32::from(pulse - 1)
+        );
+        assert_eq!(
+            empty_charge_death_tick(0.0, health, pulse - 1, &charge),
+            0.0
+        );
+        assert_eq!(
+            empty_charge_death_tick(charge.drain_per_tick, health, 0, &charge),
+            f32::from(pulse - 1)
+        );
+    }
 
     #[test]
     fn charge_default_starts_full() {

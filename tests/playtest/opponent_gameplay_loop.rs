@@ -1282,6 +1282,104 @@ fn strategic_front_waits_for_defenders_and_advances_around_rock_during_rotations
 }
 
 #[test]
+fn terminal_delivery_widens_the_frontline_without_activating_excess_threats() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Charger, PopulationDemand, PopulationDemandPlugin, Structure, StructureKind,
+        TerritorySnapshot, VelocityComponent,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    app.insert_resource(IntentGrid::new(24, 24))
+        .add_plugins((StrategicControllerPlugin, PopulationDemandPlugin));
+    install_empty_reachability(&mut app);
+    let owner = SwarmId::PLAYER;
+    let home = common::cell_world_center(IVec2::ZERO);
+    let own = common::spawn_swarm_at(&mut app, home);
+    app.world_mut()
+        .entity_mut(own)
+        .insert(StrategicController::new(owner));
+    let support_cell = IVec2::NEG_X;
+    let charger = stock_charger(&mut app, own, owner, support_cell);
+    let initial_stock = app.world().get::<Charger>(charger).unwrap().amount;
+    let edge = IVec2::X;
+    let edge_center = common::cell_world_center(edge);
+    let enemy_home = common::cell_world_center(6 * IVec2::X);
+    let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, enemy_home, &[]);
+    let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
+    let target = common::spawn_facility_at(&mut app, enemy, edge_center + 150.0 * Vec2::X);
+    app.world_mut()
+        .entity_mut(target)
+        .insert(Structure::new(StructureKind::Basic));
+    let defenders = [-165., -120., -75., -30., 30., 75., 120., 165.]
+        .map(|y| common::spawn_stationary_defender_at(&mut app, home + y * Vec2::Y, owner));
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.00005;
+        tuning.charge.max_defenders_per_charger = 4;
+        tuning.charge.per_pulse = 1.;
+    }
+    assert!((0..240).any(|_| {
+        app.update();
+        owned_defend(&app, owner).contains(&edge)
+    }));
+    for defender in defenders {
+        app.world_mut()
+            .get_mut::<Transform>(defender)
+            .unwrap()
+            .translation
+            .x += edge_center.x - home.x;
+    }
+    let hostile_flank = IVec2::ONE;
+    let safe_flank = edge - IVec2::Y;
+    for (cell, count) in [(IVec2::ZERO, 6), (hostile_flank, 2)] {
+        let position = common::cell_world_center(cell);
+        for _ in 0..count {
+            let worker = common::spawn_worker_at(&mut app, position);
+            app.world_mut()
+                .entity_mut(worker)
+                .insert(SwarmMember(enemy_id))
+                .remove::<VelocityComponent>();
+        }
+    }
+    app.world_mut().resource_mut::<IntentGrid>().paint(
+        hostile_flank,
+        IntentKind::Corridor,
+        enemy_id,
+    );
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<TerritorySnapshot>()
+            .threat_count(owner),
+        7
+    );
+    assert!(!owned_defend(&app, owner).contains(&safe_flank));
+    common::spawn_charger_supply(
+        &mut app,
+        own,
+        common::cell_world_center(support_cell) + 160.0 * Vec2::Y,
+    );
+    assert!((0..1800).any(|_| {
+        app.update();
+        owned_defend(&app, owner).contains(&safe_flank)
+    }));
+    assert!(app.world().get::<Charger>(charger).unwrap().amount > initial_stock);
+    assert!(!owned_defend(&app, owner).contains(&hostile_flank));
+    assert_eq!(
+        app.world()
+            .resource::<TerritorySnapshot>()
+            .threat_count(owner),
+        7
+    );
+    assert_eq!(
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(owner, NanobotType::Defender),
+        7
+    );
+}
+
+#[test]
 fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{Charge, Charger, ChargerAssignment, ChargerProgress},
@@ -1328,19 +1426,39 @@ fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
         .charge
         .pulse_interval_ticks = 1200;
 
-    for _ in 0..950 {
+    let mut first_step = false;
+    let mut rear_reviews = 0;
+    let mut last_review = 0;
+    let rear_explanation = format!("Frontline at {rear}");
+    for _ in 0..1500 {
         app.update();
         let telemetry = &app.world().resource::<ControllerTelemetry>().profiles()[&owner.0];
-        if telemetry
-            .last_explanation
-            .contains("withdrew toward support")
+        if telemetry.reviews == last_review {
+            continue;
+        }
+        last_review = telemetry.reviews;
+        if !first_step
+            && telemetry
+                .last_explanation
+                .contains("withdrew toward support")
         {
             let paint = owned_defend(&app, owner);
             assert!(
                 paint.contains(&(edge + IVec2::Y)),
                 "the first step toward the stocked rear Charger should be lateral, paint {paint:?}"
             );
-            assert!(paint.contains(&rear));
+            first_step = true;
+        }
+        if telemetry.last_explanation.contains(&rear_explanation) {
+            assert!(first_step && owned_defend(&app, owner).contains(&rear));
+            rear_reviews += 1;
+        } else if rear_reviews > 0 {
+            panic!(
+                "withdrew past the viable Charger: {}",
+                telemetry.last_explanation
+            );
+        }
+        if rear_reviews == 3 {
             let world = app.world();
             assert!(defenders.iter().any(|&defender| {
                 world.get::<Charge>(defender).is_some_and(Charge::is_empty)
@@ -1355,8 +1473,8 @@ fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
         }
     }
     panic!(
-        "the depleted Frontline did not withdraw: {:?}",
-        owned_defend(&app, owner)
+        "the depleted Frontline did not reach and hold at the stocked Charger: {:?}",
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
     );
 }
 

@@ -470,10 +470,7 @@ impl TerritoryPaint {
                 .map(|intent| intent.cell)
                 .filter(|&cell| !owns_tile(owner, state, cell))
                 .collect(),
-            threats: state
-                .supply
-                .and_then(|supply| supply.economies.get(&owner))
-                .map_or(0, |economy| economy.threats),
+            threats: 0,
         })
     }
 
@@ -487,19 +484,16 @@ impl TerritoryPaint {
         let threats = projected_threats(
             owner,
             state,
-            |cell| {
-                self.new_tiles.contains(&cell) || (may_add(cell) && !owns_tile(owner, state, cell))
-            },
+            |cell| owns_tile(owner, state, cell) || self.new_tiles.contains(&cell) || may_add(cell),
             budget,
         )?;
-        if !budget.spend(self.new_tiles.len()) {
+        if !budget.spend(threats.len()) {
             return None;
         }
-        for cell in &self.new_tiles {
-            self.threats = self
-                .threats
-                .saturating_add(threats.get(cell).copied().unwrap_or(0));
-        }
+        self.threats = threats
+            .iter()
+            .filter(|&(&cell, _)| owns_tile(owner, state, cell) || self.new_tiles.contains(&cell))
+            .fold(0u32, |total, (_, &count)| total.saturating_add(count));
         Some(threats)
     }
 
@@ -652,6 +646,9 @@ fn widen_frontline(
                     }))
     };
     let threats = territory.project_threats(owner, state, can_widen_at, budget)?;
+    if territory.demand_with(false, 0) > supported {
+        return Some(());
+    }
     let mut queue =
         VecDeque::from([(anchor, ground.unwrap_or_else(|| intent_cell_center(anchor)))]);
     let mut visited = HashSet::from([anchor]);

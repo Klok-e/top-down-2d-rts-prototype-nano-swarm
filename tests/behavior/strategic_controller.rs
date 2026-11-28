@@ -2903,7 +2903,10 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
     use std::collections::BTreeMap;
 
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{NanobotType, PopulationDemand, SwarmMember, TerritorySnapshot},
+        nanobot::{
+            NanobotType, OwnerSwarm, PopulationDemand, Structure, Swarm, SwarmMember,
+            TerritorySnapshot,
+        },
         strategic_controller::{
             BotState, Controller, EconomyObservation, GameState, StructureKind, StructureState,
             SupplyState, SwarmState,
@@ -2913,8 +2916,7 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
 
     let run = |delivered_per_second,
                timely,
-               hostile_workers,
-               lateral_workers,
+               (hostile_workers, lateral_workers, stale_snapshot): (u32, u32, bool),
                extra_tiles,
                overlap| {
         let mut app = common::sim_app_with_population_demand();
@@ -2925,6 +2927,15 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         let edge = common::cell_world_center(IVec2::X);
         let lateral = IVec2::ONE;
         common::spawn_swarm_at(&mut app, home);
+        let enemy_swarm = app.world_mut().spawn((Swarm {}, enemy)).id();
+        let enemy_facility = app
+            .world_mut()
+            .spawn((
+                OwnerSwarm(enemy_swarm),
+                Transform::from_translation(edge.extend(0.0)),
+                Structure::new(top_down_2d_rts_prototype_nano_swarm::nanobot::StructureKind::Basic),
+            ))
+            .id();
         install_empty_reachability(&mut app, [owner, enemy]);
         app.world_mut()
             .resource_mut::<IntentGrid>()
@@ -2939,12 +2950,23 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     grid.paint(cell, IntentKind::Corridor, owner);
                 }
             }
-            for _ in 0..hostile_workers {
-                let worker = common::spawn_worker_at(app, home);
+            let spawn_enemy_worker = |app: &mut App, position| {
+                let worker = common::spawn_worker_at(app, position);
                 app.world_mut()
                     .entity_mut(worker)
                     .insert(SwarmMember(enemy));
-            }
+                worker
+            };
+            let home_workers = (0..hostile_workers)
+                .map(|index| {
+                    let position = if stale_snapshot && index == 0 {
+                        common::cell_world_center(IVec2::splat(10))
+                    } else {
+                        home
+                    };
+                    spawn_enemy_worker(app, position)
+                })
+                .collect::<Vec<_>>();
             if lateral_workers > 0 {
                 app.world_mut().resource_mut::<IntentGrid>().paint(
                     lateral,
@@ -2952,19 +2974,22 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     enemy,
                 );
             }
-            for _ in 0..lateral_workers {
-                let worker = common::spawn_worker_at(app, common::cell_world_center(lateral));
-                app.world_mut()
-                    .entity_mut(worker)
-                    .insert(SwarmMember(enemy));
-            }
+            let lateral_workers = (0..lateral_workers)
+                .map(|_| spawn_enemy_worker(app, common::cell_world_center(lateral)))
+                .collect::<Vec<_>>();
             app.update();
             let threats = app
                 .world()
                 .resource::<TerritorySnapshot>()
                 .threat_count(owner);
-            assert_eq!(threats, hostile_workers);
-            threats
+            assert_eq!(threats, 1 + hostile_workers - u32::from(stale_snapshot));
+            if stale_snapshot {
+                app.world_mut()
+                    .get_mut::<Transform>(home_workers[0])
+                    .unwrap()
+                    .translation = home.extend(0.0);
+            }
+            home_workers.into_iter().chain(lateral_workers)
         };
         let tuning = AutonomyTuning::default();
         let mut controller = Controller::new(owner);
@@ -2988,7 +3013,7 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
             },
         ];
         let attack = StructureState {
-            id: 10,
+            id: enemy_facility.to_bits(),
             owner: enemy,
             position: Some(edge),
             kind: StructureKind::Facility,
@@ -3011,88 +3036,87 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
             displacement: Vec2::ZERO,
             defender_duty: Default::default(),
         });
-        let mut review =
-            |app: &mut App, bots: &[BotState], tick, delivery, timely_slots, threats| {
-                let economies = BTreeMap::from([(
-                    owner,
-                    EconomyObservation {
-                        delivered_per_second: delivery,
-                        threats,
-                        ..Default::default()
-                    },
-                )]);
-                let service = |_, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
-                    fighters
-                        .iter()
-                        .take(timely_slots)
-                        .take_while(|_| spend())
-                        .map(|bot| bot.id)
-                        .collect()
-                };
-                let observed_bots: Vec<_> = bots
+        let mut review = |app: &mut App, bots: &[BotState], tick, delivery, timely_slots| {
+            let economies = BTreeMap::from([(
+                owner,
+                EconomyObservation {
+                    delivered_per_second: delivery,
+                    ..Default::default()
+                },
+            )]);
+            let service = |_, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
+                fighters
                     .iter()
-                    .copied()
-                    .chain(
-                        (0..lateral_workers)
-                            .filter(|_| tick == 3 * period)
-                            .map(|id| BotState {
-                                id: 100 + id as u64,
-                                owner: enemy,
-                                kind: NanobotType::Worker,
-                                position: common::cell_world_center(lateral),
-                                ..bots[0]
-                            }),
-                    )
-                    .collect();
-                let decision = controller.decide(
-                    &tuning,
-                    &GameState {
-                        grid: app.world().resource::<IntentGrid>(),
-                        swarms: &swarms,
-                        bots: &observed_bots,
-                        structures: &[attack],
-                        deposits: &[],
-                        terrain: &[],
-                        charge: &charge,
-                        reachability: Some(app.world().resource::<SwarmReachabilityMap>()),
-                        route_query: None,
-                        mine_query: None,
-                        frontline_support: Default::default(),
-                        frontline_service: Some(&service),
-                        supply: Some(SupplyState {
-                            economies: &economies,
-                            logistics: &LogisticsTuning::default(),
-                        }),
-                        build_footprints: &[],
-                        tick,
-                        finished: false,
-                    },
-                );
-                assert!(
-                    decision.explanation.contains("Frontline at [1, 0]"),
-                    "{decision:?}"
-                );
-                apply_decision(
-                    &mut app.world_mut().resource_mut::<IntentGrid>(),
-                    owner,
-                    &decision,
-                );
+                    .take(timely_slots)
+                    .take_while(|_| spend())
+                    .map(|bot| bot.id)
+                    .collect()
             };
-        review(&mut app, &bots, 0, 0.0, 1, 0);
+            let decision = controller.decide(
+                &tuning,
+                &GameState {
+                    grid: app.world().resource::<IntentGrid>(),
+                    swarms: &swarms,
+                    bots,
+                    structures: &[attack],
+                    deposits: &[],
+                    terrain: &[],
+                    charge: &charge,
+                    reachability: Some(app.world().resource::<SwarmReachabilityMap>()),
+                    route_query: None,
+                    mine_query: None,
+                    frontline_support: Default::default(),
+                    frontline_service: Some(&service),
+                    supply: Some(SupplyState {
+                        economies: &economies,
+                        logistics: &LogisticsTuning::default(),
+                    }),
+                    build_footprints: &[],
+                    tick,
+                    finished: false,
+                },
+            );
+            assert!(
+                decision.explanation.contains("Frontline at [1, 0]"),
+                "{decision:?}"
+            );
+            apply_decision(
+                &mut app.world_mut().resource_mut::<IntentGrid>(),
+                owner,
+                &decision,
+            );
+        };
+        review(&mut app, &bots, 0, 0.0, 1);
         for bot in &mut bots {
             bot.position = edge;
         }
         // Establish the same connected, baseline-width Frontline in all cases.
-        review(&mut app, &bots, period, 0.0, 1, 0);
-        review(&mut app, &bots, 2 * period, 0.0, 1, 0);
-        let threats = seed_existing_territory(&mut app);
+        review(&mut app, &bots, period, 0.0, 1);
+        review(&mut app, &bots, 2 * period, 0.0, 1);
+        let hostile_entities = seed_existing_territory(&mut app);
+        let observed_bots = bots
+            .into_iter()
+            .chain(hostile_entities.map(|entity| {
+                BotState {
+                    id: entity.to_bits(),
+                    owner: enemy,
+                    kind: NanobotType::Worker,
+                    position: app
+                        .world()
+                        .get::<Transform>(entity)
+                        .unwrap()
+                        .translation
+                        .truncate(),
+                    ..bots[0]
+                }
+            }))
+            .collect::<Vec<_>>();
         review(
             &mut app,
-            &bots,
+            &observed_bots,
             3 * period,
             delivered_per_second,
             if timely { slots } else { 0 },
-            threats,
         );
         app.update();
         let grid = app.world().resource::<IntentGrid>();
@@ -3118,7 +3142,7 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     .unwrap()
                     .has_owned(IntentKind::Build, enemy)
             );
-            let can_cover_lateral = threats + lateral_workers <= 8;
+            let can_cover_lateral = 1 + hostile_workers + lateral_workers <= 8;
             assert_eq!(
                 frontline.contains(&lateral),
                 can_cover_lateral,
@@ -3126,7 +3150,7 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
             );
             assert_eq!(
                 active_threats,
-                threats
+                1 + hostile_workers
                     + if can_cover_lateral {
                         lateral_workers
                     } else {
@@ -3151,7 +3175,7 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         .floor() as u32;
         assert!(
             demand
-                <= threats.max(if timely && delivered_per_second > 0.0 {
+                <= (1 + hostile_workers).max(if timely && delivered_per_second > 0.0 {
                     supported
                 } else {
                     tuning.strategy_defender_baseline
@@ -3159,9 +3183,9 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         );
         (frontline.len(), demand)
     };
-    let without_delivery = run(0.0, true, 0, 0, 0, false);
-    let without_service = run(100.0, false, 0, 0, 0, false);
-    let supplied = run(100.0, true, 0, 0, 0, false);
+    let without_delivery = run(0.0, true, (0, 0, false), 0, false);
+    let without_service = run(100.0, false, (0, 0, false), 0, false);
+    let supplied = run(100.0, true, (0, 0, false), 0, false);
     assert!(
         supplied.0 > without_delivery.0 && supplied.0 > without_service.0,
         "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
@@ -3170,14 +3194,15 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         supplied.1 > without_delivery.1 && supplied.1 > without_service.1,
         "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
     );
-    let extra_territory = run(100.0, true, 0, 0, 10, false);
+    let extra_territory = run(100.0, true, (0, 0, false), 10, false);
     assert!(
         extra_territory.0 < supplied.0,
         "existing territory {extra_territory:?}, supplied {supplied:?}"
     );
-    assert_eq!(extra_territory, run(100.0, true, 0, 0, 10, true));
-    run(100.0, true, 6, 2, 0, false);
-    run(100.0, true, 7, 2, 0, false);
+    assert_eq!(extra_territory, run(100.0, true, (0, 0, false), 10, true));
+    run(100.0, true, (5, 2, false), 0, false);
+    run(100.0, true, (6, 2, false), 0, false);
+    run(100.0, true, (6, 2, true), 0, false);
 }
 
 #[test]

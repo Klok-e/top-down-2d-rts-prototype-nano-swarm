@@ -181,7 +181,6 @@ pub type MineQuery<'a> = dyn Fn(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EconomyObservation {
     pub delivered_per_second: f32,
-    pub threats: u32,
     pub gather: SwarmEconomy,
     pub haul: Option<HaulEconomy>,
     pub low_reserve_ticks: u64,
@@ -218,14 +217,9 @@ pub struct ChargerSupport {
 pub type HandoffServiceQuery<'a> =
     dyn Fn(SwarmId, &[u64], &[&BotState], &mut dyn FnMut() -> bool) -> usize + 'a;
 
-pub struct WithdrawalServiceDefender<'a> {
-    pub bot: &'a BotState,
-    pub admission_deadline: f32,
-}
-
 /// Check recovery service for the displaced force, including empty Defenders that can still rotate.
 pub type WithdrawalServiceQuery<'a> =
-    dyn Fn(SwarmId, u64, &[WithdrawalServiceDefender<'_>], &mut dyn FnMut() -> bool) -> bool + 'a;
+    dyn Fn(SwarmId, u64, &[&BotState], &mut dyn FnMut() -> bool) -> bool + 'a;
 
 #[derive(Clone, Copy, Default)]
 pub struct FrontlineSupport<'a> {
