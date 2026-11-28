@@ -724,6 +724,17 @@ pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2, amount: u32) -> 
     )
 }
 
+pub fn spawn_defended_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
+    let charger = spawn_operational_charger_at(app, cell, 100);
+    app.world_mut()
+        .entity_mut(charger)
+        .insert(OwnerSwarm(swarm));
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(cell, IntentKind::Defend, owner);
+    charger
+}
+
 /// Spawn an idle player-owned [`ProductionFacility`] at `world_pos`.
 /// The input hopper is pre-filled (see [`fill_facility_input`]) so the facility can
 /// run production cycles without standing up the full hauler

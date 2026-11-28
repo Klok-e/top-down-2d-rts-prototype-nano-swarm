@@ -29,24 +29,6 @@ fn install_empty_reachability(app: &mut App) {
     app.insert_resource(reachability);
 }
 
-fn stock_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
-    let charger = common::spawn_charger(
-        app,
-        common::ChargerFixture {
-            cell,
-            amount: 100,
-            ticks_since_maintained: 0,
-        },
-    );
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, owner);
-    charger
-}
-
 #[test]
 fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     use top_down_2d_rts_prototype_nano_swarm::{
@@ -548,7 +530,7 @@ fn strategic_intent_finishes_a_remnant_away_from_its_former_home() {
         .entity_mut(own)
         .insert(StrategicController::new(SwarmId::PLAYER));
     install_empty_reachability(&mut app);
-    stock_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_Y);
+    common::spawn_defended_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_Y);
     let enemy = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         remnant_position,
@@ -662,7 +644,7 @@ fn strategic_intent_finishes_a_hauler_on_the_reachable_flanks_rim() {
     app.world_mut()
         .entity_mut(player)
         .insert(StrategicController::new(SwarmId::PLAYER));
-    stock_charger(&mut app, player, SwarmId::PLAYER, IVec2::new(-1, 7));
+    common::spawn_defended_charger(&mut app, player, SwarmId::PLAYER, IVec2::new(-1, 7));
     let enemy = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         hauler_position,
@@ -733,7 +715,7 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
         ResourceKind::Minerals,
         2_000,
     );
-    stock_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
+    common::spawn_defended_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
     install_empty_reachability(&mut app);
 
     let worker_start = common::cell_world_center(IVec2::new(0, 12));
@@ -787,7 +769,8 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
 #[test]
 fn strategic_front_and_economy_hold_when_a_required_mine_review_cannot_finish() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        ZONE_BLOCK_SIZE, strategic_runtime::ControllerTelemetry, terrain::RockFormation,
+        ZONE_BLOCK_SIZE, strategic_controller::PLANNING_WORK_BUDGET,
+        strategic_runtime::ControllerTelemetry, terrain::RockFormation,
     };
 
     let owner = SwarmId::PLAYER;
@@ -803,7 +786,7 @@ fn strategic_front_and_economy_hold_when_a_required_mine_review_cannot_finish() 
     app.world_mut()
         .entity_mut(swarm)
         .insert(StrategicController::new(owner));
-    stock_charger(&mut app, swarm, owner, IVec2::NEG_X);
+    common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
     for _ in 0..4 {
         common::spawn_stationary_defender_at(&mut app, home_position, owner);
     }
@@ -826,18 +809,16 @@ fn strategic_front_and_economy_hold_when_a_required_mine_review_cannot_finish() 
             .cell(cell)
             .is_some_and(|paint| paint.has_owned(kind, owner))
     };
-    let explanation = |app: &App| {
-        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
-            .last_explanation
-            .clone()
-    };
+    let profile =
+        |app: &App| app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].clone();
 
     app.update();
+    let before = profile(&app);
     assert!(owns(&app, mine_cell, IntentKind::Gather));
     assert!(
         owns(&app, target_cell, IntentKind::Defend),
         "{}",
-        explanation(&app)
+        before.last_explanation
     );
 
     let home_and_mine = [
@@ -858,10 +839,13 @@ fn strategic_front_and_economy_hold_when_a_required_mine_review_cannot_finish() 
     ));
     app.update();
 
-    let review = explanation(&app);
+    let after = profile(&app);
+    let review = &after.last_explanation;
+    assert_eq!(after.reviews, before.reviews + 1, "{review}");
+    assert_eq!(after.intent_edits, before.intent_edits, "{review}");
     assert!(
-        review.contains("planning allowance exhausted while reviewing owned Resource Deposits"),
-        "{review}"
+        after.work_units >= PLANNING_WORK_BUDGET as u64 * 9 / 10,
+        "the incomplete review must use most of the planning allowance: {after:?}"
     );
     assert!(owns(&app, target_cell, IntentKind::Defend), "{review}");
     assert_eq!(
@@ -917,7 +901,7 @@ fn strategic_intent_destroys_an_exposed_production_facility_that_spawns_reinforc
     app.world_mut()
         .resource_mut::<ResourceLedger>()
         .add_for(owner, ResourceKind::Minerals, 2_000);
-    let support = stock_charger(&mut app, own, owner, support_cell);
+    let support = common::spawn_defended_charger(&mut app, own, owner, support_cell);
 
     let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, target, &[]);
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
@@ -1157,9 +1141,9 @@ fn strategic_front_waits_for_defenders_and_advances_around_rock_during_rotations
     let defenders = [-150.0, -90.0, -30.0, 30.0, 90.0, 150.0].map(|offset| {
         common::spawn_stationary_defender_at(&mut app, home + Vec2::Y * offset, owner)
     });
-    let support = stock_charger(&mut app, own, owner, charger_cell);
+    let support = common::spawn_defended_charger(&mut app, own, owner, charger_cell);
     let rotation_cell = IVec2::NEG_ONE;
-    let rotation_charger = stock_charger(&mut app, own, owner, rotation_cell);
+    let rotation_charger = common::spawn_defended_charger(&mut app, own, owner, rotation_cell);
     let rotating = [-90.0, 90.0].map(|offset| {
         let position = common::cell_world_center(rotation_cell) + Vec2::new(160.0, offset);
         let entity = common::spawn_stationary_defender_at(&mut app, position, owner);
@@ -1302,7 +1286,7 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
     let old_cell = IVec2::NEG_X;
     let old_cells = [old_cell - IVec2::X, old_cell];
     let old_position = Vec2::new(-ZONE_BLOCK_SIZE + 4., home.y);
-    let old = stock_charger(&mut app, own, owner, old_cell);
+    let old = common::spawn_defended_charger(&mut app, own, owner, old_cell);
     app.world_mut()
         .entity_mut(old)
         .insert(PlannedKind::Charger.footprint_transform(old_position.extend(0.)));
@@ -1449,7 +1433,7 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
         "the retained old site must still accept a rotation"
     );
     let replacement_cell = IVec2::Y;
-    let replacement = stock_charger(&mut app, own, owner, replacement_cell);
+    let replacement = common::spawn_defended_charger(&mut app, own, owner, replacement_cell);
     let mut completed = false;
     for _ in 0..2400 {
         app.update();
