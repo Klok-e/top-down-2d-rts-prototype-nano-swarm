@@ -223,6 +223,15 @@ pub struct DefenderRotationCandidate {
     pub duty: DefenderRotationDuty,
 }
 
+impl DefenderRotationCandidate {
+    pub(crate) fn priority(&self, other: &Self) -> std::cmp::Ordering {
+        self.charge
+            .total_cmp(&other.charge)
+            .then_with(|| self.duty.cmp(&other.duty))
+            .then_with(|| self.combat_key.cmp(&other.combat_key))
+    }
+}
+
 /// Active-rotation limit for admitting new Charge rotations in a living population.
 pub fn defender_rotation_capacity(living_defenders: u32) -> u32 {
     if living_defenders == 0 {
@@ -240,12 +249,7 @@ pub fn select_defenders_for_rotation(
 ) -> Vec<Entity> {
     let remaining = defender_rotation_capacity(living_defenders).saturating_sub(already_rotating);
     let mut ordered = candidates.to_vec();
-    ordered.sort_by(|left, right| {
-        left.charge
-            .total_cmp(&right.charge)
-            .then_with(|| left.duty.cmp(&right.duty))
-            .then_with(|| left.combat_key.cmp(&right.combat_key))
-    });
+    ordered.sort_by(DefenderRotationCandidate::priority);
     ordered
         .into_iter()
         .take(remaining as usize)
