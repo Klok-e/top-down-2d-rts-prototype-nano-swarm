@@ -504,6 +504,15 @@ impl SiteLattice {
         origin: Vec2,
         mut accepts: impl FnMut(Vec2) -> Option<bool>,
     ) -> Option<(IVec2, Vec2)> {
+        for (cell, position) in self.nearest_sites(origin) {
+            if accepts(position)? {
+                return Some((cell, position));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn nearest_sites(&self, origin: Vec2) -> impl Iterator<Item = (IVec2, Vec2)> {
         let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<SiteOrder>> = self
             .sites
             .iter()
@@ -515,12 +524,7 @@ impl SiteLattice {
                 })
             })
             .collect();
-        while let Some(std::cmp::Reverse(site)) = heap.pop() {
-            if accepts(site.pos)? {
-                return Some((site.cell, site.pos));
-            }
-        }
-        None
+        std::iter::from_fn(move || heap.pop().map(|site| (site.0.cell, site.0.pos)))
     }
 }
 

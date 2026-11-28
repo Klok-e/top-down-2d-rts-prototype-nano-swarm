@@ -133,6 +133,16 @@ impl PickupBuffer {
     }
 }
 
+/// How much farther than a terminal's nearest stocked Source or Sink
+/// Stockpile another pickup may be: two cells, so near-equal pickups share the
+/// load.
+pub(super) const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
+
+/// Other terminals skip a refilling Sink sliver that only a Charger emergency takes.
+pub(super) fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
+    inbound > 0 && unclaimed < hauler_capacity
+}
+
 fn unclaimed_space(free_space: u32, incoming: u32) -> u32 {
     free_space.saturating_sub(incoming)
 }

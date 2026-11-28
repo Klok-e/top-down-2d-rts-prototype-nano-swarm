@@ -4,7 +4,7 @@
 //! resupply defenders with `Charge`. Defenders use Charge, low
 //! Charge weakens their attack and defense, empty/ignored
 //! Charge causes defender health loss, and defenders rotate to
-//! working chargers automatically. Unserved low Charge creates
+//! working chargers automatically. Forecast Charge demand creates
 //! owner-scoped Charger plans in eligible Defend paint, and Chargers require
 //! logistics support via physical resources so isolated defenses
 //! degrade when haulers cannot reach them.
@@ -38,7 +38,6 @@
 //! stays charged. A defended cell with no haulers reaching it
 //! gradually loses charger material and the defenders degrade.
 
-use crate::navigation::Obstacle;
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
 use std::collections::HashMap;
 
@@ -56,13 +55,18 @@ use crate::nanobot::components::{
     DirectMovementComponent, Health, Nanobot, Swarm, SwarmId, SwarmMember,
 };
 use crate::nanobot::maintenance::SupportCondition;
-use crate::nanobot::production::{OwnerSwarm, ProductionFacility};
+use crate::nanobot::production::OwnerSwarm;
 use crate::nanobot::{
-    CombatIdentity, DefenderDisengagement, DefenderRout, PlannedKind, PlannedStructure, combat_key,
-    planned_visual_components,
+    CombatIdentity, DefenderDisengagement, DefenderRout, charger_auto_creation_system, combat_key,
 };
-use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
-use crate::structure_sprites::StructureSprites;
+use crate::navigation::{Navigation, Route, RouteGoal, RouteRequestId, RouteStatus};
+use crate::resources::{ResourceKind, ResourceLedger};
+use crate::session_lifecycle::SessionGeneration;
+
+use super::{
+    STOP_THRESHOLD,
+    charger_service::{ChargerServiceDefender, charge_window, first_pulse_after_arrival},
+};
 
 // ---------------------------------------------------------------------------
 // Components
@@ -70,7 +74,7 @@ use crate::structure_sprites::StructureSprites;
 
 /// A local support structure that refills defender Charge.
 /// Planned automatically in owned Defend paint by
-/// [`charger_auto_creation_system`] when observed low-Charge service need
+/// [`charger_auto_creation_system`] when forecast service need
 /// exceeds available capacity, then refilled physically by haulers (the
 /// hauler's sink selection includes chargers with free space).
 ///
@@ -226,6 +230,15 @@ pub struct DefenderRotationCandidate {
     pub duty: DefenderRotationDuty,
 }
 
+impl DefenderRotationCandidate {
+    pub(crate) fn priority(&self, other: &Self) -> std::cmp::Ordering {
+        self.charge
+            .total_cmp(&other.charge)
+            .then_with(|| self.duty.cmp(&other.duty))
+            .then_with(|| self.combat_key.cmp(&other.combat_key))
+    }
+}
+
 /// Active-rotation limit for admitting new Charge rotations in a living population.
 pub fn defender_rotation_capacity(living_defenders: u32) -> u32 {
     if living_defenders == 0 {
@@ -243,12 +256,7 @@ pub fn select_defenders_for_rotation(
 ) -> Vec<Entity> {
     let remaining = defender_rotation_capacity(living_defenders).saturating_sub(already_rotating);
     let mut ordered = candidates.to_vec();
-    ordered.sort_by(|left, right| {
-        left.charge
-            .total_cmp(&right.charge)
-            .then_with(|| left.duty.cmp(&right.duty))
-            .then_with(|| left.combat_key.cmp(&right.combat_key))
-    });
+    ordered.sort_by(DefenderRotationCandidate::priority);
     ordered
         .into_iter()
         .take(remaining as usize)
@@ -328,11 +336,33 @@ pub fn defender_charge_drain_system(
     }
 }
 
+/// Earliest lethal tick for an unassigned Defender under empty-Charge damage alone.
+pub(crate) fn empty_charge_death_tick(
+    charge: f32,
+    health: u32,
+    empty_ticks: u8,
+    tuning: &ChargeTuning,
+) -> f32 {
+    if tuning.empty_health_damage == 0 || (charge > 0.0 && tuning.drain_per_tick == 0.0) {
+        return f32::INFINITY;
+    }
+    let (first_empty_tick, elapsed) = if charge > 0.0 {
+        ((charge / tuning.drain_per_tick).ceil().max(1.0) - 1.0, 0)
+    } else {
+        (0.0, empty_ticks)
+    };
+    let pulses_to_death = health.div_ceil(tuning.empty_health_damage);
+    let damage_ticks = pulses_to_death as f32 * f32::from(tuning.empty_damage_interval_ticks);
+    // Charge drain and health loss both happen before rotation admission at tick zero.
+    first_empty_tick + (damage_ticks - f32::from(elapsed) - 1.0).max(0.0)
+}
+
 /// Apply configured periodic health damage to an empty Defender
 /// that is neither en route to nor charging at a Charger.
 #[allow(clippy::type_complexity)]
 pub fn defender_health_loss_when_empty_system(
     tuning: Res<Tuning>,
+    mut counters: Option<ResMut<BattleCounters>>,
     mut commands: Commands,
     mut defenders: Query<
         (
@@ -340,6 +370,7 @@ pub fn defender_health_loss_when_empty_system(
             &mut Health,
             &Charge,
             Option<&mut EmptyChargeProgress>,
+            Option<&SwarmMember>,
         ),
         (
             With<Nanobot>,
@@ -350,7 +381,7 @@ pub fn defender_health_loss_when_empty_system(
         ),
     >,
 ) {
-    for (entity, mut health, charge, progress) in &mut defenders {
+    for (entity, mut health, charge, progress, member) in &mut defenders {
         if !charge.is_empty() {
             if progress.is_some() {
                 commands.entity(entity).remove::<EmptyChargeProgress>();
@@ -361,9 +392,16 @@ pub fn defender_health_loss_when_empty_system(
             .as_ref()
             .map_or(1, |progress| progress.ticks_elapsed.saturating_add(1));
         let elapsed = if elapsed >= tuning.charge.empty_damage_interval_ticks {
+            let was_alive = health.current > 0;
             health.current = health
                 .current
                 .saturating_sub(tuning.charge.empty_health_damage);
+            if was_alive
+                && health.current == 0
+                && let (Some(member), Some(counters)) = (member, counters.as_deref_mut())
+            {
+                counters.record(member.0, BattleEvent::ChargeExpiry);
+            }
             0
         } else {
             elapsed
@@ -378,242 +416,7 @@ pub fn defender_health_loss_when_empty_system(
     }
 }
 
-/// Plan owner-scoped Charger capacity for low-Charge Defenders that cannot use
-/// a valid completed or pending Charger. Each plan reserves the same three-user
-/// capacity as a completed Charger, keeping repeated fixed steps idempotent.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn charger_auto_creation_system(
-    mut commands: Commands,
-    access: super::construction_access::ConstructionAccess,
-    grid: Res<IntentGrid>,
-    structure_sprites: Res<StructureSprites>,
-    tuning: Res<Tuning>,
-    chargers: Query<(
-        Entity,
-        &Charger,
-        &Transform,
-        Option<&OwnerSwarm>,
-        Option<&SupportCondition>,
-    )>,
-    planned_chargers: Query<
-        (&PlannedStructure, &Transform, Option<&OwnerSwarm>),
-        With<PlannedStructure>,
-    >,
-    structure_obstacles: Query<&Transform, Or<(With<Stockpile>, With<ProductionFacility>)>>,
-    deposits: Query<(&ResourceDeposit, &Transform)>,
-    defenders: Query<
-        (
-            Entity,
-            &Transform,
-            &Charge,
-            &NanobotType,
-            &SwarmMember,
-            Option<&Health>,
-            Option<&ChargerAssignment>,
-            Option<&ChargerProgress>,
-            Option<&DefenderResponse>,
-            Has<DefenderRout>,
-            Option<&CombatIdentity>,
-        ),
-        (With<Nanobot>, With<Charge>),
-    >,
-    swarms: Query<(Entity, &SwarmId), With<Swarm>>,
-    mut lattices: Local<HashMap<SwarmId, crate::nanobot::placement::SiteLattice>>,
-) {
-    let mut access_layout = access.snapshot();
-    let swarm_by_id: HashMap<SwarmId, Entity> =
-        swarms.iter().map(|(entity, id)| (*id, entity)).collect();
-    let swarm_id_by_entity: HashMap<Entity, SwarmId> =
-        swarms.iter().map(|(entity, id)| (entity, *id)).collect();
-
-    let mut obstacles: Vec<Obstacle> = deposits
-        .iter()
-        .map(|(deposit, transform)| {
-            Obstacle::deposit(transform.translation.truncate(), deposit.radius)
-        })
-        .collect();
-    for transform in &structure_obstacles {
-        obstacles.push(Obstacle::structure(transform));
-    }
-    for (_, _, transform, _, _) in &chargers {
-        obstacles.push(Obstacle::structure(transform));
-    }
-    for (_, transform, _) in &planned_chargers {
-        obstacles.push(Obstacle::structure(transform));
-    }
-
-    let mut living_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut rotating_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut charger_loads = HashMap::<Entity, u32>::new();
-    for (_, _, _, kind, member, health, assignment, progress, ..) in &defenders {
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
-            continue;
-        }
-        *living_by_swarm.entry(member.0).or_default() += 1;
-        if let Some(charger) = assignment
-            .map(|assignment| assignment.charger)
-            .or_else(|| progress.map(|progress| progress.charger))
-        {
-            *charger_loads.entry(charger).or_default() += 1;
-            *rotating_by_swarm.entry(member.0).or_default() += 1;
-        }
-    }
-
-    let mut available_capacity = HashMap::<SwarmId, u32>::new();
-    for (entity, charger, _, owner, condition) in &chargers {
-        let Some(swarm) = owner.and_then(|owner| swarm_id_by_entity.get(&owner.0).copied()) else {
-            continue;
-        };
-        let valid = charger_can_serve_in_owned_zone(charger, swarm, condition, &grid);
-        if valid {
-            let spare = tuning
-                .charge
-                .max_defenders_per_charger
-                .saturating_sub(charger_loads.get(&entity).copied().unwrap_or_default());
-            *available_capacity.entry(swarm).or_default() += spare;
-        }
-    }
-
-    for (planned, _, owner) in &planned_chargers {
-        if planned.kind != PlannedKind::Charger {
-            continue;
-        }
-        let Some(swarm) = owner.and_then(|owner| swarm_id_by_entity.get(&owner.0).copied()) else {
-            continue;
-        };
-        if grid
-            .cell(planned.cell)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
-        {
-            *available_capacity.entry(swarm).or_default() +=
-                tuning.charge.max_defenders_per_charger;
-        }
-    }
-
-    let candidates = defenders
-        .iter()
-        .filter(
-            |(_, _, charge, kind, _, health, assignment, progress, _, routing, _)| {
-                **kind == NanobotType::Defender
-                    && !health.is_some_and(|health| health.current == 0)
-                    && charge.needs_rotation(&tuning.charge)
-                    && assignment.is_none()
-                    && progress.is_none()
-                    && !routing
-            },
-        )
-        .map(
-            |(entity, transform, charge, _, member, _, _, _, response, _, identity)| {
-                (
-                    member.0,
-                    DefenderRotationCandidate {
-                        entity,
-                        combat_key: combat_key(entity, identity),
-                        charge: charge.current,
-                        duty: if response.is_some() {
-                            DefenderRotationDuty::Tactical
-                        } else {
-                            DefenderRotationDuty::Staged
-                        },
-                    },
-                    transform.translation.truncate(),
-                )
-            },
-        )
-        .collect::<Vec<_>>();
-    let candidate_positions = candidates
-        .iter()
-        .map(|(_, candidate, position)| (candidate.entity, *position))
-        .collect::<HashMap<_, _>>();
-    let mut candidate_swarms = candidates
-        .iter()
-        .map(|(swarm, _, _)| *swarm)
-        .collect::<Vec<_>>();
-    candidate_swarms.sort_unstable();
-    candidate_swarms.dedup();
-    let mut selected_candidates = Vec::new();
-    for swarm in candidate_swarms {
-        let swarm_candidates = candidates
-            .iter()
-            .filter_map(|(candidate_swarm, candidate, _)| {
-                (*candidate_swarm == swarm).then_some(*candidate)
-            })
-            .collect::<Vec<_>>();
-        for entity in select_defenders_for_rotation(
-            &swarm_candidates,
-            living_by_swarm.get(&swarm).copied().unwrap_or_default(),
-            rotating_by_swarm.get(&swarm).copied().unwrap_or_default(),
-        ) {
-            if let Some(position) = candidate_positions.get(&entity) {
-                selected_candidates.push((swarm, *position));
-            }
-        }
-    }
-
-    for (swarm, defender_pos) in selected_candidates {
-        let capacity = available_capacity.entry(swarm).or_default();
-        if *capacity > 0 {
-            *capacity -= 1;
-            continue;
-        }
-        let Some(owner) = swarm_by_id.get(&swarm).copied() else {
-            continue;
-        };
-        // A Pending access answer makes every further search this tick fail.
-        if access_layout.is_pending() {
-            continue;
-        }
-        let mut defend_cells = grid
-            .iter_active_cells()
-            .filter_map(|(cell, intent)| {
-                (intent.has_owned(IntentKind::Defend, swarm)).then_some(cell)
-            })
-            .collect::<Vec<_>>();
-        defend_cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
-        let lattice = match lattices.entry(swarm) {
-            std::collections::hash_map::Entry::Occupied(entry)
-                if entry.get().is_for(&defend_cells, &obstacles) =>
-            {
-                entry.into_mut()
-            }
-            entry => {
-                let built =
-                    crate::nanobot::placement::SiteLattice::build(&defend_cells, &obstacles);
-                match entry {
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        entry.insert(built);
-                        entry.into_mut()
-                    }
-                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(built),
-                }
-            }
-        };
-        let Some((cell, placement_pos)) = lattice
-            // Once a check is Pending every further site is refused, so stop there.
-            .find_nearest(defender_pos, |position| {
-                (!access_layout.is_pending()).then(|| {
-                    access.accepts(&access_layout, &grid, swarm, PlannedKind::Charger, position)
-                })
-            })
-        else {
-            continue;
-        };
-        commands.spawn((
-            PlannedStructure::new(PlannedKind::Charger, cell)
-                .with_work_budget(tuning.construction.work_ticks),
-            OwnerSwarm(owner),
-            planned_visual_components(PlannedKind::Charger, &structure_sprites, placement_pos),
-        ));
-        access_layout.reserve(
-            swarm,
-            crate::navigation::align_structure(Transform::from_translation(
-                placement_pos.extend(0.0),
-            )),
-        );
-        obstacles.push(Obstacle::planned(placement_pos));
-        *capacity = tuning.charge.max_defenders_per_charger - 1;
-    }
-}
+pub(crate) const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
 
 /// Whether a Charger can serve its owner from its current physical state.
 pub(crate) fn charger_can_serve_in_owned_zone(
@@ -622,9 +425,17 @@ pub(crate) fn charger_can_serve_in_owned_zone(
     condition: Option<&SupportCondition>,
     grid: &IntentGrid,
 ) -> bool {
+    charger.has_supply() && charger_operates_in_owned_zone(charger, swarm, condition, grid)
+}
+
+pub(super) fn charger_operates_in_owned_zone(
+    charger: &Charger,
+    swarm: SwarmId,
+    condition: Option<&SupportCondition>,
+    grid: &IntentGrid,
+) -> bool {
     grid.cell(charger.cell)
         .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
-        && charger.has_supply()
         && condition.is_some_and(SupportCondition::is_operational)
 }
 
@@ -641,13 +452,132 @@ fn charger_is_eligible(
     charger_swarm == Some(swarm) && charger_can_serve_in_owned_zone(charger, swarm, condition, grid)
 }
 
-/// Find the nearest eligible Charger in the Defender's swarm.
-///
-/// Loads include assignments made earlier in the same fixed tick. Combat
-/// identity breaks equal-distance ties.
+const MAX_CHARGER_ROUTE_PROBES: usize = 16;
+const CHARGER_ROUTE_WAIT_TICKS: u64 = crate::SIMULATION_HZ as u64 / 5;
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ChargerRotationRoutes {
+    session: Option<u64>,
+    geometry: Option<u64>,
+    tick: u64,
+    probes: HashMap<(Entity, Entity), ChargerRouteProbe>,
+    wait_deadlines: HashMap<Entity, u64>,
+    pending: usize,
+}
+
+struct ChargerRouteProbe {
+    origin: Vec2,
+    region: InteractionRegion,
+    route: ChargerRoute,
+    visited: bool,
+}
+
+enum ChargerRoute {
+    Pending(RouteRequestId),
+    Found(Route),
+    Unreachable,
+}
+
+impl ChargerRotationRoutes {
+    fn begin(&mut self, navigation: &Navigation, session: Option<u64>) {
+        if self.session != session {
+            self.probes.clear();
+            self.wait_deadlines.clear();
+            self.session = session;
+        }
+        self.tick = navigation.work().tick;
+        let geometry = navigation.clearance_identity();
+        if self.geometry != Some(geometry) {
+            self.probes
+                .retain(|_, probe| matches!(probe.route, ChargerRoute::Pending(_)));
+            self.geometry = Some(geometry);
+        }
+        self.pending = 0;
+        for probe in self.probes.values_mut() {
+            probe.visited = false;
+            let ChargerRoute::Pending(request) = probe.route else {
+                continue;
+            };
+            probe.route = match navigation.poll(request) {
+                RouteStatus::Pending => {
+                    self.pending += 1;
+                    continue;
+                }
+                RouteStatus::Found(route) => ChargerRoute::Found(route),
+                RouteStatus::Unreachable => ChargerRoute::Unreachable,
+            };
+            navigation.cancel(request);
+        }
+    }
+
+    fn finish(&mut self, navigation: &Navigation, waiting: impl Fn(Entity) -> bool) {
+        self.wait_deadlines.retain(|entity, _| waiting(*entity));
+        self.probes.retain(|_, probe| {
+            if !probe.visited
+                && let ChargerRoute::Pending(request) = probe.route
+            {
+                navigation.cancel(request);
+            }
+            probe.visited
+        });
+    }
+
+    fn probe(
+        &mut self,
+        navigation: &Navigation,
+        defender: ChargerServiceDefender,
+        charger: Entity,
+        region: InteractionRegion,
+    ) -> Option<&ChargerRouteProbe> {
+        let key = (defender.entity, charger);
+        let stale = self.probes.get(&key).is_some_and(|probe| {
+            probe.region != region
+                || (!matches!(probe.route, ChargerRoute::Pending(_))
+                    && !navigation.movement_clear(defender.position, probe.origin))
+        });
+        if stale
+            && let Some(probe) = self.probes.remove(&key)
+            && let ChargerRoute::Pending(request) = probe.route
+        {
+            navigation.cancel(request);
+            self.pending -= 1;
+        }
+        if self.pending < MAX_CHARGER_ROUTE_PROBES {
+            self.probes.entry(key).or_insert_with(|| {
+                self.pending += 1;
+                ChargerRouteProbe {
+                    origin: defender.position,
+                    region,
+                    route: ChargerRoute::Pending(
+                        navigation.request_physical_route(
+                            defender.position,
+                            RouteGoal::Interaction(region),
+                        ),
+                    ),
+                    visited: true,
+                }
+            });
+        }
+        let probe = self.probes.get_mut(&key)?;
+        probe.visited = true;
+        Some(probe)
+    }
+
+    fn may_wait(&mut self, defender: Entity) -> bool {
+        let deadline = self
+            .wait_deadlines
+            .entry(defender)
+            .or_insert(self.tick + CHARGER_ROUTE_WAIT_TICKS);
+        self.tick < *deadline
+    }
+}
+
+/// An admitted Defender takes the fastest eligible trip to its first pulse.
+/// If no route can arrive before depletion, reachable Chargers still offer rescue.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn find_swarm_capacity_aware_charger(
-    pos: Vec2,
+fn find_swarm_capacity_aware_charger(
+    defender: ChargerServiceDefender,
     swarm: SwarmId,
     grid: &IntentGrid,
     chargers: &Query<(
@@ -660,38 +590,102 @@ pub fn find_swarm_capacity_aware_charger(
     )>,
     swarms: &Query<&SwarmId, With<Swarm>>,
     charger_loads: &HashMap<Entity, u32>,
-    navigation: &crate::navigation::Navigation,
-    tuning: &ChargeTuning,
-) -> Option<(Entity, Vec2)> {
-    let mut best: Option<(f32, u64, Entity, Vec2)> = None;
-    for (entity, charger, transform, owner, condition, identity) in chargers.iter() {
-        if !charger_is_eligible(charger, owner, condition, swarm, grid, swarms)
-            || charger_loads.get(&entity).copied().unwrap_or_default()
-                >= tuning.max_defenders_per_charger
-        {
-            continue;
+    navigation: &Navigation,
+    tuning: &Tuning,
+    routes: &mut ChargerRotationRoutes,
+) -> Option<(Entity, InteractionRegion)> {
+    let position = defender.position;
+    let speed = tuning.logistics.bot_speed;
+    let travel_ticks = |distance: f32| {
+        if distance > 0.0 {
+            distance / speed
+        } else {
+            0.0
         }
-        let position = transform.translation.truncate();
-        let distance = match navigation.query_connectivity(
-            pos,
-            crate::navigation::RouteGoal::Interaction(InteractionRegion::structure(transform)),
-        ) {
-            crate::navigation::ConnectivityStatus::Connected { endpoint } => pos.distance(endpoint),
-            crate::navigation::ConnectivityStatus::Pending
-            | crate::navigation::ConnectivityStatus::Unreachable => continue,
+    };
+    let mut candidates = chargers
+        .iter()
+        .filter(|(entity, charger, _, owner, condition, _)| {
+            charger_is_eligible(charger, *owner, *condition, swarm, grid, swarms)
+                && charger_loads.get(entity).copied().unwrap_or_default()
+                    < tuning.charge.max_defenders_per_charger
+        })
+        .map(|(entity, _, transform, _, _, identity)| {
+            let region = InteractionRegion::structure(transform);
+            let approach = if region.contains(position) {
+                position
+            } else {
+                region.approach(position)
+            };
+            let direct = position.distance(approach);
+            let lower_bound = travel_ticks((direct - STOP_THRESHOLD).max(0.0));
+            (
+                lower_bound,
+                combat_key(entity, identity),
+                entity,
+                region,
+                approach,
+                direct,
+            )
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut best = None::<((f32, u64), Entity, InteractionRegion)>;
+    let mut pending_bound = (f32::INFINITY, u64::MAX);
+    for (lower_bound, key, entity, region, approach, direct) in candidates {
+        if best.is_some_and(|(rank, ..)| (lower_bound, key) >= rank) {
+            break;
+        }
+        let distance = if navigation.movement_clear(position, approach) {
+            direct
+        } else {
+            match routes.probe(navigation, defender, entity, region) {
+                Some(ChargerRouteProbe {
+                    origin,
+                    route: ChargerRoute::Found(route),
+                    ..
+                }) => {
+                    let first = route.waypoints[0];
+                    if navigation.movement_clear(position, first) {
+                        route.cost + position.distance(first) - origin.distance(first)
+                    } else {
+                        route.cost + position.distance(*origin)
+                    }
+                }
+                Some(ChargerRouteProbe {
+                    route: ChargerRoute::Unreachable,
+                    ..
+                }) => continue,
+                Some(_) => {
+                    if (lower_bound, key) < pending_bound {
+                        pending_bound = (lower_bound, key);
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
         };
-        let key = combat_key(entity, identity);
-        let better = best.is_none_or(|(best_distance, best_key, _, _)| {
-            distance
-                .total_cmp(&best_distance)
-                .then_with(|| key.cmp(&best_key))
-                .is_lt()
-        });
-        if better {
-            best = Some((distance, key, entity, position));
+        let rank = (travel_ticks(distance), key);
+        if best.is_none_or(|(previous, ..)| rank < previous) {
+            best = Some((rank, entity, region));
         }
     }
-    best.map(|(_, _, entity, position)| (entity, position))
+
+    let (rank, entity, region) = best?;
+    let (depletion, _) = charge_window(defender, tuning);
+    let first_pulse_tick = first_pulse_after_arrival(rank.0.ceil(), &tuning.charge);
+    let earliest_pending_pulse = first_pulse_after_arrival(pending_bound.0.ceil(), &tuning.charge);
+    // Wait briefly for a contender that might deliver a sooner pulse. Depart
+    // now if another tick of waiting could make the best known trip too late.
+    if pending_bound < rank
+        && earliest_pending_pulse <= depletion
+        && (first_pulse_tick + 1.0 <= depletion || first_pulse_tick > depletion)
+        && routes.may_wait(defender.entity)
+    {
+        return None;
+    }
+    Some((entity, region))
 }
 
 /// Rotate low-Charge Defenders to eligible Chargers across their swarm.
@@ -707,7 +701,9 @@ pub fn defender_rotation_to_charger_system(
     mut commands: Commands,
     mut allocation_wake: Option<ResMut<RegionalAllocationWake>>,
     grid: Res<IntentGrid>,
-    navigation: Res<crate::navigation::Navigation>,
+    navigation: Res<Navigation>,
+    session: Option<Res<SessionGeneration>>,
+    mut routes: Local<ChargerRotationRoutes>,
     defenders: Query<
         (
             Entity,
@@ -748,6 +744,7 @@ pub fn defender_rotation_to_charger_system(
     )>,
     swarms: Query<&SwarmId, With<Swarm>>,
 ) {
+    routes.begin(&navigation, session.map(|session| session.0));
     let mut living_by_swarm = HashMap::<SwarmId, u32>::new();
     let mut rotating_by_swarm = HashMap::<SwarmId, u32>::new();
     let mut charger_loads = HashMap::<Entity, u32>::new();
@@ -772,32 +769,25 @@ pub fn defender_rotation_to_charger_system(
                 && !health.is_some_and(|health| health.current == 0)
         })
         .filter(|(_, _, charge, ..)| charge.needs_rotation(&tuning.charge))
-        .map(
-            |(entity, transform, charge, _, member, _, response, identity)| {
-                (
-                    member.0,
-                    DefenderRotationCandidate {
-                        entity,
-                        combat_key: combat_key(entity, identity),
-                        charge: charge.current,
-                        duty: if response.is_some() {
-                            DefenderRotationDuty::Tactical
-                        } else {
-                            DefenderRotationDuty::Staged
-                        },
+        .map(|(entity, _, charge, _, member, _, response, identity)| {
+            (
+                member.0,
+                DefenderRotationCandidate {
+                    entity,
+                    combat_key: combat_key(entity, identity),
+                    charge: charge.current,
+                    duty: if response.is_some() {
+                        DefenderRotationDuty::Tactical
+                    } else {
+                        DefenderRotationDuty::Staged
                     },
-                    transform.translation.truncate(),
-                )
-            },
-        )
+                },
+            )
+        })
         .collect::<Vec<_>>();
-    let candidate_positions = candidates
-        .iter()
-        .map(|(_, candidate, position)| (candidate.entity, *position))
-        .collect::<HashMap<_, _>>();
     let mut candidate_swarms = candidates
         .iter()
-        .map(|(swarm, _, _)| *swarm)
+        .map(|(swarm, _)| *swarm)
         .collect::<Vec<_>>();
     candidate_swarms.sort_unstable();
     candidate_swarms.dedup();
@@ -805,7 +795,7 @@ pub fn defender_rotation_to_charger_system(
     for swarm in candidate_swarms {
         let swarm_candidates = candidates
             .iter()
-            .filter_map(|(candidate_swarm, candidate, _)| {
+            .filter_map(|(candidate_swarm, candidate)| {
                 (*candidate_swarm == swarm).then_some(*candidate)
             })
             .collect::<Vec<_>>();
@@ -815,22 +805,25 @@ pub fn defender_rotation_to_charger_system(
             rotating_by_swarm.get(&swarm).copied().unwrap_or_default(),
         );
         for entity in selected {
-            let Some(pos) = candidate_positions.get(&entity) else {
+            let Ok((_, transform, charge, ..)) = defenders.get(entity) else {
                 continue;
             };
-            let Some((charger_entity, _charger_pos)) = find_swarm_capacity_aware_charger(
-                *pos,
+            let position = transform.translation.truncate();
+            let Some((charger_entity, region)) = find_swarm_capacity_aware_charger(
+                ChargerServiceDefender {
+                    entity,
+                    position,
+                    charge: *charge,
+                },
                 swarm,
                 &grid,
                 &chargers,
                 &swarms,
                 &charger_loads,
                 &navigation,
-                &tuning.charge,
+                &tuning,
+                &mut routes,
             ) else {
-                continue;
-            };
-            let Ok((_, _, charger_transform, ..)) = chargers.get(charger_entity) else {
                 continue;
             };
             commands
@@ -842,14 +835,23 @@ pub fn defender_rotation_to_charger_system(
                     ChargerAssignment {
                         charger: charger_entity,
                     },
-                    InteractionRegion::structure(charger_transform).movement_from(*pos),
+                    region.movement_from(position),
                 ));
             if let Some(wake) = allocation_wake.as_deref_mut() {
                 wake.request_current_pass();
             }
             *charger_loads.entry(charger_entity).or_default() += 1;
+            routes.wait_deadlines.remove(&entity);
         }
     }
+    routes.finish(&navigation, |entity| {
+        defenders
+            .get(entity)
+            .is_ok_and(|(_, _, charge, _, _, health, ..)| {
+                charge.needs_rotation(&tuning.charge)
+                    && health.is_none_or(|health| health.current > 0)
+            })
+    });
 }
 
 fn release_charger_state(
@@ -1029,6 +1031,7 @@ pub fn defender_charger_work_system(
         ledger.consume_for(member.0, charger.kind, consumed);
         if let Some(counters) = counters.as_deref_mut() {
             counters.record(member.0, BattleEvent::Consumed(consumed));
+            counters.record(member.0, BattleEvent::ChargerPulse);
         }
         charge.current = (charge.current + tuning.charge.per_pulse).min(charge.max);
         if charge.current >= tuning.charge.low_threshold {
@@ -1055,7 +1058,7 @@ pub fn defender_charger_work_system(
 /// and before planned-structure work):
 ///
 /// 1. [`charger_auto_creation_system`] -- spawn new planned
-///    Chargers from unmet low-Charge service need. The regional allocator sees
+///    Chargers from unmet forecast service need. The regional allocator sees
 ///    the plan on its next projection/acquisition pass; a
 ///    Worker then builds it through the planned-structure
 ///    lifecycle.
@@ -1158,6 +1161,25 @@ mod tests {
     use approx::assert_abs_diff_eq;
 
     use super::*;
+
+    #[test]
+    fn empty_charge_survival_allows_admission_until_the_lethal_tick() {
+        let charge = Tuning::default().charge;
+        let pulse = charge.empty_damage_interval_ticks;
+        let health = charge.empty_health_damage;
+        assert_eq!(
+            empty_charge_death_tick(0.0, health, 0, &charge),
+            f32::from(pulse - 1)
+        );
+        assert_eq!(
+            empty_charge_death_tick(0.0, health, pulse - 1, &charge),
+            0.0
+        );
+        assert_eq!(
+            empty_charge_death_tick(charge.drain_per_tick, health, 0, &charge),
+            f32::from(pulse - 1)
+        );
+    }
 
     #[test]
     fn charge_default_starts_full() {

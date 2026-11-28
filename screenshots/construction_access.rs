@@ -9,7 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Charge, NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
         StrategicController, Swarm, SwarmId,
     },
-    resources::{ResourceKind, Stockpile},
+    resources::{ResourceKind, Stockpile, StockpileRole},
 };
 
 #[derive(Resource)]
@@ -90,7 +90,9 @@ fn prepare(world: &mut World) {
     {
         let _ = world.despawn(entity);
     }
-    world.insert_resource(IntentGrid::new(2, 2));
+    let mut grid = IntentGrid::new(2, 2);
+    grid.paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
+    world.insert_resource(grid);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)
@@ -137,11 +139,12 @@ fn prepare(world: &mut World) {
         world.spawn((
             Stockpile {
                 kind: ResourceKind::Minerals,
-                amount: 0,
+                amount: u32::from(center.x == 36.0) * 6,
                 capacity: 20,
                 radius: 32.0,
             },
             OwnerSwarm(owner),
+            StockpileRole::Source,
             Sprite::from_color(color, Vec2::splat(64.0)),
             Transform::from_translation(center.extend(GAMEPLAY_SPRITE_Z))
                 .with_scale((half / 32.0).extend(1.0)),
@@ -163,6 +166,14 @@ fn prepare(world: &mut World) {
         },
         Transform::from_xyz(252.0, 252.0, GAMEPLAY_SPRITE_Z),
         Sprite::from_color(Color::srgb(0.2, 0.7, 0.9), Vec2::splat(48.0)),
+    ));
+    world.spawn((
+        NanobotBundle {
+            nanobot_type: NanobotType::Hauler,
+            ..Default::default()
+        },
+        Transform::from_xyz(36.0, 180.0, GAMEPLAY_SPRITE_Z),
+        Sprite::from_color(Color::srgb(0.9, 0.7, 0.35), Vec2::splat(48.0)),
     ));
     world.insert_resource(AccessScene {
         painted: false,

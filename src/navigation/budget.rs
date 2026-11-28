@@ -802,7 +802,12 @@ struct Request {
     movement_paint: Option<Arc<PaintCosts>>,
     result: RouteStatus,
     access: Option<Arc<AccessCheck>>,
-    delivery_footprint: Option<Obstacle>,
+    physical_route: Option<PhysicalRoute>,
+}
+#[derive(Clone, Copy)]
+enum PhysicalRoute {
+    Existing,
+    WithFootprint(Obstacle),
 }
 #[derive(Default)]
 pub(super) struct Scheduler {
@@ -907,7 +912,7 @@ impl Scheduler {
                 movement_paint: None,
                 result: RouteStatus::Pending,
                 access: None,
-                delivery_footprint: None,
+                physical_route: None,
             },
         );
         id
@@ -950,14 +955,35 @@ impl Navigation {
         goal: RouteGoal,
         footprint: Obstacle,
     ) -> RouteRequestId {
-        let id = self.request(start, goal, SwarmId::PLAYER, false, RoutePriority::Routine);
+        self.request_background_route(start, goal, PhysicalRoute::WithFootprint(footprint))
+    }
+
+    /// Estimate uncommitted physical travel on the background navigation budget.
+    pub(crate) fn request_physical_route(&self, start: Vec2, goal: RouteGoal) -> RouteRequestId {
+        self.request_background_route(start, goal, PhysicalRoute::Existing)
+    }
+
+    fn request_background_route(
+        &self,
+        start: Vec2,
+        goal: RouteGoal,
+        physical_route: PhysicalRoute,
+    ) -> RouteRequestId {
         let mut scheduler = self.scheduler.lock().unwrap();
+        let id = scheduler.request(
+            self.revision,
+            start,
+            goal,
+            SwarmId::PLAYER,
+            false,
+            RoutePriority::Routine,
+        );
         let request = scheduler
             .requests
             .get_mut(&id)
             .expect("route was just queued");
         request.purpose = RequestPurpose::Connectivity;
-        request.delivery_footprint = Some(footprint);
+        request.physical_route = Some(physical_route);
         id
     }
 
@@ -1190,15 +1216,9 @@ impl Navigation {
                 // Hypothetical construction geometry derives from the main hierarchy.
                 let snapshot = if request.access.is_some() {
                     Arc::new(self.shared_snapshot())
-                } else if let Some(footprint) = request.delivery_footprint {
-                    let obstacles = self
-                        .obstacles
-                        .iter()
-                        .chain(&self.clearing)
-                        .copied()
-                        .chain([footprint])
-                        .collect();
-                    Arc::new(self.variant(obstacles))
+                } else if let Some(PhysicalRoute::WithFootprint(footprint)) = request.physical_route
+                {
+                    Arc::new(self.with_prospective_obstacle(footprint))
                 } else {
                     self.request_geometry(request.start)
                 };
@@ -1206,14 +1226,27 @@ impl Navigation {
                     (request.start, request.goal, request.swarm, request.hauler);
                 let access = request.access.clone();
                 let traffic = request.traffic.clone();
-                let delivery = request.delivery_footprint.is_some();
+                let physical_route = request.physical_route;
                 let purpose = request.purpose;
                 request.future = Some(Box::pin(async move {
                     if let Some(check) = access {
                         return snapshot.async_access(&check, &paint, None).await;
                     }
-                    if delivery {
-                        return snapshot.async_delivery_route(start, goal).await;
+                    match physical_route {
+                        Some(PhysicalRoute::Existing) => {
+                            return snapshot
+                                .async_solve(
+                                    start,
+                                    goal,
+                                    RouteCosts::physical(&PaintCosts::default()),
+                                    true,
+                                )
+                                .await;
+                        }
+                        Some(PhysicalRoute::WithFootprint(_)) => {
+                            return snapshot.async_delivery_route(start, goal).await;
+                        }
+                        None => {}
                     }
                     if purpose == RequestPurpose::Connectivity {
                         return snapshot.async_connectivity(start, goal).await;
@@ -1882,13 +1915,7 @@ impl Navigation {
         Ok(matches!(outcome, RouteOutcome::Found(_)))
     }
 
-    pub fn query_access(
-        &self,
-        key: u64,
-        builders: &[Vec2],
-        build: impl FnOnce() -> AccessCheck,
-        priority: RoutePriority,
-    ) -> AccessStatus {
+    pub(crate) fn cached_access(&self, key: u64, builders: &[Vec2]) -> Option<AccessStatus> {
         let cache_key = (key, self.revision);
         let mut scheduler = self.scheduler.lock().unwrap();
         let tick = scheduler.tick;
@@ -1924,16 +1951,29 @@ impl Navigation {
             if compatible {
                 scheduler.access_cached.get_mut(&cache_key).unwrap().1 = tick;
                 drop(scheduler);
-                return match self.poll(id) {
+                return Some(match self.poll(id) {
                     RouteStatus::Pending => AccessStatus::Pending,
                     RouteStatus::Found(_) => AccessStatus::Accepted,
                     RouteStatus::Unreachable => AccessStatus::Rejected,
-                };
+                });
             }
             scheduler.access_cached.remove(&cache_key);
             scheduler.requests.remove(&id);
         }
-        drop(scheduler);
+        None
+    }
+
+    pub fn query_access(
+        &self,
+        key: u64,
+        builders: &[Vec2],
+        build: impl FnOnce() -> AccessCheck,
+        priority: RoutePriority,
+    ) -> AccessStatus {
+        if let Some(status) = self.cached_access(key, builders) {
+            return status;
+        }
+        let cache_key = (key, self.revision);
         let check = Arc::new(build());
         let id = self.request(
             Vec2::ZERO,
@@ -1943,6 +1983,7 @@ impl Navigation {
             priority,
         );
         let mut scheduler = self.scheduler.lock().unwrap();
+        let tick = scheduler.tick;
         let request = scheduler.requests.get_mut(&id).unwrap();
         request.access = Some(check);
         request.purpose = RequestPurpose::Construction;

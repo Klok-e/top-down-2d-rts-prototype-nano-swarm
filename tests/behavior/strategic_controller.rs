@@ -70,12 +70,7 @@ fn install_empty_reachability(app: &mut App, owners: impl IntoIterator<Item = Sw
 mod raid_readiness {
     use super::*;
     use top_down_2d_rts_prototype_nano_swarm::{
-        SIMULATION_HZ,
-        nanobot::{
-            Charge, ChargerAssignment, DefenderResponse, DefenderStagingAssignments,
-            DirectMovementComponent, Health, OwnerSwarm, SwarmMember,
-        },
-        navigation_runtime::NavigationBudget,
+        nanobot::{Charge, ChargerAssignment, DefenderResponse, Health, OwnerSwarm, SwarmMember},
         resources::Stockpile,
         strategic_runtime::ControllerTelemetry,
         terrain::RockFormation,
@@ -85,9 +80,8 @@ mod raid_readiness {
     const OWNER: SwarmId = SwarmId::PLAYER;
     const ENEMY: SwarmId = SwarmId(9);
     const TARGET: IVec2 = IVec2::new(9, 0);
+    const FINISHING_WORKER_CELL: IVec2 = IVec2::new(0, 4);
     const REVIEW_TICKS: u64 = 5;
-    const DISTANT_TARGET: IVec2 = IVec2::new(50, 0);
-    const DISTANT_NEUTRAL: IVec2 = IVec2::new(-50, 0);
 
     fn raid_fixture<const N: usize>(app: App) -> (App, [Entity; N]) {
         raid_fixture_at(app, TARGET, 64)
@@ -101,12 +95,16 @@ mod raid_readiness {
         app.insert_resource(IntentGrid::new(grid_width, 64));
         app.add_plugins(StrategicControllerPlugin);
         let home = common::cell_world_center(IVec2::ZERO);
-        app.world_mut().spawn((
-            Swarm {},
-            OWNER,
-            Transform::from_translation(home.extend(0.0)),
-            StrategicController::new(OWNER),
-        ));
+        let swarm = app
+            .world_mut()
+            .spawn((
+                Swarm {},
+                OWNER,
+                Transform::from_translation(home.extend(0.0)),
+                StrategicController::new(OWNER),
+            ))
+            .id();
+        common::spawn_defended_charger(&mut app, swarm, OWNER, IVec2::ZERO);
         let enemy_home = common::cell_world_center(target + 4 * IVec2::X);
         let enemy = app
             .world_mut()
@@ -175,7 +173,7 @@ mod raid_readiness {
             .resource::<IntentGrid>()
             .iter_active_cells()
             .filter_map(|(cell, intent)| {
-                (cell.x >= 2 && intent.has_owned(IntentKind::Defend, OWNER)).then_some(cell)
+                (cell.x > 0 && intent.has_owned(IntentKind::Defend, OWNER)).then_some(cell)
             })
             .collect()
     }
@@ -214,18 +212,19 @@ mod raid_readiness {
             review(&mut app);
 
             assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-            assert!(owns_defend(&app, IVec2::new(3, 0)), "{}", explanation(&app));
+            assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
+            assert!(!owns_defend(&app, TARGET));
         }
     }
 
     #[test]
-    fn a_viable_neutral_claim_keeps_the_active_raid_staging_point() {
+    fn a_viable_neutral_claim_keeps_the_active_frontline() {
         let (mut app, _) = raid_fixture::<2>(common::minimal_app());
         add_claim_crew(&mut app);
         review(&mut app);
         let front = forward_defend_cells(&app);
-        let staging_point = IVec2::new(3, 0);
-        assert!(front.contains(&staging_point), "{}", explanation(&app));
+        let edge = IVec2::X;
+        assert!(owns_defend(&app, edge), "{}", explanation(&app));
 
         let neutral = IVec2::new(-4, 0);
         neutral_deposit(&mut app, neutral);
@@ -238,177 +237,26 @@ mod raid_readiness {
         );
         assert!(owns_intent(&app, neutral + IVec2::X, IntentKind::Build));
         assert!(owns_intent(&app, neutral, IntentKind::Corridor));
-        assert!(owns_intent(&app, staging_point, IntentKind::Corridor));
+        assert!(owns_intent(&app, edge, IntentKind::Corridor));
         assert_eq!(forward_defend_cells(&app), front, "{}", explanation(&app));
     }
 
     #[test]
-    fn paint_overflow_keeps_a_viable_raid_and_replaces_it_after_its_target_is_lost() {
-        let (mut app, _) = over_budget_raid_and_claim_fixture();
-        let target = DISTANT_TARGET;
-        let neutral = DISTANT_NEUTRAL;
-        review(&mut app);
-        let revision = app.world().resource::<IntentGrid>().revision();
-        assert!(owns_defend(&app, target), "{}", explanation(&app));
-        assert!(owns_intent(&app, target, IntentKind::Corridor));
-
-        ready_distant_prospect(&mut app);
-        review(&mut app);
-
-        assert_eq!(
-            app.world().resource::<IntentGrid>().revision(),
-            revision,
-            "a paint-limited review must leave the whole previously applied plan intact: {}",
-            explanation(&app)
-        );
-        assert!(explanation(&app).contains("paint"), "{}", explanation(&app));
-
-        let stockpile = {
-            let world = app.world_mut();
-            world
-                .query_filtered::<Entity, (With<Stockpile>, With<OwnerSwarm>)>()
-                .single(world)
-                .expect("the raid fixture has one target Stockpile")
-        };
-        let enemy = app.world().get::<OwnerSwarm>(stockpile).unwrap().0;
-        app.world_mut().despawn(stockpile);
-        let replacement = target + IVec2::Y;
-        let next_target =
-            common::spawn_stockpile(&mut app, common::cell_world_center(replacement), 80, 100);
-        app.world_mut()
-            .entity_mut(next_target)
-            .insert(OwnerSwarm(enemy));
-        review(&mut app);
-
-        assert!(owns_defend(&app, replacement), "{}", explanation(&app));
-        assert!(owns_intent(&app, replacement, IntentKind::Corridor));
-        assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-    }
-
-    #[test]
-    fn an_over_budget_first_review_publishes_complete_home_support() {
-        let (mut app, _) = over_budget_raid_and_claim_fixture();
-        let neutral = DISTANT_NEUTRAL;
-        ready_distant_prospect(&mut app);
-
-        review(&mut app);
-
-        assert!(owns_intent(&app, IVec2::ZERO, IntentKind::Build));
-        assert!(owns_intent(&app, IVec2::ZERO, IntentKind::Corridor));
-        assert!(owns_defend(&app, IVec2::ZERO));
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
-        assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-    }
-
-    #[test]
-    fn paint_overflow_preserves_raid_readiness_observations() {
-        let (mut app, force) = over_budget_raid_and_claim_fixture();
-        review(&mut app);
-        let target = DISTANT_TARGET;
-        assert!(owns_defend(&app, target), "{}", explanation(&app));
-        ready_distant_prospect(&mut app);
-
-        let set_charge = |app: &mut App, charge| {
-            for defender in force {
-                app.world_mut().get_mut::<Charge>(defender).unwrap().current = charge;
-            }
-        };
-        let wait_three_seconds = |app: &mut App| {
-            for _ in 0..3 * SIMULATION_HZ as u64 {
-                app.update();
-            }
-        };
-        set_charge(&mut app, 0.1);
-        wait_three_seconds(&mut app);
-        assert!(owns_defend(&app, target), "{}", explanation(&app));
-
-        set_charge(&mut app, 1.0);
-        review(&mut app);
-        assert!(!owns_intent(&app, DISTANT_NEUTRAL, IntentKind::Gather));
-
-        set_charge(&mut app, 0.1);
-        wait_three_seconds(&mut app);
-        assert!(owns_defend(&app, target), "{}", explanation(&app));
-
-        wait_three_seconds(&mut app);
-        assert!(!owns_defend(&app, target), "{}", explanation(&app));
-        assert!(owns_intent(&app, DISTANT_NEUTRAL, IntentKind::Gather));
-    }
-
-    fn ready_distant_prospect(app: &mut App) {
-        neutral_deposit(app, DISTANT_NEUTRAL);
-        common::spawn_stockpile(
-            app,
-            common::cell_world_center(DISTANT_NEUTRAL) + 144.0 * Vec2::X,
-            0,
-            4,
-        );
-    }
-
-    fn over_budget_raid_and_claim_fixture() -> (App, [Entity; 2]) {
-        let (mut app, force) = raid_fixture_at(common::minimal_app(), DISTANT_TARGET, 128);
-        prepare_distant_claim(&mut app);
-        (app, force)
-    }
-
-    fn prepare_distant_claim(app: &mut App) {
-        add_claim_crew(app);
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.autonomy.strategy_staging_spacing_cells = 64;
-        tuning.autonomy.strategy_expansion_travel_cost = 0.0;
-        tuning.autonomy.strategy_expansion_haul_cost = 0.0;
-    }
-
-    #[test]
-    fn paint_overflow_can_replace_an_ineligible_raid_with_one_of_equal_priority() {
-        let guarded_target = IVec2::new(100, 0);
-        let open_target = IVec2::new(55, -10);
-        let (mut app, _) = raid_fixture_at::<2>(common::minimal_app(), guarded_target, 256);
-        prepare_distant_claim(&mut app);
-        review(&mut app);
-        assert!(owns_defend(&app, DISTANT_TARGET), "{}", explanation(&app));
-
-        let enemy = {
-            let world = app.world_mut();
-            world
-                .query::<(Entity, &SwarmId)>()
-                .iter(world)
-                .find_map(|(entity, &owner)| (owner == ENEMY).then_some(entity))
-                .unwrap()
-        };
-        add_enemy_mine(&mut app, enemy, open_target);
-        ready_distant_prospect(&mut app);
-        for cell in [guarded_target, guarded_target - IVec2::X] {
-            common::spawn_stationary_defender_at(&mut app, common::cell_world_center(cell), ENEMY);
-        }
-        review(&mut app);
-        assert!(owns_defend(&app, DISTANT_TARGET), "{}", explanation(&app));
-
-        for _ in 0..6 * SIMULATION_HZ as u64 {
-            app.update();
-        }
-        assert!(owns_defend(&app, open_target), "{}", explanation(&app));
-        assert!(owns_intent(&app, open_target, IntentKind::Corridor));
-        assert!(!owns_intent(&app, DISTANT_NEUTRAL, IntentKind::Gather));
-    }
-
-    #[test]
-    fn too_few_available_charged_defenders_leave_a_high_scoring_raid_ineligible() {
+    fn an_unavailable_or_unfit_force_holds_the_frontline_at_home() {
+        let at_first_edge = |app: &App| owns_intent(app, IVec2::X, IntentKind::Corridor);
         let (mut app, [_, defender]) = raid_fixture(common::minimal_app());
+        let guard = common::spawn_stationary_defender_at(
+            &mut app,
+            common::cell_world_center(IVec2::X),
+            ENEMY,
+        );
+        app.world_mut().get_mut::<Health>(guard).unwrap().current = 1;
         let charger = app.world_mut().spawn_empty().id();
         app.world_mut()
             .entity_mut(defender)
             .insert(ChargerAssignment { charger });
         review(&mut app);
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
         assert!(owns_defend(&app, IVec2::ZERO));
 
         app.world_mut()
@@ -416,27 +264,17 @@ mod raid_readiness {
             .remove::<ChargerAssignment>();
         app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
         review(&mut app);
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         app.world_mut().get_mut::<Health>(defender).unwrap().current = 1;
         app.world_mut().get_mut::<Charge>(defender).unwrap().current = 1.0;
         review(&mut app);
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         let mut health = app.world_mut().get_mut::<Health>(defender).unwrap();
         health.current = health.max;
-        let intruder = common::spawn_worker_at(
-            &mut app,
-            common::cell_world_center(IVec2::ZERO) + Vec2::X * 120.0,
-        );
+        let intruder =
+            common::spawn_worker_at(&mut app, common::cell_world_center(IVec2::new(2, 2)));
         app.world_mut()
             .entity_mut(intruder)
             .insert(SwarmMember(ENEMY));
@@ -444,63 +282,41 @@ mod raid_readiness {
             .entity_mut(defender)
             .insert(DefenderResponse { target: intruder });
         review(&mut app);
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         app.world_mut()
             .entity_mut(defender)
             .remove::<DefenderResponse>();
         review(&mut app);
-        assert!(
-            !forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
+        assert!(at_first_edge(&app), "{}", explanation(&app));
     }
 
     #[test]
-    fn guards_along_the_approach_and_at_the_target_change_raid_eligibility() {
+    fn local_guards_block_advance_until_they_leave_the_approach() {
         let (mut app, _) = raid_fixture::<2>(common::minimal_app());
-        let on_route = common::spawn_stationary_defender_at(
-            &mut app,
-            common::cell_world_center(IVec2::new(4, 0)),
-            ENEMY,
-        );
-        let at_target = common::spawn_stationary_defender_at(
-            &mut app,
-            common::cell_world_center(TARGET),
-            ENEMY,
-        );
+        let guard_center = common::cell_world_center(IVec2::X);
+        let guards = [-30.0, 30.0].map(|offset| {
+            common::spawn_stationary_defender_at(&mut app, guard_center + Vec2::Y * offset, ENEMY)
+        });
         review(&mut app);
-        let guarded = explanation(&app);
         assert!(
-            !guarded.contains("raid enemy Resource Deposit"),
-            "{guarded}"
+            owns_defend(&app, IVec2::ZERO) && !owns_defend(&app, IVec2::X),
+            "{}",
+            explanation(&app)
         );
-        assert!(!owns_defend(&app, TARGET));
 
-        for (guard, cell) in [
-            (on_route, IVec2::new(4, 6)),
-            (at_target, TARGET + 6 * IVec2::Y),
-        ] {
+        for (guard, cell) in guards.into_iter().zip([IVec2::new(4, 6), TARGET]) {
             app.world_mut()
                 .get_mut::<Transform>(guard)
                 .unwrap()
                 .translation = common::cell_world_center(cell).extend(0.0);
         }
         review(&mut app);
-        let undefended = explanation(&app);
-        assert!(
-            undefended.contains("raid enemy Resource Deposit"),
-            "{undefended}"
-        );
-        assert!(!forward_defend_cells(&app).is_empty());
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
+        assert!(!owns_defend(&app, TARGET));
     }
 
-    fn finishing_fixture<const N: usize>() -> (App, Entity, Entity) {
+    fn finishing_fixture() -> (App, Entity) {
         use top_down_2d_rts_prototype_nano_swarm::nanobot::{
             PlannedKind, ProductionFacility, Structure, StructureKind,
         };
@@ -511,12 +327,16 @@ mod raid_readiness {
         let home = common::cell_world_center(IVec2::ZERO);
         let target = common::cell_world_center(TARGET);
         let enemy_home = common::cell_world_center(TARGET + IVec2::Y * 8);
-        app.world_mut().spawn((
-            Swarm {},
-            OWNER,
-            Transform::from_translation(home.extend(0.0)),
-            StrategicController::new(OWNER),
-        ));
+        let swarm = app
+            .world_mut()
+            .spawn((
+                Swarm {},
+                OWNER,
+                Transform::from_translation(home.extend(0.0)),
+                StrategicController::new(OWNER),
+            ))
+            .id();
+        common::spawn_defended_charger(&mut app, swarm, OWNER, IVec2::ZERO);
         let enemy = app
             .world_mut()
             .spawn((
@@ -525,20 +345,17 @@ mod raid_readiness {
                 Transform::from_translation(enemy_home.extend(0.0)),
             ))
             .id();
-        let facility = app
-            .world_mut()
-            .spawn((
-                ProductionFacility::new(),
-                OwnerSwarm(enemy),
-                Structure {
-                    paint_suspended: true,
-                    ..Structure::new(StructureKind::Basic)
-                },
-                Transform::from_translation(target.extend(0.0)),
-            ))
-            .id();
+        app.world_mut().spawn((
+            ProductionFacility::new(),
+            OwnerSwarm(enemy),
+            Structure {
+                paint_suspended: true,
+                ..Structure::new(StructureKind::Basic)
+            },
+            Transform::from_translation(target.extend(0.0)),
+        ));
         let worker =
-            common::spawn_worker_at(&mut app, common::cell_world_center(TARGET + IVec2::Y * 4));
+            common::spawn_worker_at(&mut app, common::cell_world_center(FINISHING_WORKER_CELL));
         app.world_mut()
             .entity_mut(worker)
             .insert(SwarmMember(ENEMY));
@@ -553,49 +370,33 @@ mod raid_readiness {
             .entity_mut(planned)
             .insert((OwnerSwarm(enemy), ProductionFacility::new()));
 
-        for _ in 0..N {
+        for _ in 0..2 {
             common::spawn_stationary_defender_at(&mut app, home, OWNER);
         }
         install_empty_reachability(&mut app, [OWNER, ENEMY]);
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.autonomy.controller_review_period_ticks = REVIEW_TICKS;
-        tuning.autonomy.strategy_staging_spacing_cells = 64;
-        (app, enemy, facility)
+
+        (app, enemy)
     }
 
     #[test]
     fn ready_force_finishes_an_inactive_facility_despite_a_worker_and_idle_neutral_site() {
-        let (mut app, enemy, _) = finishing_fixture::<2>();
+        let (mut app, enemy) = finishing_fixture();
         let neutral = IVec2::new(-4, 0);
         neutral_deposit(&mut app, neutral);
-        let worker_cell = TARGET + IVec2::Y * 4;
-        let enemy_mine = neutral_deposit(&mut app, worker_cell);
+        let enemy_mine = neutral_deposit(&mut app, FINISHING_WORKER_CELL);
         app.world_mut()
             .entity_mut(enemy_mine)
             .insert(OwnerSwarm(enemy));
 
         review(&mut app);
 
-        assert!(owns_defend(&app, TARGET), "{}", explanation(&app));
-        assert!(!owns_defend(&app, worker_cell));
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
+        assert!(!owns_defend(&app, TARGET));
+        assert!(!owns_defend(&app, IVec2::Y), "{}", explanation(&app));
+        assert!(!owns_defend(&app, FINISHING_WORKER_CELL));
         assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-    }
-
-    #[test]
-    fn final_structure_requires_defenders_that_can_take_the_entire_approach() {
-        let (mut guarded, _, _) = finishing_fixture::<2>();
-        for cell in [IVec2::new(3, 0), IVec2::new(4, 0)] {
-            common::spawn_stationary_defender_at(
-                &mut guarded,
-                common::cell_world_center(cell),
-                ENEMY,
-            );
-        }
-        let (mut unstaffed, _, _) = finishing_fixture::<0>();
-        for app in [&mut guarded, &mut unstaffed] {
-            review(app);
-            assert!(forward_defend_cells(app).is_empty(), "{}", explanation(app));
-        }
     }
 
     #[test]
@@ -606,7 +407,7 @@ mod raid_readiness {
             (1_000, false, false),
             (100, true, false),
         ] {
-            let (mut app, enemy, _) = finishing_fixture::<2>();
+            let (mut app, enemy) = finishing_fixture();
             if extra_complete {
                 app.world_mut()
                     .spawn((Stockpile::default(), OwnerSwarm(enemy)));
@@ -615,18 +416,11 @@ mod raid_readiness {
 
             review(&mut app);
 
-            assert_eq!(
-                owns_defend(&app, TARGET),
-                finishing,
-                "{}",
-                explanation(&app)
-            );
-            assert_eq!(
-                owns_defend(&app, raid_target),
-                !finishing,
-                "{}",
-                explanation(&app)
-            );
+            let explanation = explanation(&app);
+            assert_eq!(owns_defend(&app, IVec2::X), finishing, "{explanation}");
+            assert_eq!(owns_defend(&app, IVec2::NEG_X), !finishing, "{explanation}");
+            assert!(!owns_defend(&app, TARGET));
+            assert!(!owns_defend(&app, raid_target));
         }
     }
 
@@ -653,318 +447,31 @@ mod raid_readiness {
     }
 
     #[test]
-    fn a_new_finishing_approach_checks_guards_behind_the_previous_staging_point() {
-        let (mut app, _, facility) = finishing_fixture::<2>();
-        let decoy_point = TARGET + IVec2::X * 6;
-        add_competing_raid(&mut app, decoy_point, 100);
-        let move_facility = |app: &mut App, cell| {
-            app.world_mut()
-                .get_mut::<Transform>(facility)
-                .unwrap()
-                .translation = common::cell_world_center(cell).extend(0.0);
-        };
-        move_facility(&mut app, TARGET + IVec2::Y * 40);
+    fn raid_withdraws_when_an_obstacle_closes_the_target_approach() {
+        let (mut app, _) = raid_fixture::<2>(common::minimal_app());
         review(&mut app);
-        assert!(owns_defend(&app, decoy_point), "{}", explanation(&app));
-
-        for cell in [IVec2::new(3, 0), IVec2::new(4, 0)] {
-            common::spawn_stationary_defender_at(&mut app, common::cell_world_center(cell), ENEMY);
-        }
-        move_facility(&mut app, TARGET);
-        review(&mut app);
-
-        assert!(!owns_defend(&app, TARGET), "{}", explanation(&app));
-    }
-
-    #[test]
-    fn only_a_ready_force_at_the_staging_point_skips_approach_guards() {
-        for stationed_at_front in [1, 2] {
-            let (mut app, _, _) = finishing_fixture::<2>();
-            review(&mut app);
-            assert!(owns_defend(&app, TARGET), "{}", explanation(&app));
-
-            let world = app.world_mut();
-            let mut defenders = world.query::<(&SwarmMember, &Charge, &mut Transform)>();
-            for (_, _, mut transform) in defenders
-                .iter_mut(world)
-                .filter(|(member, _, _)| member.0 == OWNER)
-                .take(stationed_at_front)
-            {
-                transform.translation = common::cell_world_center(TARGET + IVec2::Y).extend(0.0);
-            }
-            for cell in [IVec2::new(3, 0), IVec2::new(4, 0)] {
-                common::spawn_stationary_defender_at(
-                    &mut app,
-                    common::cell_world_center(cell),
-                    ENEMY,
-                );
-            }
-            review(&mut app);
-            assert!(
-                owns_defend(&app, TARGET),
-                "the active point has a grace period"
-            );
-            for _ in 0..6 * SIMULATION_HZ as u64 {
-                app.update();
-            }
-
-            assert_eq!(
-                owns_defend(&app, TARGET),
-                stationed_at_front == 2,
-                "{}",
-                explanation(&app)
-            );
-        }
-    }
-
-    #[test]
-    fn raid_holds_during_a_brief_recharge_and_withdraws_after_sustained_readiness_loss() {
-        let (mut app, defenders) = raid_fixture::<2>(common::sim_app());
-        review(&mut app);
-        let first = forward_defend_cells(&app);
-        let first_point = IVec2::new(3, 0);
-        assert!(first.contains(&first_point), "{}", explanation(&app));
-        for defender in defenders {
-            app.world_mut()
-                .get_mut::<Transform>(defender)
-                .unwrap()
-                .translation = common::cell_world_center(first_point).extend(0.0);
-            app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
-        }
-        review(&mut app);
-        assert_eq!(forward_defend_cells(&app), first, "{}", explanation(&app));
-
-        for defender in defenders {
-            app.world_mut().get_mut::<Charge>(defender).unwrap().current = 1.0;
-        }
-        review(&mut app);
-        assert!(!owns_defend(&app, first_point), "{}", explanation(&app));
-        let second = forward_defend_cells(&app);
-        assert!(!second.is_empty(), "recovered force advances");
-
-        for defender in defenders {
-            app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
-        }
-        review(&mut app);
-        assert_eq!(forward_defend_cells(&app), second);
-        for _ in 0..(10 * SIMULATION_HZ as u64) {
-            app.update();
-        }
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
-        assert!(owns_defend(&app, IVec2::ZERO));
-    }
-
-    #[test]
-    fn rear_mine_garrisons_do_not_sustain_a_raid_with_only_one_ready_defender() {
-        assert_raid_withdraws_with_rear_garrison(false);
-    }
-
-    #[test]
-    fn a_rock_disconnected_garrison_inside_the_nominal_front_is_still_rear_defense() {
-        assert_raid_withdraws_with_rear_garrison(true);
-    }
-
-    fn assert_raid_withdraws_with_rear_garrison(clip_front: bool) {
-        let (mut app, [front, replacement]) = raid_fixture::<2>(common::sim_app());
-        app.world_mut()
-            .resource_mut::<Tuning>()
-            .autonomy
-            .strategy_staging_spacing_cells = 64;
-        let own_swarm = {
-            let world = app.world_mut();
-            world
-                .query_filtered::<Entity, With<StrategicController>>()
-                .single(world)
-                .unwrap()
-        };
-        let (mine_cell, support_offset) = if clip_front {
-            let rock = RockFormation::Rectangle {
-                half: Vec2::new(
-                    2.0 * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE,
-                    32.0,
-                ),
-            };
-            let mut wall = common::cell_world_center(TARGET);
-            wall.y += top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE / 2.0;
-            let transform = Transform::from_translation(wall.extend(0.0));
-            let reachability = SwarmReachabilityMap::new(
-                app.world().resource::<IntentGrid>(),
-                [rock.obstacle(&transform)],
-                [
-                    (OWNER, common::cell_world_center(IVec2::ZERO)),
-                    (ENEMY, common::cell_world_center(TARGET + 4 * IVec2::X)),
-                ],
-            )
-            .unwrap();
-            app.insert_resource(reachability);
-            app.world_mut().spawn((rock, transform));
-            (TARGET + IVec2::Y, -IVec2::X)
-        } else {
-            (IVec2::new(-7, 0), IVec2::X)
-        };
-        let mine = neutral_deposit(&mut app, mine_cell);
-        app.world_mut()
-            .entity_mut(mine)
-            .insert(OwnerSwarm(own_swarm));
-        for (defender, offset) in [(front, IVec2::ZERO), (replacement, -IVec2::Y)] {
-            app.world_mut()
-                .get_mut::<Transform>(defender)
-                .unwrap()
-                .translation = common::cell_world_center(TARGET + offset).extend(0.0);
-        }
-        review(&mut app);
-        assert!(owns_defend(&app, TARGET), "{}", explanation(&app));
-
-        let rear_cells = [mine_cell, mine_cell + support_offset];
-        let garrison = rear_cells.map(|cell| {
-            common::spawn_stationary_defender_at(&mut app, common::cell_world_center(cell), OWNER)
-        });
-        app.world_mut().despawn(replacement);
-        for _ in 0..8 {
-            let exhausted = common::spawn_stationary_defender_at(
-                &mut app,
-                common::cell_world_center(TARGET),
-                OWNER,
-            );
-            app.world_mut()
-                .get_mut::<Charge>(exhausted)
-                .unwrap()
-                .current = 0.1;
-        }
-        review(&mut app);
-        let assignments = app.world().resource::<DefenderStagingAssignments>();
-        assert!(
-            assignments
-                .destination(front)
-                .is_some_and(|cell| forward_defend_cells(&app).contains(&cell))
-        );
-        for defender in garrison {
-            assert!(
-                assignments
-                    .destination(defender)
-                    .is_some_and(|cell| rear_cells.contains(&cell)),
-                "the Defender must be assigned to the rear mine, got {:?} ({})",
-                assignments.destination(defender),
-                explanation(&app)
-            );
-        }
-        assert!(
-            owns_defend(&app, TARGET),
-            "the shortfall has a grace period"
-        );
-
-        for _ in 0..6 * SIMULATION_HZ as u64 {
-            app.update();
-        }
-        assert!(!owns_defend(&app, TARGET), "{}", explanation(&app));
-        assert!(owns_defend(&app, mine_cell));
-    }
-
-    #[test]
-    fn staging_counts_pending_assignments_and_ignores_defenders_passing_through() {
-        let (mut app, defenders) = raid_fixture::<7>(common::sim_app());
-        app.insert_resource(NavigationBudget(0));
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
+        let edge_ground = common::cell_world_center(IVec2::X);
+        let target_ground = common::cell_world_center(TARGET);
         let rock = RockFormation::Rectangle {
-            half: Vec2::new(1_024.0, 128.0),
+            half: Vec2::new((target_ground.x - edge_ground.x) / 2.0 + 255.0, 384.0),
         };
-        let rock_transform =
-            Transform::from_translation(common::cell_world_center(IVec2::new(0, 3)).extend(0.0));
+        let transform =
+            Transform::from_translation(edge_ground.midpoint(target_ground).extend(0.0));
         let reachability = SwarmReachabilityMap::new(
             app.world().resource::<IntentGrid>(),
-            [rock.obstacle(&rock_transform)],
+            [rock.obstacle(&transform)],
             [
                 (OWNER, common::cell_world_center(IVec2::ZERO)),
                 (ENEMY, common::cell_world_center(TARGET + 4 * IVec2::X)),
             ],
         )
         .unwrap();
+        assert!(!reachability.contains(OWNER, TARGET, app.world().resource::<IntentGrid>()));
         app.insert_resource(reachability);
-        app.world_mut().spawn((rock, rock_transform));
-
-        let move_defender = |app: &mut App, defender, cell| {
-            app.world_mut()
-                .get_mut::<Transform>(defender)
-                .unwrap()
-                .translation = common::cell_world_center(cell).extend(0.0);
-        };
-        for &defender in &defenders[4..] {
-            move_defender(&mut app, defender, IVec2::new(-2, 6));
-        }
-        let first_point = IVec2::new(3, 0);
-        let charger = app.world_mut().spawn_empty().id();
-        for _ in 0..3 {
-            let passing = common::spawn_stationary_defender_at(
-                &mut app,
-                common::cell_world_center(first_point),
-                OWNER,
-            );
-            app.world_mut()
-                .entity_mut(passing)
-                .insert(ChargerAssignment { charger });
-        }
-
+        app.world_mut().spawn((rock, transform));
         review(&mut app);
-        let first = forward_defend_cells(&app);
-        assert!(first.contains(&first_point), "{}", explanation(&app));
-        let assignments = app.world().resource::<DefenderStagingAssignments>();
-        for defender in defenders {
-            assert!(
-                assignments
-                    .destination(defender)
-                    .is_some_and(|cell| first.contains(&cell))
-            );
-        }
-        for &defender in &defenders[4..] {
-            assert!(
-                app.world()
-                    .get::<DirectMovementComponent>(defender)
-                    .is_none()
-            );
-        }
-
-        for &defender in &defenders[..4] {
-            move_defender(&mut app, defender, first_point);
-        }
-        review(&mut app);
-        assert_eq!(
-            forward_defend_cells(&app),
-            first,
-            "four arrivals out of seven assignments must hold even with passing Defenders"
-        );
-
-        move_defender(&mut app, defenders[4], first_point);
-        review(&mut app);
-        assert!(
-            !owns_defend(&app, first_point),
-            "five arrivals out of seven assignments must advance"
-        );
-        assert!(owns_defend(&app, IVec2::new(6, 0)));
-    }
-
-    #[test]
-    fn raid_withdraws_when_an_obstacle_closes_the_target_approach() {
-        let (mut app, _) = raid_fixture::<2>(common::minimal_app());
-        review(&mut app);
-        let first = forward_defend_cells(&app);
-        let first_point = IVec2::new(3, 0);
-        assert!(first.contains(&first_point), "{}", explanation(&app));
-        app.world_mut().spawn((
-            RockFormation::Rectangle {
-                half: Vec2::splat(384.0),
-            },
-            Transform::from_translation(common::cell_world_center(TARGET).extend(0.0)),
-        ));
-        review(&mut app);
-        assert!(
-            forward_defend_cells(&app).is_empty(),
-            "{}",
-            explanation(&app)
-        );
-        assert!(!owns_defend(&app, first_point));
+        assert!(!owns_defend(&app, IVec2::X), "{}", explanation(&app));
         assert!(owns_defend(&app, IVec2::ZERO));
     }
 }
@@ -972,9 +479,10 @@ mod raid_readiness {
 #[test]
 fn strategic_adapter_applies_only_its_owners_intent_without_mutating_resources() {
     let mut app = common::minimal_app();
+    app.insert_resource(IntentGrid::new(32, 32));
     app.add_plugins(StrategicControllerPlugin);
     let owner = SwarmId(7);
-    let old = IVec2::new(2, 0);
+    let old = IVec2::new(10, 0);
     let next = IVec2::ZERO;
     app.world_mut().spawn((
         Swarm {},
@@ -1099,6 +607,7 @@ fn strategic_adapter_connects_the_deposit_to_home_around_rock() {
 fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{NanobotType, SwarmMember},
+        strategic_runtime::ControllerTelemetry,
         tuning::Tuning,
     };
 
@@ -1107,18 +616,25 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
     app.add_plugins(StrategicControllerPlugin);
     let enemy = SwarmId(9);
     let deposit = IVec2::new(5, 0);
+    let approach = IVec2::X;
     let deposit_position = common::cell_world_center(deposit);
+    let home = common::cell_world_center(IVec2::ZERO);
     let swarm = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
-        Vec2::ZERO,
+        home,
         &[(NanobotType::Worker, 2), (NanobotType::Hauler, 1)],
     );
     let owner = *app.world().get::<SwarmId>(swarm).unwrap();
     app.world_mut()
         .entity_mut(swarm)
         .insert(StrategicController::new(owner));
+    common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
+    for _ in 0..2 {
+        common::spawn_stationary_defender_at(&mut app, home, owner);
+    }
     install_empty_reachability(&mut app, [owner]);
-    let enemy_home = common::cell_world_center(IVec2::new(0, -4));
+    let enemy_home_cell = IVec2::new(0, -4);
+    let enemy_home = common::cell_world_center(enemy_home_cell);
     let enemy_swarm = app
         .world_mut()
         .spawn((
@@ -1128,6 +644,11 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
         ))
         .id();
     common::spawn_facility_at(&mut app, enemy_swarm, enemy_home);
+    common::spawn_facility_at(
+        &mut app,
+        enemy_swarm,
+        common::cell_world_center(enemy_home_cell + IVec2::X),
+    );
     common::spawn_deposit(
         &mut app,
         common::DepositFixture {
@@ -1144,16 +665,25 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
     let mut tuning = app.world_mut().resource_mut::<Tuning>();
     tuning.autonomy.controller_review_period_ticks = 1;
     tuning.autonomy.strategy_expansion_income_weight = 0.0;
-    tuning.autonomy.strategy_staging_spacing_cells = 64;
 
-    let owns_deposit_block = |app: &App| {
+    let owns_intent = |app: &App, position, kind| {
         app.world()
             .resource::<IntentGrid>()
-            .cell(deposit)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+            .cell(position)
+            .is_some_and(|cell| cell.has_owned(kind, owner))
+    };
+    let explanation = |app: &App| {
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
+            .last_explanation
+            .clone()
     };
     app.update();
-    assert!(!owns_deposit_block(&app));
+    assert!(
+        !owns_intent(&app, approach, IntentKind::Corridor),
+        "{}",
+        explanation(&app)
+    );
+    assert!(!owns_intent(&app, deposit, IntentKind::Defend));
 
     app.world_mut()
         .get_mut::<Transform>(worker)
@@ -1161,11 +691,13 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
         .translation
         .x -= 4.0;
     app.update();
-    let review = &app
-        .world()
-        .resource::<top_down_2d_rts_prototype_nano_swarm::strategic_runtime::ControllerTelemetry>()
-        .profiles()[&owner.0];
-    assert!(owns_deposit_block(&app), "{review:?}");
+    assert!(
+        owns_intent(&app, approach, IntentKind::Corridor),
+        "{}",
+        explanation(&app)
+    );
+    assert!(owns_intent(&app, approach, IntentKind::Defend));
+    assert!(!owns_intent(&app, deposit, IntentKind::Defend));
 }
 
 #[test]
@@ -1249,6 +781,8 @@ fn controller_eventually_erases_stale_owned_intent_after_large_foreign_prefix() 
                 reachability: None,
                 route_query: None,
                 mine_query: None,
+                frontline_support: Default::default(),
+                frontline_service: None,
                 supply: None,
                 build_footprints: &[],
                 tick: review * 30,
@@ -1321,6 +855,8 @@ fn controller_reviews_immediately_when_an_owned_deposit_is_exhausted() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 0,
@@ -1349,6 +885,8 @@ fn controller_reviews_immediately_when_an_owned_deposit_is_exhausted() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 1,
@@ -1418,6 +956,8 @@ fn controller_urgently_replans_when_key_support_is_lost() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 0,
@@ -1439,6 +979,8 @@ fn controller_urgently_replans_when_key_support_is_lost() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 1,
@@ -1527,6 +1069,8 @@ fn regular_and_urgent_reviews_share_one_public_work_allowance() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 0,
@@ -1560,6 +1104,8 @@ fn regular_and_urgent_reviews_share_one_public_work_allowance() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 1,
@@ -1601,6 +1147,8 @@ fn regular_and_urgent_reviews_share_one_public_work_allowance() {
             reachability: None,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 2,
@@ -1618,7 +1166,7 @@ fn regular_and_urgent_reviews_share_one_public_work_allowance() {
 }
 
 #[test]
-fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
+fn an_exhausted_optional_claim_keeps_the_reachable_frontline() {
     use std::cell::Cell;
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::NanobotType,
@@ -1634,9 +1182,7 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
     let enemy = SwarmId(9);
     let home_cell = IVec2::ZERO;
     let old_target = IVec2::new(8, 0);
-    let replacement = IVec2::new(3, 3);
     let neutral = IVec2::new(-4, 0);
-    let other_target = common::cell_world_center(IVec2::new(4, -6));
     let swarms = [
         SwarmState {
             id: owner,
@@ -1676,11 +1222,6 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
         minerals: 0,
     };
     let first_structures = [target];
-    let next_structures = [StructureState {
-        id: 21,
-        position: Some(common::cell_world_center(replacement)),
-        ..target
-    }];
     let deposits = [DepositState {
         id: 30,
         owner: None,
@@ -1690,11 +1231,8 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
     }];
     let claim_routed = Cell::new(false);
     let exhausted_calls = Cell::new(0);
-    let exhaust_other_approach = Cell::new(false);
     let route = |start: Vec2, goal, allow_work: &mut dyn FnMut() -> bool| {
-        if matches!(goal, RouteGoal::Point(_) if claim_routed.get())
-            || matches!(goal, RouteGoal::Range { center, .. } if exhaust_other_approach.get() && center == other_target)
-        {
+        if matches!(goal, RouteGoal::Point(_) if claim_routed.get()) {
             while allow_work() {}
             exhausted_calls.set(exhausted_calls.get() + 1);
             return None;
@@ -1711,9 +1249,14 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
             cost: start.distance(end),
         }))
     };
-    let tuning = AutonomyTuning {
-        strategy_staging_spacing_cells: 64,
-        ..AutonomyTuning::default()
+    let tuning = AutonomyTuning::default();
+    let service = |_, fighters: &[&BotState], allow_work: &mut dyn FnMut() -> bool| {
+        fighters
+            .first()
+            .filter(|_| allow_work())
+            .map(|bot| bot.id)
+            .into_iter()
+            .collect()
     };
     let review = |controller: &mut Controller,
                   grid: &IntentGrid,
@@ -1735,6 +1278,8 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
                 reachability: None,
                 route_query: Some(&route),
                 mine_query: None,
+                frontline_support: Default::default(),
+                frontline_service: Some(&service),
                 supply: None,
                 build_footprints: &[],
                 tick,
@@ -1751,7 +1296,13 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
     };
     let initial = review(&mut controller, &grid, &first_structures, &[], &bots, 0);
     apply_decision(&mut grid, owner, &initial);
-    assert!(holds(&grid, old_target, IntentKind::Defend, owner));
+    assert!(
+        holds(&grid, IVec2::X, IntentKind::Defend, owner),
+        "{initial:?}"
+    );
+    assert!(holds(&grid, IVec2::X, IntentKind::Corridor, owner));
+    assert!(!holds(&grid, old_target, IntentKind::Defend, owner));
+    assert!(holds(&grid, old_target, IntentKind::Defend, enemy));
 
     let period = tuning.controller_review_period_ticks;
     let retained = review(
@@ -1766,91 +1317,20 @@ fn exhausted_reviews_keep_viable_raids_and_remove_invalid_fronts() {
     assert!(retained.edits.is_empty(), "{}", retained.explanation);
     assert!(retained.work_units <= PLANNING_WORK_BUDGET);
 
-    let repaired = review(
-        &mut controller,
-        &grid,
-        &next_structures,
-        &deposits,
-        &bots,
-        2 * period,
-    );
-    assert_eq!(exhausted_calls.get(), 2);
-    assert!(repaired.work_units <= PLANNING_WORK_BUDGET);
-    apply_decision(&mut grid, owner, &repaired);
-
-    assert!(
-        holds(&grid, replacement, IntentKind::Defend, owner),
-        "{}",
-        repaired.explanation
-    );
-    assert!(holds(&grid, replacement, IntentKind::Corridor, owner));
-    assert!(holds(&grid, home_cell, IntentKind::Build, owner));
-    assert!(!holds(&grid, old_target, IntentKind::Defend, owner));
-    assert!(holds(&grid, old_target, IntentKind::Defend, enemy));
-    assert!(!holds(&grid, neutral, IntentKind::Gather, owner));
-
-    let guards = [5, 6].map(|id| BotState {
-        id,
-        owner: enemy,
-        position: common::cell_world_center(replacement),
-        ..defender
-    });
-    let guarded_bots = [bots.as_slice(), &guards].concat();
-    let shortfall = review(
-        &mut controller,
-        &grid,
-        &next_structures,
-        &deposits,
-        &guarded_bots,
-        3 * period,
-    );
-    assert_eq!(exhausted_calls.get(), 3);
-    assert!(shortfall.edits.is_empty(), "{}", shortfall.explanation);
-
-    let structures = [
-        next_structures[0],
-        StructureState {
-            id: 22,
-            position: Some(other_target),
-            minerals: 1_000,
-            ..target
-        },
-    ];
-    exhaust_other_approach.set(true);
-    let withdrawn = review(
-        &mut controller,
-        &grid,
-        &structures,
-        &deposits,
-        &guarded_bots,
-        3 * period + 6 * top_down_2d_rts_prototype_nano_swarm::SIMULATION_HZ as u64,
-    );
-    assert_eq!(exhausted_calls.get(), 4);
-    assert!(withdrawn.work_units <= PLANNING_WORK_BUDGET);
-    apply_decision(&mut grid, owner, &withdrawn);
-    assert!(
-        !holds(&grid, replacement, IntentKind::Defend, owner),
-        "{}",
-        withdrawn.explanation
-    );
-    assert!(!holds(&grid, replacement, IntentKind::Corridor, owner));
-    for kind in [IntentKind::Defend, IntentKind::Build, IntentKind::Corridor] {
-        assert!(holds(&grid, home_cell, kind, owner));
-    }
     assert!(!holds(&grid, neutral, IntentKind::Gather, owner));
 }
 
 #[test]
-fn lost_target_withdraws_when_required_mine_routing_exhausts_the_review() {
-    assert_withdrawal_under_required_route_exhaustion(false);
+fn target_loss_holds_a_reachable_frontline_when_required_mine_routing_exhausts_the_review() {
+    assert_frontline_under_required_route_exhaustion(false);
 }
 
 #[test]
 fn unreachable_front_withdraws_when_required_mine_routing_exhausts_the_review() {
-    assert_withdrawal_under_required_route_exhaustion(true);
+    assert_frontline_under_required_route_exhaustion(true);
 }
 
-fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
+fn assert_frontline_under_required_route_exhaustion(block_target: bool) {
     use std::cell::Cell;
     use top_down_2d_rts_prototype_nano_swarm::{
         SIMULATION_HZ, ZONE_BLOCK_SIZE,
@@ -1866,8 +1346,8 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
     let owner = SwarmId::PLAYER;
     let enemy = SwarmId(9);
     let home_cell = IVec2::ZERO;
-    let mine_cell = IVec2::new(7, 0);
-    let target_cell = IVec2::new(8, 0);
+    let mine_cell = IVec2::new(-4, 0);
+    let target_cell = IVec2::X;
     let swarms = [
         SwarmState {
             id: owner,
@@ -1913,7 +1393,7 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
         max_health: 100,
         minerals: 0,
     };
-    let footprint_right = if block_target { mine_cell } else { target_cell };
+    let footprint_right = mine_cell;
     let footprint = BuildFootprint {
         owner,
         center: common::cell_world_center(footprint_right) - Vec2::X * (ZONE_BLOCK_SIZE / 2.0),
@@ -1938,8 +1418,15 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
     };
     let tuning = AutonomyTuning {
         controller_review_period_ticks: SIMULATION_HZ as u64,
-        strategy_staging_spacing_cells: 64,
         ..AutonomyTuning::default()
+    };
+    let service = |_, fighters: &[&BotState], allow_work: &mut dyn FnMut() -> bool| {
+        fighters
+            .first()
+            .filter(|_| allow_work())
+            .map(|bot| bot.id)
+            .into_iter()
+            .collect()
     };
     let review = |controller: &mut Controller,
                   grid: &IntentGrid,
@@ -1959,6 +1446,8 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
                 reachability,
                 route_query: Some(&route),
                 mine_query: None,
+                frontline_support: Default::default(),
+                frontline_service: Some(&service),
                 supply: None,
                 build_footprints: &[footprint],
                 tick,
@@ -1970,7 +1459,7 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
     let mut grid = IntentGrid::new(64, 64);
     let home = [(owner, swarms[0].home)];
     let clear = SwarmReachabilityMap::new(&grid, [], home).unwrap();
-    for kind in [IntentKind::Defend, IntentKind::Corridor] {
+    for kind in [IntentKind::Defend, IntentKind::Corridor, IntentKind::Build] {
         grid.paint(target_cell, kind, enemy);
     }
     let holds = |grid: &IntentGrid, cell, kind, swarm| {
@@ -1995,6 +1484,7 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
         initial.explanation
     );
     assert!(holds(&grid, target_cell, IntentKind::Corridor, owner));
+    assert!(holds(&grid, target_cell, IntentKind::Build, owner));
     for (cell, kind) in retained {
         assert!(
             holds(&grid, cell, kind, owner),
@@ -2014,7 +1504,7 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
         (&[][..], &clear)
     };
     exhaust_mine.set(true);
-    let withdrawn = review(
+    let decision = review(
         &mut controller,
         &grid,
         structures,
@@ -2022,17 +1512,17 @@ fn assert_withdrawal_under_required_route_exhaustion(block_target: bool) {
         SIMULATION_HZ as u64 / 2,
     );
     assert_eq!(exhausted_routes.get(), 1);
-    assert!(withdrawn.reviewed && withdrawn.work_units <= PLANNING_WORK_BUDGET);
-    apply_decision(&mut grid, owner, &withdrawn);
-    for kind in [IntentKind::Defend, IntentKind::Corridor] {
-        assert!(
-            !holds(&grid, target_cell, kind, owner),
+    assert!(decision.reviewed && decision.work_units <= PLANNING_WORK_BUDGET);
+    apply_decision(&mut grid, owner, &decision);
+    for kind in [IntentKind::Defend, IntentKind::Corridor, IntentKind::Build] {
+        assert_eq!(
+            holds(&grid, target_cell, kind, owner),
+            !block_target,
             "{}",
-            withdrawn.explanation
+            decision.explanation
         );
         assert!(holds(&grid, target_cell, kind, enemy));
     }
-    assert!(holds(&grid, home_cell, IntentKind::Defend, owner));
     for (cell, kind) in retained {
         assert!(
             holds(&grid, cell, kind, owner),
@@ -2993,11 +2483,7 @@ fn controller_retains_the_progressing_fronts_shared_defender_response() {
         .entity_mut(own)
         .insert(StrategicController::new(SwarmId::PLAYER));
     install_empty_reachability(&mut app, [SwarmId::PLAYER]);
-    app.world_mut()
-        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
-        .autonomy
-        .strategy_staging_spacing_cells = 64;
-    let enemy_cell = IVec2::new(12, 0);
+    let enemy_cell = IVec2::X;
     let enemy = app
         .world_mut()
         .spawn((
@@ -3020,6 +2506,11 @@ fn controller_retains_the_progressing_fronts_shared_defender_response() {
         },
     );
     app.world_mut().entity_mut(support).insert(OwnerSwarm(own));
+    app.world_mut().resource_mut::<IntentGrid>().paint(
+        IVec2::ZERO,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     let old_front =
         common::spawn_empty_completed_structure(&mut app, enemy, PlannedKind::SinkStockpile);
     app.world_mut().entity_mut(old_front).insert((
@@ -3028,11 +2519,7 @@ fn controller_retains_the_progressing_fronts_shared_defender_response() {
     ));
     let defenders = (0..8)
         .map(|index| {
-            common::spawn_defender_at(
-                &mut app,
-                common::cell_world_center(enemy_cell)
-                    + Vec2::new(-160.0, index as f32 * 48.0 - 168.0),
-            )
+            common::spawn_defender_at(&mut app, home + Vec2::new(0.0, index as f32 * 48.0 - 168.0))
         })
         .collect::<Vec<_>>();
     let mut original_responder = None;
@@ -3102,93 +2589,609 @@ fn controller_retains_the_progressing_fronts_shared_defender_response() {
 }
 
 #[test]
-fn economic_defend_paint_changes_real_defender_population_demand() {
+fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
+    use std::cell::Cell;
+
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{NanobotType, PopulationDemand},
-        strategic_controller::{Controller, GameState, StructureKind, StructureState, SwarmState},
+        nanobot::NanobotType,
+        strategic_controller::{
+            BotState, Controller, GameState, StructureKind, StructureState, SwarmState,
+        },
         tuning::AutonomyTuning,
     };
 
-    let mut app = common::sim_app_with_population_demand();
-    app.insert_resource(IntentGrid::new(24, 24));
     let owner = SwarmId::PLAYER;
-    let home = common::cell_world_center(IVec2::ZERO);
-    app.world_mut().spawn((
-        Swarm {},
-        owner,
-        Transform::from_translation(home.extend(0.0)),
-    ));
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let mut swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: tuning.strategy_mineral_reserve,
-        mineral_income_per_second: 0.0,
-    }];
-    let primary = StructureState {
-        id: 1,
-        owner,
-        position: Some(home),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: tuning.strategy_charger_reserve,
-    };
-    let chargers = [
-        primary,
-        StructureState {
-            id: primary.id + 1,
-            position: Some(home + Vec2::Y * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE),
-            ..primary
+    let enemy = SwarmId(9);
+    let replacement_owner = SwarmId(10);
+    let cell_center = common::cell_world_center;
+    let home = cell_center(IVec2::ZERO);
+    let mut grid = IntentGrid::new(32, 32);
+    let swarms = [
+        SwarmState {
+            id: owner,
+            home,
+            minerals: 100,
+            mineral_income_per_second: 0.0,
+        },
+        SwarmState {
+            id: enemy,
+            home: cell_center(IVec2::new(12, 0)),
+            minerals: 100,
+            mineral_income_per_second: 0.0,
+        },
+        SwarmState {
+            id: replacement_owner,
+            home: cell_center(IVec2::new(3, 12)),
+            minerals: 100,
+            mineral_income_per_second: 0.0,
         },
     ];
-    let mut demand_after_review = |app: &mut App, swarms: &[SwarmState], tick| {
+    let target = StructureState {
+        id: 10,
+        owner: enemy,
+        kind: StructureKind::Facility,
+        operational: false,
+        position: Some(cell_center(IVec2::new(8, 0))),
+        health: 80,
+        max_health: 100,
+        minerals: 0,
+    };
+    let replacement = StructureState {
+        id: 11,
+        owner: replacement_owner,
+        position: Some(cell_center(IVec2::new(3, 7))),
+        ..target
+    };
+    let mut bots = [1, 2].map(|id| BotState {
+        id,
+        owner,
+        kind: NanobotType::Defender,
+        position: home,
+        health: 100,
+        max_health: 100,
+        charge: 1.0,
+        max_charge: 1.0,
+        cargo: 0,
+        displacement: Vec2::ZERO,
+        defender_duty: Default::default(),
+    });
+    let mut controller = Controller::new(owner);
+    let tuning = AutonomyTuning {
+        controller_review_period_ticks: 5,
+        ..Default::default()
+    };
+    let supported = Cell::new(true);
+    let service = |query_owner, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
+        assert_eq!(query_owner, owner);
+        fighters
+            .first()
+            .filter(|_| supported.get() && spend())
+            .map(|bot| bot.id)
+            .into_iter()
+            .collect()
+    };
+    let mut review =
+        |grid: &mut IntentGrid, tick, structures: &[StructureState], bots: &[BotState]| {
+            let decision = controller.decide(
+                &tuning,
+                &GameState {
+                    grid,
+                    tick,
+                    swarms: &swarms,
+                    bots,
+                    structures,
+                    build_footprints: &[],
+                    deposits: &[],
+                    terrain: &[],
+                    charge: &DEFAULT_CHARGE,
+                    reachability: None,
+                    route_query: None,
+                    mine_query: None,
+                    frontline_support: Default::default(),
+                    frontline_service: Some(&service),
+                    supply: None,
+                    finished: false,
+                },
+            );
+            assert!(decision.reviewed, "{decision:?}");
+            apply_decision(grid, owner, &decision);
+            decision
+        };
+    let owns = |grid: &IntentGrid, at, kind| {
+        grid.cell(at)
+            .is_some_and(|cell| cell.has_owned(kind, owner))
+    };
+
+    let first = review(&mut grid, 0, &[target], &bots);
+    assert!(owns(&grid, IVec2::X, IntentKind::Defend), "{first:?}");
+    let edge = IVec2::new(2, 0);
+    assert!(!owns(&grid, edge, IntentKind::Defend), "{first:?}");
+    for bot in &mut bots {
+        bot.position = cell_center(IVec2::X);
+    }
+    let advanced = review(&mut grid, 5, &[target], &bots);
+    assert!(owns(&grid, edge, IntentKind::Defend), "{advanced:?}");
+    assert!(
+        !owns(&grid, edge + IVec2::X, IntentKind::Defend),
+        "{advanced:?}"
+    );
+    assert!(
+        !owns(&grid, IVec2::new(8, 0), IntentKind::Defend),
+        "{advanced:?}"
+    );
+
+    for bot in &mut bots {
+        bot.position = cell_center(edge);
+    }
+    supported.set(false);
+    let held = review(&mut grid, 10, &[replacement], &bots);
+    assert!(owns(&grid, edge, IntentKind::Defend), "{held:?}");
+    assert!(owns(&grid, edge, IntentKind::Corridor), "{held:?}");
+    assert!(
+        held.edits
+            .iter()
+            .all(|edit| edit.kind != IntentKind::Defend),
+        "brief service loss holds the existing paint: {held:?}"
+    );
+
+    supported.set(true);
+    // Damage to the replacement preserves it as the target if it took over during the hold.
+    // Otherwise, the weakened original target draws the advance east when it returns.
+    let recovered = review(
+        &mut grid,
+        15,
+        &[
+            StructureState {
+                health: 1,
+                minerals: 1_000,
+                ..target
+            },
+            StructureState {
+                health: replacement.health - 1,
+                ..replacement
+            },
+        ],
+        &bots,
+    );
+    assert!(
+        owns(&grid, edge + IVec2::Y, IntentKind::Defend),
+        "{recovered:?}"
+    );
+    assert!(
+        owns(&grid, edge + IVec2::Y, IntentKind::Corridor),
+        "{recovered:?}"
+    );
+    assert!(
+        !owns(&grid, edge + IVec2::X, IntentKind::Defend),
+        "{recovered:?}"
+    );
+    assert!(
+        !owns(&grid, IVec2::new(3, 7), IntentKind::Defend),
+        "{recovered:?}"
+    );
+}
+
+#[test]
+fn a_weak_fighter_with_timely_service_cannot_support_an_advance_against_opposition() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::NanobotType,
+        strategic_controller::{
+            BotState, Controller, GameState, StructureKind, StructureState, SwarmState,
+        },
+        tuning::AutonomyTuning,
+    };
+
+    let owner = SwarmId::PLAYER;
+    let enemy = SwarmId(9);
+    let center = common::cell_world_center;
+    let home = center(IVec2::ZERO);
+    let edge = IVec2::X;
+    let next = edge + IVec2::X;
+    let mut grid = IntentGrid::new(24, 24);
+    let mut controller = Controller::new(owner);
+    let tuning = AutonomyTuning::default();
+    let swarms = [SwarmState {
+        id: owner,
+        home,
+        minerals: 100,
+        mineral_income_per_second: 0.0,
+    }];
+    let target = StructureState {
+        id: 10,
+        owner: enemy,
+        position: Some(center(6 * IVec2::X)),
+        kind: StructureKind::Facility,
+        operational: false,
+        health: 80,
+        max_health: 100,
+        minerals: 0,
+    };
+    let healthy = BotState {
+        id: 1,
+        owner,
+        kind: NanobotType::Defender,
+        position: home,
+        health: 100,
+        max_health: 100,
+        charge: 1.0,
+        max_charge: 1.0,
+        cargo: 0,
+        displacement: Vec2::ZERO,
+        defender_duty: Default::default(),
+    };
+    let mut bots = vec![
+        healthy,
+        BotState { id: 2, ..healthy },
+        BotState {
+            id: 3,
+            health: 10,
+            ..healthy
+        },
+    ];
+    let mut review = |grid: &mut IntentGrid, bots: &[BotState], tick, serviced| {
+        let service = |_, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
+            fighters
+                .iter()
+                .take_while(|_| spend())
+                .filter(|bot| bot.id == serviced)
+                .map(|bot| bot.id)
+                .collect()
+        };
         let decision = controller.decide(
             &tuning,
             &GameState {
-                grid: app.world().resource::<IntentGrid>(),
-                swarms,
-                bots: &[],
-                structures: &chargers,
+                grid,
+                tick,
+                swarms: &swarms,
+                bots,
+                structures: &[target],
+                build_footprints: &[],
                 deposits: &[],
                 terrain: &[],
                 charge: &DEFAULT_CHARGE,
                 reachability: None,
                 route_query: None,
                 mine_query: None,
+                frontline_support: Default::default(),
+                frontline_service: Some(&service),
                 supply: None,
-                build_footprints: &[],
-                tick,
                 finished: false,
             },
         );
-        apply_decision(
-            &mut app.world_mut().resource_mut::<IntentGrid>(),
+        assert!(decision.reviewed, "{decision:?}");
+        apply_decision(grid, owner, &decision);
+    };
+    let has_front = |grid: &IntentGrid, at| {
+        grid.cell(at)
+            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+    };
+    review(&mut grid, &bots, 0, healthy.id);
+    assert!(has_front(&grid, edge));
+    for bot in &mut bots {
+        bot.position = center(edge);
+    }
+    bots.push(BotState {
+        id: 4,
+        owner: enemy,
+        position: center(next),
+        ..healthy
+    });
+    let period = tuning.controller_review_period_ticks;
+    review(&mut grid, &bots, period, 3);
+    assert!(has_front(&grid, edge));
+    assert!(
+        !has_front(&grid, next),
+        "a rotation slot that serves only the wounded Defender cannot sustain the attack"
+    );
+    review(&mut grid, &bots, 2 * period, healthy.id);
+    assert!(has_front(&grid, next));
+}
+
+#[test]
+fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_population_budget() {
+    use std::collections::BTreeMap;
+
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{
+            NanobotType, OwnerSwarm, PopulationDemand, Structure, Swarm, SwarmMember,
+            TerritorySnapshot,
+        },
+        strategic_controller::{
+            BotState, Controller, EconomyObservation, GameState, StructureKind, StructureState,
+            SupplyState, SwarmState,
+        },
+        tuning::{AutonomyTuning, ChargeTuning, LogisticsTuning},
+    };
+
+    let run = |delivered_per_second,
+               timely,
+               (hostile_workers, lateral_workers, stale_snapshot): (u32, u32, bool),
+               extra_tiles,
+               overlap| {
+        let mut app = common::sim_app_with_population_demand();
+        app.insert_resource(IntentGrid::new(24, 24));
+        let owner = SwarmId::PLAYER;
+        let enemy = SwarmId(9);
+        let home = common::cell_world_center(IVec2::ZERO);
+        let edge = common::cell_world_center(IVec2::X);
+        let lateral = IVec2::ONE;
+        common::spawn_swarm_at(&mut app, home);
+        let enemy_swarm = app.world_mut().spawn((Swarm {}, enemy)).id();
+        let enemy_facility = app
+            .world_mut()
+            .spawn((
+                OwnerSwarm(enemy_swarm),
+                Transform::from_translation(edge.extend(0.0)),
+                Structure::new(top_down_2d_rts_prototype_nano_swarm::nanobot::StructureKind::Basic),
+            ))
+            .id();
+        install_empty_reachability(&mut app, [owner, enemy]);
+        app.world_mut()
+            .resource_mut::<IntentGrid>()
+            .paint(IVec2::ZERO, IntentKind::Build, owner);
+        let seed_existing_territory = |app: &mut App| {
+            for index in 0..extra_tiles {
+                let cell = IVec2::new(-8, index);
+                let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+                grid.paint(cell, IntentKind::Gather, owner);
+                if overlap {
+                    grid.paint(cell, IntentKind::Build, owner);
+                    grid.paint(cell, IntentKind::Corridor, owner);
+                }
+            }
+            let spawn_enemy_worker = |app: &mut App, position| {
+                let worker = common::spawn_worker_at(app, position);
+                app.world_mut()
+                    .entity_mut(worker)
+                    .insert(SwarmMember(enemy));
+                worker
+            };
+            let home_workers = (0..hostile_workers)
+                .map(|index| {
+                    let position = if stale_snapshot && index == 0 {
+                        common::cell_world_center(IVec2::splat(10))
+                    } else {
+                        home
+                    };
+                    spawn_enemy_worker(app, position)
+                })
+                .collect::<Vec<_>>();
+            if lateral_workers > 0 {
+                app.world_mut().resource_mut::<IntentGrid>().paint(
+                    lateral,
+                    IntentKind::Build,
+                    enemy,
+                );
+            }
+            let lateral_workers = (0..lateral_workers)
+                .map(|_| spawn_enemy_worker(app, common::cell_world_center(lateral)))
+                .collect::<Vec<_>>();
+            app.update();
+            let threats = app
+                .world()
+                .resource::<TerritorySnapshot>()
+                .threat_count(owner);
+            assert_eq!(threats, 1 + hostile_workers - u32::from(stale_snapshot));
+            if stale_snapshot {
+                app.world_mut()
+                    .get_mut::<Transform>(home_workers[0])
+                    .unwrap()
+                    .translation = home.extend(0.0);
+            }
+            home_workers.into_iter().chain(lateral_workers)
+        };
+        let tuning = AutonomyTuning::default();
+        let mut controller = Controller::new(owner);
+        let period = tuning.controller_review_period_ticks;
+        let charge = ChargeTuning {
+            per_pulse: 0.04,
+            ..*DEFAULT_CHARGE
+        };
+        let swarms = [
+            SwarmState {
+                id: owner,
+                home,
+                minerals: tuning.strategy_mineral_reserve,
+                mineral_income_per_second: 50.0,
+            },
+            SwarmState {
+                id: enemy,
+                home: common::cell_world_center(IVec2::new(8, 0)),
+                minerals: 0,
+                mineral_income_per_second: 0.0,
+            },
+        ];
+        let attack = StructureState {
+            id: enemy_facility.to_bits(),
+            owner: enemy,
+            position: Some(edge),
+            kind: StructureKind::Facility,
+            operational: false,
+            health: 80,
+            max_health: 100,
+            minerals: 0,
+        };
+        let slots = 4;
+        let mut bots = [1, 2, 3, 4, 5, 6, 7, 8].map(|id| BotState {
+            id,
             owner,
-            &decision,
+            kind: NanobotType::Defender,
+            position: home,
+            health: 100,
+            max_health: 100,
+            charge: 1.0,
+            max_charge: 1.0,
+            cargo: 0,
+            displacement: Vec2::ZERO,
+            defender_duty: Default::default(),
+        });
+        let mut review = |app: &mut App, bots: &[BotState], tick, delivery, timely_slots| {
+            let economies = BTreeMap::from([(
+                owner,
+                EconomyObservation {
+                    delivered_per_second: delivery,
+                    ..Default::default()
+                },
+            )]);
+            let service = |_, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
+                fighters
+                    .iter()
+                    .take(timely_slots)
+                    .take_while(|_| spend())
+                    .map(|bot| bot.id)
+                    .collect()
+            };
+            let decision = controller.decide(
+                &tuning,
+                &GameState {
+                    grid: app.world().resource::<IntentGrid>(),
+                    swarms: &swarms,
+                    bots,
+                    structures: &[attack],
+                    deposits: &[],
+                    terrain: &[],
+                    charge: &charge,
+                    reachability: Some(app.world().resource::<SwarmReachabilityMap>()),
+                    route_query: None,
+                    mine_query: None,
+                    frontline_support: Default::default(),
+                    frontline_service: Some(&service),
+                    supply: Some(SupplyState {
+                        economies: &economies,
+                        logistics: &LogisticsTuning::default(),
+                    }),
+                    build_footprints: &[],
+                    tick,
+                    finished: false,
+                },
+            );
+            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            apply_decision(&mut grid, owner, &decision);
+            assert!(
+                grid.cell(IVec2::X).is_some_and(|cell| {
+                    cell.has_owned(IntentKind::Defend, owner)
+                        && cell.has_owned(IntentKind::Corridor, owner)
+                }),
+                "{decision:?}"
+            );
+        };
+        review(&mut app, &bots, 0, 0.0, 1);
+        for bot in &mut bots {
+            bot.position = edge;
+        }
+        // Establish the same connected, baseline-width Frontline in all cases.
+        review(&mut app, &bots, period, 0.0, 1);
+        review(&mut app, &bots, 2 * period, 0.0, 1);
+        let hostile_entities = seed_existing_territory(&mut app);
+        let observed_bots = bots
+            .into_iter()
+            .chain(hostile_entities.map(|entity| {
+                BotState {
+                    id: entity.to_bits(),
+                    owner: enemy,
+                    kind: NanobotType::Worker,
+                    position: app
+                        .world()
+                        .get::<Transform>(entity)
+                        .unwrap()
+                        .translation
+                        .truncate(),
+                    ..bots[0]
+                }
+            }))
+            .collect::<Vec<_>>();
+        review(
+            &mut app,
+            &observed_bots,
+            3 * period,
+            delivered_per_second,
+            if timely { slots } else { 0 },
         );
         app.update();
-        app.world()
+        let grid = app.world().resource::<IntentGrid>();
+        let reachability = app.world().resource::<SwarmReachabilityMap>();
+        let frontline = grid
+            .iter_active_cells()
+            .filter_map(|(cell, intent)| {
+                intent.has_owned(IntentKind::Defend, owner).then_some(cell)
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            frontline
+                .iter()
+                .all(|&cell| reachability.contains(owner, cell, grid))
+        );
+        let active_threats = app
+            .world()
+            .resource::<TerritorySnapshot>()
+            .threat_count(owner);
+        if lateral_workers > 0 {
+            assert!(
+                grid.cell(lateral)
+                    .unwrap()
+                    .has_owned(IntentKind::Build, enemy)
+            );
+            let can_cover_lateral = 1 + hostile_workers + lateral_workers <= 8;
+            assert_eq!(
+                frontline.contains(&lateral),
+                can_cover_lateral,
+                "paint at {lateral} activates {active_threats} Threats, and the force can support eight Defenders"
+            );
+            assert_eq!(
+                active_threats,
+                1 + hostile_workers
+                    + if can_cover_lateral {
+                        lateral_workers
+                    } else {
+                        0
+                    }
+            );
+        }
+        let demand = app
+            .world()
             .resource::<PopulationDemand>()
-            .desired_for(owner, NanobotType::Defender)
+            .desired_for(owner, NanobotType::Defender);
+        assert_eq!(
+            demand as usize,
+            grid.swarm_tiles(owner)
+                .len()
+                .div_ceil(2)
+                .max(active_threats as usize)
+        );
+        let supported = (slots as f32
+            / (f32::from(charge.pulse_interval_ticks) * charge.drain_per_tick / charge.per_pulse)
+                .max(0.5))
+        .floor() as u32;
+        assert!(
+            demand
+                <= (1 + hostile_workers).max(if timely && delivered_per_second > 0.0 {
+                    supported
+                } else {
+                    tuning.strategy_defender_baseline
+                })
+        );
+        (frontline.len(), demand)
     };
-    let initial = demand_after_review(&mut app, &swarms, 0);
-    assert!(initial > 0, "initial paint creates real Defender demand");
-    swarms[0].mineral_income_per_second = 12.0;
-    let funded = demand_after_review(&mut app, &swarms, tuning.controller_review_period_ticks);
+    let without_delivery = run(0.0, true, (0, 0, false), 0, false);
+    let without_service = run(100.0, false, (0, 0, false), 0, false);
+    let supplied = run(100.0, true, (0, 0, false), 0, false);
     assert!(
-        funded > initial,
-        "expanded paint increased demand from {initial} to {funded}"
+        supplied.0 > without_delivery.0 && supplied.0 > without_service.0,
+        "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
     );
-    swarms[0].minerals = 0;
-    let depleted =
-        demand_after_review(&mut app, &swarms, tuning.controller_review_period_ticks * 2);
     assert!(
-        depleted < funded,
-        "erasing unaffordable paint reduces real demand"
+        supplied.1 > without_delivery.1 && supplied.1 > without_service.1,
+        "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
     );
+    let extra_territory = run(100.0, true, (0, 0, false), 10, false);
+    assert!(
+        extra_territory.0 < supplied.0,
+        "existing territory {extra_territory:?}, supplied {supplied:?}"
+    );
+    assert_eq!(extra_territory, run(100.0, true, (0, 0, false), 10, true));
+    run(100.0, true, (5, 2, false), 0, false);
+    run(100.0, true, (6, 2, false), 0, false);
+    run(100.0, true, (6, 2, true), 0, false);
 }
 
 #[test]
@@ -3397,6 +3400,8 @@ mod route_reuse {
             charge: &DEFAULT_CHARGE,
             route_query: None,
             mine_query: None,
+            frontline_support: Default::default(),
+            frontline_service: None,
             supply: None,
             build_footprints: &[],
             tick: 0,

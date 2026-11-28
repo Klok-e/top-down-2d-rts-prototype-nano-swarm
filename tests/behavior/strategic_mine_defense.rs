@@ -19,7 +19,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 const OWNER: SwarmId = SwarmId::PLAYER;
 const HOME_MINE: IVec2 = IVec2::new(0, 2);
 const OUTPOST: IVec2 = IVec2::new(4, 4);
-const FRONT: IVec2 = IVec2::new(8, 0);
+const ENEMY_FACILITY: IVec2 = IVec2::new(8, 0);
+const FRONTLINE: IVec2 = IVec2::X;
 const REVIEW_TICKS: u64 = 30;
 
 struct Fixture {
@@ -40,7 +41,7 @@ impl Fixture {
         app.world_mut()
             .entity_mut(own)
             .insert(StrategicController::new(OWNER));
-        let enemy_home = common::cell_world_center(FRONT);
+        let enemy_home = common::cell_world_center(ENEMY_FACILITY);
         let enemy_entity = common::spawn_opponent_swarm_with_nanobots(&mut app, enemy_home, &[]);
         let enemy = *app.world().get::<SwarmId>(enemy_entity).unwrap();
         let reachability = SwarmReachabilityMap::new(
@@ -61,6 +62,11 @@ impl Fixture {
         for row in [-1.0, 0.0, 1.0] {
             common::spawn_stationary_defender_at(&mut app, home + Vec2::Y * row * 60.0, OWNER);
         }
+        let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 100);
+        app.world_mut().entity_mut(charger).insert(OwnerSwarm(own));
+        app.world_mut()
+            .resource_mut::<IntentGrid>()
+            .paint(IVec2::ZERO, IntentKind::Defend, OWNER);
         let mut cells = [HOME_MINE, OUTPOST];
         if reverse {
             cells.reverse();
@@ -82,7 +88,8 @@ impl Fixture {
         });
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.autonomy.controller_review_period_ticks = REVIEW_TICKS;
-        tuning.autonomy.strategy_staging_spacing_cells = 64;
+        tuning.autonomy.strategy_defender_baseline = 16;
+
         tuning.combat.attack_interval_ticks = 600;
         let mut fixture = Self {
             app,
@@ -92,7 +99,7 @@ impl Fixture {
         };
         fixture.advance(REVIEW_TICKS);
         assert!(
-            fixture.has_front(FRONT),
+            fixture.owns_defend(FRONTLINE),
             "the opening offensive front must be in place"
         );
         fixture
@@ -104,7 +111,7 @@ impl Fixture {
         }
     }
 
-    fn has_front(&self, cell: IVec2) -> bool {
+    fn reinforces(&self, cell: IVec2) -> bool {
         self.owns_defend(cell + IVec2::Y)
     }
 
@@ -184,12 +191,60 @@ fn active_attack_on_the_outpost_takes_precedence_over_a_passing_worker_at_home()
         fixture.advance(REVIEW_TICKS);
         assert!(fixture.app.world().get::<Health>(victim).unwrap().current < Health::default().max);
         assert!(
-            fixture.has_front(OUTPOST),
-            "an attack on the outpost should redirect the front"
+            fixture.reinforces(OUTPOST),
+            "an attack on the outpost should receive Defend support"
         );
-        assert!(!fixture.has_front(HOME_MINE));
-        assert!(!fixture.has_front(FRONT));
+        assert!(!fixture.reinforces(HOME_MINE));
     }
+}
+
+#[test]
+fn a_mine_can_use_existing_territory_when_additional_tiles_exceed_the_defender_budget() {
+    let mut fixture = Fixture::new(false);
+    let reinforcement = OUTPOST + IVec2::Y;
+    assert!(!fixture.owns_defend(reinforcement));
+    let tiles_before = {
+        let mut grid = fixture.app.world_mut().resource_mut::<IntentGrid>();
+        grid.paint(reinforcement, IntentKind::Corridor, OWNER);
+        grid.swarm_tiles(OWNER)
+    };
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .autonomy
+        .strategy_defender_baseline = 1;
+    fixture.attack(OUTPOST, 1);
+    fixture.advance(REVIEW_TICKS);
+
+    assert!(fixture.owns_defend(reinforcement));
+    assert!(
+        fixture
+            .app
+            .world()
+            .resource::<IntentGrid>()
+            .swarm_tiles(OWNER)
+            .iter()
+            .all(|cell| tiles_before.contains(cell))
+    );
+}
+
+#[test]
+fn reinforcement_accounts_for_threats_on_newly_owned_tiles() {
+    let mut fixture = Fixture::new(false);
+    let threatened_neighbor = OUTPOST + IVec2::Y;
+    let clear_neighbor = OUTPOST + IVec2::X;
+    let grid = fixture.app.world().resource::<IntentGrid>();
+    assert!(!grid.swarm_tiles(OWNER).contains(&threatened_neighbor));
+    assert!(!fixture.owns_defend(clear_neighbor));
+    for _ in 0..17 {
+        fixture.passer_at(threatened_neighbor);
+    }
+    fixture.attack(OUTPOST, 1);
+    fixture.advance(REVIEW_TICKS);
+
+    assert!(!fixture.owns_defend(threatened_neighbor));
+    assert!(fixture.owns_defend(clear_neighbor));
 }
 
 #[test]
@@ -206,14 +261,14 @@ fn simultaneous_attacks_prioritize_damage_then_the_mines_recent_output() {
                 fixture.attack(cell, attackers);
             }
             fixture.advance(REVIEW_TICKS);
-            assert_eq!(fixture.has_front(HOME_MINE), defended == HOME_MINE);
-            assert_eq!(fixture.has_front(OUTPOST), defended == OUTPOST);
+            assert_eq!(fixture.reinforces(HOME_MINE), defended == HOME_MINE);
+            assert_eq!(fixture.reinforces(OUTPOST), defended == OUTPOST);
         }
     }
 }
 
 #[test]
-fn delivery_stall_requires_sustained_hostile_pressure_to_redirect_the_front() {
+fn delivery_stall_requires_sustained_hostile_pressure_to_reinforce_the_mine() {
     for (defender_offset, should_defend) in [
         (None, false),
         (Some(Vec2::splat(230.0)), false),
@@ -227,12 +282,11 @@ fn delivery_stall_requires_sustained_hostile_pressure_to_redirect_the_front() {
         }
         fixture.advance(REVIEW_TICKS);
         assert!(
-            fixture.has_front(FRONT),
-            "brief presence with no attack should hold the front"
+            !fixture.reinforces(OUTPOST),
+            "brief hostile presence does not justify reinforcing the mine"
         );
         fixture.advance(6 * SIMULATION_HZ as u64);
-        assert_eq!(fixture.has_front(OUTPOST), should_defend);
-        assert_eq!(fixture.has_front(FRONT), !should_defend);
+        assert_eq!(fixture.reinforces(OUTPOST), should_defend);
     }
 }
 
@@ -247,8 +301,8 @@ fn live_attack_takes_precedence_over_a_heavier_resolved_attack() {
         fixture.app.world_mut().despawn(intruder);
     }
     fixture.advance(REVIEW_TICKS);
-    assert!(fixture.has_front(HOME_MINE));
-    assert!(!fixture.has_front(OUTPOST));
+    assert!(fixture.reinforces(HOME_MINE));
+    assert!(!fixture.reinforces(OUTPOST));
 }
 
 #[test]
@@ -283,7 +337,6 @@ fn attack_on_a_serving_source_outside_the_mine_paint_is_attributed_to_its_mine()
     fixture.advance(REVIEW_TICKS);
     assert!(fixture.app.world().get::<Structure>(source).unwrap().health < health);
     assert!(fixture.owns_defend(OUTPOST - IVec2::Y));
-    assert!(!fixture.has_front(FRONT));
 }
 
 #[test]
@@ -304,7 +357,7 @@ fn pressure_covering_the_same_mine_continues_across_a_cell_edge() {
         fixture.enemy,
     );
     fixture.advance(3 * SIMULATION_HZ as u64);
-    assert!(fixture.has_front(FRONT));
+    assert!(!fixture.owns_defend(OUTPOST - IVec2::Y));
     fixture
         .app
         .world_mut()
@@ -313,7 +366,6 @@ fn pressure_covering_the_same_mine_continues_across_a_cell_edge() {
         .translation = (center + Vec2::new(130.0, 80.0)).extend(0.0);
     fixture.advance(3 * SIMULATION_HZ as u64 + REVIEW_TICKS);
     assert!(fixture.owns_defend(OUTPOST - IVec2::Y));
-    assert!(!fixture.has_front(FRONT));
 }
 
 #[test]
@@ -353,15 +405,13 @@ fn an_attack_that_prevents_the_first_dropoff_holds_defense_during_occupation() {
         fixture.app.world().get::<Health>(victim).unwrap().current,
         0
     );
-    assert!(fixture.has_front(OUTPOST));
+    assert!(fixture.reinforces(OUTPOST));
     fixture.advance(3 * SIMULATION_HZ as u64);
-    assert!(fixture.has_front(OUTPOST));
-    assert!(!fixture.has_front(FRONT));
+    assert!(fixture.reinforces(OUTPOST));
 
     for defender in occupying_force {
         fixture.app.world_mut().despawn(defender);
     }
     fixture.advance(REVIEW_TICKS);
-    assert!(fixture.has_front(FRONT));
-    assert!(!fixture.has_front(OUTPOST));
+    assert!(!fixture.reinforces(OUTPOST));
 }

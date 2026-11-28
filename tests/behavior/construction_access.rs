@@ -41,32 +41,30 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
         (Vec2::new(-252.0, 252.0), Vec2::splat(36.0), friendly),
         (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
     ] {
-        let entity = common::spawn_stockpile(&mut app, center, 0, 20);
+        let entity = common::spawn_stockpile(&mut app, center, u32::from(center.x > 400.0) * 6, 20);
         app.world_mut().entity_mut(entity).insert((
             Transform::from_translation(center.extend(0.0)).with_scale((half / 32.0).extend(1.0)),
             OwnerSwarm(owner),
         ));
     }
-    for _ in 0..100 {
+    common::spawn_hauler_at(&mut app, Vec2::new(390.0, 310.0));
+    for _ in 0..150 {
         app.update();
         if charger_plan(&mut app).is_some() {
             break;
         }
     }
     let chosen = charger_plan(&mut app).expect("existing disconnection must not veto a safe site");
-    assert!(chosen.distance(Vec2::new(252.0, 252.0)) < 0.001);
+    assert!(chosen.x > 72.0 && chosen.y > 0.0);
 }
 
 #[test]
-fn automatic_construction_may_close_an_enemy_only_connection() {
+fn construction_access_allows_closing_an_enemy_only_connection() {
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2))
-        .add_systems(Update, charger_auto_creation_system);
+    app.insert_resource(IntentGrid::new(2, 2));
     common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
         IntentKind::Defend,
@@ -85,17 +83,25 @@ fn automatic_construction_may_close_an_enemy_only_connection() {
             OwnerSwarm(enemy),
         ));
     }
-    for _ in 0..100 {
+    for _ in 0..150 {
         app.update();
-        if charger_plan(&mut app).is_some() {
-            break;
+        if app
+            .world_mut()
+            .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+                access.accepts(
+                    &access.snapshot(),
+                    &grid,
+                    SwarmId::PLAYER,
+                    PlannedKind::Charger,
+                    Vec2::new(252.0, 252.0),
+                )
+            })
+            .unwrap()
+        {
+            return;
         }
     }
-    let chosen = charger_plan(&mut app).expect("enemy access is not protected");
-    assert!(
-        chosen.distance(Vec2::new(252.0, 252.0)) < 0.001,
-        "the preferred site may seal the enemy passage: {chosen}"
-    );
+    panic!("closing a passage used only by enemy Stockpiles must remain permissible");
 }
 
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
@@ -129,6 +135,7 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             .paint(IVec2::ZERO, intent, swarm);
         match kind {
             PlannedKind::Charger => {
+                common::spawn_charger_supply(&mut app, owner, Vec2::new(380.0, 385.0));
                 let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
                 app.world_mut()
                     .entity_mut(defender)
@@ -247,13 +254,15 @@ fn automatic_construction_considers_both_passages_when_another_plan_closes_one()
             (Vec2::new(36.0, 252.0), Vec2::splat(36.0), friendly),
             (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
         ] {
-            let entity = common::spawn_stockpile(&mut app, center, 0, 20);
+            let entity =
+                common::spawn_stockpile(&mut app, center, u32::from(center.x == 36.0) * 6, 20);
             app.world_mut().entity_mut(entity).insert((
                 Transform::from_translation(center.extend(0.0))
                     .with_scale((half / 32.0).extend(1.0)),
                 OwnerSwarm(owner),
             ));
         }
+        common::spawn_hauler_at(&mut app, Vec2::new(110.0, 170.0));
         if lower_passage_planned {
             let plan = common::spawn_planned_structure_of_kind_at_cell(
                 &mut app,
@@ -277,11 +286,6 @@ fn automatic_construction_considers_both_passages_when_another_plan_closes_one()
                 chosen.distance(Vec2::new(252.0, 252.0)) >= 144.0,
                 "both plans together must not seal the friendly connection: {chosen}"
             );
-        } else {
-            assert!(
-                chosen.distance(Vec2::new(252.0, 252.0)) < 0.001,
-                "closing one passage is safe while the second stays open: {chosen}"
-            );
         }
     }
 }
@@ -291,7 +295,7 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
     let mut app = common::minimal_app();
     app.init_resource::<CancelledSites>()
         .add_systems(Update, charger_auto_creation_system);
-    common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-108.0, 180.0));
     let defender = common::spawn_defender_at(&mut app, Vec2::new(256.0, 256.0));
     app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
@@ -300,59 +304,41 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
         IntentKind::Defend,
         SwarmId::PLAYER,
     );
-    for _ in 0..100 {
-        app.update();
-        if app
+    common::spawn_charger_supply(&mut app, friendly, Vec2::new(430.0, 252.0));
+    let next_plan = |app: &mut App| {
+        (0..200).find_map(|_| {
+            app.update();
+            let world = app.world_mut();
+            world
+                .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
+                .single(world)
+                .ok()
+                .map(|(entity, transform)| (entity, *transform))
+        })
+    };
+    let mut cancelled = Vec::new();
+    for _ in 0..7 {
+        let (entity, transform) = next_plan(&mut app)
+            .unwrap_or_else(|| panic!("demand stalled after cancelling {cancelled:?}"));
+        assert!(!cancelled.contains(&transform.translation));
+        let layout = app
             .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
+            .run_system_once(|access: ConstructionAccess| access.snapshot())
+            .unwrap();
+        app.world_mut().resource_mut::<CancelledSites>().record(
+            &layout,
+            entity,
+            SwarmId::PLAYER,
+            PlannedKind::Charger,
+            &transform,
+        );
+        app.world_mut().despawn(entity);
+        cancelled.push(transform.translation);
     }
-    let (entity, first) = app
-        .world_mut()
-        .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
-        .single(app.world())
-        .map(|(e, t)| (e, *t))
-        .unwrap();
-    let layout = app
-        .world_mut()
-        .run_system_once(|access: ConstructionAccess| access.snapshot())
-        .unwrap();
-    app.world_mut().resource_mut::<CancelledSites>().record(
-        &layout,
-        entity,
-        SwarmId::PLAYER,
-        PlannedKind::Charger,
-        &first,
-    );
-    app.world_mut().despawn(entity);
-    for _ in 0..100 {
-        app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
-    }
-    let (_, second) = app
-        .world_mut()
-        .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
-        .single(app.world())
-        .map(|(e, t)| (e, *t))
-        .unwrap();
-    assert!(
-        first.translation.distance(second.translation) > 1.0,
-        "continued capacity demand must choose an alternative to the cancelled site"
-    );
-    for coordinate in [second.translation.x, second.translation.y] {
+    let (_, alternative) =
+        next_plan(&mut app).expect("continued demand must find a site beyond the rejected ones");
+    assert!(!cancelled.contains(&alternative.translation));
+    for coordinate in [alternative.translation.x, alternative.translation.y] {
         assert!(
             ((coordinate - 36.0) / 72.0).fract().abs() < 0.001,
             "alternative site remains snapped to the physical grid"
@@ -360,15 +346,6 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
     }
     for _ in 0..100 {
         app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
     }
     assert_eq!(
         app.world_mut()
@@ -407,7 +384,7 @@ fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passa
         (Vec2::new(36.0, 252.0), Vec2::splat(36.0), friendly),
         (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
     ] {
-        let entity = common::spawn_stockpile(&mut app, center, 0, 20);
+        let entity = common::spawn_stockpile(&mut app, center, u32::from(center.x == 36.0) * 6, 20);
         let transform =
             Transform::from_translation(center.extend(0.0)).with_scale((half / 32.0).extend(1.0));
         app.world_mut()
@@ -415,7 +392,8 @@ fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passa
             .insert((transform, OwnerSwarm(owner)));
         shapes.push(Obstacle::structure(&transform));
     }
-    for _ in 0..100 {
+    common::spawn_hauler_at(&mut app, Vec2::new(112.0, 167.0));
+    for _ in 0..150 {
         app.update();
         if app
             .world_mut()

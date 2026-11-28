@@ -180,6 +180,7 @@ pub type MineQuery<'a> = dyn Fn(
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EconomyObservation {
+    pub delivered_per_second: f32,
     pub gather: SwarmEconomy,
     pub haul: Option<HaulEconomy>,
     pub low_reserve_ticks: u64,
@@ -193,7 +194,44 @@ pub struct SupplyState<'a> {
     pub logistics: &'a LogisticsTuning,
 }
 
+/// Requested fighting Defenders with timely first-pulse service under the review allowance.
+pub type FrontlineServiceQuery<'a> =
+    dyn Fn(SwarmId, &[&BotState], &mut dyn FnMut() -> bool) -> Vec<u64> + 'a;
+
+pub struct ChargerSupport {
+    pub region: crate::nanobot::InteractionRegion,
+    pub id: u64,
+    pub owner: SwarmId,
+    pub center: Vec2,
+    pub half: Vec2,
+    pub stocked: bool,
+    pub planned: bool,
+    pub pending: bool,
+    pub rotating: bool,
+    pub promised: Vec<u64>,
+    /// Defenders whose most recent rotation used this Charger.
+    pub users: Vec<u64>,
+}
+
+/// Count timely first pulses for these Defenders using only the retained Charger IDs.
+pub type HandoffServiceQuery<'a> =
+    dyn Fn(SwarmId, &[u64], &[&BotState], &mut dyn FnMut() -> bool) -> usize + 'a;
+
+/// Check recovery service for the displaced force, including empty Defenders that can still rotate.
+pub type WithdrawalServiceQuery<'a> =
+    dyn Fn(SwarmId, u64, bool, &[&BotState], &mut dyn FnMut() -> bool) -> bool + 'a;
+
+#[derive(Clone, Copy, Default)]
+pub struct FrontlineSupport<'a> {
+    pub chargers: &'a [ChargerSupport],
+    pub handoff_service: Option<&'a HandoffServiceQuery<'a>>,
+    pub withdrawal_service: Option<&'a WithdrawalServiceQuery<'a>>,
+    pub rout_safe: Option<&'a dyn Fn(SwarmId, IVec2) -> bool>,
+}
+
 pub struct GameState<'a> {
+    pub frontline_support: FrontlineSupport<'a>,
+    pub frontline_service: Option<&'a FrontlineServiceQuery<'a>>,
     pub grid: &'a IntentGrid,
     pub swarms: &'a [SwarmState],
     pub bots: &'a [BotState],
@@ -255,9 +293,13 @@ struct IntentPlan {
     owned_deposits: Vec<economy::OwnedDeposit>,
     mine_recovery: economy::MineRecovery,
     attack: Option<AttackObligation>,
-    staging: Option<staging::StagingFront>,
-    primary_defend_cells: Arc<HashSet<IVec2>>,
+    mine_defense: Option<u64>,
+    protected_home: Option<IVec2>,
+    frontline: Option<frontline::Frontline>,
     key_charger: Option<u64>,
+    /// Cached withdrawal paint is reconciled against current service when selected.
+    supported_chargers: Option<BTreeSet<u64>>,
+    paint_capacity: usize,
     desired: Arc<HashSet<DesiredIntent>>,
     withdrawal: Option<WithdrawalPaint>,
     reachability: Option<SwarmReachabilityMap>,
@@ -266,12 +308,12 @@ struct IntentPlan {
 
 #[derive(Debug, Clone)]
 struct WithdrawalPaint {
-    home: IVec2,
     desired: Arc<HashSet<DesiredIntent>>,
 }
 
 #[derive(Debug, Default)]
 struct PlanValidation {
+    unreachable_paint: HashSet<DesiredIntent>,
     lost_deposit: Option<u64>,
     invalidation: Option<String>,
     can_reuse_economic_paint: bool,
@@ -322,7 +364,6 @@ struct AttackObligation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Objective {
     HoldHome,
-    DefendDeposit(u64),
     ContestDeposit(u64),
     RaidDeposit { deposit: u64, target: u64 },
     DenyDeposit(u64),
@@ -345,7 +386,6 @@ impl Objective {
 
     fn priority(self) -> u8 {
         match self {
-            Self::DefendDeposit(_) => 6,
             Self::ContestDeposit(_) => 5,
             Self::RaidDeposit { .. }
             | Self::DenyDeposit(_)
@@ -359,7 +399,6 @@ impl Objective {
     fn label(self) -> String {
         match self {
             Self::HoldHome => "hold the home economy".to_string(),
-            Self::DefendDeposit(id) => format!("defend owned Resource Deposit {id}"),
             Self::ContestDeposit(id) => format!("contest neutral Resource Deposit {id}"),
             Self::RaidDeposit { deposit, target } => {
                 format!("raid enemy Resource Deposit {deposit} at target {target}")
@@ -374,10 +413,11 @@ impl Objective {
 
 impl IntentPlan {
     fn append_context(&self, explanation: &mut String) {
-        if let Some(front) = &self.staging {
-            explanation.push_str(&format!(", staging point {}", front.point()));
-        } else {
-            explanation.push_str(", no active staging point");
+        if let Some(front) = &self.frontline {
+            explanation.push_str(&format!(", Frontline at {}", front.edge));
+        }
+        if let Some(deposit) = self.mine_defense {
+            explanation.push_str(&format!(", temporary Defend at Resource Deposit {deposit}"));
         }
         explanation.push_str(&format!(
             ", owned Resource Deposits {:?}",
@@ -413,11 +453,11 @@ struct ForceEstimate {
 }
 
 mod economy;
+mod frontline;
 mod lifecycle;
 mod materialize;
 mod raid;
 mod spending;
-mod staging;
 mod strategy;
 
 #[cfg(test)]

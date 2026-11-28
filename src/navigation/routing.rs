@@ -310,6 +310,17 @@ impl Navigation {
             expansions: self.expansions.clone(),
         }
     }
+    /// Reuse geometry while keeping observation work out of gameplay's route caches.
+    pub(crate) fn isolated_geometry(&self) -> Navigation {
+        Navigation {
+            base: None,
+            chunks: Default::default(),
+            connections: Default::default(),
+            chunk_builds: Default::default(),
+            expansions: Default::default(),
+            ..self.shared_snapshot()
+        }
+    }
     /// Geometry replacing this hierarchy's obstacles. Chunks and edges out of reach of
     /// the changed shapes come from this hierarchy; only the rest get private caches.
     fn variant(&self, obstacles: Vec<Obstacle>) -> Navigation {
@@ -338,6 +349,17 @@ impl Navigation {
             expansions: self.expansions.clone(),
         }
     }
+    pub(crate) fn with_prospective_obstacle(&self, shape: Obstacle) -> Navigation {
+        self.variant(
+            self.obstacles
+                .iter()
+                .chain(&self.clearing)
+                .copied()
+                .chain([shape])
+                .collect(),
+        )
+    }
+
     fn rebuild_clearing_layer(&mut self) {
         self.clearing_layer = (!self.clearing.is_empty()).then(|| {
             let obstacles = self

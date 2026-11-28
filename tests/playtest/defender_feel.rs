@@ -561,6 +561,7 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
         .get_mut::<Charge>()
         .expect("authored Defender has Charge")
         .current = Tuning::default().charge.low_threshold;
+    common::spawn_charger_supply(&mut app, swarm, center + 220.0 * Vec2::Y);
     let builder = common::spawn_worker_at(&mut app, center + Vec2::X * 68.0);
 
     for _ in 0..120 {

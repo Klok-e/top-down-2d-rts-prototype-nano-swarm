@@ -32,7 +32,9 @@ use crate::{
         charge::{Charge, Charger, ChargerAssignment, ChargerProgress, minerals_to_fully_charge},
         gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
-        logistics_leg::{DestinationRole, PickupBuffer},
+        logistics_leg::{
+            DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
+        },
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
@@ -1144,21 +1146,9 @@ pub fn regional_allocation_acquisition_system(
     );
 }
 
-/// A Sink other Haulers are refilling whose unclaimed stock is short of a
-/// full Hauler load. Only a Charger emergency takes a pickup from it; other
-/// terminals wait for the load to land or draw from another Sink.
-fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
-    inbound > 0 && unclaimed < hauler_capacity
-}
-
 /// Base urgency of a startable production cycle. Lower base urgencies are
 /// Charger emergencies that sustain committed Defenders.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
-
-/// How much farther than a terminal's nearest stocked Source or Sink
-/// Stockpile another pickup may be: two cells, so near-equal pickups share the
-/// load.
-const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
 
 /// Let background route estimates settle for a few allocation passes before
 /// falling back to the ordinary refill for a waiting terminal.

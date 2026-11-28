@@ -26,7 +26,7 @@ Defender Population Demand is the greater of half the swarm's unique Swarm Tile 
 
 Empty Charge gives zero attack and defense. Positive Charge below the weakened threshold scales linearly from the configured strength floor (0.4 by default) to full strength at the threshold.
 
-Low-charge Defenders select the nearest valid supplied Charger in owned Defend paint. Each Charger admits up to its configured number of Defenders, within a swarm-wide rotation cap of half the living Defender population rounded down, with a minimum of one. Scarce capacity goes to the lowest Charge, then to staged Defenders, then by stable identity. Admission releases the current response. Recharged Defenders re-enter current response or staging allocation.
+Low-charge Defenders seek the earliest first recharge pulse over navigable routes to operational, supplied Chargers in owned Defend paint with admission capacity. A reachable Charger can still restore Charge when the first pulse comes after depletion. Each Charger admits up to its configured number of Defenders, within a swarm-wide rotation cap of half the living Defender population rounded down, with a minimum of one. Scarce capacity goes to the lowest Charge, then to staged Defenders, then by stable identity. Admission releases the current response. Recharged Defenders re-enter current response or staging allocation.
 
 Admission covers travel and charging. Casualties can reduce the cap below the number already admitted. Those Defenders finish, and new admissions wait until the active count falls below the cap. An invalid or destroyed Charger ends its rotations. Selecting a replacement requires fresh admission.
 

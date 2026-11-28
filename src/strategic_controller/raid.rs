@@ -1,38 +1,40 @@
-use super::{lifecycle::WorkBudget, *};
+use super::{lifecycle::WorkBudget, materialize::world_to_intent_cell, *};
 
 const MINIMUM_CHARGED_DEFENDERS: usize = 2;
 const MINIMUM_FORCE_STRENGTH: f32 = 1.5;
 const FORCE_ADVANTAGE: f32 = 1.15;
-const OPPOSITION_RADIUS: f32 = crate::ZONE_BLOCK_SIZE;
-pub(super) const READINESS_GRACE_TICKS: u64 = 5 * crate::SIMULATION_HZ as u64;
 
 #[derive(Default)]
 pub(super) struct RaidForces<'a> {
+    launch_strength: f32,
     friendly: Vec<(&'a BotState, f32)>,
     hostile: Vec<(&'a BotState, f32)>,
-    potential_strength: f32,
+}
+
+#[derive(Default)]
+pub(super) struct EdgeForce<'a> {
+    pub(super) fighters: Vec<&'a BotState>,
+    pub(super) arrived: bool,
+    pub(super) strength: f32,
+}
+
+impl EdgeForce<'_> {
+    pub(super) fn required_strength(opposition: f32) -> f32 {
+        if opposition > 0.0 {
+            MINIMUM_FORCE_STRENGTH.max(opposition * FORCE_ADVANTAGE)
+        } else {
+            1.0
+        }
+    }
+
+    pub(super) fn can_fight(&self, required: f32) -> bool {
+        self.strength >= required
+            && (required <= 1.0 || self.fighters.len() >= MINIMUM_CHARGED_DEFENDERS)
+    }
 }
 
 impl<'a> RaidForces<'a> {
-    pub(super) fn observe(
-        owner: SwarmId,
-        state: &GameState<'a>,
-        current: Option<&IntentPlan>,
-        budget: &mut WorkBudget,
-    ) -> Self {
-        let is_rear_garrison = |cell| {
-            current.is_some_and(|plan| {
-                !plan.primary_defend_cells.contains(&cell)
-                    && plan.desired.contains(&DesiredIntent {
-                        cell,
-                        kind: IntentKind::Defend,
-                    })
-                    && state
-                        .grid
-                        .cell(cell)
-                        .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-            })
-        };
+    pub(super) fn observe(owner: SwarmId, state: &GameState<'a>, budget: &mut WorkBudget) -> Self {
         let mut forces = Self::default();
         for bot in state.bots {
             if !budget.spend(1) {
@@ -41,21 +43,14 @@ impl<'a> RaidForces<'a> {
             if bot.kind != NanobotType::Defender || bot.health == 0 || !bot.position.is_finite() {
                 continue;
             }
-            let charge = if bot.charge.is_finite() && bot.max_charge > 0.0 {
-                (bot.charge / bot.max_charge).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
-            let strength = health * charge;
+            let strength = fighter_strength(bot, state.charge);
             if bot.owner == owner {
                 if bot.charge > state.charge.low_threshold
                     && strength > 0.0
                     && bot.defender_duty != DefenderDuty::Unavailable
-                    && !matches!(bot.defender_duty, DefenderDuty::StagingAt(cell) if is_rear_garrison(cell))
                 {
+                    forces.launch_strength += strength;
                     forces.friendly.push((bot, strength));
-                    forces.potential_strength += strength;
                 }
             } else if strength > 0.0 {
                 forces.hostile.push((bot, strength));
@@ -63,80 +58,85 @@ impl<'a> RaidForces<'a> {
         }
         forces
     }
-
     pub(super) fn can_launch(&self) -> bool {
         self.friendly.len() >= MINIMUM_CHARGED_DEFENDERS
-            && self.potential_strength >= MINIMUM_FORCE_STRENGTH
+            && self.launch_strength >= MINIMUM_FORCE_STRENGTH
     }
 
-    pub(super) fn ready(
+    pub(super) fn at_edge(
         &self,
-        approach: &[Vec2],
-        target: Vec2,
-        contributes: impl Fn(&BotState) -> bool,
+        ground: Vec2,
+        coverage: &HashSet<IVec2>,
+        owner: SwarmId,
+        state: &GameState<'_>,
         budget: &mut WorkBudget,
-    ) -> Option<bool> {
-        if !self.can_launch() {
-            return Some(false);
-        }
-        let mut available = 0;
-        let mut friendly = 0.0;
+    ) -> Option<EdgeForce<'a>> {
+        let edge = world_to_intent_cell(ground);
+        let mut local = EdgeForce::default();
         for &(bot, strength) in &self.friendly {
             if !budget.spend(1) {
                 return None;
             }
-            if !contributes(bot) {
+            let cell = world_to_intent_cell(bot.position);
+            if (cell - edge).abs().max_element() > 1 {
                 continue;
             }
-            available += 1;
-            friendly += strength;
+            let elsewhere = match bot.defender_duty {
+                DefenderDuty::StagingAt(cell) => !coverage.is_empty() && !coverage.contains(&cell),
+                DefenderDuty::RespondingTo(position) => {
+                    (world_to_intent_cell(position) - edge).abs().max_element() > 1
+                }
+                _ => false,
+            };
+            if elsewhere
+                || !state
+                    .terrain
+                    .iter()
+                    .all(|rock| budget.spend(1) && rock.segment_clear(bot.position, ground))
+            {
+                continue;
+            }
+            local.arrived |= cell == edge
+                && (coverage.is_empty()
+                    || state
+                        .grid
+                        .cell(cell)
+                        .is_some_and(|c| c.has_owned(IntentKind::Defend, owner)));
+            local.strength += strength;
+            local.fighters.push(bot);
         }
-        if available < MINIMUM_CHARGED_DEFENDERS || friendly < MINIMUM_FORCE_STRENGTH {
-            return Some(false);
-        }
-        let mut opposition = 0.0;
-        for &(bot, strength) in &self.hostile {
+        Some(local)
+    }
+
+    pub(super) fn opposition(
+        &self,
+        start: Vec2,
+        end: Vec2,
+        budget: &mut WorkBudget,
+    ) -> Option<f32> {
+        let approach = end - start;
+        let length_squared = approach.length_squared();
+        let mut strength = 0.0;
+        for &(bot, hostile) in &self.hostile {
             if !budget.spend(1) {
                 return None;
             }
-            if near_approach(bot.position, approach, target, budget)? {
-                opposition += strength;
-                if friendly < opposition * FORCE_ADVANTAGE {
-                    return Some(false);
-                }
+            let fraction = if length_squared > 0.0 {
+                ((bot.position - start).dot(approach) / length_squared).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if bot.position.distance_squared(start + approach * fraction)
+                <= crate::ZONE_BLOCK_SIZE.powi(2)
+            {
+                strength += hostile;
             }
         }
-        Some(true)
+        Some(strength)
     }
 }
 
-fn near_approach(
-    position: Vec2,
-    route: &[Vec2],
-    target: Vec2,
-    budget: &mut WorkBudget,
-) -> Option<bool> {
-    let radius_squared = OPPOSITION_RADIUS.powi(2);
-    if position.distance_squared(target) <= radius_squared {
-        return Some(true);
-    }
-    for segment in route.windows(2) {
-        if !budget.spend(1) {
-            return None;
-        }
-        if distance_squared_to_segment(position, segment[0], segment[1]) <= radius_squared {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
-pub(super) fn distance_squared_to_segment(position: Vec2, start: Vec2, end: Vec2) -> f32 {
-    let offset = end - start;
-    let length_squared = offset.length_squared();
-    if length_squared == 0.0 {
-        return position.distance_squared(start);
-    }
-    let fraction = ((position - start).dot(offset) / length_squared).clamp(0.0, 1.0);
-    position.distance_squared(start + fraction * offset)
+pub(super) fn fighter_strength(bot: &BotState, charge: &crate::tuning::ChargeTuning) -> f32 {
+    let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
+    health * crate::nanobot::charge_strength_multiplier(bot.charge, charge)
 }

@@ -166,8 +166,6 @@ tuning_schema! {
         controller_review_period_ticks: u64 = 30 => ("Controller review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         controller_switch_margin: f32 = 1.15 => ("Controller switch margin", "", 1.0, 0.05, 0.0, 1_000_000.0);
         controller_switch_bias: f32 = 10.0 => ("Controller switch bias", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        strategy_staging_spacing_cells: u32 = 3 => ("Staging point spacing", "cells", 1.0, 1.0, 1.0, 64.0);
-        strategy_staging_arrival_fraction: f32 = 0.6 => ("Staging arrival fraction", "%", 100.0, 5.0, 0.1, 1.0);
         strategy_ledger_supply_weight: f32 = 0.1 => ("ledger supply weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
         strategy_buffer_supply_weight: f32 = 0.05 => ("buffer supply weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
         strategy_readiness_supply_target: f32 = 80.0 => ("readiness supply target", "", 1.0, 0.05, 0.0, 1_000_000.0);
@@ -180,7 +178,7 @@ tuning_schema! {
         strategy_mineral_reserve: u32 = 24 => ("Defender mineral reserve", "minerals", 1.0, 1.0, 0.0, 1_000_000.0);
         strategy_charger_reserve: u32 = 12 => ("Charger mineral reserve", "minerals", 1.0, 1.0, 1.0, 1_000_000.0);
         strategy_defender_baseline: u32 = 4 => ("Baseline Defender demand", "Defenders", 1.0, 1.0, 1.0, 48.0);
-        strategy_income_spending_weight: f32 = 0.8 => ("Income available for upkeep", "%", 100.0, 5.0, 0.0, 1.0);
+        strategy_income_spending_weight: f32 = 0.8 => ("Mineral deliveries available for upkeep", "%", 100.0, 5.0, 0.0, 1.0);
         strategy_bank_spending_seconds: f32 = 45.0 => ("Reserve surplus spending horizon", "s", 1.0, 1.0, 1.0, 1_000.0);
         strategy_production_room_cells: u32 = 2 => ("Build room per economic site", "cells", 1.0, 1.0, 0.0, 4.0);
         strategy_raid_charger_value: f32 = 95.0 => ("raid charger value", "", 1.0, 0.05, 0.0, 1_000_000.0);
@@ -202,7 +200,7 @@ tuning_schema! {
         strategy_force_base_weight: f32 = 0.35 => ("force base weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
         strategy_force_charge_weight: f32 = 0.65 => ("force charge weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
     }
-    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight]
+    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction]
     presentation: PresentationTuning {
         effects_intensity: f32 = 1.0 => ("Combat effects intensity", "", 1.0, 0.1, 0.0, 4.0);
         bloom_intensity: f32 = 0.3 => ("Bloom intensity", "", 1.0, 0.05, 0.0, 1.2);

@@ -5,7 +5,7 @@
 //! shader storage buffers. The GPU zone material reads from this resource via a
 //! mirror system; the resource itself never reads from rendering.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     input::{ButtonInput, keyboard::KeyCode},
@@ -81,9 +81,13 @@ impl IntentCell {
 
     /// True when `swarm` has its own `kind` intent at this cell.
     pub fn has_owned(&self, kind: IntentKind, swarm: SwarmId) -> bool {
+        self.owned_mask(swarm) & kind.bit() != 0
+    }
+
+    pub(crate) fn owned_mask(&self, swarm: SwarmId) -> u8 {
         self.swarm_layers
             .binary_search_by_key(&swarm.0, |(owner, _)| owner.0)
-            .is_ok_and(|index| self.swarm_layers[index].1 & kind.bit() != 0)
+            .map_or(0, |index| self.swarm_layers[index].1)
     }
 
     /// Owners of `kind` in ascending swarm-ID order.
@@ -154,6 +158,7 @@ pub struct IntentGrid {
     /// Non-empty cells in deterministic `(y, x)` order. Simulation systems use
     /// this sparse index instead of scanning the million-cell map every tick.
     active_cells: Vec<IVec2>,
+    swarm_tile_counts: HashMap<SwarmId, usize>,
     /// Cells awaiting render-mirror consumption.
     render_dirty: HashSet<IVec2>,
     /// Cells awaiting actionable-projection consumption.
@@ -170,6 +175,7 @@ impl IntentGrid {
             revision: 0,
             cells: vec![IntentCell::default(); size],
             active_cells: Vec::new(),
+            swarm_tile_counts: HashMap::new(),
             render_dirty: HashSet::new(),
             projection_dirty: HashSet::new(),
         }
@@ -226,7 +232,11 @@ impl IntentGrid {
         }
         let idx = self.index(point);
         let was_empty = self.cells[idx].is_empty();
+        let owners = self.cells[idx].swarm_layers.len();
         if self.cells[idx].paint(kind, swarm) {
+            if self.cells[idx].swarm_layers.len() > owners {
+                *self.swarm_tile_counts.entry(swarm).or_default() += 1;
+            }
             if was_empty {
                 self.insert_active(point);
             }
@@ -242,7 +252,18 @@ impl IntentGrid {
             return false;
         }
         let idx = self.index(point);
+        let owners = self.cells[idx].swarm_layers.len();
         if self.cells[idx].erase(kind, swarm) {
+            if self.cells[idx].swarm_layers.len() < owners {
+                let count = self
+                    .swarm_tile_counts
+                    .get_mut(&swarm)
+                    .expect("painted owner has territory");
+                *count -= 1;
+                if *count == 0 {
+                    self.swarm_tile_counts.remove(&swarm);
+                }
+            }
             if self.cells[idx].is_empty() {
                 self.remove_active(point);
             }
@@ -306,16 +327,15 @@ impl IntentGrid {
             .map(|point| (point, &self.cells[self.index(point)]))
     }
 
+    pub(crate) fn swarm_tile_count(&self, swarm: SwarmId) -> usize {
+        self.swarm_tile_counts.get(&swarm).copied().unwrap_or(0)
+    }
+
     /// Unique cells containing any of `swarm`'s intent, in row-major order.
     /// Overlapping cells independently belong to each owner.
     pub fn swarm_tiles(&self, swarm: SwarmId) -> Vec<IVec2> {
         self.iter_active_cells()
-            .filter_map(|(point, cell)| {
-                cell.swarm_layers
-                    .binary_search_by_key(&swarm.0, |(owner, _)| owner.0)
-                    .is_ok()
-                    .then_some(point)
-            })
+            .filter_map(|(point, cell)| (cell.owned_mask(swarm) != 0).then_some(point))
             .collect()
     }
 
@@ -555,7 +575,11 @@ mod tests {
         assert_eq!(grid.swarm_tiles(SwarmId(2)), vec![overlap]);
         assert!(grid.swarm_tiles(SwarmId(3)).is_empty());
 
+        assert_eq!(grid.swarm_tile_count(SwarmId(7)), 3);
+        assert_eq!(grid.swarm_tile_count(SwarmId(2)), 1);
         grid.erase(overlap, IntentKind::Defend, SwarmId(7));
+        assert_eq!(grid.swarm_tile_count(SwarmId(7)), 2);
+        assert_eq!(grid.swarm_tile_count(SwarmId(9)), 1);
         assert_eq!(grid.swarm_tiles(SwarmId(7)), vec![first, last]);
         assert_eq!(grid.swarm_tiles(SwarmId(9)), vec![overlap]);
     }

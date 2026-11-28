@@ -56,6 +56,12 @@ impl DefenderRout {
     }
 }
 
+impl DefenderEngagements {
+    pub(crate) fn safe_rout_cell(&self, swarm: SwarmId, cell: IVec2, radius: f32) -> bool {
+        !self.hostile_near(get_world_from_zone(cell), swarm, radius)
+    }
+}
+
 fn retreat_cells(
     swarm: SwarmId,
     grid: &IntentGrid,
@@ -72,7 +78,7 @@ fn retreat_cells(
     }
     cells.retain(|&cell| {
         reachability.is_none_or(|map| map.contains(swarm, cell, grid))
-            && !engagements.hostile_near(get_world_from_zone(cell), swarm, radius)
+            && engagements.safe_rout_cell(swarm, cell, radius)
     });
     cells
 }

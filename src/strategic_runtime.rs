@@ -9,22 +9,26 @@ use mines::MineHistory;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
 };
 
 use crate::{
-    intent::IntentGrid,
+    intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ClearingEvacuation, Commitment,
-        DefenderDisengagement, DefenderResponse, DefenderRout, DefenderStagingAssignments,
-        DirectMovementComponent, DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas,
+        Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ChargerServiceReservation,
+        ClearingEvacuation, Commitment, DefenderDisengagement, DefenderEngagements,
+        DefenderResponse, DefenderRout, DefenderStagingAssignments, DirectMovementComponent,
+        DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS,
         HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
         NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
         PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
         ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId,
-        SwarmMember, WorkBlocked, construction_access::ConstructionAccess, effective_attack,
-        find_deposit_source_stockpile_placement, footprint_intent_cells, gather_worker_slots,
+        SwarmMember, WorkBlocked,
+        charger_service::{ChargerService, ServiceForecast},
+        construction_access::ConstructionAccess,
+        effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
+        gather_worker_slots,
     },
     navigation::{Navigation, Obstacle, RouteGoal, RouteOutcome},
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -33,9 +37,9 @@ use crate::{
         buffered_minerals,
     },
     strategic_controller::{
-        BotState, BuildFootprint, Controller, DefenderDuty, DepositState, EconomyObservation,
-        GameState, IntentEditAction, MineObservationAt, SourceCheck, StructureKind, StructureState,
-        SupplyState, SwarmState,
+        BotState, BuildFootprint, ChargerSupport, Controller, DefenderDuty, DepositState,
+        EconomyObservation, FrontlineSupport, GameState, IntentEditAction, MineObservationAt,
+        SourceCheck, StructureKind, StructureState, SupplyState, SwarmState,
     },
     terrain::RockFormation,
 };
@@ -82,6 +86,8 @@ impl Plugin for StrategicControllerPlugin {
 pub struct ControllerProfile {
     pub reviews: u64,
     pub intent_edits: u64,
+    #[serde(default)]
+    pub defend_erased: u64,
     pub work_units: u64,
     pub last_explanation: String,
 }
@@ -155,20 +161,19 @@ impl StrategicRouteCache {
 }
 
 #[derive(Default)]
-struct MineralIncomeHistory {
+struct MineralFlowHistory {
     samples: VecDeque<(u64, u64)>,
 }
 
-impl MineralIncomeHistory {
-    fn per_second(&mut self, tick: u64, extracted: u64) -> f32 {
+impl MineralFlowHistory {
+    fn per_second(&mut self, tick: u64, total: u64, window_ticks: u64, min_seconds: f32) -> f32 {
         const TICKS_PER_SECOND: u64 = crate::SIMULATION_HZ as u64;
-        const INCOME_WINDOW_SECONDS: u64 = 8;
 
         if self
             .samples
             .back()
             .is_some_and(|&(previous_tick, previous_total)| {
-                tick < previous_tick || extracted < previous_total
+                tick < previous_tick || total < previous_total
             })
         {
             self.samples.clear();
@@ -176,24 +181,29 @@ impl MineralIncomeHistory {
         if self.samples.back().is_none_or(|&(previous_tick, _)| {
             tick.saturating_sub(previous_tick) >= TICKS_PER_SECOND
         }) {
-            self.samples.push_back((tick, extracted));
+            self.samples.push_back((tick, total));
         }
-        while self.samples.len() > 1
-            && tick.saturating_sub(self.samples[1].0) >= INCOME_WINDOW_SECONDS * TICKS_PER_SECOND
-        {
+        while self.samples.len() > 1 && tick.saturating_sub(self.samples[1].0) >= window_ticks {
             self.samples.pop_front();
         }
 
-        let (start, total) = self.samples[0];
+        let (start, start_total) = self.samples[0];
         let elapsed_seconds = (tick - start) as f32 / TICKS_PER_SECOND as f32;
-        (extracted - total) as f32 / elapsed_seconds.max(1.0)
+        (total - start_total) as f32 / elapsed_seconds.max(min_seconds)
     }
+}
+
+#[derive(Default)]
+struct SwarmMineralFlows {
+    extraction: MineralFlowHistory,
+    delivery: MineralFlowHistory,
 }
 
 #[derive(Default)]
 struct StrategicObservations {
     routes: StrategicRouteCache,
     previous_positions: HashMap<Entity, Vec2>,
+    last_charger: HashMap<Entity, Entity>,
     mines: HashMap<(SwarmId, Entity), MineHistory>,
     active_workers: HashMap<(SwarmId, Entity), u32>,
     unladen_gatherers: HashMap<(SwarmId, Entity), u32>,
@@ -249,8 +259,8 @@ fn strategic_intent_system(
             ),
             (
                 Option<&Commitment>,
-                Has<ChargerAssignment>,
-                Has<ChargerProgress>,
+                Option<&ChargerAssignment>,
+                Option<&ChargerProgress>,
                 Has<DefenderDisengagement>,
                 Has<DefenderRout>,
                 Has<ClearingEvacuation>,
@@ -271,6 +281,7 @@ fn strategic_intent_system(
             Option<&Charger>,
             Option<&PlannedStructure>,
             Option<&SinkUpkeep>,
+            Option<&ChargerServiceReservation>,
         ),
         Or<(
             With<Structure>,
@@ -285,10 +296,12 @@ fn strategic_intent_system(
     ledger: Res<ResourceLedger>,
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
-    (navigation, staging_assignments, construction): (
+    (navigation, staging_assignments, construction, charger_service, engagements): (
         Res<Navigation>,
         Option<Res<DefenderStagingAssignments>>,
         ConstructionAccess,
+        ChargerService,
+        Option<Res<DefenderEngagements>>,
     ),
     (time, mut combat): (Res<Time<Fixed>>, MessageReader<ResolvedCombatFact>),
     economy: (
@@ -299,7 +312,7 @@ fn strategic_intent_system(
     ),
     mut telemetry: ResMut<ControllerTelemetry>,
     mut observations: Local<StrategicObservations>,
-    mut income_history: Local<BTreeMap<Entity, MineralIncomeHistory>>,
+    mut mineral_flows: Local<BTreeMap<Entity, SwarmMineralFlows>>,
 ) {
     let (outcome, gather_quotas, haul_quotas, population_demand) = economy;
     if controllers.is_empty()
@@ -314,6 +327,7 @@ fn strategic_intent_system(
     let StrategicObservations {
         routes,
         previous_positions,
+        last_charger,
         mines,
         active_workers,
         unladen_gatherers,
@@ -331,12 +345,14 @@ fn strategic_intent_system(
         }
     }
     mine_pressure.clear_links();
-    income_history.retain(|entity, _| owners.contains_key(entity));
+    mineral_flows.retain(|entity, _| owners.contains_key(entity));
     previous_positions.retain(|entity, _| bots.get(*entity).is_ok());
     active_workers.clear();
     unladen_gatherers.clear();
     let mut supply = BTreeMap::<SwarmId, EconomyObservation>::new();
     let mut reserved_room = HashMap::<Entity, u32>::new();
+    last_charger.retain(|bot, charger| bots.contains(*bot) && structures.contains(*charger));
+    let mut rotating = HashSet::new();
     let mut bot_states: Vec<_> = bots
         .iter()
         .map(
@@ -403,6 +419,14 @@ fn strategic_intent_system(
                         _ => {}
                     }
                 }
+                if health.current > 0
+                    && let Some(charger) = assigned_charger
+                        .map(|assignment| assignment.charger)
+                        .or_else(|| charging.map(|progress| progress.charger))
+                {
+                    last_charger.insert(entity, charger);
+                    rotating.insert(charger);
+                }
                 let position = transform.translation.truncate();
                 if *kind == NanobotType::Defender
                     && health.current > 0
@@ -416,8 +440,8 @@ fn strategic_intent_system(
                 let defender_duty = if *kind != NanobotType::Defender {
                     DefenderDuty::Available
                 } else if commitment.is_some_and(|task| *task != Commitment::Idle)
-                    || assigned_charger
-                    || charging
+                    || assigned_charger.is_some()
+                    || charging.is_some()
                     || disengaging
                     || routing
                     || evacuating
@@ -478,8 +502,18 @@ fn strategic_intent_system(
             .as_ref()
             .is_some_and(|quotas| quotas.economy(*owner).is_some())
     });
-    for (_, &owner, _) in &swarms {
+    for (entity, &owner, _) in &swarms {
         let entry = supply.entry(owner).or_default();
+        entry.delivered_per_second = mineral_flows
+            .entry(entity)
+            .or_default()
+            .delivery
+            .per_second(
+                tick,
+                ledger.delivered_minerals_for(owner),
+                HAUL_WINDOW_TICKS,
+                HAUL_WINDOW_TICKS as f32 / crate::SIMULATION_HZ as f32,
+            );
         let Some(gather) = gather_quotas
             .as_ref()
             .and_then(|quotas| quotas.economy(owner))
@@ -508,6 +542,14 @@ fn strategic_intent_system(
     let mut economies = BTreeMap::<SwarmId, MineralBuffers>::new();
     let mut sources = Vec::new();
     let mut build_footprints = Vec::new();
+    let mut charger_support = Vec::new();
+    let mut charger_users = HashMap::<Entity, Vec<u64>>::new();
+    for (&bot, &charger) in last_charger.iter() {
+        charger_users
+            .entry(charger)
+            .or_default()
+            .push(bot.to_bits());
+    }
     let mut structure_states: Vec<_> = structures
         .iter()
         .filter_map(
@@ -522,6 +564,7 @@ fn strategic_intent_system(
                 charger,
                 plan,
                 upkeep,
+                reservation,
             )| {
                 let owner = match owner {
                     Some(owner) => Some(*owners.get(&owner.0)?),
@@ -571,6 +614,30 @@ fn strategic_intent_system(
                 }
                 let owner = owner?;
                 let health = condition.map_or(tuning.construction.max_health, |c| c.health);
+                let planned = plan.is_some_and(|plan| plan.kind == PlannedKind::Charger);
+                if let Some(transform) = transform
+                    && health > 0
+                    && (planned || charger.is_some())
+                {
+                    let (center, half) = Obstacle::structure(transform).bounds();
+                    charger_support.push(ChargerSupport {
+                        region: InteractionRegion::structure(transform),
+                        owner,
+                        id: entity.to_bits(),
+                        center,
+                        half,
+                        planned,
+                        stocked: charger.is_some_and(|c| {
+                            crate::nanobot::charger_can_serve_in_owned_zone(
+                                c, owner, condition, &grid,
+                            )
+                        }),
+                        pending: reservation.is_some_and(|r| r.is_pending(&time)),
+                        promised: reservation.map_or_else(Vec::new, |r| r.defenders.clone()),
+                        users: charger_users.remove(&entity).unwrap_or_default(),
+                        rotating: rotating.contains(&entity),
+                    });
+                }
                 let needs_build = match kind {
                     StructureKind::Planned => plan.is_some_and(|plan| {
                         plan.kind.placement_intent() == crate::intent::IntentKind::Build
@@ -620,10 +687,16 @@ fn strategic_intent_system(
                 id: *id,
                 home: position.map_or(Vec2::ZERO, |t| t.translation.truncate()),
                 minerals: economy.banked_minerals,
-                mineral_income_per_second: income_history
+                mineral_income_per_second: mineral_flows
                     .entry(entity)
                     .or_default()
-                    .per_second(tick, ledger.extracted_minerals_for(*id)),
+                    .extraction
+                    .per_second(
+                        tick,
+                        ledger.extracted_minerals_for(*id),
+                        8 * crate::SIMULATION_HZ as u64,
+                        1.0,
+                    ),
             }
         })
         .collect();
@@ -830,7 +903,7 @@ fn strategic_intent_system(
                     .chain(
                         structures
                             .iter()
-                            .filter(|(_, _, _, _, facility, stockpile, _, charger, plan, _)| {
+                            .filter(|(_, _, _, _, facility, stockpile, _, charger, plan, ..)| {
                                 facility.is_some()
                                     || stockpile.is_some()
                                     || charger.is_some()
@@ -886,7 +959,74 @@ fn strategic_intent_system(
         observation.worker_capacity = ring_limit.min(usable_room.div_ceil(carry_capacity));
         Some(observation)
     };
+    let estimate_service = |owner,
+                            sites: Option<&[u64]>,
+                            defenders: &[&BotState],
+                            allow_work: &mut dyn FnMut() -> bool| {
+        let mut ids = Vec::with_capacity(defenders.len());
+        for bot in defenders {
+            if !allow_work() {
+                return Vec::new();
+            }
+            ids.push(Entity::from_bits(bot.id));
+        }
+        charger_service.timely_defenders_at(
+            owner,
+            &grid,
+            &ids,
+            |entity| sites.is_none_or(|ids| ids.binary_search(&entity.to_bits()).is_ok()),
+            if sites.is_some() {
+                ServiceForecast::Handoff
+            } else {
+                ServiceForecast::Frontline
+            },
+            allow_work,
+        )
+    };
+    let frontline_service = |owner, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+        estimate_service(owner, None, bots, work)
+            .into_iter()
+            .map(Entity::to_bits)
+            .collect()
+    };
+    let handoff_service =
+        |owner, sites: &[u64], bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+            estimate_service(owner, Some(sites), bots, work).len()
+        };
+    let withdrawal_service =
+        |owner, site, on_frontline: bool, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+            let mut ids = Vec::with_capacity(bots.len());
+            for bot in bots {
+                if !work() {
+                    return false;
+                }
+                ids.push(Entity::from_bits(bot.id));
+            }
+            !charger_service
+                .timely_defenders_at(
+                    owner,
+                    &grid,
+                    &ids,
+                    |entity| entity.to_bits() == site,
+                    ServiceForecast::Withdrawal {
+                        hold_site: on_frontline.then(|| Entity::from_bits(site)),
+                    },
+                    work,
+                )
+                .is_empty()
+        };
+    let rout_safe = |owner, cell| {
+        engagements
+            .as_ref()
+            .is_none_or(|e| e.safe_rout_cell(owner, cell, tuning.combat.rout_radius))
+    };
     let state = GameState {
+        frontline_support: FrontlineSupport {
+            chargers: &charger_support,
+            handoff_service: Some(&handoff_service),
+            withdrawal_service: Some(&withdrawal_service),
+            rout_safe: Some(&rout_safe),
+        },
         grid: &grid,
         swarms: &swarm_states,
         bots: &bot_states,
@@ -898,6 +1038,7 @@ fn strategic_intent_system(
         reachability: Some(&reachability),
         route_query: Some(&route_query),
         mine_query: Some(&mine_query),
+        frontline_service: Some(&frontline_service),
         supply: Some(SupplyState {
             economies: &supply,
             logistics: &tuning.logistics,
@@ -938,7 +1079,7 @@ fn strategic_intent_system(
                 IntentEditAction::Paint => IntentWriteAction::Paint,
                 IntentEditAction::Erase => IntentWriteAction::Erase,
             };
-            if let Err(error) = apply_reachable_intent(
+            match apply_reachable_intent(
                 &mut grid,
                 &reachability,
                 owner,
@@ -946,7 +1087,16 @@ fn strategic_intent_system(
                 edit.kind,
                 action,
             ) {
-                log::error!("Strategic Controller emitted rejected intent edit: {error}");
+                Ok(true)
+                    if edit.kind == IntentKind::Defend
+                        && edit.action == IntentEditAction::Erase =>
+                {
+                    telemetry.profiles.entry(owner.0).or_default().defend_erased += 1;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::error!("Strategic Controller emitted rejected intent edit: {error}")
+                }
             }
         }
     }
@@ -985,6 +1135,22 @@ pub fn reconcile_controller_tuning(
 mod tests {
     use super::*;
     use crate::navigation::Obstacle;
+
+    #[test]
+    fn delivery_rate_spreads_new_shipments_over_the_window_and_expires_old_shipments() {
+        let second = crate::SIMULATION_HZ as u64;
+        let mut history = MineralFlowHistory::default();
+        assert_eq!(history.per_second(0, 80, 20 * second, 20.0), 0.0);
+        assert_eq!(history.per_second(second, 100, 20 * second, 20.0), 1.0);
+
+        for elapsed in 2..=20 {
+            assert_eq!(
+                history.per_second(elapsed * second, 100, 20 * second, 20.0),
+                1.0
+            );
+        }
+        assert_eq!(history.per_second(21 * second, 100, 20 * second, 20.0), 0.0);
+    }
 
     #[test]
     fn revalidation_drops_unreachable_outcomes_and_keeps_clear_found_routes() {

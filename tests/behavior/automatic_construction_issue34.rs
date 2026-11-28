@@ -368,10 +368,12 @@ fn charger_placement_rejects_planned_sink_stockpile_overlap() {
     // candidate overlaps.
     let mut app = common::sim_app_with_charge_planned();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
+    common::spawn_worker_at(&mut app, Vec2::new(65.0, 400.0));
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
     paint_defend(&mut app, cell);
     let swarm = common::spawn_swarm_at(&mut app, center);
+    common::spawn_charger_supply(&mut app, swarm, center + 220.0 * Vec2::X);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut()
         .entity_mut(defender)
@@ -390,7 +392,7 @@ fn charger_placement_rejects_planned_sink_stockpile_overlap() {
         .entity_mut(sink_plan)
         .insert(OwnerSwarm(swarm));
 
-    for _ in 0..5 {
+    for _ in 0..100 {
         app.update();
     }
 

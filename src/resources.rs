@@ -185,6 +185,7 @@ pub struct ResourceLedger {
     swarm_totals: HashMap<crate::nanobot::SwarmId, HashMap<ResourceKind, u32>>,
     extracted_minerals: HashMap<crate::nanobot::SwarmId, u64>,
     consumed_minerals: HashMap<crate::nanobot::SwarmId, u64>,
+    delivered_minerals: HashMap<crate::nanobot::SwarmId, u64>,
     worker_deliveries: HashMap<(crate::nanobot::SwarmId, Entity), WorkerDeliveryTotals>,
 }
 
@@ -263,6 +264,21 @@ impl ResourceLedger {
             .get(&(swarm, deposit))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub(crate) fn record_terminal_delivery(
+        &mut self,
+        swarm: crate::nanobot::SwarmId,
+        kind: ResourceKind,
+        amount: u32,
+    ) {
+        if kind == ResourceKind::Minerals && amount > 0 {
+            *self.delivered_minerals.entry(swarm).or_default() += u64::from(amount);
+        }
+    }
+
+    pub(crate) fn delivered_minerals_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
+        self.delivered_minerals.get(&swarm).copied().unwrap_or(0)
     }
 
     /// Spend resources at a terminal: a production cycle or a Charger pulse.
