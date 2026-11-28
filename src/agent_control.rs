@@ -127,6 +127,7 @@ pub enum AgentCommand {
     BattleStats {
         after_sample: Option<u64>,
         after_hitch: Option<u64>,
+        after_mineral_starvation_onset: Option<u64>,
     },
     StateGet {
         cell_offset: u32,
@@ -1167,8 +1168,11 @@ fn execute_agent_command(
         AgentCommand::BattleStats {
             after_sample,
             after_hitch,
+            after_mineral_starvation_onset,
         } => match world.get_resource::<crate::battle_statistics::BattleRun>() {
-            Some(run) => run.stats_payload(after_sample, after_hitch),
+            Some(run) => {
+                run.stats_payload(after_sample, after_hitch, after_mineral_starvation_onset)
+            }
             None => {
                 return AgentResponse::failure(
                     request.id,
@@ -2183,6 +2187,7 @@ struct PerfHitchesParams {
 struct BattleStatsParams {
     after_sample: Option<u64>,
     after_hitch: Option<u64>,
+    after_mineral_starvation_onset: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2231,6 +2236,7 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
             AgentCommand::BattleStats {
                 after_sample: params.after_sample,
                 after_hitch: params.after_hitch,
+                after_mineral_starvation_onset: params.after_mineral_starvation_onset,
             }
         }
         "state.get" => {

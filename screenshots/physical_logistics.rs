@@ -19,11 +19,15 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::match_banner::MatchBannerRoot,
 };
 
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, assert_logistics_operational, clear_intent,
+    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+};
 
 #[derive(Resource)]
 struct PhysicalLogisticsTargets {
     indicators: Vec<(Entity, StructureOverlayKind)>,
+    operational: [Entity; 2],
     delivery: Option<Delivery>,
 }
 
@@ -83,18 +87,7 @@ pub fn physical_logistics(ctx: &mut TestContext) -> TestFlow {
 }
 
 fn begin_delivery_after_pickup_loss(world: &mut World, delivery: Delivery) {
-    let owner = world
-        .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
-        .iter(world)
-        .find(|(_, id)| **id == SwarmId::PLAYER)
-        .unwrap()
-        .0;
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::NEG_Y, IntentKind::Build, SwarmId::PLAYER);
-    world
-        .entity_mut(delivery.facility)
-        .insert(OwnerSwarm(owner));
+    assert_logistics_operational(world, &[delivery.facility]);
     let facility = world.get::<Transform>(delivery.facility).unwrap();
     let current = world.get::<Transform>(delivery.hauler).unwrap();
     let position = InteractionRegion::structure(facility).approach(current.translation.truncate());
@@ -105,6 +98,7 @@ fn begin_delivery_after_pickup_loss(world: &mut World, delivery: Delivery) {
         1,
     );
     reservation.source_remaining = 0;
+    let pulse_ticks = world.resource::<Tuning>().logistics.material_work_ticks;
     world.entity_mut(delivery.hauler).insert((
         Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
         Cargo {
@@ -118,7 +112,7 @@ fn begin_delivery_after_pickup_loss(world: &mut World, delivery: Delivery) {
         },
         reservation,
         MaterialWorkProgress {
-            ticks_elapsed: Tuning::default().logistics.material_work_ticks - 1,
+            ticks_elapsed: pulse_ticks - 1,
         },
     ));
     assert!(world.despawn(delivery.pickup));
@@ -163,6 +157,11 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     let charger = spawn_charger(world, Vec2::new(150.0, -35.0));
     let worker = spawn_cargo_bot(world, Vec2::new(-55.0, 70.0), NanobotType::Worker, 3);
     let hauler = spawn_cargo_bot(world, Vec2::new(55.0, 70.0), NanobotType::Hauler, 12);
+    let owner = player_swarm(world);
+    for entity in [source, facility] {
+        world.entity_mut(entity).insert(OwnerSwarm(owner));
+        paint_logistics_footprint(world, entity);
+    }
     world.entity_mut(hauler).insert(LogisticsReservation {
         source,
         destination: facility,
@@ -181,6 +180,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     });
 
     PhysicalLogisticsTargets {
+        operational: [source, facility],
         indicators: vec![
             (source, StructureOverlayKind::Stockpile),
             (sink, StructureOverlayKind::Stockpile),
@@ -289,6 +289,10 @@ fn assert_scene_indicators(world: &mut World) {
         })
         .collect();
     assert_eq!(overlays.len(), targets.len());
+    assert_logistics_operational(
+        world,
+        &world.resource::<PhysicalLogisticsTargets>().operational,
+    );
     for expected in targets {
         assert!(
             overlays
@@ -316,6 +320,7 @@ fn assert_scene_indicators(world: &mut World) {
 struct RestartScene {
     facility: Entity,
     fast_pickup: Entity,
+    full_pickup: Entity,
     fast_hauler: Entity,
     slow_hauler: Entity,
     phase: RestartCapture,
@@ -346,12 +351,7 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
                 .entity_mut(controller)
                 .remove::<StrategicController>();
         }
-        let mut grid = IntentGrid::new(16, 16);
-        grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
-        for cell in [IVec2::NEG_X, IVec2::ZERO] {
-            grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        }
-        ctx.world.insert_resource(grid);
+        clear_intent(ctx.world);
         let scene = spawn_restart_scene(ctx.world);
         ctx.world.insert_resource(scene);
     }
@@ -367,6 +367,10 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
     }
 
     let scene = ctx.world.resource::<RestartScene>();
+    assert_logistics_operational(
+        ctx.world,
+        &[scene.facility, scene.fast_pickup, scene.full_pickup],
+    );
     let facility = ctx.world.get::<ProductionFacility>(scene.facility).unwrap();
     let fast_claim = ctx.world.get::<LogisticsReservation>(scene.fast_hauler);
     let fast_cargo = ctx
@@ -432,12 +436,7 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
         structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     };
 
-    let owner = world
-        .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
-        .iter(world)
-        .find(|(_, id)| **id == SwarmId::PLAYER)
-        .unwrap()
-        .0;
+    let owner = player_swarm(world);
     let mut tuning = world.resource_mut::<Tuning>();
     tuning.production.cost_per_bot = 5;
     tuning.production.input_capacity = 10;
@@ -469,6 +468,7 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
             StructureVisual::completed(kind),
             OwnerSwarm(owner),
         ));
+        paint_logistics_footprint(world, entity);
     }
     let hauler = |world: &mut World, position: Vec2| {
         world
@@ -505,8 +505,17 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
     RestartScene {
         facility,
         fast_pickup,
+        full_pickup,
         fast_hauler,
         slow_hauler,
         phase: RestartCapture::AwaitingPickup,
     }
+}
+
+fn player_swarm(world: &mut World) -> Entity {
+    world
+        .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+        .iter(world)
+        .find_map(|(entity, &id)| (id == SwarmId::PLAYER).then_some(entity))
+        .expect("startup player swarm")
 }

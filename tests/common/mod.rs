@@ -70,6 +70,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
 pub const DEFAULT_GRID_WIDTH: i32 = 8;
 pub const DEFAULT_GRID_HEIGHT: i32 = 8;
 
+/// Fixed ticks needed for the requested number of material pulses under the fixture's tuning.
+pub fn material_pulse_ticks(world: &World, pulses: u32) -> u32 {
+    pulses * world.resource::<Tuning>().logistics.material_work_ticks
+}
+
 pub fn spawn_rock_rectangle(app: &mut App, position: Vec2, half: Vec2) -> Entity {
     use top_down_2d_rts_prototype_nano_swarm::terrain::RockFormation;
 

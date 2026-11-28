@@ -160,11 +160,6 @@ impl AccessLayout {
         panic!("access check did not finish within its deterministic work allowance");
     }
 
-    /// Whether an access check returned Pending since this snapshot was taken.
-    pub fn is_pending(&self) -> bool {
-        self.pending.get()
-    }
-
     pub fn check(
         &self,
         navigation: &Navigation,
@@ -516,16 +511,17 @@ impl ConstructionAccess<'_, '_> {
         }
     }
 
-    pub fn accepts(
+    /// Defer later candidates while an earlier candidate's access is unresolved.
+    pub fn placement_status(
         &self,
         layout: &AccessLayout,
         grid: &IntentGrid,
         swarm: SwarmId,
         kind: PlannedKind,
         position: Vec2,
-    ) -> bool {
+    ) -> AccessStatus {
         if layout.pending.get() {
-            return false;
+            return AccessStatus::Pending;
         }
         let transform = kind.footprint_transform(position.extend(0.0));
         if self
@@ -533,16 +529,13 @@ impl ConstructionAccess<'_, '_> {
             .as_ref()
             .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
         {
-            return false;
+            return AccessStatus::Rejected;
         }
-        match layout.check(&self.navigation, grid, swarm, &transform, None, None) {
-            AccessStatus::Accepted => true,
-            AccessStatus::Rejected => false,
-            AccessStatus::Pending => {
-                layout.pending.set(true);
-                false
-            }
+        let status = layout.check(&self.navigation, grid, swarm, &transform, None, None);
+        if status == AccessStatus::Pending {
+            layout.pending.set(true);
         }
+        status
     }
 }
 

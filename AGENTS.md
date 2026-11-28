@@ -26,6 +26,10 @@ Use the repository-root `.tmp/` directory for agent scratch files and temporary 
 
 Before the first Cargo build with a separate target directory on Btrfs, seed it from the main checkout's idle `target/`. Reflinking lets compatible build artifacts share disk space. Set `build_target` to the absolute path of the separate target directory and, while it is absent, run `cp -a --reflink=always -T -- target "$build_target"` from the main checkout. Set `CARGO_TARGET_DIR="$build_target"` for Cargo commands using that directory. If the source cache is unavailable, let Cargo create the directory. If the copy fails, remove only the partial destination created by that attempt before building.
 
+Run Cargo from the checkout to load its source identity. When building from another directory with `--manifest-path`, also pass `--config /path/to/checkout/.cargo/config.toml` so Cargo can distinguish the checkout in a shared cache.
+
+For cache cleanup estimates, run `btrfs filesystem du --summarize <cache-dir> ...` and use `Exclusive` as the conservative file-data estimate per cache. Shared extents consume space until the last reference is removed, including references from retained caches and snapshots.
+
 ## Testing
 
 For coding-agent implementation work, follow `docs/agents/testing.md`.

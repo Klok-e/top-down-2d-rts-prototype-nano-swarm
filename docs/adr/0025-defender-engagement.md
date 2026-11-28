@@ -28,7 +28,9 @@ Empty Charge gives zero attack and defense. Positive Charge below the weakened t
 
 Low-charge Defenders seek the earliest first recharge pulse over navigable routes to operational, supplied Chargers in owned Defend paint with admission capacity. A reachable Charger can still restore Charge when the first pulse comes after depletion. Each Charger admits up to its configured number of Defenders, within a swarm-wide rotation cap of half the living Defender population rounded down, with a minimum of one. Scarce capacity goes to the lowest Charge, then to staged Defenders, then by stable identity. Admission releases the current response. Recharged Defenders re-enter current response or staging allocation.
 
-Admission covers travel and charging. Casualties can reduce the cap below the number already admitted. Those Defenders finish, and new admissions wait until the active count falls below the cap. An invalid or destroyed Charger ends its rotations. Selecting a replacement requires fresh admission.
+Live and forecast admission check Defenders in that priority order. Once the search confirms a Defender has no route to any eligible Charger, the next Defender can use the slot. A Defender awaiting a route decision holds one slot for that admission pass. Other Defenders can claim the remaining slots.
+
+Admission covers travel and charging and pauses empty-Charge damage while the Defender has a valid assignment. Empty-Charge damage resolves before fresh admission. Casualties can reduce the cap below the number already admitted. Those Defenders finish, and new admissions wait until the active count falls below the cap. An invalid or destroyed Charger ends its rotations. Selecting a replacement requires fresh admission.
 
 [ADR 0044](0044-advance-a-bounded-frontline.md) defines when Charger construction starts and how it ranks sites. A completed Charger outside owned Defend paint remains standing and inactive. A valid Charger creates Maintenance demand while serving a Defender or while a living same-swarm Defender is in its cell or a neighboring cell, including diagonals. Unattended Chargers may decay.
 

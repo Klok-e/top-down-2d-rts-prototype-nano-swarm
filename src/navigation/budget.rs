@@ -110,6 +110,7 @@ pub(super) fn poll_with_budget<F: Future>(
 
 impl Navigation {
     fn region_build_snapshot(&self) -> Navigation {
+        let clearance = super::next_clearance();
         Navigation {
             min: self.min,
             max: self.max,
@@ -119,7 +120,9 @@ impl Navigation {
             clearing_layer: None,
             base: None,
             revision: self.revision,
-            clearance: super::next_clearance(),
+            clearance,
+            instance: clearance,
+            prospective_addition: None,
             chunks: Arc::new(Mutex::new(HashMap::default())),
             connections: Default::default(),
             scheduler: Mutex::new(Scheduler::default()),
@@ -787,13 +790,11 @@ pub struct NavigationWork {
 
 type Search = Pin<Box<dyn Future<Output = RouteOutcome> + Send>>;
 struct Request {
-    purpose: RequestPurpose,
+    kind: SearchKind,
     owner: Option<Entity>,
     last_served: u64,
     start: Vec2,
     goal: RouteGoal,
-    swarm: SwarmId,
-    hauler: bool,
     priority: RoutePriority,
     submitted: u64,
     revision: u64,
@@ -801,13 +802,29 @@ struct Request {
     traffic: Option<RouteTraffic>,
     movement_paint: Option<Arc<PaintCosts>>,
     result: RouteStatus,
-    access: Option<Arc<AccessCheck>>,
-    physical_route: Option<PhysicalRoute>,
 }
-#[derive(Clone, Copy)]
-enum PhysicalRoute {
-    Existing,
-    WithFootprint(Obstacle),
+
+#[derive(Clone)]
+enum SearchKind {
+    Movement { swarm: SwarmId, hauler: bool },
+    Connectivity,
+    PhysicalTravelEstimate,
+    ChargerRotation,
+    ProspectiveDelivery(Obstacle),
+    Construction(Arc<AccessCheck>),
+}
+
+impl SearchKind {
+    fn purpose(&self) -> RequestPurpose {
+        match self {
+            Self::Movement { .. } => RequestPurpose::Movement,
+            Self::Connectivity | Self::ChargerRotation | Self::ProspectiveDelivery(_) => {
+                RequestPurpose::Connectivity
+            }
+            Self::PhysicalTravelEstimate => RequestPurpose::PhysicalRoute,
+            Self::Construction(_) => RequestPurpose::Construction,
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Scheduler {
@@ -887,8 +904,7 @@ impl Scheduler {
         revision: u64,
         start: Vec2,
         goal: RouteGoal,
-        swarm: SwarmId,
-        hauler: bool,
+        kind: SearchKind,
         priority: RoutePriority,
     ) -> RouteRequestId {
         let id = RouteRequestId(self.next);
@@ -897,13 +913,11 @@ impl Scheduler {
         self.requests.insert(
             id,
             Request {
-                purpose: RequestPurpose::Movement,
+                kind,
                 owner: None,
                 last_served: tick,
                 start,
                 goal,
-                swarm,
-                hauler,
                 priority,
                 submitted: tick,
                 revision,
@@ -911,8 +925,6 @@ impl Scheduler {
                 traffic: None,
                 movement_paint: None,
                 result: RouteStatus::Pending,
-                access: None,
-                physical_route: None,
             },
         );
         id
@@ -945,7 +957,13 @@ impl Navigation {
             .scheduler
             .lock()
             .expect("navigation scheduler poisoned");
-        scheduler.request(self.revision, start, goal, swarm, hauler, priority)
+        scheduler.request(
+            self.revision,
+            start,
+            goal,
+            SearchKind::Movement { swarm, hauler },
+            priority,
+        )
     }
 
     /// Refine a delivery path after hypothetical completion on the background budget.
@@ -955,36 +973,22 @@ impl Navigation {
         goal: RouteGoal,
         footprint: Obstacle,
     ) -> RouteRequestId {
-        self.request_background_route(start, goal, PhysicalRoute::WithFootprint(footprint))
+        self.request_background_route(start, goal, SearchKind::ProspectiveDelivery(footprint))
     }
 
     /// Estimate uncommitted physical travel on the background navigation budget.
     pub(crate) fn request_physical_route(&self, start: Vec2, goal: RouteGoal) -> RouteRequestId {
-        self.request_background_route(start, goal, PhysicalRoute::Existing)
+        self.request_background_route(start, goal, SearchKind::ChargerRotation)
     }
 
     fn request_background_route(
         &self,
         start: Vec2,
         goal: RouteGoal,
-        physical_route: PhysicalRoute,
+        kind: SearchKind,
     ) -> RouteRequestId {
         let mut scheduler = self.scheduler.lock().unwrap();
-        let id = scheduler.request(
-            self.revision,
-            start,
-            goal,
-            SwarmId::PLAYER,
-            false,
-            RoutePriority::Routine,
-        );
-        let request = scheduler
-            .requests
-            .get_mut(&id)
-            .expect("route was just queued");
-        request.purpose = RequestPurpose::Connectivity;
-        request.physical_route = Some(physical_route);
-        id
+        scheduler.request(self.revision, start, goal, kind, RoutePriority::Routine)
     }
 
     /// A committed route with diagnostic ownership and explicit cancellation by its caller.
@@ -1038,7 +1042,7 @@ impl Navigation {
             .requests
             .values()
             .filter(|request| {
-                request.purpose == RequestPurpose::Movement
+                request.kind.purpose() == RequestPurpose::Movement
                     && request.owner == Some(owner)
                     && (request.revision != self.revision
                         || matches!(request.result, RouteStatus::Pending))
@@ -1097,7 +1101,7 @@ impl Navigation {
                 RoutePriority::Invalidated => 8,
                 RoutePriority::Clearing => 16,
             };
-            let lane = usize::from(request.purpose != RequestPurpose::Movement);
+            let lane = usize::from(request.kind.purpose() != RequestPurpose::Movement);
             lanes[lane].push((id, tick.saturating_sub(request.last_served) + boost));
         }
         for lane in &mut lanes {
@@ -1122,7 +1126,7 @@ impl Navigation {
             }
             work.pending += 1;
             let age = tick.saturating_sub(request.submitted);
-            match request.purpose {
+            match request.kind.purpose() {
                 RequestPurpose::Movement => {
                     work.movement_pending += 1;
                     work.owned_movement_pending += usize::from(request.owner.is_some());
@@ -1213,62 +1217,57 @@ impl Navigation {
                     .as_ref()
                     .unwrap_or(&scheduler.paint)
                     .clone();
-                // Hypothetical construction geometry derives from the main hierarchy.
-                let snapshot = if request.access.is_some() {
-                    Arc::new(self.shared_snapshot())
-                } else if let Some(PhysicalRoute::WithFootprint(footprint)) = request.physical_route
-                {
-                    Arc::new(self.with_prospective_obstacle(footprint))
-                } else {
-                    self.request_geometry(request.start)
-                };
-                let (start, goal, swarm, hauler) =
-                    (request.start, request.goal, request.swarm, request.hauler);
-                let access = request.access.clone();
-                let traffic = request.traffic.clone();
-                let physical_route = request.physical_route;
-                let purpose = request.purpose;
-                request.future = Some(Box::pin(async move {
-                    if let Some(check) = access {
-                        return snapshot.async_access(&check, &paint, None).await;
+                let snapshot = match request.kind {
+                    // Hypothetical construction geometry derives from the main hierarchy.
+                    SearchKind::Construction(_) => Arc::new(self.shared_snapshot()),
+                    SearchKind::ProspectiveDelivery(footprint) => {
+                        Arc::new(self.with_prospective_obstacle(footprint))
                     }
-                    match physical_route {
-                        Some(PhysicalRoute::Existing) => {
-                            return snapshot
+                    _ => self.request_geometry(request.start),
+                };
+                let (start, goal) = (request.start, request.goal);
+                let traffic = request.traffic.clone();
+                let kind = request.kind.clone();
+                request.future = Some(Box::pin(async move {
+                    match kind {
+                        SearchKind::Movement { swarm, hauler } => {
+                            snapshot
+                                .async_solve(
+                                    start,
+                                    goal,
+                                    RouteCosts {
+                                        paint: &paint,
+                                        swarm,
+                                        hauler,
+                                        traffic: traffic.as_ref(),
+                                    },
+                                    false,
+                                )
+                                .await
+                        }
+                        SearchKind::Connectivity => snapshot.async_connectivity(start, goal).await,
+                        SearchKind::PhysicalTravelEstimate => {
+                            snapshot
+                                .async_solve(start, goal, RouteCosts::physical(&paint), false)
+                                .await
+                        }
+                        SearchKind::ChargerRotation => {
+                            snapshot
                                 .async_solve(
                                     start,
                                     goal,
                                     RouteCosts::physical(&PaintCosts::default()),
                                     true,
                                 )
-                                .await;
+                                .await
                         }
-                        Some(PhysicalRoute::WithFootprint(_)) => {
-                            return snapshot.async_delivery_route(start, goal).await;
+                        SearchKind::ProspectiveDelivery(_) => {
+                            snapshot.async_delivery_route(start, goal).await
                         }
-                        None => {}
+                        SearchKind::Construction(check) => {
+                            snapshot.async_access(&check, &paint, None).await
+                        }
                     }
-                    if purpose == RequestPurpose::Connectivity {
-                        return snapshot.async_connectivity(start, goal).await;
-                    }
-                    if purpose == RequestPurpose::PhysicalRoute {
-                        return snapshot
-                            .async_solve(start, goal, RouteCosts::physical(&paint), false)
-                            .await;
-                    }
-                    snapshot
-                        .async_solve(
-                            start,
-                            goal,
-                            RouteCosts {
-                                paint: &paint,
-                                swarm,
-                                hauler,
-                                traffic: traffic.as_ref(),
-                            },
-                            false,
-                        )
-                        .await
                 }));
             }
             request.last_served = scheduler.tick;
@@ -1277,7 +1276,7 @@ impl Navigation {
                 QUANTUM.min(stop - work.work),
             );
             work.work += used;
-            if request.purpose == RequestPurpose::Movement {
+            if request.kind.purpose() == RequestPurpose::Movement {
                 work.movement_work += used;
             } else {
                 work.background_work += used;
@@ -1655,25 +1654,44 @@ impl Navigation {
         obstacles: Vec<Obstacle>,
         clearing: Vec<Obstacle>,
     ) {
-        let clearing_changed = self.clearing != clearing;
-        if clearing_changed {
-            self.clearing = clearing;
-            self.revision = self.revision.wrapping_add(1);
-            self.clearance = super::next_clearance();
+        if self.clearing == clearing {
+            self.refresh(grid, obstacles);
+            return;
         }
-        let geometry_changed = self.refresh(grid, obstacles);
-        if clearing_changed && !geometry_changed {
+
+        let (previous, bounds) = (self.clearance, (self.min, self.max));
+        let added = self.added_prospective_obstacles(&obstacles, &clearing);
+        self.clearing = clearing;
+        self.invalidate_clearance();
+        if !self.refresh(grid, obstacles) {
             self.rebuild_clearing_layer();
         }
+        self.prospective_addition = added
+            .filter(|_| bounds == (self.min, self.max))
+            .map(|added| (previous, added));
     }
 
     pub fn refresh_clearing(&mut self, clearing: Vec<Obstacle>) {
         if self.clearing != clearing {
+            let previous = self.clearance;
+            let added = self.added_prospective_obstacles(&self.obstacles, &clearing);
             self.clearing = clearing;
-            self.revision = self.revision.wrapping_add(1);
-            self.clearance = super::next_clearance();
+            self.invalidate_clearance();
+            self.prospective_addition = added.map(|added| (previous, added));
             self.rebuild_clearing_layer();
         }
+    }
+
+    fn added_prospective_obstacles(
+        &self,
+        obstacles: &[Obstacle],
+        clearing: &[Obstacle],
+    ) -> Option<Vec<Obstacle>> {
+        let (removed, added) = super::obstacle_changes(
+            self.obstacles.iter().chain(&self.clearing),
+            obstacles.iter().chain(clearing),
+        );
+        removed.is_empty().then_some(added)
     }
 
     /// The shared clearing layer, when the start lies outside every clearing footprint.
@@ -1762,11 +1780,9 @@ impl Navigation {
             self.revision,
             start,
             goal,
-            SwarmId::PLAYER,
-            false,
+            SearchKind::PhysicalTravelEstimate,
             RoutePriority::Routine,
         );
-        scheduler.requests.get_mut(&id).unwrap().purpose = RequestPurpose::PhysicalRoute;
         scheduler.physical_routes.insert(key, (id, tick));
         PhysicalRouteStatus::Pending
     }
@@ -1830,10 +1846,13 @@ impl Navigation {
             scheduler.connectivity_cached.remove(&key);
             scheduler.requests.remove(&id);
         }
-        drop(scheduler);
-        let id = self.request(start, goal, SwarmId::PLAYER, false, RoutePriority::Routine);
-        let mut scheduler = self.scheduler.lock().unwrap();
-        scheduler.requests.get_mut(&id).unwrap().purpose = RequestPurpose::Connectivity;
+        let id = scheduler.request(
+            self.revision,
+            start,
+            goal,
+            SearchKind::Connectivity,
+            RoutePriority::Routine,
+        );
         scheduler.connectivity_cached.insert(key, (id, tick));
         (ConnectivityStatus::Pending, start)
     }
@@ -1923,7 +1942,10 @@ impl Navigation {
             let compatible = scheduler
                 .requests
                 .get(&id)
-                .and_then(|r| r.access.as_ref())
+                .and_then(|request| match &request.kind {
+                    SearchKind::Construction(check) => Some(check),
+                    _ => None,
+                })
                 .is_some_and(|check| {
                     let linked = |a: Vec2, b: Vec2| {
                         a == b
@@ -1975,18 +1997,15 @@ impl Navigation {
         }
         let cache_key = (key, self.revision);
         let check = Arc::new(build());
-        let id = self.request(
-            Vec2::ZERO,
-            RouteGoal::Point(Vec2::ZERO),
-            check.swarm,
-            false,
-            priority,
-        );
         let mut scheduler = self.scheduler.lock().unwrap();
         let tick = scheduler.tick;
-        let request = scheduler.requests.get_mut(&id).unwrap();
-        request.access = Some(check);
-        request.purpose = RequestPurpose::Construction;
+        let id = scheduler.request(
+            self.revision,
+            Vec2::ZERO,
+            RouteGoal::Point(Vec2::ZERO),
+            SearchKind::Construction(check),
+            priority,
+        );
         scheduler.access_cached.insert(cache_key, (id, tick));
         AccessStatus::Pending
     }

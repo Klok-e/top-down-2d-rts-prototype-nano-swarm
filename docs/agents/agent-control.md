@@ -32,20 +32,9 @@ Headless mode disables Winit and creates no desktop window. Rendering, UI layout
 
 Headless width and height are each capped at 8,192 pixels, with a total budget of 16,777,216 pixels, so invalid CLI input fails before allocating the render image.
 
-## Offscreen verifier setup
-
-From the repository root, prepare the debug binary and environment for the verification scripts. A short temporary path leaves room for the Unix socket name. The Cargo runner prints the library path for the matching Bevy build.
-
-```bash
-export CARGO_TARGET_DIR="$PWD/target" TMPDIR=/tmp
-cargo build &&
-  LD_LIBRARY_PATH="$(cargo run --config 'target."cfg(unix)".runner = ["sh", "-c", "printenv LD_LIBRARY_PATH"]')" &&
-  export LD_LIBRARY_PATH
-```
-
 ## Verify scenario restarts and AI Battle statistics
 
-After setup succeeds, use the same shell and give each verifier an artifact directory that does not already exist.
+Run the verifiers from the repository root and give each a fresh artifact directory. The verifiers obtain the executable and its runtime library path from the same Cargo build. Set `CARGO_TARGET_DIR` to select a build cache. Each verifier uses a short, private socket directory.
 
 ```bash
 mkdir -p .tmp &&
@@ -121,7 +110,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | --- | --- | --- |
 | `session.hello` | none | Protocol version and supported methods |
 | `perf.hitches` | optional `after_id` | Closed hitch episodes with full frame detail and a count of evicted episodes |
-| `battle.stats` | optional `after_sample`, optional `after_hitch` | AI Battle summary, per-second samples, and compact hitch summaries |
+| `battle.stats` | optional `after_sample`, `after_hitch`, `after_mineral_starvation_onset` | AI Battle summary, per-second samples, compact hitch summaries, and mineral starvation onsets |
 | `state.get` | optional `cell_offset`, optional `cell_limit`, optional `map_revision`, optional boolean `details` | Sparse game-state snapshot page |
 | `button.press` | `button` | Activates a stable real UI button |
 | `menu.toggle` | none | Opens or closes the scenario menu, like Escape |
@@ -154,14 +143,16 @@ python scripts/nano_swarm_control.py perf-hitches --after-id 27
 ```bash
 python scripts/nano_swarm_control.py battle-stats
 python scripts/nano_swarm_control.py battle-stats --after-sample 41 --after-hitch 2
+python scripts/nano_swarm_control.py battle-stats --after-mineral-starvation-onset 13
 ```
 
-`battle.stats` serves the in-memory statistics of the running AI Battle. The result has `summary`, `samples`, `hitches`, `last_sample`, and `last_hitch`. It returns `battle_unavailable` outside an AI Battle recording.
+`battle.stats` serves the in-memory statistics of the running AI Battle. It returns `battle_unavailable` outside an AI Battle recording.
 
 - `summary` holds the run's metadata, tuning, `status`, `outcome`, `termination_reason`, and `samples` (the sample count). `status` is `in_progress` with a null `termination_reason` while the run continues. Swarm Elimination gives `completed` with `swarm_elimination`. The tick limit gives `interrupted` with `tick_limit`. Statistics stop changing after the end. A headless or simulation-only battle then freezes its simulation and serves `battle.stats` until `process.shutdown`, with no idle timeout.
 - `samples` holds one sample per simulated second plus a final partial sample on the tick the run ends. Each sample is an object whose `swarms` array has one object per swarm, holding the sample's fields. Numbers are numbers, `deposit_extraction` is a nested array, `controller_last_explanation` is a string, and fields without a value, such as frame timing in unbounded runs, are null. Sample-level columns repeat in each swarm object.
 - `hitches` holds compact hitch summaries with `start_frame`, `end_frame`, `start_fixed_tick`, `hitch_count`, `worst_frame_ns`, `catch_up_ticks`, `top_phases`, and `nanobots`. The first 1,000 are kept; `summary.hitch_episodes_suppressed` counts later ones.
 - The optional unsigned cursors `after_sample` and `after_hitch` select entries whose zero-based recording-order indices are greater than the cursor. An omitted cursor returns the whole list, and a cursor at or above the highest index returns an empty list. `last_sample` and `last_hitch` are the highest index so far, or null while the list is empty, and `summary.samples` equals `last_sample` + 1. Pass the previous `last_*` values as cursors to poll for new entries.
+- `mineral_starvation_onsets` holds the newest 1,000 onsets in ascending `index` order. `after_mineral_starvation_onset` is an optional unsigned cursor that selects strictly greater indices independently of the other cursors. `last_mineral_starvation_onset` is the latest index, or null before the first onset. `mineral_starvation_onsets_evicted` is the cumulative count of evicted onsets. `mineral_starvation_onsets_omitted` counts evicted onsets after the supplied cursor, or all evicted onsets when the cursor is omitted. See [the onset fields](../ai-battle.md#recorded-results).
 
 ## Live tuning
 

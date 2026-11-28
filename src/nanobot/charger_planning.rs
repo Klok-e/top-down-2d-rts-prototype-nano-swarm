@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
@@ -8,7 +9,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     battle_statistics::{BattleCounters, BattleEvent},
     intent::{IntentGrid, IntentKind},
-    navigation::{Navigation, Obstacle},
+    navigation::{AccessStatus, Navigation, Obstacle},
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
     structure_sprites::StructureSprites,
     terrain::RockFormation,
@@ -17,34 +18,37 @@ use crate::{
 
 use super::{
     Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, CombatIdentity, DefenderResponse,
-    DefenderRotationCandidate, DefenderRotationDuty, DefenderRout, HaulerAssignment, HaulerLoading,
-    Health, InteractionRegion, LogisticsReservation, MaterialWorkProgress, Nanobot, NanobotType,
-    OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim, ProductionFacility,
-    RemainingTravel, SupportCondition, Swarm, SwarmId, SwarmMember, WorkBlocked,
-    charge::CHARGER_DELIVERY_ALLOWANCE_TICKS,
+    DefenderRotationCandidate, DefenderRotationDuty, DefenderRout, EmptyChargeProgress,
+    HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
+    MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+    PlannedStructureClaim, ProductionFacility, RemainingTravel, SupportCondition, Swarm, SwarmId,
+    SwarmMember, WorkBlocked,
+    charge::{CHARGER_DELIVERY_ALLOWANCE_TICKS, empty_charge_death_tick},
     charger_service::{
-        ChargerService, ChargerServiceDefender, PendingService, ServiceForecast, charge_window,
-        route_to,
+        ChargerService, ChargerServiceDefender, PendingService, ProspectiveDefender,
+        ServiceForecast, charge_window, first_pulse_after_arrival, minimum_travel_ticks, route_to,
     },
     combat_key,
     construction_access::ConstructionAccess,
+    defender_rotation_capacity,
     expansion_supply::{DeliveryPaths, DropoffDistance},
     logistics_leg::{NEAREST_TERMINAL_SOURCE_SLACK, refilling_sliver},
     placement::SiteLattice,
-    planned_visual_components, select_defenders_for_rotation, world_to_cell,
+    planned_visual_components, world_to_cell,
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 const PROGRESS_GRACE: Duration = Duration::from_secs(13);
 const PLANNING_WORK: usize = 12_288;
+const SITE_WORK: usize = 2_048;
 const DEFENDER_ANCHORS: usize = 4;
 const CREW_PROBES: usize = 3;
 
 /// The progress grace window during which unfinished or dry support reserves future slots.
-#[derive(Component, Clone)]
+#[derive(Component, Clone, PartialEq, Eq)]
 pub struct ChargerServiceReservation {
     deadline: Duration,
-    pub(crate) defenders: Vec<u64>,
+    defenders: Vec<u64>,
 }
 
 impl ChargerServiceReservation {
@@ -58,11 +62,16 @@ impl ChargerServiceReservation {
     pub fn is_pending(&self, time: &Time<Fixed>) -> bool {
         time.elapsed() <= self.deadline
     }
+
+    pub fn defenders(&self) -> &[u64] {
+        &self.defenders
+    }
 }
 
 #[derive(Default)]
 pub struct ChargerPlanning {
     last_review: Option<Duration>,
+    rank_cursor: HashMap<SwarmId, usize>,
     lattices: HashMap<SwarmId, SiteLattice>,
     reservations: BTreeMap<Entity, ServiceReservation>,
     delivery_paths: DeliveryPaths,
@@ -113,6 +122,7 @@ impl Progress {
 
 #[derive(Clone, Copy)]
 struct Delivery {
+    // Elapsed fixed ticks from this review to the first unload.
     ready: f32,
     amount: u32,
 }
@@ -128,6 +138,7 @@ struct Inbound {
 pub struct ChargerPlanningInputs<'w, 's> {
     structure_sprites: Res<'w, StructureSprites>,
     swarms: Query<'w, 's, (Entity, &'static SwarmId), With<Swarm>>,
+    published_reservations: Query<'w, 's, &'static ChargerServiceReservation>,
     structures: Query<
         'w,
         's,
@@ -169,6 +180,7 @@ pub struct ChargerPlanningInputs<'w, 's> {
                 Has<DefenderResponse>,
                 Has<DefenderRout>,
                 Option<&'static CombatIdentity>,
+                Option<&'static EmptyChargeProgress>,
             ),
             (
                 Option<&'static PlannedStructureClaim>,
@@ -196,15 +208,15 @@ struct SwarmWork {
 struct RotationDemand {
     living: u32,
     rotating: u32,
-    candidates: Vec<DefenderRotationCandidate>,
-    positions: BTreeMap<Entity, ChargerServiceDefender>,
+    candidates: Vec<(DefenderRotationCandidate, ProspectiveDefender)>,
 }
 
 impl RotationDemand {
-    fn selected(&self) -> Vec<ChargerServiceDefender> {
-        select_defenders_for_rotation(&self.candidates, self.living, self.rotating)
+    fn ordered_candidates(mut self) -> Vec<ProspectiveDefender> {
+        self.candidates.sort_by(|(a, _), (b, _)| a.priority(b));
+        self.candidates
             .into_iter()
-            .map(|entity| self.positions[&entity])
+            .map(|(_, defender)| defender)
             .collect()
     }
 }
@@ -290,6 +302,39 @@ impl SupplyRoutes<'_> {
 }
 
 impl SwarmWork {
+    fn minimum_delivery_ticks(&self, tuning: &Tuning, region: InteractionRegion) -> f32 {
+        let builder_travel = if tuning.construction.work_ticks == 0 {
+            0.0
+        } else {
+            self.workers
+                .iter()
+                .filter(|(_, claim)| claim.is_none())
+                .map(|(position, _)| minimum_travel_ticks(*position, region, tuning))
+                .min_by(f32::total_cmp)
+                .unwrap_or(f32::INFINITY)
+        };
+        let build_ready = builder_travel + tuning.construction.work_ticks as f32;
+        let free_at = self
+            .haulers
+            .iter()
+            .map(|(_, free_at)| *free_at)
+            .min_by(f32::total_cmp)
+            .unwrap_or(f32::INFINITY);
+        let load_pulses = self
+            .stock
+            .iter()
+            .map(|(_, _, minerals)| {
+                (*minerals)
+                    .min(tuning.charge.charger_capacity)
+                    .min(tuning.logistics.hauler_carry_capacity)
+                    .div_ceil(tuning.logistics.hauler_transfer_per_pulse)
+            })
+            .min()
+            .unwrap_or(1);
+        build_ready.max(free_at)
+            + (load_pulses as f32 + 1.0) * tuning.logistics.material_work_ticks as f32
+    }
+
     fn build_ticks(
         &self,
         navigation: &Navigation,
@@ -299,25 +344,26 @@ impl SwarmWork {
         site: Option<Entity>,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Option<f32> {
-        nearest(
+        let mut best = None;
+        for (origin, _) in nearest(
             position,
             self.workers
                 .iter()
                 .copied()
                 .filter(|(_, claim)| claim.is_none() || *claim == site),
-        )
-        .filter_map(|(origin, _)| {
-            route_to(
+        ) {
+            if let Some(trip) = route_to(
                 navigation,
                 origin,
                 region,
-                recovery_ticks(tuning),
+                best.unwrap_or_else(|| recovery_ticks(tuning)),
                 tuning,
                 allow_work,
-            )
-            .map(|trip| trip.ticks)
-        })
-        .min_by(f32::total_cmp)
+            ) {
+                best = Some(trip.ticks);
+            }
+        }
+        best
     }
 
     fn delivery(
@@ -429,7 +475,8 @@ fn incoming_delivery(
             .div_ceil(logistics.hauler_transfer_per_pulse);
         travel + (load as f32 * transfer - progress).max(0.0) + delivery_travel + transfer
     } else {
-        travel + (transfer - progress).max(0.0)
+        let unload = material_progress.map_or(transfer + 1.0, |_| (transfer - progress).max(1.0));
+        travel + unload
     };
     let amount = if source_timing.is_some() {
         reservation.destination_remaining
@@ -501,7 +548,8 @@ impl ChargerPlanningInputs<'_, '_> {
                     ));
                 }
                 NanobotType::Defender => {
-                    let (charge, assignment, progress, responding, routing, identity) = defender;
+                    let (charge, assignment, progress, responding, routing, identity, empty_charge) =
+                        defender;
                     let demand = demand.entry(member.0).or_default();
                     demand.living += 1;
                     if assignment.is_some() || progress.is_some() {
@@ -510,24 +558,37 @@ impl ChargerPlanningInputs<'_, '_> {
                         && charge.current <= planning_threshold
                         && !routing
                     {
-                        demand.candidates.push(DefenderRotationCandidate {
-                            entity,
-                            combat_key: combat_key(entity, identity),
-                            charge: charge.current,
-                            duty: if responding {
-                                DefenderRotationDuty::Tactical
-                            } else {
-                                DefenderRotationDuty::Staged
-                            },
+                        let lethal_tick = health.map_or(f32::INFINITY, |health| {
+                            empty_charge_death_tick(
+                                charge.current,
+                                health.current,
+                                empty_charge.map_or(0, |progress| progress.ticks_elapsed),
+                                &tuning.charge,
+                            )
                         });
-                        demand.positions.insert(
-                            entity,
-                            ChargerServiceDefender {
+                        if lethal_tick == 0.0 {
+                            continue;
+                        }
+                        demand.candidates.push((
+                            DefenderRotationCandidate {
                                 entity,
-                                position,
-                                charge,
+                                combat_key: combat_key(entity, identity),
+                                charge: charge.current,
+                                duty: if responding {
+                                    DefenderRotationDuty::Tactical
+                                } else {
+                                    DefenderRotationDuty::Staged
+                                },
                             },
-                        );
+                            ProspectiveDefender {
+                                state: ChargerServiceDefender {
+                                    entity,
+                                    position,
+                                    charge,
+                                },
+                                lethal_tick,
+                            },
+                        ));
                     }
                 }
                 _ => {}
@@ -748,25 +809,22 @@ fn score_service(
     site: &mut PendingService,
     navigation: &Navigation,
     tuning: &Tuning,
-    defenders: &[ChargerServiceDefender],
+    defenders: &[ProspectiveDefender],
+    open_slots: usize,
     allow_work: &mut dyn FnMut() -> bool,
 ) -> (usize, BTreeSet<Entity>) {
     let mut covered = BTreeSet::new();
     for &defender in defenders {
-        let (deadline, earliest_rotation) = charge_window(defender, tuning);
+        if covered.len() == open_slots {
+            break;
+        }
+        let (deadline, _) = charge_window(defender.state.charge, tuning);
         if site
-            .next_pulse(
-                navigation,
-                tuning,
-                defender,
-                deadline,
-                earliest_rotation,
-                allow_work,
-            )
+            .next_pulse(navigation, tuning, defender, deadline, allow_work)
             .is_some()
         {
             site.reserve_pulse(tuning);
-            covered.insert(defender.entity);
+            covered.insert(defender.state.entity);
         }
     }
     let timely = covered.len();
@@ -774,23 +832,91 @@ fn score_service(
         return (timely, covered);
     }
     for &defender in defenders {
-        if !covered.contains(&defender.entity)
+        if covered.len() == open_slots {
+            break;
+        }
+        if !covered.contains(&defender.state.entity)
             && site
                 .next_pulse(
                     navigation,
                     tuning,
                     defender,
                     recovery_ticks(tuning),
-                    0.0,
                     allow_work,
                 )
                 .is_some()
         {
             site.reserve_pulse(tuning);
-            covered.insert(defender.entity);
+            covered.insert(defender.state.entity);
         }
     }
     (timely, covered)
+}
+
+fn reserve_covered(
+    defenders: &mut Vec<ProspectiveDefender>,
+    open_slots: &mut usize,
+    covered: impl Fn(Entity) -> bool,
+) {
+    defenders.retain(|defender| {
+        if *open_slots > 0 && covered(defender.state.entity) {
+            *open_slots -= 1;
+            return false;
+        }
+        true
+    });
+}
+
+type SwarmReservationDemand = (SwarmId, (usize, Vec<ProspectiveDefender>));
+
+fn publish_reservations(
+    commands: &mut Commands,
+    published: &Query<&ChargerServiceReservation>,
+    demand: &[SwarmReservationDemand],
+    reservations: &BTreeMap<Entity, ServiceReservation>,
+    now: Duration,
+) {
+    let mut covered = BTreeMap::<_, BTreeSet<_>>::new();
+    for (swarm, (open_slots, defenders)) in demand {
+        let active = reservations
+            .iter()
+            .filter(|(_, reservation)| {
+                reservation.swarm == *swarm
+                    && !matches!(reservation.progress, Progress::Stocked)
+                    && now - reservation.last_viable_progress() <= PROGRESS_GRACE
+            })
+            .collect::<Vec<_>>();
+        for (site, defender) in defenders
+            .iter()
+            .filter_map(|defender| {
+                let defender = defender.state.entity;
+                let (site, _) = active
+                    .iter()
+                    .find(|(_, reservation)| reservation.promised.contains(&defender))?;
+                Some((*site, defender))
+            })
+            .take(*open_slots)
+        {
+            covered.entry(*site).or_default().insert(defender);
+        }
+    }
+
+    for (&site, reservation) in reservations {
+        let prior = published.get(site).ok();
+        let next = covered.get(&site).map(|defenders| {
+            ChargerServiceReservation::after(reservation.last_viable_progress(), defenders)
+        });
+        if next.as_ref() == prior {
+            continue;
+        }
+        if let Some(next) = next {
+            commands.entity(site).insert(next);
+        } else if matches!(reservation.progress, Progress::Stocked)
+            || now - reservation.last_viable_progress() <= PROGRESS_GRACE
+        {
+            commands.entity(site).remove::<ChargerServiceReservation>();
+        }
+    }
 }
 
 struct RankedSite {
@@ -799,12 +925,81 @@ struct RankedSite {
     covered: BTreeSet<Entity>,
     cell: IVec2,
     position: Vec2,
+    shortlist_order: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SiteRank {
+    timely: usize,
+    delivery: f32,
+    covered: usize,
+    shortlist_order: usize,
+}
+
+impl SiteRank {
+    fn priority(self, other: Self) -> std::cmp::Ordering {
+        other
+            .timely
+            .cmp(&self.timely)
+            .then_with(|| self.delivery.total_cmp(&other.delivery))
+            .then_with(|| other.covered.cmp(&self.covered))
+            .then_with(|| self.shortlist_order.cmp(&other.shortlist_order))
+    }
+}
+
+impl RankedSite {
+    fn rank(&self) -> SiteRank {
+        SiteRank {
+            timely: self.timely,
+            delivery: self.delivery,
+            covered: self.covered.len(),
+            shortlist_order: self.shortlist_order,
+        }
+    }
+}
+
+fn optimistic_site_rank(
+    delivery: f32,
+    region: InteractionRegion,
+    defenders: &[ProspectiveDefender],
+    open_slots: usize,
+    tuning: &Tuning,
+    shortlist_order: usize,
+) -> Option<SiteRank> {
+    let limit = open_slots.min(tuning.charge.max_defenders_per_charger as usize);
+    let mut timely = 0;
+    let mut recoverable = 0;
+    for defender in defenders {
+        let (depletion, low) = charge_window(defender.state.charge, tuning);
+        let admission = delivery.ceil().max(low.ceil() - 1.0);
+        let travel = minimum_travel_ticks(defender.state.position, region, tuning);
+        let pulse = first_pulse_after_arrival(admission + travel.ceil().max(1.0), &tuning.charge);
+        if admission < defender.lethal_tick && pulse <= recovery_ticks(tuning).max(depletion) {
+            recoverable += 1;
+            if pulse <= depletion {
+                timely += 1;
+                if timely == limit {
+                    break;
+                }
+            }
+        }
+    }
+    (recoverable != 0).then_some(SiteRank {
+        timely,
+        delivery,
+        covered: if timely == 0 {
+            recoverable.min(limit)
+        } else {
+            timely
+        },
+        shortlist_order,
+    })
 }
 
 fn site_shortlist(
     lattice: &SiteLattice,
     work: &SwarmWork,
-    defenders: &[ChargerServiceDefender],
+    defenders: &[ProspectiveDefender],
     known_rejection: impl Fn(Vec2) -> bool,
 ) -> Vec<(IVec2, Vec2)> {
     let mut shortlist = Vec::new();
@@ -823,14 +1018,15 @@ fn site_shortlist(
     };
     let centroid = defenders
         .iter()
-        .map(|defender| defender.position)
+        .map(|defender| defender.state.position)
         .sum::<Vec2>()
         / defenders.len() as f32;
     let mut tiles = BTreeSet::new();
     for center in std::iter::once(centroid)
         .chain(defenders.iter().filter_map(|defender| {
-            let tile = world_to_cell(defender.position);
-            tiles.insert((tile.x, tile.y)).then_some(defender.position)
+            let position = defender.state.position;
+            let tile = world_to_cell(position);
+            tiles.insert((tile.x, tile.y)).then_some(position)
         }))
         .take(DEFENDER_ANCHORS)
     {
@@ -860,22 +1056,49 @@ fn rank_sites(
     work: &SwarmWork,
     service: &ChargerService,
     routes: &mut SupplyRoutes,
-    defenders: &[ChargerServiceDefender],
+    (defenders, open_slots): (&[ProspectiveDefender], usize),
+    cursor: &mut usize,
     allow_work: &mut dyn FnMut() -> bool,
 ) -> Vec<RankedSite> {
     let tuning = &service.tuning;
     let navigation = &service.navigation;
     let mut ranked = Vec::new();
     let mut possible = Vec::new();
-    for (cell, position) in shortlist {
-        if !allow_work() {
-            break;
-        }
+    if shortlist.is_empty() {
+        return ranked;
+    }
+    // Each candidate can use the shared allowance on a later review if its usual share is too small.
+    let preferred = *cursor % shortlist.len();
+    for shortlist_order in
+        std::iter::once(preferred).chain((0..shortlist.len()).filter(|&index| index != preferred))
+    {
+        let (cell, position) = shortlist[shortlist_order];
         let transform = PlannedKind::Charger.footprint_transform(position.extend(0.0));
-        let mut per_site = 2_048;
+        let region = InteractionRegion::structure(&transform);
+        let minimum = || work.minimum_delivery_ticks(tuning, region);
+        if shortlist_order != preferred && !allow_work() {
+            possible.extend(optimistic_site_rank(
+                minimum(),
+                region,
+                defenders,
+                open_slots,
+                tuning,
+                shortlist_order,
+            ));
+            continue;
+        }
+        let per_site = if shortlist_order == preferred {
+            PLANNING_WORK
+        } else {
+            SITE_WORK
+        };
+        let mut used = 0;
+        let complete = Cell::new(true);
         let mut allow_site = || {
-            per_site = usize::saturating_sub(per_site, 1);
-            per_site > 0 && allow_work()
+            let allowed = complete.get() && used < per_site && allow_work();
+            complete.set(allowed);
+            used += usize::from(allowed);
+            allowed
         };
         routes.pending_delivery = None;
         let supply = estimate_supply(
@@ -887,40 +1110,79 @@ fn rank_sites(
             Some(tuning.construction.work_ticks),
             &mut allow_site,
         );
-        if let Some(quote) = routes.pending_delivery.take() {
-            let mut pending = delivery_at(InteractionRegion::structure(&transform), quote, tuning);
-            let (timely, covered) =
-                score_service(&mut pending, navigation, tuning, defenders, &mut allow_site);
+        let pending_delivery = routes.pending_delivery.take();
+        let best_delivery = if complete.get() {
+            supply
+                .as_ref()
+                .map(|site| site.mineral_ready)
+                .into_iter()
+                .chain(pending_delivery.map(|quote| quote.ready))
+                .min_by(f32::total_cmp)
+        } else {
+            Some(minimum())
+        };
+        if let Some(quote) = pending_delivery {
+            let mut pending = delivery_at(region, quote, tuning);
+            let (timely, covered) = score_service(
+                &mut pending,
+                navigation,
+                tuning,
+                defenders,
+                open_slots,
+                &mut allow_site,
+            );
             if !covered.is_empty() {
-                possible.push((timely, quote.ready));
-            }
-        }
-        if let Some(mut supply) = supply {
-            let delivery = supply.mineral_ready;
-            let (timely, covered) =
-                score_service(&mut supply, navigation, tuning, defenders, &mut allow_site);
-            if !covered.is_empty() {
-                ranked.push(RankedSite {
+                possible.push(SiteRank {
                     timely,
-                    delivery,
-                    covered,
-                    cell,
-                    position,
+                    delivery: quote.ready,
+                    covered: covered.len(),
+                    shortlist_order,
                 });
             }
         }
+        let known = supply.and_then(|mut supply| {
+            let delivery = supply.mineral_ready;
+            let (timely, covered) = score_service(
+                &mut supply,
+                navigation,
+                tuning,
+                defenders,
+                open_slots,
+                &mut allow_site,
+            );
+            (!covered.is_empty()).then_some(RankedSite {
+                timely,
+                delivery,
+                covered,
+                cell,
+                position,
+                shortlist_order,
+            })
+        });
+        if complete.get() {
+            ranked.extend(known);
+        } else {
+            possible.extend(best_delivery.and_then(|delivery| {
+                optimistic_site_rank(
+                    delivery,
+                    region,
+                    defenders,
+                    open_slots,
+                    tuning,
+                    shortlist_order,
+                )
+            }));
+        }
+        if shortlist_order == preferred && (complete.get() || used >= SITE_WORK) {
+            *cursor = cursor.wrapping_add(1);
+        }
     }
     ranked.retain(|site| {
-        possible.iter().all(|&(timely, delivery)| {
-            site.timely > timely || site.timely == timely && site.delivery <= delivery
-        })
+        possible
+            .iter()
+            .all(|&pending| site.rank().priority(pending).is_le())
     });
-    ranked.sort_by(|a, b| {
-        b.timely
-            .cmp(&a.timely)
-            .then_with(|| a.delivery.total_cmp(&b.delivery))
-            .then_with(|| b.covered.len().cmp(&a.covered.len()))
-    });
+    ranked.sort_by(|a, b| a.rank().priority(b.rank()));
     ranked
 }
 
@@ -1003,18 +1265,6 @@ pub fn charger_auto_creation_system(
         if let Some(entry) = planning.reservations.get_mut(entity) {
             if progress.advanced_since(&entry.progress) {
                 entry.last_progress = now;
-                if matches!(progress, Progress::Stocked) {
-                    commands
-                        .entity(*entity)
-                        .remove::<ChargerServiceReservation>();
-                } else if !entry.promised.is_empty() {
-                    commands
-                        .entity(*entity)
-                        .insert(ChargerServiceReservation::after(
-                            entry.last_viable_progress(),
-                            &entry.promised,
-                        ));
-                }
             }
             entry.progress = progress;
         } else {
@@ -1036,6 +1286,7 @@ pub fn charger_auto_creation_system(
         lattices,
         reservations,
         delivery_paths,
+        rank_cursor,
         ..
     } = &mut *planning;
     delivery_paths.begin(navigation);
@@ -1045,48 +1296,70 @@ pub fn charger_auto_creation_system(
         detours: delivery_paths,
         pending_delivery: None,
     };
-    let mut demand = demand.into_iter().collect::<Vec<_>>();
+    let mut demand = demand
+        .into_iter()
+        .map(|(swarm, demand)| {
+            let open_slots =
+                defender_rotation_capacity(demand.living).saturating_sub(demand.rotating) as usize;
+            (swarm, (open_slots, demand.ordered_candidates()))
+        })
+        .collect::<Vec<_>>();
     if !demand.is_empty() {
         let first = (now.as_millis() / REVIEW_PERIOD.as_millis()) as usize % demand.len();
         demand.rotate_left(first);
     }
-    for (swarm, demand) in demand {
-        let mut defenders = demand.selected();
+    'swarm: for (swarm, (slots, candidates)) in &mut demand {
+        let swarm = *swarm;
         let Some((owner, _)) = inputs.swarms.iter().find(|(_, id)| **id == swarm) else {
             continue;
         };
         let Some(work) = work.get(&swarm) else {
             continue;
         };
-        if defenders.is_empty() || work.stock.is_empty() && work.inbound.is_empty() {
+        if *slots == 0 || candidates.is_empty() || work.stock.is_empty() && work.inbound.is_empty()
+        {
             continue;
         }
-        let targets = defenders
+        let targets = candidates
             .iter()
-            .map(|defender| defender.entity)
+            .map(|defender| defender.state.entity)
             .collect::<Vec<_>>();
-        let covered = service.timely_defenders_at(
+        let timely = service.timely_defenders_at(
             swarm,
             &grid,
             &targets,
             |_| true,
-            ServiceForecast::Handoff,
+            ServiceForecast::Planning { open_slots: *slots },
             &mut allow_work,
         );
-        defenders.retain(|defender| !covered.contains(&defender.entity));
+        reserve_covered(candidates, slots, |entity| {
+            timely.supported.contains(&entity)
+        });
+        if !timely.complete {
+            continue;
+        }
+        let mut defenders = candidates.clone();
+        let mut open_slots = *slots;
 
         for (entity, transform, _, plan, ..) in &existing {
+            if open_slots == 0 || defenders.is_empty() {
+                break;
+            }
             let Some(reservation) = reservations.get_mut(entity) else {
                 continue;
             };
             if reservation.swarm != swarm
                 || matches!(reservation.progress, Progress::Stocked)
                 || now - reservation.last_progress > PROGRESS_GRACE
-                || defenders.is_empty()
             {
                 continue;
             }
             routes.pending_delivery = None;
+            let mut complete = true;
+            let mut allow_site = || {
+                complete = complete && allow_work();
+                complete
+            };
             let (_timely, covered) = estimate_supply(
                 *entity,
                 work,
@@ -1094,42 +1367,50 @@ pub fn charger_auto_creation_system(
                 &mut routes,
                 transform,
                 plan.map(PlannedStructure::available_work),
-                &mut allow_work,
+                &mut allow_site,
             )
             .map_or((0, BTreeSet::new()), |mut site| {
-                score_service(&mut site, navigation, tuning, &defenders, &mut allow_work)
+                score_service(
+                    &mut site,
+                    navigation,
+                    tuning,
+                    &defenders,
+                    open_slots,
+                    &mut allow_site,
+                )
             });
+            let mut provisionally_covered = BTreeSet::new();
             if let Some(quote) = routes.pending_delivery.take()
                 && covered.is_empty()
                 && now - reservation.last_viable_progress() <= PROGRESS_GRACE
             {
                 let mut pending =
                     delivery_at(InteractionRegion::structure(transform), quote, tuning);
-                let (_, provisionally_covered) = score_service(
+                provisionally_covered = score_service(
                     &mut pending,
                     navigation,
                     tuning,
                     &defenders,
-                    &mut allow_work,
-                );
-                defenders.retain(|defender| !provisionally_covered.contains(&defender.entity));
+                    open_slots,
+                    &mut allow_site,
+                )
+                .1;
+            }
+            if !complete {
+                continue 'swarm;
             }
             if !covered.is_empty() {
-                let previous_deadline = reservation.last_viable_progress();
                 reservation.last_plausible = now;
-                let deadline = reservation.last_viable_progress();
-                if previous_deadline != deadline || reservation.promised != covered {
-                    commands
-                        .entity(*entity)
-                        .insert(ChargerServiceReservation::after(deadline, &covered));
-                }
-                reservation.promised = covered.clone();
+                reservation.promised = covered;
             }
             reservation
                 .promised
                 .retain(|&entity| inputs.bots.contains(entity));
             if now - reservation.last_viable_progress() <= PROGRESS_GRACE {
-                defenders.retain(|defender| !reservation.promised.contains(&defender.entity));
+                reserve_covered(&mut defenders, &mut open_slots, |defender| {
+                    reservation.promised.contains(&defender)
+                        || provisionally_covered.contains(&defender)
+                });
             }
         }
         // One stalled site and one overlapping replacement can coexist while
@@ -1141,13 +1422,13 @@ pub fn charger_auto_creation_system(
                     .replacement
                     .is_some_and(|entity| reservations.contains_key(&entity))
             {
-                defenders.retain(|defender| !reservation.promised.contains(&defender.entity));
+                reserve_covered(&mut defenders, &mut open_slots, |defender| {
+                    reservation.promised.contains(&defender)
+                });
             }
         }
-        if defenders.is_empty()
-            || layout
-                .as_ref()
-                .is_some_and(super::construction_access::AccessLayout::is_pending)
+        if open_slots == 0
+            || defenders.is_empty()
             || work.workers.is_empty()
             || work.stock.is_empty()
             || work.haulers.is_empty()
@@ -1175,19 +1456,32 @@ pub fn charger_auto_creation_system(
             &defenders,
             access.known_rejection(layout, &grid, swarm, PlannedKind::Charger),
         );
+        if shortlist.is_empty() || !allow_work() {
+            continue;
+        }
+        let cursor = rank_cursor.entry(swarm).or_default();
         let ranked = rank_sites(
             shortlist,
             work,
             &service,
             &mut routes,
-            &defenders,
+            (&defenders, open_slots),
+            cursor,
             &mut allow_work,
         );
-        let Some(site) = ranked
-            .into_iter()
-            .take_while(|_| !layout.is_pending())
-            .find(|site| access.accepts(layout, &grid, swarm, PlannedKind::Charger, site.position))
-        else {
+        let mut chosen = None;
+        for site in ranked {
+            match access.placement_status(layout, &grid, swarm, PlannedKind::Charger, site.position)
+            {
+                AccessStatus::Accepted => {
+                    chosen = Some(site);
+                    break;
+                }
+                AccessStatus::Rejected => {}
+                AccessStatus::Pending => break,
+            }
+        }
+        let Some(site) = chosen else {
             continue;
         };
         let entity = commands
@@ -1195,7 +1489,6 @@ pub fn charger_auto_creation_system(
                 PlannedStructure::new(PlannedKind::Charger, site.cell)
                     .with_work_budget(tuning.construction.work_ticks),
                 OwnerSwarm(owner),
-                ChargerServiceReservation::after(now, &site.covered),
                 planned_visual_components(
                     PlannedKind::Charger,
                     &inputs.structure_sprites,
@@ -1231,4 +1524,11 @@ pub fn charger_auto_creation_system(
             },
         );
     }
+    publish_reservations(
+        &mut commands,
+        &inputs.published_reservations,
+        &demand,
+        reservations,
+        now,
+    );
 }

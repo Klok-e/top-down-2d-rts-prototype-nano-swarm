@@ -86,16 +86,14 @@ impl ChargerServiceObservation<'_, '_> {
             let mut remaining = work_per_swarm;
             let timely =
                 service.observe_timely_defenders(navigation, grid, swarm, defenders, || {
-                    if remaining == 0 {
-                        sample.charger_service_work_exhausted = true;
-                        return false;
-                    }
-                    remaining -= 1;
-                    true
+                    remaining.checked_sub(1).is_some_and(|next| {
+                        remaining = next;
+                        true
+                    })
                 });
-            if !sample.charger_service_work_exhausted {
-                sample.timely_charger_service_defenders = Some(timely.len() as u64);
-            }
+            sample.charger_service_work_exhausted = !timely.complete;
+            sample.timely_charger_service_defenders =
+                timely.complete.then_some(timely.supported.len() as u64);
         }
     }
 }

@@ -115,7 +115,7 @@ fn extraction_moves_only_new_minerals_into_cargo_and_ledger() {
             break;
         }
     }
-    for _ in 0..Tuning::default().logistics.material_work_ticks {
+    for _ in 0..common::material_pulse_ticks(app.world(), 1) {
         app.update();
     }
 

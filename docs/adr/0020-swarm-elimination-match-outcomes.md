@@ -1,6 +1,6 @@
 # Swarm elimination determines match outcomes
 
-Superseded in part by [ADR-0033](0033-structure-only-swarm-elimination.md): Nanobots no longer keep a swarm in the match.
+[ADR 0045](0045-structure-only-swarm-elimination.md) revised the elimination rule so only completed structures keep a swarm in the match.
 
 Replace Production Collapse with Swarm Elimination: a swarm is eliminated only when it has zero Nanobots and zero completed structures, with Planned Structures excluded. Any surviving Nanobot, Production Facility, Stockpile, or Charger keeps the swarm in the match regardless of production, supply, or recovery potential; this makes the outcome predictable while accepting that a hopeless swarm can prolong a match until its remaining entities are destroyed or decay.
 

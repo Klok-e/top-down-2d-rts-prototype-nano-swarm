@@ -79,7 +79,7 @@ fn worker_extracts_one_unit_after_one_material_work_interval() {
             break;
         }
     }
-    for _ in 0..Tuning::default().logistics.material_work_ticks - 1 {
+    for _ in 0..common::material_pulse_ticks(app.world(), 1) - 1 {
         app.update();
     }
     assert_eq!(

@@ -13,12 +13,11 @@
 
 ## Replay gameplay, delivery lanes, and Structure Clearing
 
-Apply the offscreen verifier setup. Each scene gets a fresh configuration directory under its output directory and starts in Standard. The driver creates and removes a private temporary runtime directory for each scene. To choose its parent with `--runtime-dir`, use a real directory you own with mode `0700` and a short path so the control socket path fits the Unix limit. Concurrent runs can share this parent. [Offscreen verifier setup](../agents/agent-control.md#offscreen-verifier-setup)
+Each scene gets a fresh configuration directory under its output directory and starts in Standard. The driver creates and removes a private temporary runtime directory for each scene. To choose its parent with `--runtime-dir`, use a real directory you own with mode `0700` and a short path so the control socket path fits the Unix limit. Concurrent runs can share this parent.
 
 ```bash
 mkdir -p .tmp &&
   replay_dir=$(mktemp -d "$PWD/.tmp/navigation-replay.XXXXXX") &&
-  cargo build --example local_avoidance &&
   RUST_LOG=local_avoidance=info python3 scripts/navigation_runtime_acceptance.py --output "$replay_dir"
 ```
 

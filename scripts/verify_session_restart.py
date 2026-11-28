@@ -4,13 +4,14 @@
 import argparse
 import fcntl
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+from offscreen_launcher import ROOT, cargo_launch
 
 
 def main():
@@ -19,25 +20,15 @@ def main():
     args = parser.parse_args()
     artifacts = args.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=False)
-    root = Path(__file__).resolve().parents[1]
-    binary = root / "target/debug/top-down-2d-rts-prototype-nano-swarm"
-    client = root / "scripts/nano_swarm_control.py"
-    with tempfile.TemporaryDirectory(prefix="nsr-") as runtime:
-        env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=str(artifacts / "config"))
-        env["BEVY_ASSET_ROOT"] = str(root)
-        env["LD_LIBRARY_PATH"] = os.pathsep.join([
-            str(binary.parent / "deps"),
-            subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip(),
-            env.get("LD_LIBRARY_PATH", ""),
-        ])
-        env.pop("DISPLAY", None)
-        env.pop("WAYLAND_DISPLAY", None)
+    client = ROOT / "scripts/nano_swarm_control.py"
+    with cargo_launch() as (binary, env), tempfile.TemporaryDirectory(prefix="nsr-", dir="/tmp") as runtime:
+        env.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=str(artifacts / "config"))
         socket = Path(runtime) / "nano-swarm/control.sock"
         with (artifacts / "process.log").open("w") as log:
             process = subprocess.Popen([
                 str(binary), "--headless", "--scenario", "standard",
                 "--width", "1280", "--height", "720",
-            ], env=env, stdout=log, stderr=subprocess.STDOUT)
+            ], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 120
                 while not socket.exists():

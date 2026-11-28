@@ -62,7 +62,7 @@ class ControlClientTests(unittest.TestCase):
         self.assertEqual(request["method"], "perf.hitches")
         self.assertEqual(request["params"], {"after_id": 27})
 
-    def test_battle_stats_sends_optional_sample_and_hitch_cursors(self):
+    def test_battle_stats_sends_independent_optional_cursors(self):
         request = self.exchange("battle-stats")
         self.assertEqual(request["method"], "battle.stats")
         self.assertNotIn("params", request)
@@ -75,6 +75,9 @@ class ControlClientTests(unittest.TestCase):
 
         request = self.exchange("battle-stats", "--after-hitch", "3")
         self.assertEqual(request["params"], {"after_hitch": 3})
+
+        request = self.exchange("battle-stats", "--after-mineral-starvation-onset", "6")
+        self.assertEqual(request["params"], {"after_mineral_starvation_onset": 6})
 
 
 if __name__ == "__main__":

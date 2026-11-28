@@ -7,6 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
         charger_auto_creation_system,
         construction_access::{CancelledSites, ConstructionAccess},
     },
+    navigation::AccessStatus,
+    tuning::Tuning,
 };
 #[path = "../common/mod.rs"]
 mod common;
@@ -19,6 +21,13 @@ fn charger_plan(app: &mut App) -> Option<Vec2> {
         .map(|(_, transform)| transform.translation.truncate())
 }
 
+fn spawn_defender_with_charger_demand(app: &mut App, position: Vec2) -> Entity {
+    let low = app.world().resource::<Tuning>().charge.low_threshold;
+    let defender = common::spawn_defender_at(app, position);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = low;
+    defender
+}
+
 #[test]
 fn automatic_construction_does_not_require_disconnected_friendly_networks_to_join() {
     let mut app = common::minimal_app();
@@ -27,8 +36,7 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
     let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+    spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
         IntentKind::Defend,
@@ -85,10 +93,10 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
     }
     for _ in 0..150 {
         app.update();
-        if app
+        match app
             .world_mut()
             .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
-                access.accepts(
+                access.placement_status(
                     &access.snapshot(),
                     &grid,
                     SwarmId::PLAYER,
@@ -98,7 +106,11 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
             })
             .unwrap()
         {
-            return;
+            AccessStatus::Accepted => return,
+            AccessStatus::Pending => {}
+            AccessStatus::Rejected => {
+                panic!("closing a passage used only by enemy Stockpiles was rejected");
+            }
         }
     }
     panic!("closing a passage used only by enemy Stockpiles must remain permissible");
@@ -136,11 +148,10 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
         match kind {
             PlannedKind::Charger => {
                 common::spawn_charger_supply(&mut app, owner, Vec2::new(380.0, 385.0));
-                let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
+                let defender = spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
                 app.world_mut()
                     .entity_mut(defender)
                     .insert(SwarmMember(swarm));
-                app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
                 app.add_systems(Update, charger_auto_creation_system);
             }
             PlannedKind::SourceStockpile => {
@@ -238,8 +249,7 @@ fn automatic_construction_considers_both_passages_when_another_plan_closes_one()
         let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
         common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-        let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
-        app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+        spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::ZERO,
             IntentKind::Defend,
@@ -297,8 +307,7 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
         .add_systems(Update, charger_auto_creation_system);
     let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-108.0, 180.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(256.0, 256.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+    spawn_defender_with_charger_demand(&mut app, Vec2::splat(256.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
         IntentKind::Defend,
@@ -368,8 +377,7 @@ fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passa
     let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+    spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
         IntentKind::Defend,

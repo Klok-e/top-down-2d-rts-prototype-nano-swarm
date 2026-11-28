@@ -378,22 +378,16 @@ fn worker_resumes_extraction_after_full_stockpile_expansion() {
     let _full_stockpile =
         common::spawn_stockpile(&mut app, deposit_pos + Vec2::new(200.0, 0.0), 1000, 1000);
 
-    // Drive long enough for: demand plan + travel to
-    // planned + work + travel back to deposit + extract +
-    // carry + travel to new stockpile + deliver.
-    //
-    // The travel math uses
-    // `PLANNED_TRAVEL_DISTANCE = ring + jitter` so the
-    // timing matches the worst-case jitter. With bot
-    // speed 5.0 and distance 112, one leg is
-    // (112/5).ceil() + 1 = 24 ticks. Total: 1 + 24 + 5
-    // + 24 + 4 + 1 + 24 + 1 + buffer.
+    // Allow each travel leg its worst-case placement jitter and enough extraction pulses to fill a Worker.
+    let logistics = &app.world().resource::<Tuning>().logistics;
+    let extraction_pulses = logistics
+        .worker_carry_capacity
+        .div_ceil(logistics.worker_extract_per_pulse);
     let total_ticks = 1
         + travel_ticks(PLANNED_TRAVEL_DISTANCE)
         + plan_completion_tick_budget()
         + travel_ticks(PLANNED_TRAVEL_DISTANCE)
-        + Tuning::default().logistics.worker_carry_capacity
-            * Tuning::default().logistics.material_work_ticks
+        + common::material_pulse_ticks(app.world(), extraction_pulses)
         + 1
         + travel_ticks(PLANNED_TRAVEL_DISTANCE)
         + 1

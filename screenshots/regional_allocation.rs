@@ -17,7 +17,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     tuning::Tuning,
 };
 
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, assert_logistics_operational, clear_intent,
+    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+};
 
 #[derive(Component)]
 struct ExhaustionTestWorker;
@@ -107,6 +110,7 @@ pub fn regional_allocation(ctx: &mut TestContext) -> TestFlow {
 #[derive(Resource)]
 struct SpareGatherScene {
     source: Entity,
+    facility: Entity,
     captured_reservation: bool,
 }
 
@@ -131,11 +135,7 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             .iter(world)
             .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
             .unwrap();
-        let grid = world.resource::<IntentGrid>();
-        let mut grid = IntentGrid::new(grid.width(), grid.height());
-        grid.paint(CELL, IntentKind::Gather, SwarmId::PLAYER);
-        world.insert_resource(grid);
-
+        clear_intent(world);
         for (mut projection, mut zoom) in world
             .query::<(&mut Projection, &mut CameraZoom2d)>()
             .iter_mut(world)
@@ -182,14 +182,19 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             Sprite::from_image(sprites.sink_stockpile),
             Transform::from_translation((center - Vec2::Y * 200.0).extend(GAMEPLAY_SPRITE_Z)),
         ));
-        world.spawn((
-            ProductionFacility::new(),
-            OwnerSwarm(owner),
-            Sprite::from_image(sprites.production_facility),
-            Transform::from_translation(
-                (center - Vec2::Y * 200.0 + Vec2::X * 170.0).extend(GAMEPLAY_SPRITE_Z),
-            ),
-        ));
+        let facility = world
+            .spawn((
+                ProductionFacility::new(),
+                OwnerSwarm(owner),
+                Sprite::from_image(sprites.production_facility),
+                Transform::from_translation(
+                    (center - Vec2::Y * 200.0 + Vec2::X * 170.0).extend(GAMEPLAY_SPRITE_Z),
+                ),
+            ))
+            .id();
+        for entity in [source, facility] {
+            paint_logistics_footprint(world, entity);
+        }
         for offset in [-Vec2::X * 170.0, Vec2::Y * 90.0] {
             world.spawn((
                 Nanobot {},
@@ -203,12 +208,14 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
         }
         world.insert_resource(SpareGatherScene {
             source,
+            facility,
             captured_reservation: false,
         });
         return TestFlow::Continue;
     }
     let scene = world.resource::<SpareGatherScene>();
     let source = scene.source;
+    assert_logistics_operational(world, &[source, scene.facility]);
     let captured_reservation = scene.captured_reservation;
     let carry = world.resource::<Tuning>().logistics.worker_carry_capacity;
     let stock = world.get::<Stockpile>(source).unwrap().amount;

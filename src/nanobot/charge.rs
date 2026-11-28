@@ -39,7 +39,7 @@
 //! gradually loses charger material and the defenders degrade.
 
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
@@ -65,7 +65,7 @@ use crate::session_lifecycle::SessionGeneration;
 
 use super::{
     STOP_THRESHOLD,
-    charger_service::{ChargerServiceDefender, charge_window, first_pulse_after_arrival},
+    charger_service::{charge_window, first_pulse_after_arrival},
 };
 
 // ---------------------------------------------------------------------------
@@ -248,22 +248,6 @@ pub fn defender_rotation_capacity(living_defenders: u32) -> u32 {
     }
 }
 
-/// Choose low-Charge Defenders for remaining swarm-wide rotation capacity.
-pub fn select_defenders_for_rotation(
-    candidates: &[DefenderRotationCandidate],
-    living_defenders: u32,
-    already_rotating: u32,
-) -> Vec<Entity> {
-    let remaining = defender_rotation_capacity(living_defenders).saturating_sub(already_rotating);
-    let mut ordered = candidates.to_vec();
-    ordered.sort_by(DefenderRotationCandidate::priority);
-    ordered
-        .into_iter()
-        .take(remaining as usize)
-        .map(|candidate| candidate.entity)
-        .collect()
-}
-
 /// Minerals consumed while refilling one defender from `current` to `max`.
 /// Supplied pulses offset drain over their configured interval before adding charge.
 pub fn minerals_to_fully_charge(current: f32, max: f32, tuning: &ChargeTuning) -> u32 {
@@ -346,10 +330,15 @@ pub(crate) fn empty_charge_death_tick(
     if tuning.empty_health_damage == 0 || (charge > 0.0 && tuning.drain_per_tick == 0.0) {
         return f32::INFINITY;
     }
-    let (first_empty_tick, elapsed) = if charge > 0.0 {
-        ((charge / tuning.drain_per_tick).ceil().max(1.0) - 1.0, 0)
+    let first_empty_tick = if charge > 0.0 {
+        (charge / tuning.drain_per_tick).ceil().max(1.0) - 1.0
     } else {
-        (0.0, empty_ticks)
+        0.0
+    };
+    let elapsed = if first_empty_tick == 0.0 {
+        empty_ticks
+    } else {
+        0
     };
     let pulses_to_death = health.div_ceil(tuning.empty_health_damage);
     let damage_ticks = pulses_to_death as f32 * f32::from(tuning.empty_damage_interval_ticks);
@@ -479,6 +468,12 @@ enum ChargerRoute {
     Unreachable,
 }
 
+enum ChargerRotation {
+    Ready(Entity, InteractionRegion),
+    Pending,
+    Unavailable,
+}
+
 impl ChargerRotationRoutes {
     fn begin(&mut self, navigation: &Navigation, session: Option<u64>) {
         if self.session != session {
@@ -526,15 +521,16 @@ impl ChargerRotationRoutes {
     fn probe(
         &mut self,
         navigation: &Navigation,
-        defender: ChargerServiceDefender,
+        defender: Entity,
+        position: Vec2,
         charger: Entity,
         region: InteractionRegion,
     ) -> Option<&ChargerRouteProbe> {
-        let key = (defender.entity, charger);
+        let key = (defender, charger);
         let stale = self.probes.get(&key).is_some_and(|probe| {
             probe.region != region
                 || (!matches!(probe.route, ChargerRoute::Pending(_))
-                    && !navigation.movement_clear(defender.position, probe.origin))
+                    && !navigation.movement_clear(position, probe.origin))
         });
         if stale
             && let Some(probe) = self.probes.remove(&key)
@@ -547,13 +543,10 @@ impl ChargerRotationRoutes {
             self.probes.entry(key).or_insert_with(|| {
                 self.pending += 1;
                 ChargerRouteProbe {
-                    origin: defender.position,
+                    origin: position,
                     region,
                     route: ChargerRoute::Pending(
-                        navigation.request_physical_route(
-                            defender.position,
-                            RouteGoal::Interaction(region),
-                        ),
+                        navigation.request_physical_route(position, RouteGoal::Interaction(region)),
                     ),
                     visited: true,
                 }
@@ -577,7 +570,9 @@ impl ChargerRotationRoutes {
 /// If no route can arrive before depletion, reachable Chargers still offer rescue.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn find_swarm_capacity_aware_charger(
-    defender: ChargerServiceDefender,
+    defender: Entity,
+    position: Vec2,
+    charge: Charge,
     swarm: SwarmId,
     grid: &IntentGrid,
     chargers: &Query<(
@@ -593,8 +588,7 @@ fn find_swarm_capacity_aware_charger(
     navigation: &Navigation,
     tuning: &Tuning,
     routes: &mut ChargerRotationRoutes,
-) -> Option<(Entity, InteractionRegion)> {
-    let position = defender.position;
+) -> ChargerRotation {
     let speed = tuning.logistics.bot_speed;
     let travel_ticks = |distance: f32| {
         if distance > 0.0 {
@@ -632,7 +626,7 @@ fn find_swarm_capacity_aware_charger(
     candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut best = None::<((f32, u64), Entity, InteractionRegion)>;
-    let mut pending_bound = (f32::INFINITY, u64::MAX);
+    let mut pending_bound = None;
     for (lower_bound, key, entity, region, approach, direct) in candidates {
         if best.is_some_and(|(rank, ..)| (lower_bound, key) >= rank) {
             break;
@@ -640,7 +634,7 @@ fn find_swarm_capacity_aware_charger(
         let distance = if navigation.movement_clear(position, approach) {
             direct
         } else {
-            match routes.probe(navigation, defender, entity, region) {
+            match routes.probe(navigation, defender, position, entity, region) {
                 Some(ChargerRouteProbe {
                     origin,
                     route: ChargerRoute::Found(route),
@@ -657,13 +651,10 @@ fn find_swarm_capacity_aware_charger(
                     route: ChargerRoute::Unreachable,
                     ..
                 }) => continue,
-                Some(_) => {
-                    if (lower_bound, key) < pending_bound {
-                        pending_bound = (lower_bound, key);
-                    }
+                Some(_) | None => {
+                    pending_bound.get_or_insert((lower_bound, key));
                     continue;
                 }
-                _ => continue,
             }
         };
         let rank = (travel_ticks(distance), key);
@@ -672,20 +663,25 @@ fn find_swarm_capacity_aware_charger(
         }
     }
 
-    let (rank, entity, region) = best?;
-    let (depletion, _) = charge_window(defender, tuning);
+    let Some((rank, entity, region)) = best else {
+        return if pending_bound.is_some() {
+            ChargerRotation::Pending
+        } else {
+            ChargerRotation::Unavailable
+        };
+    };
+    let (depletion, _) = charge_window(charge, tuning);
     let first_pulse_tick = first_pulse_after_arrival(rank.0.ceil(), &tuning.charge);
-    let earliest_pending_pulse = first_pulse_after_arrival(pending_bound.0.ceil(), &tuning.charge);
     // Wait briefly for a contender that might deliver a sooner pulse. Depart
     // now if another tick of waiting could make the best known trip too late.
-    if pending_bound < rank
-        && earliest_pending_pulse <= depletion
-        && (first_pulse_tick + 1.0 <= depletion || first_pulse_tick > depletion)
-        && routes.may_wait(defender.entity)
+    if pending_bound.is_some_and(|pending| {
+        pending < rank && first_pulse_after_arrival(pending.0.ceil(), &tuning.charge) <= depletion
+    }) && (first_pulse_tick + 1.0 <= depletion || first_pulse_tick > depletion)
+        && routes.may_wait(defender)
     {
-        return None;
+        return ChargerRotation::Pending;
     }
-    Some((entity, region))
+    ChargerRotation::Ready(entity, region)
 }
 
 /// Rotate low-Charge Defenders to eligible Chargers across their swarm.
@@ -762,59 +758,45 @@ pub fn defender_rotation_to_charger_system(
         }
     }
 
-    let candidates = defenders
-        .iter()
-        .filter(|(_, _, _, nanobot_type, _, health, ..)| {
-            **nanobot_type == NanobotType::Defender
-                && !health.is_some_and(|health| health.current == 0)
-        })
-        .filter(|(_, _, charge, ..)| charge.needs_rotation(&tuning.charge))
-        .map(|(entity, _, charge, _, member, _, response, identity)| {
-            (
-                member.0,
-                DefenderRotationCandidate {
-                    entity,
-                    combat_key: combat_key(entity, identity),
-                    charge: charge.current,
-                    duty: if response.is_some() {
-                        DefenderRotationDuty::Tactical
-                    } else {
-                        DefenderRotationDuty::Staged
-                    },
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut candidate_swarms = candidates
-        .iter()
-        .map(|(swarm, _)| *swarm)
-        .collect::<Vec<_>>();
-    candidate_swarms.sort_unstable();
-    candidate_swarms.dedup();
+    let mut candidates = BTreeMap::<_, Vec<_>>::new();
+    for (entity, transform, charge, kind, member, health, response, identity) in &defenders {
+        if *kind != NanobotType::Defender
+            || health.is_some_and(|health| health.current == 0)
+            || !charge.needs_rotation(&tuning.charge)
+        {
+            continue;
+        }
+        let priority = DefenderRotationCandidate {
+            entity,
+            combat_key: combat_key(entity, identity),
+            charge: charge.current,
+            duty: if response.is_some() {
+                DefenderRotationDuty::Tactical
+            } else {
+                DefenderRotationDuty::Staged
+            },
+        };
+        candidates.entry(member.0).or_default().push((
+            priority,
+            transform.translation.truncate(),
+            *charge,
+        ));
+    }
 
-    for swarm in candidate_swarms {
-        let swarm_candidates = candidates
-            .iter()
-            .filter_map(|(candidate_swarm, candidate)| {
-                (*candidate_swarm == swarm).then_some(*candidate)
-            })
-            .collect::<Vec<_>>();
-        let selected = select_defenders_for_rotation(
-            &swarm_candidates,
-            living_by_swarm.get(&swarm).copied().unwrap_or_default(),
-            rotating_by_swarm.get(&swarm).copied().unwrap_or_default(),
-        );
-        for entity in selected {
-            let Ok((_, transform, charge, ..)) = defenders.get(entity) else {
-                continue;
-            };
-            let position = transform.translation.truncate();
-            let Some((charger_entity, region)) = find_swarm_capacity_aware_charger(
-                ChargerServiceDefender {
-                    entity,
-                    position,
-                    charge: *charge,
-                },
+    for (swarm, mut candidates) in candidates {
+        let cap = defender_rotation_capacity(living_by_swarm[&swarm]);
+        let mut places =
+            cap.saturating_sub(rotating_by_swarm.get(&swarm).copied().unwrap_or_default());
+        candidates.sort_by(|(a, ..), (b, ..)| a.priority(b));
+        for (priority, position, charge) in candidates {
+            if places == 0 {
+                break;
+            }
+            let entity = priority.entity;
+            let (charger_entity, region) = match find_swarm_capacity_aware_charger(
+                entity,
+                position,
+                charge,
                 swarm,
                 &grid,
                 &chargers,
@@ -823,9 +805,18 @@ pub fn defender_rotation_to_charger_system(
                 &navigation,
                 &tuning,
                 &mut routes,
-            ) else {
-                continue;
+            ) {
+                ChargerRotation::Ready(charger, region) => (charger, region),
+                ChargerRotation::Pending => {
+                    places -= 1;
+                    continue;
+                }
+                ChargerRotation::Unavailable => {
+                    routes.wait_deadlines.remove(&entity);
+                    continue;
+                }
             };
+            places -= 1;
             commands
                 .entity(entity)
                 .remove::<RegionalLease>()
@@ -1179,6 +1170,14 @@ mod tests {
             empty_charge_death_tick(charge.drain_per_tick, health, 0, &charge),
             f32::from(pulse - 1)
         );
+        assert_eq!(
+            empty_charge_death_tick(charge.drain_per_tick, health, pulse - 1, &charge),
+            0.0
+        );
+        assert_eq!(
+            empty_charge_death_tick(2.0 * charge.drain_per_tick, health, pulse - 1, &charge),
+            f32::from(pulse)
+        );
     }
 
     #[test]
@@ -1463,7 +1462,7 @@ mod tests {
         let staged = Entity::from_bits(2);
         let tactical = Entity::from_bits(3);
         let lowest_charge = Entity::from_bits(4);
-        let candidates = [
+        let mut candidates = [
             DefenderRotationCandidate {
                 entity: tactical,
                 combat_key: 2,
@@ -1490,13 +1489,10 @@ mod tests {
             },
         ];
 
+        candidates.sort_by(DefenderRotationCandidate::priority);
         assert_eq!(
-            select_defenders_for_rotation(&candidates, 8, 0),
-            vec![lowest_charge, first_spawned, staged, tactical]
-        );
-        assert_eq!(
-            select_defenders_for_rotation(&candidates, 6, 2),
-            vec![lowest_charge]
+            candidates.map(|candidate| candidate.entity),
+            [lowest_charge, first_spawned, staged, tactical]
         );
     }
 }

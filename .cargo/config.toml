@@ -1,0 +1,2 @@
+[env]
+NANO_SWARM_SOURCE_IDENTITY = { value = ".", relative = true, force = true }

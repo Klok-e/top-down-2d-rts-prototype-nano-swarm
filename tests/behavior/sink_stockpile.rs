@@ -48,12 +48,6 @@ fn plan_completion_tick_budget() -> u32 {
 /// Bounded real-time wait for demand and claim allocation at 60 Hz.
 const DEMAND_TICK_BUDGET: u32 = 600;
 const CLAIM_PROGRESS_TICK_BUDGET: u32 = 120;
-fn haul_delivery_tick_budget() -> u32 {
-    Tuning::default().logistics.hauler_carry_capacity
-        * Tuning::default().logistics.material_work_ticks
-        + 300
-}
-
 fn build_app() -> App {
     common::sim_app_with_planned()
 }
@@ -235,9 +229,13 @@ fn completed_sink_stockpile_receives_hauled_resources() {
         pickup_role: StockpileRole::Source,
     });
 
-    // Fill the shipped 20-mineral load at the real material-work cadence,
-    // then travel and complete at least one unload pulse.
-    for _ in 0..haul_delivery_tick_budget() {
+    // Fill a load, then allow travel and at least one unload pulse.
+    let logistics = &app.world().resource::<Tuning>().logistics;
+    let loading_pulses = logistics
+        .hauler_carry_capacity
+        .div_ceil(logistics.hauler_transfer_per_pulse);
+    let delivery_tick_budget = common::material_pulse_ticks(app.world(), loading_pulses) + 300;
+    for _ in 0..delivery_tick_budget {
         app.update();
     }
 

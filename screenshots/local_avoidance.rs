@@ -1,10 +1,9 @@
 //! Offscreen evidence of opposing streams clearing a one-cell bottleneck.
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
     fly_camera::CameraZoom2d,
-    intent::IntentGrid,
     nanobot::{
         Commitment, DirectMovementComponent, Health, Nanobot, NanobotType, StrategicController,
         Structure, StructureKind, SwarmId, SwarmMember, VelocityComponent,
@@ -108,7 +107,7 @@ fn prepare(world: &mut World) {
     {
         world.entity_mut(entity).remove::<StrategicController>();
     }
-    world.insert_resource(IntentGrid::new(8, 8));
+    clear_intent(world);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)

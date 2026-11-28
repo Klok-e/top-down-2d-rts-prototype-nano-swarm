@@ -1,5 +1,5 @@
 //! Full-app evidence that completed output waits for traffic to clear its exit.
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
@@ -11,6 +11,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
+    zones::ZoneMaterial,
 };
 
 #[derive(Resource)]
@@ -136,7 +137,10 @@ pub fn production_exit(ctx: &mut TestContext) -> TestFlow {
 fn prepare(world: &mut World) {
     clear_nanobots_and_sprite_entities(world);
     for entity in world
-        .query_filtered::<Entity, Or<(With<Node>, With<Mesh2d>)>>()
+        .query_filtered::<Entity, (
+            Or<(With<Node>, With<Mesh2d>)>,
+            Without<MeshMaterial2d<ZoneMaterial>>,
+        )>()
         .iter(world)
         .collect::<Vec<_>>()
     {
@@ -149,9 +153,10 @@ fn prepare(world: &mut World) {
     {
         world.entity_mut(entity).remove::<StrategicController>();
     }
-    let mut grid = IntentGrid::new(8, 8);
-    grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
-    world.insert_resource(grid);
+    clear_intent(world);
+    world
+        .resource_mut::<IntentGrid>()
+        .paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
     world.resource_mut::<Tuning>().logistics.bot_speed = 0.;
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()

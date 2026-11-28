@@ -21,6 +21,11 @@ const INITIAL_MINERALS: u32 = 20;
 #[test]
 fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
     let mut app = common::sim_app_with_gather_haul();
+    let transfer_per_pulse = app
+        .world()
+        .resource::<Tuning>()
+        .logistics
+        .hauler_transfer_per_pulse;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source_pos = Vec2::new(100.0, 0.0);
     let terminal_pos = Vec2::new(300.0, 0.0);
@@ -77,13 +82,10 @@ fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
     }
 
     assert!(app.world().entity(hauler).contains::<HaulerLoading>());
-    assert_eq!(
-        cargo_amount(&app, hauler),
-        Tuning::default().logistics.hauler_transfer_per_pulse
-    );
+    assert_eq!(cargo_amount(&app, hauler), transfer_per_pulse);
     assert_eq!(
         stockpile_amount(&app, source),
-        INITIAL_MINERALS - Tuning::default().logistics.hauler_transfer_per_pulse
+        INITIAL_MINERALS - transfer_per_pulse
     );
     let reservation = app
         .world()
@@ -92,7 +94,7 @@ fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
         .unwrap();
     assert_eq!(
         reservation.source_remaining,
-        INITIAL_MINERALS - Tuning::default().logistics.hauler_transfer_per_pulse
+        INITIAL_MINERALS - transfer_per_pulse
     );
     assert_eq!(reservation.destination_remaining, INITIAL_MINERALS);
     assert_custody_and_ledger(&app, source, hauler, terminal);
@@ -122,7 +124,7 @@ fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
         .get::<DirectMovementComponent>()
         .expect("runtime carry assignment starts terminal transit");
     assert!(movement.xy.distance(Vec2::new(232.0, 0.0)) < 0.001);
-    for _ in 0..Tuning::default().logistics.material_work_ticks {
+    for _ in 0..common::material_pulse_ticks(app.world(), 1) {
         app.update();
     }
     let transit_pos = app
@@ -143,17 +145,14 @@ fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
         .entity_mut(hauler)
         .insert(Transform::from_xyz(232.0, 0.0, 0.0))
         .remove::<DirectMovementComponent>();
-    for _ in 0..Tuning::default().logistics.material_work_ticks {
+    for _ in 0..common::material_pulse_ticks(app.world(), 1) {
         app.update();
     }
 
-    assert_eq!(
-        facility_amount(&app, terminal),
-        Tuning::default().logistics.hauler_transfer_per_pulse
-    );
+    assert_eq!(facility_amount(&app, terminal), transfer_per_pulse);
     assert_eq!(
         cargo_amount(&app, hauler),
-        INITIAL_MINERALS - Tuning::default().logistics.hauler_transfer_per_pulse
+        INITIAL_MINERALS - transfer_per_pulse
     );
     let reservation = app
         .world()
@@ -163,7 +162,7 @@ fn assignment_load_transit_and_terminal_unload_preserve_physical_custody() {
     assert_eq!(reservation.source_remaining, 0);
     assert_eq!(
         reservation.destination_remaining,
-        INITIAL_MINERALS - Tuning::default().logistics.hauler_transfer_per_pulse
+        INITIAL_MINERALS - transfer_per_pulse
     );
     assert_custody_and_ledger(&app, source, hauler, terminal);
 
@@ -360,7 +359,10 @@ fn losing_pickup_stockpile_during_delivery_preserves_terminal_cargo() {
     for lose_during_unload in [false, true] {
         let (mut app, _, source, terminal, hauler) = terminal_trip();
         let delivered_before_loss = if lose_during_unload {
-            Tuning::default().logistics.hauler_transfer_per_pulse
+            app.world()
+                .resource::<Tuning>()
+                .logistics
+                .hauler_transfer_per_pulse
         } else {
             0
         };

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Capture gameplay, delivery traffic, and Structure Clearing using the external control client.
 
-Build the binary and example first with `cargo build --bin
- top-down-2d-rts-prototype-nano-swarm --example local_avoidance`.
 Screenshots require visual inspection after this driver exits.
 """
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -18,11 +17,10 @@ import sys
 import tempfile
 import time
 
+from offscreen_launcher import ROOT, cargo_launch
 
-ROOT = Path(__file__).resolve().parents[1]
 
-
-def run_scene(kind, output, runtime_parent=None):
+def run_scene(kind, output, binary, launch_env, runtime_parent=None):
     records = []
     if runtime_parent is not None:
         try:
@@ -37,31 +35,22 @@ def run_scene(kind, output, runtime_parent=None):
             raise RuntimeError(f"Runtime parent must be a real, private directory owned by you: {runtime_parent}")
         runtime_parent = runtime_parent.resolve()
 
-    with tempfile.TemporaryDirectory(prefix="ns-", dir=runtime_parent) as runtime:
+    with tempfile.TemporaryDirectory(prefix="ns-", dir=runtime_parent or "/tmp") as runtime:
         runtime = Path(runtime).resolve()
         socket = runtime / "nano-swarm/control.sock"
         output.mkdir(parents=True, exist_ok=False)
         config = output / "config"
         config.mkdir(mode=0o700)
-        env = os.environ.copy()
-        target = Path(env.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
         tuning = output / "balance.ron"
         shutil.copyfile(ROOT / "config/balance.ron", tuning)
-        env.update(
+        env = dict(
+            launch_env,
             XDG_RUNTIME_DIR=str(runtime),
             XDG_CONFIG_HOME=str(config),
             NANO_SWARM_REPLAY_TUNING=str(tuning),
             NANO_SWARM_REPLAY_SCENE=kind,
-            BEVY_ASSET_ROOT=str(ROOT),
-            LD_LIBRARY_PATH=os.pathsep.join([
-                str(target / "debug"),
-                str(target / "debug/deps"),
-                subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip(),
-                env.get("LD_LIBRARY_PATH", ""),
-            ]),
         )
-        binary = "examples/local_avoidance" if kind != "normal" else "top-down-2d-rts-prototype-nano-swarm"
-        launch = [str(target / "debug" / binary)]
+        launch = [str(binary)]
         if kind == "normal":
             launch += ["--headless", "--width", "1280", "--height", "720", "--tuning-file", str(tuning)]
         (output / "launch.json").write_text(json.dumps({"argv": launch, "runtime": str(runtime)}, indent=2))
@@ -143,8 +132,14 @@ def main():
         help="Existing private directory you own with a short path for per-scene temporary subdirectories",
     )
     args = parser.parse_args()
-    for kind in args.scene or ["normal", "bottleneck", "clearing", "direct", "searched"]:
-        run_scene(kind, args.output.resolve() / kind, args.runtime_dir)
+    launches = {}
+    with ExitStack() as stack:
+        for kind in args.scene or ["normal", "bottleneck", "clearing", "direct", "searched"]:
+            example = None if kind == "normal" else "local_avoidance"
+            if example not in launches:
+                launches[example] = stack.enter_context(cargo_launch(example=example))
+            binary, env = launches[example]
+            run_scene(kind, args.output.resolve() / kind, binary, env, args.runtime_dir)
 
 
 if __name__ == "__main__":

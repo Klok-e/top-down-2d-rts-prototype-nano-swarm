@@ -13,9 +13,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     terrain::RockFormation,
     ui::match_banner::MatchBannerRoot,
+    zones::ZoneOwnership,
 };
 
-use crate::harness::{TestContext, TestFlow};
+use crate::harness::{TestContext, TestFlow, assert_rendered_zone_ownership, clear_intent};
 
 const CENTER_CELL: IVec2 = IVec2::new(0, 5);
 const OPPONENT_CHARGER_CELL: IVec2 = IVec2::new(1, 5);
@@ -92,7 +93,7 @@ fn setup_scene(world: &mut World) {
     {
         world.entity_mut(opponent).remove::<StrategicController>();
     }
-    world.insert_resource(IntentGrid::new(32, 32));
+    clear_intent(world);
     let player_swarm = swarm_entity(world, SwarmId::PLAYER);
     let opponent_swarm_id = world
         .query_filtered::<&SwarmId, (With<Swarm>, With<OpponentSwarm>)>()
@@ -271,6 +272,12 @@ pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
                 .count()
                 == 2
         );
+        assert_rendered_zone_ownership(
+            ctx.world,
+            CENTER_CELL,
+            IntentKind::Defend,
+            ZoneOwnership::Overlap,
+        );
         assert_front_state(ctx.world, true);
         return TestFlow::Screenshot("defender_combat_early".to_string());
     }
@@ -279,6 +286,12 @@ pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
     }
     if ctx.frame == 125 {
         focus_camera(ctx.world);
+        assert_rendered_zone_ownership(
+            ctx.world,
+            CENTER_CELL,
+            IntentKind::Defend,
+            ZoneOwnership::Overlap,
+        );
         assert_front_state(ctx.world, true);
         return TestFlow::Screenshot("defender_combat_rotation".to_string());
     }

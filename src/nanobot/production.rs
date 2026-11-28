@@ -31,14 +31,14 @@
 //! number of ticks to produce. Differentiated costs are a
 //! follow-up issue per the PRD.
 
-use crate::navigation::Obstacle;
+use crate::navigation::{AccessStatus, Obstacle};
 use crate::tuning::Tuning;
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 
 use crate::ai::AiStateComponent;
-use crate::battle_statistics::{BattleCounters, BattleEvent};
+use crate::battle_statistics::{BattleCounters, BattleEvent, MineralStarvationObservation};
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
@@ -385,8 +385,16 @@ pub fn production_facility_auto_creation_system(
                     kind.footprint_half_extent(),
                     27,
                     |position| {
-                        if !access.accepts(access_layout, &grid, *swarm_id, kind, position) {
-                            return (!access_layout.is_pending()).then_some(false);
+                        match access.placement_status(
+                            access_layout,
+                            &grid,
+                            *swarm_id,
+                            kind,
+                            position,
+                        ) {
+                            AccessStatus::Accepted => {}
+                            AccessStatus::Rejected => return Some(false),
+                            AccessStatus::Pending => return None,
                         }
                         let Some(budget) = &budget else {
                             return Some(true);
@@ -437,6 +445,7 @@ pub fn production_facility_pick_target_system(
     mut facility_queries: ParamSet<(
         Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
         Query<(
+            Entity,
             &mut ProductionFacility,
             &OwnerSwarm,
             Option<&SupportCondition>,
@@ -445,7 +454,7 @@ pub fn production_facility_pick_target_system(
         )>,
     )>,
     mut ledger: ResMut<ResourceLedger>,
-    mut counters: Option<ResMut<BattleCounters>>,
+    (mut counters, mut starvation): (Option<ResMut<BattleCounters>>, MineralStarvationObservation),
 ) {
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
@@ -471,7 +480,9 @@ pub fn production_facility_pick_target_system(
             .or_default() += 1;
     }
 
-    for (mut facility, owner, condition, mut streak, mut restart) in &mut facility_queries.p1() {
+    for (entity, mut facility, owner, condition, mut streak, mut restart) in
+        &mut facility_queries.p1()
+    {
         if condition.is_some_and(|condition| !condition.is_operational()) {
             continue;
         }
@@ -512,6 +523,7 @@ pub fn production_facility_pick_target_system(
             if let Some(counters) = counters.as_deref_mut() {
                 counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
             }
+            starvation.mark_stall(entity, owner_id, &facility, tuning.production.cost_per_bot);
             continue;
         }
         facility.input_amount -= tuning.production.cost_per_bot;
@@ -536,6 +548,7 @@ pub fn production_facility_pick_target_system(
         }
         *counts.entry(kind).or_default() += 1;
     }
+    starvation.finish_tick();
 }
 
 /// Advance production and release finished output once a body-clear exterior cell
@@ -714,7 +727,8 @@ impl Plugin for ProductionPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    production_facility_pick_target_system,
+                    production_facility_pick_target_system
+                        .before(crate::nanobot::RegionalAllocationSet::Acquire),
                     production_facility_work_system,
                     observe_expansion_supply
                         .after(super::gather::worker_gather_delivery_system)

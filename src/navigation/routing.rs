@@ -64,6 +64,8 @@ pub struct Navigation {
     revision: u64,
     /// Distinct for every bounds, obstacle set and clearing a hierarchy has held.
     clearance: u64,
+    instance: u64,
+    prospective_addition: Option<(u64, Vec<Obstacle>)>,
     chunks: std::sync::Arc<Mutex<HashMap<IVec2, Chunk>>>,
     connections: std::sync::Arc<Mutex<ComponentEdges>>,
     scheduler: Mutex<budget::Scheduler>,
@@ -155,11 +157,11 @@ struct BaseHierarchy {
 }
 impl BaseHierarchy {
     /// Chunks whose regions changed shapes may alter, enumerated once per variant.
-    fn new(navigation: Navigation, changed: &[Obstacle]) -> Self {
+    fn new(navigation: Navigation, changed: impl IntoIterator<Item = Obstacle>) -> Self {
         const MAX_CHANGED_CHUNKS: i64 = 4096;
         let width = CELL_WIDTH * CHUNK as f32;
         let mut chunks = HashSet::default();
-        for &shape in changed {
+        for shape in changed {
             let (center, half) = shape.bounds();
             let margin = Vec2::splat(Navigation::CHUNK_MARGIN);
             let min = ((center - half - margin) / width).floor().as_ivec2() - IVec2::ONE;
@@ -235,6 +237,7 @@ impl Default for Navigation {
 impl Navigation {
     pub fn new(grid: &IntentGrid, obstacles: Vec<Obstacle>) -> Self {
         let min = IVec2::new(-(grid.width() / 2), -(grid.height() / 2)).as_vec2() * ZONE_BLOCK_SIZE;
+        let clearance = next_clearance();
         Self {
             min,
             max: min + Vec2::new(grid.width() as f32, grid.height() as f32) * ZONE_BLOCK_SIZE,
@@ -244,7 +247,9 @@ impl Navigation {
             clearing_layer: None,
             base: None,
             revision: 1,
-            clearance: next_clearance(),
+            clearance,
+            instance: clearance,
+            prospective_addition: None,
             chunks: std::sync::Arc::new(Mutex::new(HashMap::default())),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -261,13 +266,16 @@ impl Navigation {
             return false;
         }
         let replacement = Self::new(grid, obstacles);
-        let changed = changed_shapes(&self.obstacles, &replacement.obstacles);
-        if self.min != replacement.min || self.max != replacement.max {
+        let (removed, added) =
+            obstacle_changes(self.obstacles.iter(), replacement.obstacles.iter());
+        let bounds_changed = self.min != replacement.min || self.max != replacement.max;
+        if bounds_changed {
             self.chunks.lock().unwrap().clear();
         } else {
             self.chunks.lock().unwrap().retain(|&chunk, _| {
-                !changed
+                !removed
                     .iter()
+                    .chain(&added)
                     .any(|&shape| Self::chunk_touched(chunk, shape))
             });
         }
@@ -277,8 +285,11 @@ impl Navigation {
         self.max = replacement.max;
         self.obstacles = replacement.obstacles;
         self.obstacle_index = replacement.obstacle_index;
-        self.revision = self.revision.wrapping_add(1);
-        self.clearance = next_clearance();
+        let previous = self.clearance;
+        self.invalidate_clearance();
+        if !bounds_changed && removed.is_empty() {
+            self.prospective_addition = Some((previous, added));
+        }
         self.rebuild_clearing_layer();
         true
     }
@@ -293,6 +304,7 @@ impl Navigation {
     }
     /// Share this hierarchy's geometry and caches under an empty scheduler.
     fn shared_snapshot(&self) -> Navigation {
+        let clearance = next_clearance();
         Navigation {
             min: self.min,
             max: self.max,
@@ -302,7 +314,9 @@ impl Navigation {
             clearing_layer: None,
             base: self.base.clone(),
             revision: self.revision,
-            clearance: next_clearance(),
+            clearance,
+            instance: clearance,
+            prospective_addition: None,
             chunks: self.chunks.clone(),
             connections: self.connections.clone(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -328,7 +342,8 @@ impl Navigation {
             self.base.is_none(),
             "variants derive from the main hierarchy"
         );
-        let changed = changed_shapes(&self.obstacles, &obstacles);
+        let (removed, added) = obstacle_changes(self.obstacles.iter(), obstacles.iter());
+        let clearance = next_clearance();
         Navigation {
             min: self.min,
             max: self.max,
@@ -338,10 +353,12 @@ impl Navigation {
             clearing_layer: None,
             base: Some(std::sync::Arc::new(BaseHierarchy::new(
                 self.shared_snapshot(),
-                &changed,
+                removed.into_iter().chain(added),
             ))),
             revision: self.revision,
-            clearance: next_clearance(),
+            clearance,
+            instance: clearance,
+            prospective_addition: None,
             chunks: Default::default(),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -403,6 +420,22 @@ impl Navigation {
     /// obstacles and clearing are the same, so every clearance query answers the same.
     pub(crate) fn clearance_identity(&self) -> u64 {
         self.clearance
+    }
+    /// Request IDs belong to one scheduler even when its geometry changes.
+    pub(crate) fn instance_identity(&self) -> u64 {
+        self.instance
+    }
+    /// Added shapes for a prospective route, which treats clearing footprints as solid.
+    pub(crate) fn prospective_obstacles_added_since(&self, clearance: u64) -> Option<&[Obstacle]> {
+        self.prospective_addition
+            .as_ref()
+            .filter(|(previous, _)| *previous == clearance)
+            .map(|(_, added)| added.as_slice())
+    }
+    fn invalidate_clearance(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.clearance = next_clearance();
+        self.prospective_addition = None;
     }
     pub fn point_clear(&self, p: Vec2) -> bool {
         p.is_finite()
@@ -493,15 +526,21 @@ impl Navigation {
         }
     }
 }
-/// Shapes present in only one of two obstacle lists.
-fn changed_shapes(old: &[Obstacle], new: &[Obstacle]) -> Vec<Obstacle> {
-    let old_bits: HashSet<_> = old.iter().map(|shape| shape.bits()).collect();
-    let new_bits: HashSet<_> = new.iter().map(|shape| shape.bits()).collect();
-    old.iter()
-        .filter(|shape| !new_bits.contains(&shape.bits()))
-        .chain(new.iter().filter(|shape| !old_bits.contains(&shape.bits())))
-        .copied()
-        .collect()
+/// Shapes removed from and added to the obstacle list.
+fn obstacle_changes<'a>(
+    old: impl Iterator<Item = &'a Obstacle> + Clone,
+    new: impl Iterator<Item = &'a Obstacle> + Clone,
+) -> (Vec<Obstacle>, Vec<Obstacle>) {
+    let old_bits: HashSet<_> = old.clone().map(|shape| shape.bits()).collect();
+    let new_bits: HashSet<_> = new.clone().map(|shape| shape.bits()).collect();
+    (
+        old.filter(|shape| !new_bits.contains(&shape.bits()))
+            .copied()
+            .collect(),
+        new.filter(|shape| !old_bits.contains(&shape.bits()))
+            .copied()
+            .collect(),
+    )
 }
 fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let delta = b - a;

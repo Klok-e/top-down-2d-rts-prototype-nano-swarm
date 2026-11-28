@@ -35,9 +35,14 @@ fn query_stats(
     app: &mut App,
     after_sample: Option<u64>,
     after_hitch: Option<u64>,
+    after_mineral_starvation_onset: Option<u64>,
 ) -> top_down_2d_rts_prototype_nano_swarm::agent_control::AgentResponse {
     let handle = app.world().resource::<StatsHandle>().0.clone();
-    let params = serde_json::json!({"after_sample": after_sample, "after_hitch": after_hitch});
+    let params = serde_json::json!({
+        "after_sample": after_sample,
+        "after_hitch": after_hitch,
+        "after_mineral_starvation_onset": after_mineral_starvation_onset,
+    });
     let line = serde_json::json!({"id": 1, "method": "battle.stats", "params": params});
     let reply = handle
         .submit(parse_request_line(line.to_string().as_bytes()).unwrap())
@@ -54,7 +59,7 @@ fn query_stats(
 }
 
 fn stats(app: &mut App) -> serde_json::Value {
-    let response = query_stats(app, None, None);
+    let response = query_stats(app, None, None, None);
     assert!(response.ok, "{response:?}");
     response.result.unwrap()
 }
@@ -159,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 11);
+    assert_eq!(payload["summary"]["schema_version"], 12);
 }
 
 #[test]
@@ -310,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 11);
+    assert_eq!(payload["summary"]["schema_version"], 12);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -652,6 +657,224 @@ fn battle_samples_measure_unfunded_demand_and_empty_charge_per_swarm() {
 }
 
 #[test]
+fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{
+            Cargo, HaulerAssignment, HaulerLoading, InteractionRegion, LogisticsReservation,
+            MaterialWorkProgress, OwnerSwarm, ProductionFacility, RegionalAllocationSet, Structure,
+            StructureKind, hauler_delivery_system, production_facility_pick_target_system,
+        },
+        resources::{ResourceKind, Stockpile, StockpileRole},
+        tuning::Tuning,
+    };
+
+    let mut app = common::sim_app_with_population_demand();
+    app.insert_resource(IntentGrid::new(32, 32));
+    record_battle(&mut app);
+    app.add_systems(
+        FixedUpdate,
+        (
+            production_facility_pick_target_system.before(RegionalAllocationSet::Acquire),
+            hauler_delivery_system.after(RegionalAllocationSet::Acquire),
+        ),
+    );
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 2500.0, &[]);
+    for x in 0..8 {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            IVec2::new(x, 0),
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
+    }
+
+    let facility = common::spawn_facility_with_hopper(&mut app, player, Vec2::ZERO, 2);
+    let second = common::spawn_facility_with_hopper(&mut app, player, Vec2::Y * 768.0, 0);
+    let source = common::spawn_owned_source(&mut app, player, Vec2::X * 256.0, 20, 40);
+    let sink = common::spawn_sink_stockpile(&mut app, Vec2::X * 384.0, 13, 40);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(player));
+    let suspended = common::spawn_owned_source(&mut app, player, Vec2::X * 512.0, 25, 40);
+    app.world_mut().entity_mut(suspended).insert(Structure {
+        paint_suspended: true,
+        ..Structure::new(StructureKind::Basic)
+    });
+    common::spawn_owned_source(&mut app, opponent, Vec2::X * 2500.0, 29, 40);
+
+    let mineral = ResourceKind::Minerals;
+    let missing = app.world_mut().spawn_empty().id();
+    app.world_mut().despawn(missing);
+    for (position, source, loading) in [
+        (Vec2::new(512.0, 256.0), suspended, false),
+        (Vec2::new(512.0, 512.0), missing, true),
+    ] {
+        let hauler = common::spawn_hauler_at(&mut app, position);
+        let mut hauler = app.world_mut().entity_mut(hauler);
+        hauler.insert(HaulerAssignment {
+            source,
+            sink: facility,
+            pickup_role: StockpileRole::Source,
+        });
+        if loading {
+            hauler.insert((HaulerLoading, Cargo::empty(mineral)));
+        }
+    }
+    let deposit = common::spawn_deposit(
+        &mut app,
+        common::DepositFixture {
+            world_pos: Vec2::new(256.0, 768.0),
+            amount: 10,
+            capacity: 10,
+            radius: 32.0,
+        },
+    );
+    let legacy_hauler = common::spawn_hauler_at(&mut app, Vec2::new(256.0, 896.0));
+    app.world_mut()
+        .entity_mut(legacy_hauler)
+        .insert(HaulerAssignment {
+            source: deposit,
+            sink: second,
+            pickup_role: StockpileRole::Source,
+        });
+    let pickup = common::spawn_hauler_at(&mut app, Vec2::Y * 256.0);
+    app.world_mut().entity_mut(pickup).insert((
+        HaulerAssignment {
+            source,
+            sink: facility,
+            pickup_role: StockpileRole::Source,
+        },
+        LogisticsReservation::new(source, facility, mineral, 6),
+    ));
+    let loader = common::spawn_hauler_at(&mut app, Vec2::Y * 512.0);
+    let mut claim = LogisticsReservation::new(sink, facility, mineral, 5);
+    claim.source_remaining = 4;
+    app.world_mut().entity_mut(loader).insert((
+        HaulerAssignment {
+            source: sink,
+            sink: facility,
+            pickup_role: StockpileRole::Sink,
+        },
+        claim,
+        HaulerLoading,
+        Cargo {
+            kind: mineral,
+            amount: 1,
+        },
+    ));
+    let delivery_region =
+        InteractionRegion::structure(app.world().get::<Transform>(facility).unwrap());
+    let tuning = app.world().resource::<Tuning>();
+    let work_ticks = tuning.logistics.material_work_ticks;
+    let cycle_cost = tuning.production.cost_per_bot;
+    let delivery_amount = tuning.logistics.hauler_transfer_per_pulse.min(5);
+    let arrived = delivery_region.approach(Vec2::X * 256.0);
+    for position in [Vec2::X * 640.0, arrived] {
+        let hauler = common::spawn_hauler_at(&mut app, position);
+        let mut claim = LogisticsReservation::new(missing, facility, mineral, 5);
+        claim.source_remaining = 0;
+        app.world_mut().entity_mut(hauler).insert((
+            HaulerAssignment {
+                source: missing,
+                sink: facility,
+                pickup_role: StockpileRole::Source,
+            },
+            claim,
+            Cargo {
+                kind: mineral,
+                amount: 5,
+            },
+            MaterialWorkProgress {
+                ticks_elapsed: work_ticks - 1,
+            },
+        ));
+    }
+    app.world_mut()
+        .spawn(LogisticsReservation::new(source, sink, mineral, 2));
+
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .input_amount,
+        2 + delivery_amount,
+    );
+    let first = stats(&mut app);
+    let onsets = first["mineral_starvation_onsets"].as_array().unwrap();
+    assert_eq!(onsets.len(), 2);
+    assert_eq!(first["last_mineral_starvation_onset"], 1);
+    assert_eq!(first["mineral_starvation_onsets_omitted"], 0);
+    let initial = onsets
+        .iter()
+        .find(|onset| onset["facility"] == facility.to_bits())
+        .unwrap();
+    assert_eq!(initial["fixed_tick"], 1);
+    assert_eq!(initial["swarm"], SwarmId::PLAYER.0);
+    assert_eq!(initial["hopper_minerals"], 2);
+    assert_eq!(initial["cycle_cost"], cycle_cost);
+    assert_eq!(
+        initial["pickup_stock"],
+        serde_json::json!({
+            "sources": {"physical": 20, "unreserved": 12},
+            "sinks": {"physical": 13, "unreserved": 9},
+        }),
+    );
+    assert_eq!(
+        initial["inbound_haulers"],
+        serde_json::json!({"to_pickup": 1, "loading": 1, "carrying": 1, "at_facility": 1}),
+    );
+    let simultaneous = onsets
+        .iter()
+        .find(|onset| onset["facility"] == second.to_bits())
+        .unwrap();
+    assert_eq!(simultaneous["fixed_tick"], 1);
+    assert_eq!(simultaneous["pickup_stock"], initial["pickup_stock"]);
+    assert_eq!(
+        simultaneous["inbound_haulers"],
+        serde_json::json!({"to_pickup": 1, "loading": 0, "carrying": 0, "at_facility": 0}),
+    );
+
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 7;
+    app.update();
+    assert_eq!(
+        stats(&mut app)["mineral_starvation_onsets"],
+        first["mineral_starvation_onsets"]
+    );
+
+    common::fill_facility_input(&mut app, facility);
+    app.update();
+    assert!(
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target
+            .is_some()
+    );
+    let mut recovered = app
+        .world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap();
+    recovered.current_target = None;
+    recovered.input_amount = 1;
+    app.update();
+
+    let newer = query_stats(&mut app, Some(10), Some(10), Some(1))
+        .result
+        .unwrap();
+    let onsets = newer["mineral_starvation_onsets"].as_array().unwrap();
+    assert_eq!(onsets.len(), 1);
+    assert_eq!(newer["last_mineral_starvation_onset"], 2);
+    let restarted = &onsets[0];
+    assert_eq!(restarted["index"], 2);
+    assert_eq!(restarted["facility"], facility.to_bits());
+    assert_eq!(restarted["fixed_tick"], 4);
+    assert_eq!(restarted["hopper_minerals"], 1);
+    assert_eq!(
+        restarted["pickup_stock"]["sources"],
+        serde_json::json!({"physical": 7, "unreserved": 0})
+    );
+}
+
+#[test]
 fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
@@ -745,19 +968,21 @@ fn battle_stats_sample_cursors_return_only_newer_samples() {
     assert_eq!(all["summary"]["samples"], 2);
     assert_eq!(indices(&all["samples"]), [1, 2]);
 
-    let after_first = query_stats(&mut app, Some(0), None).result.unwrap();
+    let after_first = query_stats(&mut app, Some(0), None, None).result.unwrap();
     assert_eq!(
         after_first["samples"],
         serde_json::json!([all["samples"][1]])
     );
     for cursor in [1, 2, 1_000_000] {
-        let none = query_stats(&mut app, Some(cursor), None).result.unwrap();
+        let none = query_stats(&mut app, Some(cursor), None, None)
+            .result
+            .unwrap();
         assert_eq!(none["samples"], serde_json::json!([]));
         assert_eq!(none["last_sample"], 1);
     }
 
     advance(&mut app, 60);
-    let newer = query_stats(&mut app, Some(1), None).result.unwrap();
+    let newer = query_stats(&mut app, Some(1), None, None).result.unwrap();
     assert_eq!(newer["samples"].as_array().unwrap().len(), 1);
     assert_eq!(newer["last_sample"], 2);
     assert_eq!(indices(&newer["samples"]), [3]);
@@ -778,7 +1003,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 11);
+    assert_eq!(payload["summary"]["schema_version"], 12);
 }
 
 #[test]
@@ -817,13 +1042,15 @@ fn battle_stats_hitch_cursors_return_only_newer_hitches() {
     assert!(hitches[0]["end_frame"].as_u64() < hitches[1]["end_frame"].as_u64());
     assert!(hitches[1]["end_frame"].as_u64() < hitches[2]["end_frame"].as_u64());
 
-    let newer = query_stats(&mut app, None, Some(0)).result.unwrap();
+    let newer = query_stats(&mut app, None, Some(0), None).result.unwrap();
     assert_eq!(
         newer["hitches"],
         serde_json::json!([hitches[1], hitches[2]])
     );
     for cursor in [2, 3] {
-        let none = query_stats(&mut app, None, Some(cursor)).result.unwrap();
+        let none = query_stats(&mut app, None, Some(cursor), None)
+            .result
+            .unwrap();
         assert_eq!(none["hitches"], serde_json::json!([]));
         assert_eq!(none["last_hitch"], 2);
     }
@@ -960,7 +1187,7 @@ fn battle_stats_are_unavailable_outside_an_ai_battle_recording() {
     let (handle, channel) = AgentControlCorePlugin::channel(4);
     app.insert_resource(StatsHandle(handle))
         .add_plugins(channel);
-    let response = query_stats(&mut app, None, None);
+    let response = query_stats(&mut app, None, None, None);
     assert!(!response.ok);
     assert_eq!(response.error.unwrap().code, "battle_unavailable");
 }

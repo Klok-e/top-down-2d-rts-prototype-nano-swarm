@@ -71,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     battle_stats = commands.add_parser("battle-stats")
     battle_stats.add_argument("--after-sample", type=int)
     battle_stats.add_argument("--after-hitch", type=int)
+    battle_stats.add_argument("--after-mineral-starvation-onset", type=int)
 
     button = commands.add_parser("button")
     button.add_argument(
@@ -146,7 +147,7 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "perf.hitches", {"after_id": args.after_id}
     if args.command == "battle-stats":
         params = {}
-        for name in ("after_sample", "after_hitch"):
+        for name in ("after_sample", "after_hitch", "after_mineral_starvation_onset"):
             value = getattr(args, name)
             if value is None:
                 continue

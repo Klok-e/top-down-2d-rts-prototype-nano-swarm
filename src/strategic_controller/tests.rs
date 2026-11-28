@@ -461,22 +461,10 @@ fn controller_erases_legacy_intent_and_never_paints_across_permanent_terrain() {
     }];
     let terrain = [wall];
     let state = GameState {
-        grid: &grid,
         swarms: &swarms,
-        bots: &[],
-        structures: &[],
-        deposits: &[],
         terrain: &terrain,
-        charge: &DEFAULT_CHARGE,
         reachability: Some(&reachability),
-        route_query: None,
-        mine_query: None,
-        frontline_support: Default::default(),
-        frontline_service: None,
-        supply: None,
-        build_footprints: &[],
-        tick: 0,
-        finished: false,
+        ..empty_state(&grid, 0)
     };
 
     let decision = Controller::new(owner).decide(&crate::tuning::AutonomyTuning::default(), &state);
@@ -763,22 +751,11 @@ fn controller_coordinates_economy_support_and_combat_on_first_review() {
         radius: 100.0,
     }];
     let state = GameState {
-        grid: &grid,
         swarms: &swarms,
         bots: &bots,
         structures: &structures,
         deposits: &deposits,
-        terrain: &[],
-        charge: &DEFAULT_CHARGE,
-        reachability: None,
-        route_query: None,
-        mine_query: None,
-        frontline_support: Default::default(),
-        frontline_service: None,
-        supply: None,
-        build_footprints: &[],
-        tick: 0,
-        finished: false,
+        ..empty_state(&grid, 0)
     };
 
     let decision = Controller::new(owner).decide(&AutonomyTuning::default(), &state);
@@ -856,22 +833,11 @@ fn profitable_neutral_expansion_preserves_a_viable_raid() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &initial_swarms,
             bots: &economy_bots,
             structures: &primary_chain,
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -939,7 +905,6 @@ fn profitable_neutral_expansion_preserves_a_viable_raid() {
     let expansion = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &supplied_swarms,
             bots: &bots,
             structures: &[
@@ -948,17 +913,10 @@ fn profitable_neutral_expansion_preserves_a_viable_raid() {
                 enemy_sink,
             ],
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
             mine_query: Some(&empty_source),
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
             supply: Some(supply_state(&supply_gap(owner, 1.0))),
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
 
@@ -1047,22 +1005,11 @@ fn advantaged_raid_aims_at_enemy_logistics_and_keeps_home_economy() {
     let decision = Controller::new(owner).decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &structures,
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
 
@@ -1152,22 +1099,10 @@ fn progressing_nanobot_front_is_not_abandoned_for_fresh_targets() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -1191,22 +1126,11 @@ fn progressing_nanobot_front_is_not_abandoned_for_fresh_targets() {
     let revised = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[rich_charger],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
     apply(&mut grid, owner, &revised);
@@ -1298,22 +1222,12 @@ fn losing_a_mine_keeps_a_progressing_attack_front() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[friendly_charger, incumbent],
             deposits: &[mine],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -1341,22 +1255,12 @@ fn losing_a_mine_keeps_a_progressing_attack_front() {
     let revised = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[friendly_charger, progressing_incumbent, new_forward_target],
             deposits: &[DepositState { amount: 0, ..mine }],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 1,
-            finished: false,
+            ..empty_state(&grid, 1)
         },
     );
     apply(&mut grid, owner, &revised);
@@ -1407,22 +1311,9 @@ fn viable_plan_is_quiet_between_reviews_and_retained_at_regular_review() {
     let initial = controller.decide(
         &crate::tuning::AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
-            bots: &[],
-            structures: &[],
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -1430,22 +1321,9 @@ fn viable_plan_is_quiet_between_reviews_and_retained_at_regular_review() {
     let between = controller.decide(
         &crate::tuning::AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
-            bots: &[],
-            structures: &[],
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS - 1,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS - 1)
         },
     );
     assert!(!between.reviewed);
@@ -1454,22 +1332,9 @@ fn viable_plan_is_quiet_between_reviews_and_retained_at_regular_review() {
     let regular = controller.decide(
         &crate::tuning::AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
-            bots: &[],
-            structures: &[],
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
     assert!(regular.reviewed);
@@ -1912,22 +1777,11 @@ fn income_lead_adds_a_home_push_without_abandoning_the_mine() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &initial_swarms,
             bots: &bots,
             structures: &[facility, supply],
             deposits: &deposit,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     assert!(
@@ -1947,22 +1801,11 @@ fn income_lead_adds_a_home_push_without_abandoning_the_mine() {
     let pressure = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &supplied_swarms,
             bots: &bots,
             structures: &[facility, supply],
             deposits: &deposit,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
 
@@ -2132,22 +1975,11 @@ fn authored_terrain_leaves_budget_for_a_coordinated_plan() {
     let decision = Controller::new(owner).decide(
         &crate::tuning::AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
             deposits: &deposits,
             terrain: &terrain,
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
 
@@ -2249,22 +2081,14 @@ fn authored_terrain_raid_plans_a_reachable_approach_and_preserves_gather() {
     let decision = Controller::new(owner).decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &structures,
             deposits: &deposits,
             terrain: &terrain,
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
             route_query: Some(&route),
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
 
@@ -2342,22 +2166,10 @@ fn progressing_target_within_owned_defend_coverage_keeps_existing_paint() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -2378,22 +2190,10 @@ fn progressing_target_within_owned_defend_coverage_keeps_existing_paint() {
     let immediate = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 1,
-            finished: false,
+            ..empty_state(&grid, 1)
         },
     );
     assert!(!immediate.reviewed);
@@ -2402,22 +2202,10 @@ fn progressing_target_within_owned_defend_coverage_keeps_existing_paint() {
     let regular = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
     assert!(regular.reviewed);
@@ -2512,22 +2300,10 @@ fn covered_movement_without_damage_gets_one_grace_before_reassessment() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -2544,22 +2320,10 @@ fn covered_movement_without_damage_gets_one_grace_before_reassessment() {
     let immediate = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 1,
-            finished: false,
+            ..empty_state(&grid, 1)
         },
     );
     assert!(!immediate.reviewed);
@@ -2567,22 +2331,11 @@ fn covered_movement_without_damage_gets_one_grace_before_reassessment() {
     let grace = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
     assert!(grace.reviewed);
@@ -2605,22 +2358,11 @@ fn covered_movement_without_damage_gets_one_grace_before_reassessment() {
     let reassessed = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS * 2,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS * 2)
         },
     );
     assert!(
@@ -2689,22 +2431,10 @@ fn progressing_target_that_exits_owned_defend_coverage_is_followed() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -2728,22 +2458,10 @@ fn progressing_target_that_exits_owned_defend_coverage_is_followed() {
     let covered = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 1,
-            finished: false,
+            ..empty_state(&grid, 1)
         },
     );
     assert!(!covered.reviewed);
@@ -2767,22 +2485,11 @@ fn progressing_target_that_exits_owned_defend_coverage_is_followed() {
     let exited = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[competing_charger],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 2,
-            finished: false,
+            ..empty_state(&grid, 2)
         },
     );
     assert!(exited.reviewed);
@@ -2879,22 +2586,10 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -2912,22 +2607,10 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let immediate = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: 1,
-            finished: false,
+            ..empty_state(&grid, 1)
         },
     );
     assert!(!immediate.reviewed);
@@ -2935,22 +2618,10 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let progress_review = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
-            structures: &[],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS)
         },
     );
     assert!(
@@ -2974,22 +2645,11 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let first_grace = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS * 2,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS * 2)
         },
     );
     assert!(
@@ -3013,22 +2673,11 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let renewed_progress = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS * 3,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS * 3)
         },
     );
     assert!(renewed_progress.reviewed);
@@ -3053,22 +2702,11 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let reset_grace = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS * 4,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS * 4)
         },
     );
     assert!(reset_grace.reviewed);
@@ -3091,22 +2729,11 @@ fn renewed_covered_progress_resets_the_stall_grace() {
     let reassessed = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &bots,
             structures: &[alternative],
-            deposits: &[],
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
             frontline_service: Some(&one_timely_slot),
-            supply: None,
-            build_footprints: &[],
-            tick: WORK_WINDOW_TICKS * 5,
-            finished: false,
+            ..empty_state(&grid, WORK_WINDOW_TICKS * 5)
         },
     );
     assert!(
@@ -3190,22 +2817,11 @@ fn mature_funded_force_retains_attack_and_mining_after_expansion() {
     let initial = controller.decide(
         &AutonomyTuning::default(),
         &GameState {
-            grid: &grid,
             swarms: &swarms,
             bots: &economy_bots,
             structures: &[primary_chain[0], primary_chain[1], enemy_facility],
             deposits: &deposits,
-            terrain: &[],
-            charge: &DEFAULT_CHARGE,
-            reachability: None,
-            route_query: None,
-            mine_query: None,
-            frontline_support: Default::default(),
-            frontline_service: None,
-            supply: None,
-            build_footprints: &[],
-            tick: 0,
-            finished: false,
+            ..empty_state(&grid, 0)
         },
     );
     apply(&mut grid, owner, &initial);
@@ -3262,22 +2878,11 @@ fn mature_funded_force_retains_attack_and_mining_after_expansion() {
         let pressure = controller.decide(
             &AutonomyTuning::default(),
             &GameState {
-                grid: &grid,
                 swarms: &supplied_swarms,
                 bots: &bots,
                 structures: &[primary_chain[0], primary_chain[1], enemy_facility],
                 deposits: &deposits,
-                terrain: &[],
-                charge: &DEFAULT_CHARGE,
-                reachability: None,
-                route_query: None,
-                mine_query: None,
-                frontline_support: Default::default(),
-                frontline_service: None,
-                supply: None,
-                build_footprints: &[],
-                tick: review * WORK_WINDOW_TICKS,
-                finished: false,
+                ..empty_state(&grid, review * WORK_WINDOW_TICKS)
             },
         );
         assert!(pressure.reviewed);

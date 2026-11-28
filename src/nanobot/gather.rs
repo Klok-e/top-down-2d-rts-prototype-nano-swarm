@@ -23,7 +23,7 @@
 //! working a given cell.
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
-use crate::navigation::{ConnectivityStatus, Navigation, Obstacle, RouteGoal};
+use crate::navigation::{AccessStatus, ConnectivityStatus, Navigation, Obstacle, RouteGoal};
 use bevy::prelude::*;
 
 use crate::nanobot::InteractionRegion;
@@ -740,13 +740,13 @@ pub fn source_stockpile_demand_system(
             &obstacles,
             swarm_origin,
             |position| {
-                access.accepts(
+                access.placement_status(
                     &access_layout,
                     &grid,
                     demand_swarm,
                     PlannedKind::SourceStockpile,
                     position,
-                )
+                ) == AccessStatus::Accepted
             },
         ) else {
             continue;

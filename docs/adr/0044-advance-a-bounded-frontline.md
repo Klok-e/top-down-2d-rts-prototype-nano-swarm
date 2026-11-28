@@ -10,10 +10,16 @@ The controller holds the Frontline through brief support losses. A sustained sho
 
 A credible attack on an Owned Resource Deposit pauses the Frontline's advance. The controller temporarily reinforces the threatened deposit within its paint budget while the Frontline and its Charger support stay painted.
 
-Charger planning forecasts low Charge for every swarm using a shared lead time for construction and mineral delivery. The planner ranks a bounded set of buildable, supplyable sites by how many Defenders can recharge there in time and how soon minerals can arrive. An unfinished or empty Charger reserves future slots while it has a plausible path to construction and supply within a progress grace window. A stalled commitment can earn one replacement for the same demand when a viable site offers better service. Defenders enter rotation at the configured low-Charge threshold.
+Charger planning forecasts low Charge for every swarm using a shared lead time for construction and mineral delivery. The planner ranks a bounded set of buildable, supplyable sites by how many Defenders can receive a first recharge pulse by depletion, then by how soon minerals can arrive. Sites that can recover a Defender after depletion are also eligible.
+
+A planned or empty Charger reserves future service only when it can plausibly admit a Defender before lethal empty-Charge damage and deliver the first pulse within the recovery window. Admission pauses empty-Charge damage as described in [ADR 0025](0025-defender-engagement.md). The planner checks viability before applying the cap of currently open swarm rotation slots. Those reservations persist while the Charger has a plausible path to construction and supply within the progress grace window. A stalled commitment can earn one replacement for the same demand when a viable site offers better service. Defenders enter rotation at the configured low-Charge threshold.
+
+When the route work limit leaves Charger service unresolved, defer the dependent decision and apply the progress grace rules to existing reservations. A forecast can return as soon as it establishes the result its caller needs. AI Battle reports service coverage as unavailable when the forecast is incomplete.
 
 This decision replaces the advance rules in [ADR 0030](0030-fixed-staging-points.md) and [ADR 0039](0039-count-assigned-defenders-at-staging-points.md) and revises the Charger construction trigger and site selection in [ADR 0025](0025-defender-engagement.md).
 
 ## Verification
+
+Exercise one free rotation slot with an unreachable priority Defender and a reachable lower-priority Defender. With two slots, verify an unresolved search holds one while a reachable Defender can use the other. For delayed Charger supply, compare a Defender that would die before admission with one that can be admitted and receive a pulse. Verify lethal damage prevents same-tick admission and an earlier valid assignment protects a Defender until a later pulse. Check that exhausting forecast work defers an unresolved decision and that a result established within the allowance remains usable.
 
 Verify that the controller finishes an exposed target in a scripted case. Compare Charge-expiry deaths, Charger availability, and Defend erasures over equal simulated intervals in matched Standard and Flanks self-play with pinned balance settings.

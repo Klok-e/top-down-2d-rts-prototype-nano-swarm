@@ -38,7 +38,7 @@ For verification, apply the [test duration and interactive socket guidance](agen
 
 ## Recorded results
 
-Each AI Battle keeps its samples, summary, and hitch summaries in memory and serves them through [`battle.stats`](agents/agent-control.md#battle-statistics); see [ADR-0031](adr/0031-in-memory-battle-statistics.md). A crash or killed process loses them. Samples use simulated time and include population, births, deaths, resources, structures, damage, controller telemetry, and timing. A completed elimination, a tick limit, and an in-progress recording remain distinct states.
+Each AI Battle keeps its samples, summary, hitch summaries, and mineral starvation onsets in memory. A crash or killed process loses the recording. Samples use simulated time and include population, births, deaths, resources, structures, damage, controller telemetry, and timing. The summary distinguishes a completed elimination, a tick limit, and an in-progress recording. See [the socket reference](agents/agent-control.md#battle-statistics) and [ADR-0031](adr/0031-in-memory-battle-statistics.md).
 
 `battle.stats` lists one compact summary for each [hitch episode](performance/hitch-recorder.md) that closes while the run is in progress. Its `start_frame` and `end_frame` include the pre-roll and recovery frames, and `start_fixed_tick` is the number of fixed ticks completed before the first frame in that range. `hitch_count`, `worst_frame_ns`, and `catch_up_ticks` describe the episode's hitch frames. Catch-up counts each fixed tick after the first in a hitch frame. `top_phases` ranks three phases by total nanoseconds across all hitch frames, including those omitted from retained detail. Fixed phases rank separately, and `RunFixedMainLoop` contributes its remaining time. `nanobots` is the Nanobot count at the end of the earliest worst frame.
 
@@ -68,6 +68,15 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
 | `haul_growing` | Whether the growth guard lets Hauler demand exceed the current Hauler count: false for `haul_growth_retry_ticks` after added Haulers failed to raise delivery. |
 
+Each `mineral_starvation_onsets` entry records the first fixed tick of a continuous stall. Production captures it when an operational facility with unmet Population Demand checks its hopper and cannot fund a cycle, before allocation or delivery on that tick. Recovery followed by another shortage produces a new entry. The per-second `mineral_starved_facility_seconds` field still includes every tick of each stall.
+
+- `facility` is the entity ID shown in agent-control state. `swarm` is the owning swarm ID. `fixed_tick` starts at 1 for each battle, while `index` starts at 0 for the first onset.
+- `hopper_minerals` and `cycle_cost` describe the failed start.
+- `pickup_stock` gives `physical` and `unreserved` mineral totals separately for `sources` and `sinks`. It sums the swarm's operational Stockpiles that match the hopper's resource kind and subtracts outstanding pickup reservations per Stockpile. The totals describe stock before route choice or delivery capacity limits.
+- `inbound_haulers` counts each matching assigned Hauler once across `to_pickup`, `loading`, `carrying`, and `at_facility`. The pickup phases require an operational pickup with stock. Already-carried cargo still counts if its former pickup disappears. An assigned Hauler with cargo counts as `at_facility` when it is inside the facility's exterior unloading region.
+
+See the [battle statistics socket reference](agents/agent-control.md#battle-statistics) for onset retention and polling.
+
 Charge support fields are recorded for each swarm.
 
 | Field | Measurement |
@@ -84,6 +93,6 @@ Charge support fields are recorded for each swarm.
 | `timely_charger_service_defenders` | Defenders in that demand count whose first pulse can arrive by their depletion tick using current Charger minerals, navigable travel, and admission across successive rotation waves. `null` indicates that the forecast was unavailable. |
 | `charger_service_work_exhausted` | Whether the forecast needed more than its equal share of the sample's 40,000 work units. A completed forecast with no timely service reports zero. |
 
-The `battle.stats` summary uses schema version 11. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 12. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

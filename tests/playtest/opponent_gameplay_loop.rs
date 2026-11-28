@@ -444,6 +444,49 @@ fn defender_takes_the_known_route_while_charger_probes_keep_changing() {
 }
 
 #[test]
+fn reachable_defender_recharges_while_priority_defender_is_sealed_off() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Charge, Charger, ChargerAssignment};
+
+    let mut app = common::sim_app_with_charge();
+    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let charger = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, IVec2::ZERO);
+    let sealed = common::cell_world_center(IVec2::NEG_X);
+    for (offset, half) in [
+        (Vec2::new(-60., 0.), Vec2::new(10., 70.)),
+        (Vec2::new(60., 0.), Vec2::new(10., 70.)),
+        (Vec2::new(0., -60.), Vec2::new(70., 10.)),
+        (Vec2::new(0., 60.), Vec2::new(70., 10.)),
+    ] {
+        common::spawn_rock_rectangle(&mut app, sealed + offset, half);
+    }
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.;
+        tuning.charge.pulse_interval_ticks = 4;
+        tuning.charge.per_pulse = 0.3;
+    }
+    let stranded = common::spawn_defender_at(&mut app, sealed);
+    let reachable = common::spawn_defender_at(
+        &mut app,
+        common::cell_world_center(IVec2::ZERO) + 100. * Vec2::Y,
+    );
+    for (defender, charge) in [(stranded, 0.1), (reachable, 0.2)] {
+        app.world_mut().get_mut::<Charge>(defender).unwrap().current = charge;
+    }
+
+    assert!(
+        (0..240).any(|_| {
+            app.update();
+            assert!(app.world().get::<ChargerAssignment>(stranded).is_none());
+            app.world().get::<Charge>(reachable).unwrap().current > 0.2
+        }),
+        "a living Defender with no route must not starve the reachable Defender of the only slot"
+    );
+    assert_eq!(app.world().get::<Charge>(stranded).unwrap().current, 0.1);
+    assert!(app.world().get::<Charger>(charger).unwrap().amount < 100);
+}
+
+#[test]
 fn charger_site_serves_more_defenders_and_receives_an_ordinary_delivery() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{

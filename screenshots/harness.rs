@@ -16,7 +16,14 @@ use image::GenericImageView;
 
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
-    nanobot::{Nanobot, NanobotVisual},
+    intent::{IntentGrid, IntentKind},
+    nanobot::{
+        Nanobot, NanobotVisual, OwnerSwarm, ProductionFacility, Structure, SwarmId,
+        footprint_intent_cells,
+    },
+    navigation::Obstacle,
+    resources::StockpileRole,
+    zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZoneOwnership},
 };
 
 /// Directory where screenshot artifacts are written. Under `target/` so it is
@@ -51,6 +58,95 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
         .collect::<Vec<_>>();
     for entity in entities {
         let _ = world.despawn(entity);
+    }
+}
+
+/// Erase authored intent through the grid so the simulation and render mirror both see the reset.
+pub fn clear_intent(world: &mut World) {
+    let mut grid = world.resource_mut::<IntentGrid>();
+    let layers: Vec<_> = grid
+        .iter_active_cells()
+        .flat_map(|(cell, intent)| {
+            IntentKind::ALL
+                .into_iter()
+                .flat_map(move |kind| intent.owners(kind).map(move |swarm| (cell, kind, swarm)))
+        })
+        .collect();
+    for (cell, kind, swarm) in layers {
+        grid.erase(cell, kind, swarm);
+    }
+}
+
+pub fn assert_rendered_zone_ownership(
+    world: &mut World,
+    cell: IVec2,
+    kind: IntentKind,
+    expected: ZoneOwnership,
+) {
+    let handle = world
+        .query::<&ZoneMaterialHandleComponent>()
+        .single(world)
+        .expect("one zone material on the camera")
+        .handle
+        .clone();
+    let material = world
+        .resource::<Assets<ZoneMaterial>>()
+        .get(&handle)
+        .expect("camera zone material");
+    let grid = world.resource::<IntentGrid>();
+    assert_eq!(
+        (grid.width(), grid.height()),
+        (material.width as i32, material.height as i32)
+    );
+    let x = cell.x + grid.width() / 2;
+    let y = grid.height() - (cell.y + grid.height() / 2) - 1;
+    let mirrored = material.zone_data[(y * grid.width() + x) as usize];
+    assert_eq!(mirrored.ownership(kind.index() as u32), expected);
+}
+
+/// Paint every intent cell overlapped by the actual footprint of an owned logistics structure.
+pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
+    let owner = world
+        .get::<OwnerSwarm>(entity)
+        .expect("owned logistics fixture");
+    let swarm = *world
+        .get::<SwarmId>(owner.0)
+        .expect("fixture owner's swarm ID");
+    let intent = if world.get::<ProductionFacility>(entity).is_some() {
+        IntentKind::Build
+    } else {
+        assert_eq!(
+            world.get::<StockpileRole>(entity),
+            Some(&StockpileRole::Source)
+        );
+        IntentKind::Gather
+    };
+    let transform = world
+        .get::<Transform>(entity)
+        .expect("logistics fixture transform");
+    let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
+        unreachable!();
+    };
+    let mut grid = world.resource_mut::<IntentGrid>();
+    for cell in footprint_intent_cells(center, half) {
+        grid.paint(cell, intent, swarm);
+        assert!(
+            grid.cell(cell)
+                .is_some_and(|placement| placement.has_owned(intent, swarm))
+        );
+    }
+}
+
+/// Check after a simulation update has reconciled the fixture's paint.
+pub fn assert_logistics_operational(world: &World, entities: &[Entity]) {
+    for &entity in entities {
+        let condition = world
+            .get::<Structure>(entity)
+            .expect("logistics fixture condition");
+        assert!(
+            condition.is_operational(),
+            "fixture {entity:?} is suspended: {condition:?}"
+        );
     }
 }
 

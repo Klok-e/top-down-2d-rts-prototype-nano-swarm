@@ -1,5 +1,5 @@
 //! A planned Charger leaves the only friendly passage open.
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
@@ -10,6 +10,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         StrategicController, Swarm, SwarmId,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
+    zones::ZoneMaterial,
 };
 
 #[derive(Resource)]
@@ -79,20 +80,24 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
 fn prepare(world: &mut World) {
     clear_nanobots_and_sprite_entities(world);
     for entity in world
-        .query_filtered::<Entity, Or<(
-            With<Mesh2d>,
-            With<Node>,
-            With<Swarm>,
-            With<StrategicController>,
-        )>>()
+        .query_filtered::<Entity, (
+            Or<(
+                With<Mesh2d>,
+                With<Node>,
+                With<Swarm>,
+                With<StrategicController>,
+            )>,
+            Without<MeshMaterial2d<ZoneMaterial>>,
+        )>()
         .iter(world)
         .collect::<Vec<_>>()
     {
         let _ = world.despawn(entity);
     }
-    let mut grid = IntentGrid::new(2, 2);
-    grid.paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
-    world.insert_resource(grid);
+    clear_intent(world);
+    world
+        .resource_mut::<IntentGrid>()
+        .paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)

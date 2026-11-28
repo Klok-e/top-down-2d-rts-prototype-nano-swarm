@@ -4,7 +4,7 @@
 //! are implemented by [`super::structure_lifecycle`]. Demand producers create plans;
 //! they do not mutate lifecycle progress or complete structures.
 
-use crate::navigation::Obstacle;
+use crate::navigation::{AccessStatus, Obstacle};
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
@@ -336,15 +336,17 @@ pub fn sink_stockpile_demand_system(
                     if !pays(Some(path)) {
                         return None;
                     }
-                    (!access_layout.is_pending()).then(|| {
-                        access.accepts(
-                            &access_layout,
-                            &grid,
-                            placement_swarm,
-                            PlannedKind::SinkStockpile,
-                            position,
-                        )
-                    })
+                    match access.placement_status(
+                        &access_layout,
+                        &grid,
+                        placement_swarm,
+                        PlannedKind::SinkStockpile,
+                        position,
+                    ) {
+                        AccessStatus::Accepted => Some(true),
+                        AccessStatus::Rejected => Some(false),
+                        AccessStatus::Pending => None,
+                    }
                 })
         else {
             continue;

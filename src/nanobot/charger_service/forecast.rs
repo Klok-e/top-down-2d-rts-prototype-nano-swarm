@@ -5,7 +5,13 @@ use std::collections::HashSet;
 pub(crate) enum ServiceForecast {
     Frontline,
     Handoff,
+    Planning { open_slots: usize },
     Withdrawal { hold_site: Option<Entity> },
+}
+
+pub(crate) struct TimelyService {
+    pub supported: Vec<Entity>,
+    pub complete: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -28,7 +34,7 @@ impl ForecastDefender {
             let interval = f32::from(tuning.charge.empty_damage_interval_ticks);
             self.empty_life = (self.empty_life / interval).ceil() * interval;
         }
-        let (depletion, low) = charge_window(self.state, tuning);
+        let (depletion, low) = charge_window(self.state.charge, tuning);
         let first_empty = (depletion.ceil() - 1.).max(0.);
         WaitingDefender {
             low_at: self.charge_tick + (low.ceil() - 1.).max(0.),
@@ -74,6 +80,7 @@ impl ChargerService<'_, '_> {
             ServiceForecast::Frontline,
             allow_work,
         )
+        .supported
     }
 
     pub(crate) fn timely_defenders_at(
@@ -84,7 +91,7 @@ impl ChargerService<'_, '_> {
         accepts: impl Fn(Entity) -> bool,
         forecast: ServiceForecast,
         allow_work: impl FnMut() -> bool,
-    ) -> Vec<Entity> {
+    ) -> TimelyService {
         self.forecast_with_navigation(
             (&self.navigation, grid),
             swarm,
@@ -102,7 +109,7 @@ impl ChargerService<'_, '_> {
         swarm: SwarmId,
         defenders: &[Entity],
         allow_work: impl FnMut() -> bool,
-    ) -> Vec<Entity> {
+    ) -> TimelyService {
         self.forecast_with_navigation(
             (navigation, grid),
             swarm,
@@ -114,6 +121,33 @@ impl ChargerService<'_, '_> {
     }
 
     fn forecast_with_navigation(
+        &self,
+        (navigation, grid): (&Navigation, &IntentGrid),
+        swarm: SwarmId,
+        defenders: &[Entity],
+        accepts: impl Fn(Entity) -> bool,
+        forecast: ServiceForecast,
+        mut allow_work: impl FnMut() -> bool,
+    ) -> TimelyService {
+        let mut complete = true;
+        let supported = self.forecast_inner(
+            (navigation, grid),
+            swarm,
+            defenders,
+            accepts,
+            forecast,
+            || {
+                complete = complete && allow_work();
+                complete
+            },
+        );
+        TimelyService {
+            supported,
+            complete,
+        }
+    }
+
+    fn forecast_inner(
         &self,
         (navigation, grid): (&Navigation, &IntentGrid),
         swarm: SwarmId,
@@ -314,7 +348,7 @@ impl RotationQueue {
         let mut now = 0.;
         loop {
             if !allow_work() {
-                return Vec::new();
+                return supported;
             }
             let capacity = defender_rotation_capacity(self.living) as usize;
             // A pulse after N ticks of work finishes before the next admission at N.
@@ -323,7 +357,7 @@ impl RotationQueue {
                 .sort_unstable_by_key(|p| p.defender.priority.combat_key);
             for pulse in &mut self.active {
                 if !allow_work() {
-                    return Vec::new();
+                    return supported;
                 }
                 let site = &mut self.sites[pulse.site];
                 if site.minerals == 0 || pulse.at > now {
@@ -340,6 +374,8 @@ impl RotationQueue {
                     if supported.len() == targets.len()
                         || matches!(forecast, ServiceForecast::Frontline)
                             && supported.len() == capacity
+                        || matches!(forecast, ServiceForecast::Planning { open_slots }
+                            if supported.len() == open_slots)
                         || matches!(forecast, ServiceForecast::Withdrawal { .. })
                     {
                         return supported;
@@ -355,6 +391,7 @@ impl RotationQueue {
                 .sites
                 .iter()
                 .all(|site| !site.accepts_new || site.minerals == 0)
+                || !self.has_pending_target(now, tuning, targets, &forecast)
             {
                 break;
             }
@@ -362,13 +399,13 @@ impl RotationQueue {
                 .release_finished(now, navigation, tuning, allow_work)
                 .is_none()
             {
-                return Vec::new();
+                return supported;
             }
             if self
                 .admit(now, navigation, tuning, &forecast, allow_work)
                 .is_none()
             {
-                return Vec::new();
+                return supported;
             }
             if matches!(forecast, ServiceForecast::Frontline)
                 && supported.len() >= defender_rotation_capacity(self.living) as usize
@@ -460,7 +497,7 @@ impl RotationQueue {
         };
         let can_rebook = |defender: &ForecastDefender| {
             matches!(forecast, ServiceForecast::Withdrawal { .. })
-                || now < defender.charge_tick + charge_window(defender.state, tuning).0
+                || now < defender.charge_tick + charge_window(defender.state.charge, tuning).0
         };
         self.releasing.iter().any(requested)
             || self
@@ -509,11 +546,15 @@ impl RotationQueue {
         }
         candidates.sort_unstable_by(|(_, a), (_, b)| a.priority(b));
         let mut admitted = Vec::new();
-        for (index, _) in candidates.into_iter().take(places) {
+        for (index, _) in candidates {
+            if admitted.len() == places {
+                break;
+            }
             let waiting = &self.waiting[index];
             let mut defender = waiting.defender;
-            if let Some((site, trip)) =
-                self.nearest_site(navigation, tuning, defender.state.position, allow_work)
+            if let Some((site, trip)) = self
+                .nearest_site(navigation, tuning, defender.state.position, allow_work)
+                .ok()?
             {
                 // A fresh assignment adds movement after this tick's movement phase,
                 // even if the Defender is already at the pad.
@@ -521,7 +562,9 @@ impl RotationQueue {
                 let at = first_pulse_after_arrival(arrival, &tuning.charge);
                 let timely = match forecast {
                     ServiceForecast::Withdrawal { .. } => true,
-                    _ => at <= defender.charge_tick + charge_window(defender.state, tuning).0,
+                    _ => {
+                        at <= defender.charge_tick + charge_window(defender.state.charge, tuning).0
+                    }
                 };
                 defender.empty_life = defender.empty_life.min(waiting.admission_deadline - now);
                 self.active.push(ScheduledPulse {
@@ -552,11 +595,11 @@ impl RotationQueue {
         tuning: &Tuning,
         position: Vec2,
         allow_work: &mut dyn FnMut() -> bool,
-    ) -> Option<(usize, Trip)> {
+    ) -> Result<Option<(usize, Trip)>, ()> {
         let mut nearest: Option<(Trip, u64, usize)> = None;
         for (index, site) in self.sites.iter().enumerate() {
             if !allow_work() {
-                return None;
+                return Err(());
             }
             if !site.accepts_new
                 || site.minerals == 0
@@ -564,14 +607,15 @@ impl RotationQueue {
             {
                 continue;
             }
-            let Some(trip) = route_to(
+            let Some(trip) = try_route_to(
                 navigation,
                 position,
                 site.region,
                 f32::INFINITY,
                 tuning,
                 allow_work,
-            ) else {
+            )?
+            else {
                 continue;
             };
             if nearest.as_ref().is_none_or(|(best, key, ..)| {
@@ -583,7 +627,7 @@ impl RotationQueue {
                 nearest = Some((trip, site.key, index));
             }
         }
-        nearest.map(|(trip, _, index)| (index, trip))
+        Ok(nearest.map(|(trip, _, index)| (index, trip)))
     }
 }
 
@@ -647,6 +691,121 @@ impl ScheduledPulse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_of_an_empty_target_finishes_without_admission_work() {
+        let tuning = Tuning::default();
+        let defender = Entity::from_bits(1);
+        let charger = Entity::from_bits(2);
+        let empty = ForecastDefender {
+            state: ChargerServiceDefender {
+                entity: defender,
+                position: Vec2::splat(150.0),
+                charge: Charge {
+                    current: 0.0,
+                    ..default()
+                },
+            },
+            priority: DefenderRotationCandidate {
+                entity: defender,
+                combat_key: defender.to_bits(),
+                charge: 0.0,
+                duty: DefenderRotationDuty::Staged,
+            },
+            charge_tick: 0.0,
+            empty_life: 10.0,
+            needs_first_pulse: true,
+        };
+        let mut queue = RotationQueue {
+            sites: vec![StockedSite {
+                entity: charger,
+                key: charger.to_bits(),
+                region: InteractionRegion::structure(&Transform::default()),
+                minerals: tuning.charge.material_per_pulse,
+                accepts_new: true,
+                slots_used: 0,
+                last_consumer: None,
+            }],
+            waiting: vec![empty.wait(&tuning)],
+            living: 1,
+            ..default()
+        };
+        let mut work = 0;
+        let supported = queue.forecast(
+            &Navigation::new(&IntentGrid::new(2, 2), Vec::new()),
+            &tuning,
+            &HashSet::from([defender]),
+            ServiceForecast::Handoff,
+            &mut || {
+                work += 1;
+                work <= 1
+            },
+        );
+        assert!(supported.is_empty());
+        assert_eq!(work, 1);
+    }
+
+    #[test]
+    fn incomplete_forecast_preserves_credited_first_pulse() {
+        let tuning = Tuning::default();
+        let region = InteractionRegion::structure(&Transform::default());
+        let charger = Entity::from_bits(3);
+        let credited = Entity::from_bits(1);
+        let later = Entity::from_bits(2);
+        let active = [(credited, 0.0), (later, 10.0)].map(|(entity, at)| ScheduledPulse {
+            defender: ForecastDefender {
+                state: ChargerServiceDefender {
+                    entity,
+                    position: region.approach(Vec2::X * 100.0),
+                    charge: Charge::default(),
+                },
+                priority: DefenderRotationCandidate {
+                    entity,
+                    combat_key: entity.to_bits(),
+                    charge: tuning.charge.max_charge,
+                    duty: DefenderRotationDuty::Staged,
+                },
+                charge_tick: 0.0,
+                empty_life: f32::INFINITY,
+                needs_first_pulse: true,
+            },
+            site: 0,
+            at,
+            departure: 0.0,
+            arrival: 0.0,
+            trip: None,
+            work_from: 0.0,
+            timely: true,
+            complete: false,
+        });
+        let mut queue = RotationQueue {
+            sites: vec![StockedSite {
+                entity: charger,
+                key: charger.to_bits(),
+                region,
+                minerals: 2 * tuning.charge.material_per_pulse,
+                accepts_new: true,
+                slots_used: 2,
+                last_consumer: None,
+            }],
+            active: active.into(),
+            living: 4,
+            ..default()
+        };
+        let mut offered = 0;
+        let result = queue.forecast(
+            &Navigation::new(&IntentGrid::new(2, 2), Vec::new()),
+            &tuning,
+            &HashSet::from([credited, later]),
+            ServiceForecast::Handoff,
+            &mut || {
+                offered += 1;
+                offered <= 2
+            },
+        );
+        assert_eq!(offered, 3);
+        assert_eq!(result, [credited]);
+    }
 
     #[test]
     fn completed_frontline_forecast_does_not_spend_work_on_dry_release() {

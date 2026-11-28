@@ -1,6 +1,7 @@
 //! Per-battle measurements, kept in memory and served by `battle.stats`.
 
 mod charger_service_observation;
+mod mineral_starvation;
 
 use crate::{
     ai_battle::AiBattleConfig,
@@ -19,6 +20,9 @@ use crate::{
 };
 use bevy::{ecs::system::SystemState, prelude::*};
 use charger_service_observation::ChargerServiceObservation;
+use mineral_starvation::MineralStarvationLog;
+#[doc(hidden)]
+pub use mineral_starvation::MineralStarvationObservation;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -356,6 +360,7 @@ pub struct BattleRun {
     pub summary: BattleSummary,
     samples: Vec<serde_json::Value>,
     hitch_summaries: Vec<HitchEpisodeSummary>,
+    mineral_starvation: MineralStarvationLog,
     tick_start: Instant,
     ticks: u64,
     tuning_journal_offset: usize,
@@ -408,7 +413,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 11,
+                schema_version: 12,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -430,6 +435,7 @@ impl BattleRun {
             },
             samples: Vec::new(),
             hitch_summaries: Vec::new(),
+            mineral_starvation: MineralStarvationLog::default(),
             tick_start: Instant::now(),
             ticks: 0,
             tuning_journal_offset,
@@ -462,12 +468,12 @@ impl BattleRun {
         }
     }
 
-    /// The `battle.stats` result: summary plus the samples and hitch summaries
-    /// whose indices exceed the optional cursors.
+    /// The `battle.stats` summary and records whose indices exceed each cursor.
     pub(crate) fn stats_payload(
         &self,
         after_sample: Option<u64>,
         after_hitch: Option<u64>,
+        after_mineral_starvation_onset: Option<u64>,
     ) -> serde_json::Value {
         fn newer<T>(list: &[T], after: Option<u64>) -> &[T] {
             let start = after.map_or(0, |after| {
@@ -485,6 +491,10 @@ impl BattleRun {
             "hitches": newer(&self.hitch_summaries, after_hitch),
             "last_sample": self.samples.len().checked_sub(1),
             "last_hitch": self.hitch_summaries.len().checked_sub(1),
+            "mineral_starvation_onsets": self.mineral_starvation.after(after_mineral_starvation_onset).collect::<Vec<_>>(),
+            "last_mineral_starvation_onset": self.mineral_starvation.last_index(),
+            "mineral_starvation_onsets_evicted": self.mineral_starvation.evicted(),
+            "mineral_starvation_onsets_omitted": self.mineral_starvation.omitted_after(after_mineral_starvation_onset),
         })
     }
 
@@ -836,7 +846,7 @@ mod tests {
             run.record_frame(0, false, Some(&episode));
         }
 
-        let stats = run.stats_payload(None, None);
+        let stats = run.stats_payload(None, None, None);
 
         assert_eq!(stats["hitches"].as_array().map(Vec::len), Some(1_000));
         assert_eq!(stats["last_hitch"], 999);

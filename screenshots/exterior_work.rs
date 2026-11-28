@@ -1,6 +1,9 @@
 //! Live gathering evidence at circular and scaled rectangular target surfaces.
 
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, assert_logistics_operational, clear_intent,
+    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
@@ -11,6 +14,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
+    zones::ZoneMaterial,
 };
 
 #[derive(Resource)]
@@ -27,13 +31,16 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
         clear_nanobots_and_sprite_entities(ctx.world);
         let nodes = ctx
             .world
-            .query_filtered::<Entity, Or<(With<Node>, With<Mesh2d>)>>()
+            .query_filtered::<Entity, (
+                Or<(With<Node>, With<Mesh2d>)>,
+                Without<MeshMaterial2d<ZoneMaterial>>,
+            )>()
             .iter(ctx.world)
             .collect::<Vec<_>>();
         for entity in nodes {
             let _ = ctx.world.despawn(entity);
         }
-        ctx.world.insert_resource(IntentGrid::new(8, 8));
+        clear_intent(ctx.world);
         ctx.world.resource_mut::<IntentGrid>().paint(
             IVec2::ZERO,
             IntentKind::Gather,
@@ -73,6 +80,12 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
                 Transform::from_xyz(140.0, 140.0, GAMEPLAY_SPRITE_Z),
             ))
             .id();
+        let owner = ctx
+            .world
+            .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+            .iter(ctx.world)
+            .find_map(|(entity, &id)| (id == SwarmId::PLAYER).then_some(entity))
+            .expect("startup player swarm");
         let stockpile = ctx
             .world
             .spawn((
@@ -83,11 +96,13 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
                     radius: 32.0,
                 },
                 StockpileRole::Source,
+                OwnerSwarm(owner),
                 Sprite::from_color(Color::srgb(0.18, 0.35, 0.62), Vec2::splat(64.0)),
                 Transform::from_xyz(350.0, 140.0, GAMEPLAY_SPRITE_Z)
                     .with_scale(Vec3::new(2.0, 1.0, 1.0)),
             ))
             .id();
+        paint_logistics_footprint(ctx.world, stockpile);
         let worker = ctx
             .world
             .spawn((
@@ -115,6 +130,7 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
     if scene.delivered {
         return TestFlow::Exit;
     }
+    assert_logistics_operational(ctx.world, &[scene.stockpile]);
     let position = ctx
         .world
         .get::<Transform>(scene.worker)
@@ -164,13 +180,16 @@ struct ServiceScene {
 fn prepare_service_scene(world: &mut World) -> Entity {
     clear_nanobots_and_sprite_entities(world);
     let entities = world
-        .query_filtered::<Entity, Or<(With<Node>, With<Mesh2d>)>>()
+        .query_filtered::<Entity, (
+            Or<(With<Node>, With<Mesh2d>)>,
+            Without<MeshMaterial2d<ZoneMaterial>>,
+        )>()
         .iter(world)
         .collect::<Vec<_>>();
     for entity in entities {
         let _ = world.despawn(entity);
     }
-    world.insert_resource(IntentGrid::new(8, 8));
+    clear_intent(world);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)

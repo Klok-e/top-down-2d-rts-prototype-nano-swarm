@@ -633,7 +633,7 @@ fn strategic_intent_system(
                             )
                         }),
                         pending: reservation.is_some_and(|r| r.is_pending(&time)),
-                        promised: reservation.map_or_else(Vec::new, |r| r.defenders.clone()),
+                        promised: reservation.map_or_else(Vec::new, |r| r.defenders().to_vec()),
                         users: charger_users.remove(&entity).unwrap_or_default(),
                         rotating: rotating.contains(&entity),
                     });
@@ -970,18 +970,20 @@ fn strategic_intent_system(
             }
             ids.push(Entity::from_bits(bot.id));
         }
-        charger_service.timely_defenders_at(
-            owner,
-            &grid,
-            &ids,
-            |entity| sites.is_none_or(|ids| ids.binary_search(&entity.to_bits()).is_ok()),
-            if sites.is_some() {
-                ServiceForecast::Handoff
-            } else {
-                ServiceForecast::Frontline
-            },
-            allow_work,
-        )
+        charger_service
+            .timely_defenders_at(
+                owner,
+                &grid,
+                &ids,
+                |entity| sites.is_none_or(|ids| ids.binary_search(&entity.to_bits()).is_ok()),
+                if sites.is_some() {
+                    ServiceForecast::Handoff
+                } else {
+                    ServiceForecast::Frontline
+                },
+                allow_work,
+            )
+            .supported
     };
     let frontline_service = |owner, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
         estimate_service(owner, None, bots, work)
@@ -1013,6 +1015,7 @@ fn strategic_intent_system(
                     },
                     work,
                 )
+                .supported
                 .is_empty()
         };
     let rout_safe = |owner, cell| {

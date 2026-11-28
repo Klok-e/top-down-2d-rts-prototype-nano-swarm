@@ -14,12 +14,6 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-fn complete_material_work_interval(app: &mut App) {
-    for _ in 0..Tuning::default().logistics.material_work_ticks {
-        app.update();
-    }
-}
-
 #[test]
 fn hauler_reserves_partial_terminal_load_then_picks_it_up_gradually() {
     let mut app = common::sim_app_with_gather_haul();
@@ -82,7 +76,9 @@ fn hauler_reserves_partial_terminal_load_then_picks_it_up_gradually() {
         .entity_mut(hauler)
         .insert(Transform::from_translation(Vec3::new(32.0, 0.0, 0.0)))
         .remove::<DirectMovementComponent>();
-    complete_material_work_interval(&mut app);
+    for _ in 0..common::material_pulse_ticks(app.world(), 1) {
+        app.update();
+    }
 
     let stockpile_amount = app
         .world()

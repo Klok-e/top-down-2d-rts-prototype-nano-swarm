@@ -184,7 +184,8 @@ fn snap_candidate(pos: Vec2) -> Vec2 {
         .truncate()
 }
 
-pub(crate) fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
+/// Intent cells intersecting the interior of a rectangular footprint.
+pub fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
     let min = world_to_cell(center - half);
     let max = world_to_cell(center + half - Vec2::splat(0.001));
     (min.x..=max.x).flat_map(move |x| (min.y..=max.y).map(move |y| IVec2::new(x, y)))

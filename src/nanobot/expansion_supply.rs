@@ -7,8 +7,8 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     intent::IntentGrid,
     navigation::{
-        BODY_RADIUS, CELL_WIDTH, ConnectivityStatus, Navigation, Obstacle, RouteGoal,
-        RouteRequestId, RouteStatus, ShapeBits,
+        BODY_RADIUS, CELL_WIDTH, ConnectivityStatus, Navigation, Obstacle, Route, RouteGoal,
+        RouteRequestId, RouteStatus, ShapeBits, separated,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     tuning::Tuning,
@@ -22,6 +22,7 @@ use super::{
 
 const WINDOW_SECONDS: u64 = 20;
 const WINDOW_TICKS: u64 = WINDOW_SECONDS * crate::SIMULATION_HZ as u64;
+const DELIVERY_VALIDATION_WORK: usize = 256;
 
 #[derive(Default, Resource)]
 pub struct ExpansionHistory {
@@ -394,7 +395,7 @@ impl ExpansionSupply<'_, '_> {
             confirmed,
             possible,
             probe: None,
-            pending_connectivity: false,
+            pending_route_check: false,
         };
         for (index, source) in budget.sources.iter().enumerate() {
             let dropoffs = destination.candidates_from(&dropoff_parts, source.center);
@@ -589,7 +590,7 @@ struct SiteRoutes<'a> {
     confirmed: Vec<Vec<f64>>,
     possible: Vec<Vec<f64>>,
     probe: Option<PathProbe>,
-    pending_connectivity: bool,
+    pending_route_check: bool,
 }
 
 impl SiteRoutes<'_> {
@@ -629,7 +630,7 @@ impl SiteRoutes<'_> {
         let (distance, lower_bound) = match delivery {
             RouteEstimate::Known(distance) => (distance.min(direct), distance.min(direct)),
             RouteEstimate::Missing => (direct, direct),
-            RouteEstimate::Connecting | RouteEstimate::Pending(_) => (direct, nearest),
+            RouteEstimate::Checking | RouteEstimate::Pending(_) => (direct, nearest),
         };
         if !lower_bound.is_finite() {
             return;
@@ -662,7 +663,7 @@ impl SiteRoutes<'_> {
                         RouteEstimate::Pending(probe) => {
                             self.probe.get_or_insert(probe);
                         }
-                        RouteEstimate::Connecting => self.pending_connectivity = true,
+                        RouteEstimate::Checking => self.pending_route_check = true,
                         _ => {}
                     }
                 }
@@ -674,7 +675,7 @@ impl SiteRoutes<'_> {
         if self.budget.covers_site(&self.confirmed, false) {
             return Some(true);
         }
-        let pending = self.pending_connectivity
+        let pending = self.pending_route_check
             || self.probe.is_some()
             || self
                 .budget
@@ -721,7 +722,7 @@ impl PathProbe {
 #[derive(Clone, Copy)]
 enum RouteEstimate {
     Known(f64),
-    Connecting,
+    Checking,
     Pending(PathProbe),
     Missing,
 }
@@ -732,23 +733,118 @@ pub(super) enum DropoffDistance {
     Unreachable,
 }
 
+struct DeliveryRoute {
+    route: Route,
+    min: Vec2,
+    max: Vec2,
+    checked_obstacles: usize,
+    next_segment: usize,
+}
+
+enum DeliveryValidation {
+    Clear,
+    Blocked,
+    Pending,
+}
+
+impl DeliveryRoute {
+    fn new(start: Vec2, route: Route, checked_obstacles: usize) -> Self {
+        let (min, max) = route
+            .waypoints
+            .iter()
+            .fold((start, start), |(min, max), &point| {
+                (min.min(point), max.max(point))
+            });
+        Self {
+            route,
+            min,
+            max,
+            checked_obstacles,
+            next_segment: 0,
+        }
+    }
+
+    fn validate(
+        &mut self,
+        start: Vec2,
+        added: &[Obstacle],
+        work: &mut usize,
+    ) -> DeliveryValidation {
+        while let Some(&shape) = added.get(self.checked_obstacles) {
+            if *work == 0 {
+                return DeliveryValidation::Pending;
+            }
+            *work -= 1;
+            let waypoints = &self.route.waypoints;
+            if waypoints.is_empty() {
+                return DeliveryValidation::Blocked;
+            }
+            let bounds = shape.reach_box();
+            if self.next_segment == 0 && separated(self.min, self.max, bounds) {
+                self.checked_obstacles += 1;
+                continue;
+            }
+
+            let from = match self.next_segment {
+                0 => start,
+                index => waypoints[index - 1],
+            };
+            let to = waypoints[self.next_segment];
+            if !separated(from.min(to), from.max(to), bounds)
+                && !(shape.admits_body(from)
+                    && shape.admits_body(to)
+                    && shape.segment_clear(from, to))
+            {
+                return DeliveryValidation::Blocked;
+            }
+            self.next_segment += 1;
+            if self.next_segment == waypoints.len() {
+                self.next_segment = 0;
+                self.checked_obstacles += 1;
+            }
+        }
+        DeliveryValidation::Clear
+    }
+}
+
+struct CompletedDelivery {
+    start: Vec2,
+    route: Option<DeliveryRoute>,
+}
+
 #[derive(Default)]
 pub(super) struct DeliveryPaths {
     geometry: Option<(u64, u64)>,
     pending: Option<(PathKey, PathProbe, RouteRequestId)>,
-    finished: HashMap<PathKey, Vec<(Vec2, Option<f64>)>>,
+    finished: HashMap<PathKey, Vec<CompletedDelivery>>,
+    added_obstacles: Vec<Obstacle>,
+    validation_work: usize,
 }
 
 impl DeliveryPaths {
     pub(super) fn begin(&mut self, navigation: &Navigation) {
-        let geometry = (navigation.clearance_identity(), navigation.revision());
-        if self.geometry != Some(geometry) {
-            if let Some((_, _, id)) = self.pending.take() {
+        self.validation_work = DELIVERY_VALIDATION_WORK;
+        let instance = navigation.instance_identity();
+        let clearance = navigation.clearance_identity();
+        if let Some((previous_instance, previous_clearance)) =
+            self.geometry.replace((instance, clearance))
+            && previous_clearance != clearance
+        {
+            let added = navigation.prospective_obstacles_added_since(previous_clearance);
+            if added.is_none_or(|obstacles| !obstacles.is_empty())
+                && let Some((_, _, id)) = self.pending.take()
+                && previous_instance == instance
+            {
                 navigation.cancel(id);
             }
-            self.finished.clear();
-            self.geometry = Some(geometry);
-            return;
+            if let Some(added) = added {
+                if !self.finished.is_empty() {
+                    self.added_obstacles.extend_from_slice(added);
+                }
+            } else {
+                self.finished.clear();
+                self.added_obstacles.clear();
+            }
         }
         let Some((key, probe, id)) = self.pending else {
             return;
@@ -756,16 +852,20 @@ impl DeliveryPaths {
         let result = match navigation.poll(id) {
             RouteStatus::Pending => return,
             RouteStatus::Unreachable => None,
-            RouteStatus::Found(route) => Some(match key.1 {
-                DeliveryGoal::Pickup(_) => 0.0,
-                DeliveryGoal::Dropoff(..) => f64::from(route.cost),
-            }),
+            RouteStatus::Found(route) => Some(DeliveryRoute::new(
+                probe.start,
+                route,
+                self.added_obstacles.len(),
+            )),
         };
         navigation.cancel(id);
         self.finished
             .entry(key)
             .or_default()
-            .push((probe.start, result));
+            .push(CompletedDelivery {
+                start: probe.start,
+                route: result,
+            });
         self.pending = None;
     }
 
@@ -789,13 +889,13 @@ impl DeliveryPaths {
                 self.request(navigation, footprint, probe);
                 DropoffDistance::Pending
             }
-            RouteEstimate::Connecting => DropoffDistance::Pending,
+            RouteEstimate::Checking => DropoffDistance::Pending,
             RouteEstimate::Missing => DropoffDistance::Unreachable,
         }
     }
 
     fn estimate_pickup(
-        &self,
+        &mut self,
         navigation: &Navigation,
         footprint: Obstacle,
         position: Vec2,
@@ -824,7 +924,7 @@ impl DeliveryPaths {
     }
 
     fn estimate(
-        &self,
+        &mut self,
         navigation: &Navigation,
         footprint: Obstacle,
         probe: PathProbe,
@@ -836,12 +936,8 @@ impl DeliveryPaths {
                 || (matches!(key.1, DeliveryGoal::Pickup(_))
                     && delivery_clear(navigation, footprint, probe.start, point))
         };
-        let finished = self.finished.get(&key).map_or(&[][..], Vec::as_slice);
-        if let Some(distance) = finished
-            .iter()
-            .find_map(|&(start, distance)| distance.filter(|_| can_attach(start)))
-        {
-            return RouteEstimate::Known(distance);
+        if let Some(estimate) = self.cached_estimate(key, &can_attach) {
+            return estimate;
         }
         if let Some((active_key, active, _)) = self.pending
             && key == active_key
@@ -850,9 +946,13 @@ impl DeliveryPaths {
             return RouteEstimate::Pending(active);
         }
 
+        let finished = self.finished.get(&key).map_or(&[][..], Vec::as_slice);
         for start in starts {
             // Failure at one start only covers its grid connections.
-            if finished.contains(&(start, None)) {
+            if finished
+                .iter()
+                .any(|delivery| delivery.start == start && delivery.route.is_none())
+            {
                 continue;
             }
             let candidate = PathProbe { start, ..probe };
@@ -864,10 +964,45 @@ impl DeliveryPaths {
             match navigation.query_connectivity(start, probe.goal) {
                 ConnectivityStatus::Connected { .. } => return RouteEstimate::Pending(candidate),
                 ConnectivityStatus::Unreachable => {}
-                ConnectivityStatus::Pending => return RouteEstimate::Connecting,
+                ConnectivityStatus::Pending => return RouteEstimate::Checking,
             }
         }
         RouteEstimate::Missing
+    }
+
+    fn cached_estimate(
+        &mut self,
+        key: PathKey,
+        can_attach: &impl Fn(Vec2) -> bool,
+    ) -> Option<RouteEstimate> {
+        let finished = self.finished.get_mut(&key)?;
+        let mut index = 0;
+        while let Some(delivery) = finished.get_mut(index) {
+            if let Some(route) = &mut delivery.route
+                && can_attach(delivery.start)
+            {
+                // The original search swept this route against the old geometry and the keyed footprint.
+                match route.validate(
+                    delivery.start,
+                    &self.added_obstacles,
+                    &mut self.validation_work,
+                ) {
+                    DeliveryValidation::Clear => {
+                        return Some(RouteEstimate::Known(match key.1 {
+                            DeliveryGoal::Pickup(_) => 0.0,
+                            DeliveryGoal::Dropoff(..) => f64::from(route.route.cost),
+                        }));
+                    }
+                    DeliveryValidation::Blocked => {
+                        finished.swap_remove(index);
+                        continue;
+                    }
+                    DeliveryValidation::Pending => return Some(RouteEstimate::Checking),
+                }
+            }
+            index += 1;
+        }
+        None
     }
 
     fn request(&mut self, navigation: &Navigation, footprint: Obstacle, probe: PathProbe) {
@@ -957,6 +1092,283 @@ impl Consumption {
 mod tests {
     use super::*;
 
+    struct DropoffForecast {
+        grid: IntentGrid,
+        navigation: Navigation,
+        paths: DeliveryPaths,
+        start: Vec2,
+        footprint: Obstacle,
+        destination: InteractionRegion,
+    }
+
+    impl DropoffForecast {
+        fn new(obstacles: Vec<Obstacle>, start: Vec2, destination: Vec2) -> Self {
+            let grid = IntentGrid::new(4, 4);
+            let navigation = Navigation::new(&grid, obstacles);
+            let site =
+                Transform::from_translation(destination.extend(0.0)).with_scale(Vec3::splat(1.125));
+            Self {
+                grid,
+                navigation,
+                paths: DeliveryPaths::default(),
+                start,
+                footprint: Obstacle::structure(&site),
+                destination: InteractionRegion::structure(&site),
+            }
+        }
+
+        fn detour(rock: Obstacle) -> Self {
+            Self::new(vec![rock], Vec2::new(-324.0, 36.0), Vec2::new(324.0, 36.0))
+        }
+
+        fn estimate(&mut self) -> DropoffDistance {
+            self.paths.begin(&self.navigation);
+            self.paths.dropoff_distance(
+                &self.navigation,
+                self.footprint,
+                self.start,
+                self.destination,
+            )
+        }
+
+        fn resolve(&mut self) -> DropoffDistance {
+            for _ in 0..128 {
+                let estimate = self.estimate();
+                if !matches!(estimate, DropoffDistance::Pending) {
+                    return estimate;
+                }
+                self.navigation.advance(&self.grid, 4096);
+            }
+            panic!("delivery forecast did not finish within its route allowance");
+        }
+
+        fn probe(&self) -> PathProbe {
+            PathProbe {
+                start: self.start,
+                goal: RouteGoal::Interaction(self.destination),
+            }
+        }
+    }
+
+    #[test]
+    fn delivery_detour_survives_a_distant_obstacle_addition() {
+        let rock = Obstacle::planned(Vec2::new(0.0, 36.0));
+        let mut forecast = DropoffForecast::detour(rock);
+        let DropoffDistance::Found(detour) = forecast.resolve() else {
+            panic!("the dropoff should be reachable around the rock");
+        };
+        assert!(
+            detour
+                > forecast
+                    .start
+                    .distance(forecast.destination.approach(forecast.start))
+        );
+
+        let distant = Obstacle::planned(Vec2::splat(720.0));
+        forecast
+            .navigation
+            .refresh(&forecast.grid, vec![rock, distant]);
+
+        assert!(matches!(
+            forecast.estimate(),
+            DropoffDistance::Found(distance) if distance == detour
+        ));
+    }
+
+    #[test]
+    fn delivery_detour_survives_remote_clearing_activation() {
+        let rock = Obstacle::planned(Vec2::new(0.0, 36.0));
+        let remote = Obstacle::planned(Vec2::splat(720.0));
+        let mut forecast = DropoffForecast::detour(rock);
+        forecast
+            .navigation
+            .refresh_with_clearing(&forecast.grid, vec![rock], vec![remote]);
+        let DropoffDistance::Found(detour) = forecast.resolve() else {
+            panic!("the dropoff should be reachable while the remote footprint clears");
+        };
+
+        forecast
+            .navigation
+            .refresh_with_clearing(&forecast.grid, vec![rock, remote], Vec::new());
+
+        assert!(matches!(
+            forecast.estimate(),
+            DropoffDistance::Found(distance) if distance == detour
+        ));
+        assert_eq!(forecast.paths.validation_work, DELIVERY_VALIDATION_WORK);
+    }
+
+    #[test]
+    fn delivery_validation_resumes_a_long_detour_without_rerouting() {
+        let rock = Obstacle::planned(Vec2::new(0.0, 36.0));
+        let mut forecast = DropoffForecast::detour(rock);
+        let start = forecast.start;
+        let endpoint = forecast.destination.approach(start);
+        let first_turn = Vec2::new(start.x, 180.0);
+        let second_turn = Vec2::new(endpoint.x, 180.0);
+        let corners = [start, first_turn, second_turn, endpoint];
+        let obstruction = Obstacle::deposit(Vec2::new(-180.0, 72.0), 3.0);
+        let mut detour = 0.0;
+        for pair in corners.windows(2) {
+            assert!(delivery_clear(
+                &forecast.navigation,
+                forecast.footprint,
+                pair[0],
+                pair[1]
+            ));
+            assert!(obstruction.segment_clear(pair[0], pair[1]));
+            detour += pair[0].distance(pair[1]);
+        }
+        let segments = DELIVERY_VALIDATION_WORK + 1;
+        let waypoints = std::iter::once(first_turn)
+            .chain(
+                (1..=segments)
+                    .map(|step| first_turn.lerp(second_turn, step as f32 / segments as f32)),
+            )
+            .chain([endpoint])
+            .collect();
+        let route = DeliveryRoute::new(
+            start,
+            Route {
+                waypoints,
+                cost: detour,
+            },
+            0,
+        );
+        assert!(!separated(route.min, route.max, obstruction.reach_box()));
+        let key = forecast.probe().key(forecast.footprint);
+        forecast.paths.begin(&forecast.navigation);
+        forecast.paths.finished.insert(
+            key,
+            vec![CompletedDelivery {
+                start,
+                route: Some(route),
+            }],
+        );
+        forecast
+            .navigation
+            .refresh(&forecast.grid, vec![rock, obstruction]);
+
+        assert!(matches!(forecast.estimate(), DropoffDistance::Pending));
+        assert_eq!(forecast.paths.validation_work, 0);
+        assert!(forecast.paths.pending.is_none());
+        assert!(matches!(
+            forecast.paths.dropoff_distance(
+                &forecast.navigation,
+                forecast.footprint,
+                start,
+                forecast.destination
+            ),
+            DropoffDistance::Pending
+        ));
+
+        assert!(
+            matches!(forecast.estimate(), DropoffDistance::Found(distance) if distance == detour)
+        );
+        assert!(forecast.paths.pending.is_none());
+    }
+
+    #[test]
+    fn a_new_obstacle_along_a_delivery_detour_reopens_the_probe() {
+        let rock = Obstacle::planned(Vec2::new(0.0, 36.0));
+        let mut forecast = DropoffForecast::detour(rock);
+        assert!(matches!(forecast.resolve(), DropoffDistance::Found(_)));
+
+        let key = forecast.probe().key(forecast.footprint);
+        let detour = forecast.paths.finished[&key][0].route.as_ref().unwrap();
+        let waypoints = &detour.route.waypoints;
+        let endpoint = *waypoints.last().unwrap();
+        let start = forecast.start;
+        let middle = std::iter::once(start)
+            .chain(waypoints.iter().copied())
+            .zip(waypoints.iter().copied())
+            .map(|(a, b)| a.midpoint(b))
+            .find(|&point| point.distance(start) > 100.0 && point.distance(endpoint) > 100.0)
+            .expect("the route should have an interior segment far from its endpoints");
+        let obstruction = Obstacle::deposit(middle, 3.0);
+        forecast
+            .navigation
+            .refresh(&forecast.grid, vec![rock, obstruction]);
+
+        assert!(forecast.navigation.point_clear_for_entry(start));
+        assert!(forecast.navigation.point_clear_for_entry(endpoint));
+        assert!(matches!(forecast.estimate(), DropoffDistance::Pending));
+        assert!(matches!(forecast.resolve(), DropoffDistance::Found(_)));
+    }
+
+    #[test]
+    fn removing_a_delivery_obstacle_reopens_a_shorter_route() {
+        let rock = Obstacle::planned(Vec2::new(0.0, 36.0));
+        let mut forecast = DropoffForecast::detour(rock);
+        let DropoffDistance::Found(detour) = forecast.resolve() else {
+            panic!("the dropoff should be reachable around the rock");
+        };
+
+        forecast.navigation.refresh(&forecast.grid, Vec::new());
+        let DropoffDistance::Found(direct) = forecast.resolve() else {
+            panic!("the dropoff should be reachable directly");
+        };
+
+        assert_eq!(
+            direct,
+            forecast
+                .start
+                .distance(forecast.destination.approach(forecast.start))
+        );
+        assert!(direct < detour);
+    }
+
+    #[test]
+    fn removing_a_delivery_obstacle_reopens_a_failed_probe() {
+        let lower_wall = Obstacle::Rectangle {
+            center: Vec2::new(0.0, -512.0),
+            half: Vec2::new(36.0, 512.0),
+        };
+        let upper_wall = Obstacle::Rectangle {
+            center: Vec2::new(0.0, 584.0),
+            half: Vec2::new(36.0, 512.0),
+        };
+        let mut forecast = DropoffForecast::new(
+            vec![lower_wall, upper_wall],
+            Vec2::new(-180.0, 36.0),
+            Vec2::new(0.0, 36.0),
+        );
+        forecast.destination = forecast.destination.within_cell(IVec2::ZERO);
+        assert!(matches!(forecast.resolve(), DropoffDistance::Unreachable));
+        let key = forecast.probe().key(forecast.footprint);
+        assert!(forecast.paths.finished[&key][0].route.is_none());
+
+        forecast
+            .navigation
+            .refresh(&forecast.grid, vec![upper_wall]);
+
+        assert!(matches!(forecast.resolve(), DropoffDistance::Found(_)));
+    }
+
+    #[test]
+    fn replacing_navigation_does_not_cancel_an_unrelated_new_request() {
+        let mut forecast =
+            DropoffForecast::new(Vec::new(), Vec2::new(-324.0, 36.0), Vec2::new(324.0, 36.0));
+        let probe = forecast.probe();
+        forecast.paths.begin(&forecast.navigation);
+        forecast
+            .paths
+            .request(&forecast.navigation, forecast.footprint, probe);
+
+        forecast.navigation = Navigation::new(&forecast.grid, Vec::new());
+        let request =
+            forecast
+                .navigation
+                .request_delivery_route(probe.start, probe.goal, forecast.footprint);
+        forecast.paths.begin(&forecast.navigation);
+        forecast.navigation.advance(&forecast.grid, 4096);
+
+        assert!(matches!(
+            forecast.navigation.poll(request),
+            RouteStatus::Found(_)
+        ));
+    }
+
     #[test]
     fn a_failed_pickup_probe_does_not_rule_out_a_moved_haulers_route() {
         let grid = IntentGrid::new(8, 8);
@@ -998,7 +1410,7 @@ mod tests {
             match estimate {
                 RouteEstimate::Known(_) | RouteEstimate::Missing => break,
                 RouteEstimate::Pending(probe) => paths.request(&navigation, footprint, probe),
-                RouteEstimate::Connecting => {}
+                RouteEstimate::Checking => {}
             }
             navigation.advance(&grid, 4096);
             paths.begin(&navigation);
@@ -1039,7 +1451,7 @@ mod tests {
 
         let mut estimate = paths.estimate_pickup(&navigation, footprint, original, pickup);
         for _ in 0..20 {
-            if !matches!(estimate, RouteEstimate::Connecting) {
+            if !matches!(estimate, RouteEstimate::Checking) {
                 break;
             }
             navigation.advance(&grid, 4096);
