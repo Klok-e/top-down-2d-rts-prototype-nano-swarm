@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum ServiceForecast<'a> {
     Frontline,
     Handoff,
-    Withdrawal(&'a HashMap<Entity, f32>),
+    Withdrawal {
+        deadlines: &'a HashMap<Entity, f32>,
+        hold_site: Option<Entity>,
+    },
 }
 
 struct WaitingDefender {
@@ -94,8 +97,23 @@ impl ChargerService<'_, '_> {
             return Vec::new();
         }
         let targets: HashSet<_> = defenders.iter().copied().collect();
-        let mut sites =
-            self.stocked_sites_with_navigation(navigation, swarm, grid, &mut allow_work);
+        let recovery_site = match forecast {
+            ServiceForecast::Withdrawal { hold_site, .. } => hold_site,
+            _ => None,
+        };
+        let mut sites = self.stocked_sites_with_navigation(
+            navigation,
+            swarm,
+            grid,
+            recovery_site,
+            &mut allow_work,
+        );
+        if let Some(defender) = sites.iter().find_map(|site| {
+            site.first_existing_pulse
+                .filter(|defender| targets.contains(defender))
+        }) {
+            return vec![defender];
+        }
         let mut releases: Vec<_> = sites
             .iter()
             .flat_map(|site| &site.occupied_slots)
@@ -299,6 +317,13 @@ impl RotationQueue {
             if !allow_work() {
                 return None;
             }
+            if let ServiceForecast::Withdrawal { deadlines, .. } = forecast
+                && deadlines
+                    .get(&candidate.defender.entity)
+                    .is_some_and(|&deadline| now >= deadline)
+            {
+                continue;
+            }
             if candidate.low_at <= now {
                 let charge = (candidate.defender.charge.current
                     - tuning.charge.drain_per_tick * now)
@@ -321,9 +346,9 @@ impl RotationQueue {
             {
                 let at = first_pulse_after_arrival(now + travel, &tuning.charge);
                 let timely = match forecast {
-                    ServiceForecast::Withdrawal(deadlines) => deadlines
-                        .get(&defender.entity)
-                        .is_some_and(|deadline| now < *deadline),
+                    ServiceForecast::Withdrawal { deadlines, .. } => {
+                        deadlines.contains_key(&defender.entity)
+                    }
                     _ => at <= charge_window(defender, tuning).0,
                 };
                 self.active.push(ScheduledPulse {
@@ -398,5 +423,59 @@ impl ScheduledPulse {
             self.charge_before = (filled - interval * tuning.drain_per_tick).max(0.);
             self.at += interval;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn withdrawal_admission_skips_a_defender_due_to_die_before_rotation() {
+        let expired = Entity::from_bits(1);
+        let survivor = Entity::from_bits(2);
+        let charger = Entity::from_bits(3);
+        let region = InteractionRegion::structure(&Transform::default());
+        let position = region.approach(Vec2::splat(200.0));
+        let tuning = Tuning::default();
+        let waiting = [expired, survivor].map(|entity| WaitingDefender {
+            defender: ChargerServiceDefender {
+                entity,
+                position,
+                charge: Charge {
+                    current: 0.0,
+                    max: tuning.charge.max_charge,
+                },
+            },
+            priority: DefenderRotationCandidate {
+                entity,
+                combat_key: entity.to_bits(),
+                charge: 0.0,
+                duty: DefenderRotationDuty::Staged,
+            },
+            low_at: 0.0,
+        });
+        let minerals = tuning.charge.material_per_pulse;
+        let mut queue = RotationQueue {
+            sites: vec![ServiceSite::pending(
+                charger, region, minerals, 0.0, 0.0, minerals,
+            )],
+            waiting: waiting.into(),
+            releases: Vec::new(),
+            active: Vec::new(),
+            capacity: 1,
+        };
+        let deadlines = HashMap::from([(expired, 0.0), (survivor, 1.0)]);
+        let actual = queue.forecast(
+            &Navigation::default(),
+            &tuning,
+            &HashSet::from([expired, survivor]),
+            ServiceForecast::Withdrawal {
+                deadlines: &deadlines,
+                hold_site: None,
+            },
+            &mut || true,
+        );
+        assert_eq!(actual, [survivor]);
     }
 }

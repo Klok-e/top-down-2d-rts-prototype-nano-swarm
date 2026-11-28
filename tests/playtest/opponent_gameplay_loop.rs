@@ -1520,7 +1520,8 @@ fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
     app.world_mut()
         .entity_mut(own)
         .insert(StrategicController::new(owner));
-    let opening = common::spawn_defended_charger(&mut app, own, owner, IVec2::NEG_X);
+    let opening_cell = IVec2::NEG_X;
+    let opening = common::spawn_defended_charger(&mut app, own, owner, opening_cell);
     let enemy_home = common::cell_world_center(IVec2::new(6, 0));
     let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, enemy_home, &[]);
     common::spawn_facility_at(&mut app, enemy, enemy_home);
@@ -1552,14 +1553,10 @@ fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
 
     let mut first_step = false;
     let mut rear_reviews = 0;
+    let mut stock_committed = false;
     let mut last_review = 0;
-    let paints_rear_corridor = |app: &App| {
-        app.world()
-            .resource::<IntentGrid>()
-            .cell(rear)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Corridor, owner))
-    };
-    assert!(!paints_rear_corridor(&app));
+    let lateral_step = edge + IVec2::Y;
+    assert!(!owned_defend(&app, owner).contains(&lateral_step));
     for _ in 0..1500 {
         app.update();
         let telemetry = &app.world().resource::<ControllerTelemetry>().profiles()[&owner.0];
@@ -1568,20 +1565,40 @@ fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
         }
         last_review = telemetry.reviews;
         let paint = owned_defend(&app, owner);
-        if !first_step && !paint.contains(&edge) {
-            assert!(
-                paint.contains(&(edge + IVec2::Y)),
-                "the first step toward the stocked rear Charger should be lateral, paint {paint:?}"
-            );
-            first_step = true;
-        }
-        if paints_rear_corridor(&app) {
-            assert!(first_step && paint.contains(&rear));
+        first_step |= paint.contains(&lateral_step);
+        let withdrew_to_rear = paint.contains(&rear)
+            && paint
+                .iter()
+                .all(|&cell| cell == rear || cell == opening_cell);
+        if withdrew_to_rear {
+            assert!(first_step, "withdrawal skipped the lateral step: {paint:?}");
+            if !stock_committed {
+                let world = app.world();
+                let rotations = defenders
+                    .iter()
+                    .filter(|&&defender| {
+                        world
+                            .get::<ChargerAssignment>(defender)
+                            .is_some_and(|trip| trip.charger == replacement)
+                            || world
+                                .get::<ChargerProgress>(defender)
+                                .is_some_and(|progress| progress.charger == replacement)
+                    })
+                    .count() as u32;
+                assert!(rotations > 0);
+                let cost = world.resource::<Tuning>().charge.material_per_pulse;
+                app.world_mut()
+                    .get_mut::<Charger>(replacement)
+                    .unwrap()
+                    .amount = rotations * cost;
+                stock_committed = true;
+            }
             rear_reviews += 1;
         } else if rear_reviews > 0 {
             panic!("withdrew past the viable Charger, paint {paint:?}");
         }
         if rear_reviews == 3 {
+            assert!(stock_committed);
             let world = app.world();
             assert!(defenders.iter().any(|&defender| {
                 world.get::<Charge>(defender).is_some_and(Charge::is_empty)

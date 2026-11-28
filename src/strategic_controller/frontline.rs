@@ -288,7 +288,13 @@ impl<'a> FrontlineReview<'a> {
                     .frontline_support
                     .withdrawal_service
                     .is_some_and(|service| {
-                        service(owner, site.id, &local_defenders, &mut || budget.spend(1))
+                        service(
+                            owner,
+                            site.id,
+                            target == front.edge,
+                            &local_defenders,
+                            &mut || budget.spend(1),
+                        )
                     })
             {
                 continue;

@@ -47,10 +47,12 @@ pub struct ChargerService<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static SwarmMember,
             &'static Transform,
             &'static Charge,
             Option<&'static Health>,
+            Option<&'static CombatIdentity>,
             Option<&'static ChargerAssignment>,
             Option<&'static ChargerProgress>,
             Option<&'static ChargerPulseProgress>,
@@ -90,7 +92,7 @@ impl ChargerService<'_, '_> {
         grid: &IntentGrid,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<ServiceSite> {
-        self.stocked_sites_with_navigation(&self.navigation, swarm, grid, allow_work)
+        self.stocked_sites_with_navigation(&self.navigation, swarm, grid, None, allow_work)
     }
 
     fn stocked_sites_with_navigation(
@@ -98,6 +100,7 @@ impl ChargerService<'_, '_> {
         navigation: &Navigation,
         swarm: SwarmId,
         grid: &IntentGrid,
+        recovery_site: Option<Entity>,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<ServiceSite> {
         let mut sites = Vec::new();
@@ -116,11 +119,14 @@ impl ChargerService<'_, '_> {
             let mut released = Vec::new();
             let interval = f32::from(charge_tuning.pulse_interval_ticks);
             let mut complete = true;
+            let mut first_existing_pulse: Option<(f32, u64, Entity)> = None;
             for (
+                defender,
                 member,
                 position,
                 charge,
                 health,
+                defender_identity,
                 assignment,
                 progress,
                 pulse,
@@ -162,6 +168,14 @@ impl ChargerService<'_, '_> {
                 };
                 let saved_work = pulse.map_or(0.0, |pulse| f32::from(pulse.ticks_elapsed));
                 let first_pulse = travel + (interval - saved_work).max(1.0);
+                if recovery_site == Some(entity) && first_pulse.is_finite() {
+                    let key = combat_key(defender, defender_identity);
+                    if first_existing_pulse.is_none_or(|(when, best, _)| {
+                        first_pulse.total_cmp(&when).then(key.cmp(&best)).is_lt()
+                    }) {
+                        first_existing_pulse = Some((first_pulse, key, defender));
+                    }
+                }
                 let before_pulse =
                     (charge.current - first_pulse * charge_tuning.drain_per_tick).max(0.0);
                 let after_pulse = (before_pulse + charge_tuning.per_pulse).min(charge.max);
@@ -185,6 +199,7 @@ impl ChargerService<'_, '_> {
                     mineral_interval: 0.0,
                     mineral_batch: minerals.max(1),
                     occupied_slots: released,
+                    first_existing_pulse: first_existing_pulse.map(|(_, _, defender)| defender),
                     slots_used: 0,
                     minerals_used: 0,
                 });
@@ -204,6 +219,7 @@ pub(super) struct ServiceSite {
     pub(super) mineral_interval: f32,
     pub(super) mineral_batch: u32,
     occupied_slots: Vec<f32>,
+    first_existing_pulse: Option<Entity>,
     slots_used: usize,
     minerals_used: u32,
 }
@@ -226,6 +242,7 @@ impl ServiceSite {
             mineral_interval,
             mineral_batch,
             occupied_slots: Vec::new(),
+            first_existing_pulse: None,
             slots_used: 0,
             minerals_used: 0,
         }

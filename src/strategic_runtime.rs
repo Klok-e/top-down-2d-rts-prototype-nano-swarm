@@ -994,32 +994,36 @@ fn strategic_intent_system(
         |owner, sites: &[u64], bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
             estimate_service(owner, Some(sites), bots, work).len()
         };
-    let withdrawal_service = |owner, site, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
-        let mut deadlines = HashMap::new();
-        let mut ids = Vec::with_capacity(bots.len());
-        for bot in bots {
-            if !work() {
-                return false;
+    let withdrawal_service =
+        |owner, site, on_frontline: bool, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+            let mut deadlines = HashMap::new();
+            let mut ids = Vec::with_capacity(bots.len());
+            for bot in bots {
+                if !work() {
+                    return false;
+                }
+                let id = Entity::from_bits(bot.id);
+                let progress = empty_charge.get(id).map_or(0, |p| p.ticks_elapsed);
+                ids.push(id);
+                deadlines.insert(
+                    id,
+                    empty_charge_death_tick(bot.charge, bot.health, progress, &tuning.charge),
+                );
             }
-            let id = Entity::from_bits(bot.id);
-            let progress = empty_charge.get(id).map_or(0, |p| p.ticks_elapsed);
-            ids.push(id);
-            deadlines.insert(
-                id,
-                empty_charge_death_tick(bot.charge, bot.health, progress, &tuning.charge),
-            );
-        }
-        !charger_service
-            .timely_defenders_at(
-                owner,
-                &grid,
-                &ids,
-                |entity| entity.to_bits() == site,
-                ServiceForecast::Withdrawal(&deadlines),
-                work,
-            )
-            .is_empty()
-    };
+            !charger_service
+                .timely_defenders_at(
+                    owner,
+                    &grid,
+                    &ids,
+                    |entity| entity.to_bits() == site,
+                    ServiceForecast::Withdrawal {
+                        deadlines: &deadlines,
+                        hold_site: on_frontline.then(|| Entity::from_bits(site)),
+                    },
+                    work,
+                )
+                .is_empty()
+        };
     let rout_safe = |owner, cell| {
         engagements
             .as_ref()

@@ -219,7 +219,7 @@ pub type HandoffServiceQuery<'a> =
 
 /// Check recovery service for the displaced force, including empty Defenders that can still rotate.
 pub type WithdrawalServiceQuery<'a> =
-    dyn Fn(SwarmId, u64, &[&BotState], &mut dyn FnMut() -> bool) -> bool + 'a;
+    dyn Fn(SwarmId, u64, bool, &[&BotState], &mut dyn FnMut() -> bool) -> bool + 'a;
 
 #[derive(Clone, Copy, Default)]
 pub struct FrontlineSupport<'a> {

@@ -480,20 +480,23 @@ impl TerritoryPaint {
         state: &GameState<'_>,
         may_add: impl Fn(IVec2) -> bool,
         budget: &mut WorkBudget,
-    ) -> Option<HashMap<IVec2, u32>> {
-        let threats = projected_threats(
+    ) -> Option<ProjectedThreats> {
+        let threats = ProjectedThreats::observe(
             owner,
             state,
             |cell| owns_tile(owner, state, cell) || self.new_tiles.contains(&cell) || may_add(cell),
             budget,
         )?;
-        if !budget.spend(threats.len()) {
-            return None;
+        for &cell in threats.positions.keys() {
+            if !budget.spend(1) {
+                return None;
+            }
+            if owns_tile(owner, state, cell) || self.new_tiles.contains(&cell) {
+                self.threats = self
+                    .threats
+                    .saturating_add(threats.count_at(owner, state, cell, budget)?);
+            }
         }
-        self.threats = threats
-            .iter()
-            .filter(|&(&cell, _)| owns_tile(owner, state, cell) || self.new_tiles.contains(&cell))
-            .fold(0u32, |total, (_, &count)| total.saturating_add(count));
         Some(threats)
     }
 
@@ -517,50 +520,74 @@ fn owns_tile(owner: SwarmId, state: &GameState<'_>, cell: IVec2) -> bool {
         .is_some_and(|intent| intent.owned_mask(owner) != 0)
 }
 
-fn projected_threats(
-    owner: SwarmId,
-    state: &GameState<'_>,
-    is_potential_tile: impl Fn(IVec2) -> bool,
-    budget: &mut WorkBudget,
-) -> Option<HashMap<IVec2, u32>> {
-    let mut counts = HashMap::<IVec2, u32>::new();
-    if !budget.spend(state.bots.len() + state.structures.len()) {
-        return None;
-    }
-    let hostiles = state
-        .bots
-        .iter()
-        .filter(|bot| bot.owner != owner && bot.health > 0)
-        .map(|bot| bot.position)
-        .chain(
-            state
-                .structures
-                .iter()
-                .filter(|structure| {
-                    structure.owner != owner
-                        && structure.health > 0
-                        && structure.kind != StructureKind::Planned
-                })
-                .filter_map(|structure| structure.position),
-        );
-    for position in hostiles {
-        let cell = world_to_intent_cell(position);
-        if !is_potential_tile(cell) {
-            continue;
+struct ProjectedThreats {
+    positions: HashMap<IVec2, Vec<Vec2>>,
+}
+
+impl ProjectedThreats {
+    fn observe(
+        owner: SwarmId,
+        state: &GameState<'_>,
+        is_potential_tile: impl Fn(IVec2) -> bool,
+        budget: &mut WorkBudget,
+    ) -> Option<Self> {
+        if !budget.spend(state.bots.len() + state.structures.len()) {
+            return None;
         }
-        if let Some(map) = state.reachability
-            && !map
-                .position_is_reachable_with_budget(owner, position, state.grid, &mut || {
-                    budget.spend(1)
-                })
-                .ok()?
-        {
-            continue;
+        let hostiles = state
+            .bots
+            .iter()
+            .filter(|bot| bot.owner != owner && bot.health > 0)
+            .map(|bot| bot.position)
+            .chain(
+                state
+                    .structures
+                    .iter()
+                    .filter(|structure| {
+                        structure.owner != owner
+                            && structure.health > 0
+                            && structure.kind != StructureKind::Planned
+                    })
+                    .filter_map(|structure| structure.position),
+            );
+        let mut positions = HashMap::<IVec2, Vec<Vec2>>::new();
+        for position in hostiles {
+            let cell = world_to_intent_cell(position);
+            if is_potential_tile(cell) {
+                positions.entry(cell).or_default().push(position);
+            }
         }
-        let count = counts.entry(cell).or_default();
-        *count = count.saturating_add(1);
+        Some(Self { positions })
     }
-    Some(counts)
+
+    fn count_at(
+        &self,
+        owner: SwarmId,
+        state: &GameState<'_>,
+        cell: IVec2,
+        budget: &mut WorkBudget,
+    ) -> Option<u32> {
+        let Some(positions) = self.positions.get(&cell) else {
+            return Some(0);
+        };
+        if !budget.spend(positions.len()) {
+            return None;
+        }
+        let mut count = 0u32;
+        for &position in positions {
+            if let Some(map) = state.reachability
+                && !map
+                    .position_is_reachable_with_budget(owner, position, state.grid, &mut || {
+                        budget.spend(1)
+                    })
+                    .ok()?
+            {
+                continue;
+            }
+            count = count.saturating_add(1);
+        }
+        Some(count)
+    }
 }
 
 fn reinforce_mine(
@@ -588,20 +615,24 @@ fn reinforce_mine(
             break;
         }
         let added_tile = territory.adds_tile(owner, state, cell);
-        let added_threats = threats.get(&cell).copied().unwrap_or(0);
-        if added_tile && territory.demand_with(true, added_threats) > supported {
+        if added_tile && territory.demand_with(true, 0) > supported {
             continue;
         }
-        if visible_ground(owner, state, ground, cell, budget)?.is_some()
-            && desired.insert(DesiredIntent {
-                cell,
-                kind: IntentKind::Defend,
-            })
-            && added_tile
-        {
+        if visible_ground(owner, state, ground, cell, budget)?.is_none() {
+            continue;
+        }
+        if added_tile {
+            let added_threats = threats.count_at(owner, state, cell, budget)?;
+            if territory.demand_with(true, added_threats) > supported {
+                continue;
+            }
             territory.new_tiles.insert(cell);
             territory.threats = territory.threats.saturating_add(added_threats);
         }
+        desired.insert(DesiredIntent {
+            cell,
+            kind: IntentKind::Defend,
+        });
     }
     Some(())
 }
@@ -669,23 +700,23 @@ fn widen_frontline(
                 return Some(());
             }
             let added_tile = territory.adds_tile(owner, state, next);
-            let added_threats = if added_tile {
-                threats.get(&next).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            if territory.demand_with(added_tile, added_threats) > supported {
+            if territory.demand_with(added_tile, 0) > supported {
+                visited.insert(next);
                 continue;
             }
             let Some(next_ground) = visible_ground(owner, state, ground, next, budget)? else {
                 continue;
             };
             visited.insert(next);
-            desired.insert(intent);
             if added_tile {
+                let added_threats = threats.count_at(owner, state, next, budget)?;
+                if territory.demand_with(true, added_threats) > supported {
+                    continue;
+                }
                 territory.new_tiles.insert(next);
                 territory.threats = territory.threats.saturating_add(added_threats);
             }
+            desired.insert(intent);
             primary.insert(next);
             queue.push_back((next, next_ground));
         }
