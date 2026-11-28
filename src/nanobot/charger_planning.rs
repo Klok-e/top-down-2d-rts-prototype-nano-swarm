@@ -6,6 +6,7 @@ use std::{
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
+    battle_statistics::{BattleCounters, BattleEvent},
     intent::{IntentGrid, IntentKind},
     navigation::{Navigation, Obstacle},
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
@@ -914,6 +915,7 @@ fn rank_sites(
 
 pub fn charger_auto_creation_system(
     mut commands: Commands,
+    mut counters: Option<ResMut<BattleCounters>>,
     access: ConstructionAccess,
     inputs: ChargerPlanningInputs,
     service: ChargerService,
@@ -1183,6 +1185,9 @@ pub fn charger_auto_creation_system(
                 planned_visual_components(PlannedKind::Charger, &structure_sprites, site.position),
             ))
             .id();
+        if let Some(counters) = counters.as_deref_mut() {
+            counters.record(swarm, BattleEvent::ChargerPlanStarted);
+        }
         let transform = PlannedKind::Charger.footprint_transform(site.position.extend(0.0));
         layout.reserve(swarm, transform);
         obstacles.push(Obstacle::structure(&transform));

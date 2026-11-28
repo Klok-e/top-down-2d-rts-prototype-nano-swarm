@@ -330,6 +330,7 @@ pub fn defender_charge_drain_system(
 #[allow(clippy::type_complexity)]
 pub fn defender_health_loss_when_empty_system(
     tuning: Res<Tuning>,
+    mut counters: Option<ResMut<BattleCounters>>,
     mut commands: Commands,
     mut defenders: Query<
         (
@@ -337,6 +338,7 @@ pub fn defender_health_loss_when_empty_system(
             &mut Health,
             &Charge,
             Option<&mut EmptyChargeProgress>,
+            Option<&SwarmMember>,
         ),
         (
             With<Nanobot>,
@@ -347,7 +349,7 @@ pub fn defender_health_loss_when_empty_system(
         ),
     >,
 ) {
-    for (entity, mut health, charge, progress) in &mut defenders {
+    for (entity, mut health, charge, progress, member) in &mut defenders {
         if !charge.is_empty() {
             if progress.is_some() {
                 commands.entity(entity).remove::<EmptyChargeProgress>();
@@ -358,9 +360,16 @@ pub fn defender_health_loss_when_empty_system(
             .as_ref()
             .map_or(1, |progress| progress.ticks_elapsed.saturating_add(1));
         let elapsed = if elapsed >= tuning.charge.empty_damage_interval_ticks {
+            let was_alive = health.current > 0;
             health.current = health
                 .current
                 .saturating_sub(tuning.charge.empty_health_damage);
+            if was_alive
+                && health.current == 0
+                && let (Some(member), Some(counters)) = (member, counters.as_deref_mut())
+            {
+                counters.record(member.0, BattleEvent::ChargeExpiry);
+            }
             0
         } else {
             elapsed
@@ -799,6 +808,7 @@ pub fn defender_charger_work_system(
         ledger.consume_for(member.0, charger.kind, consumed);
         if let Some(counters) = counters.as_deref_mut() {
             counters.record(member.0, BattleEvent::Consumed(consumed));
+            counters.record(member.0, BattleEvent::ChargerPulse);
         }
         charge.current = (charge.current + tuning.charge.per_pulse).min(charge.max);
         if charge.current >= tuning.charge.low_threshold {

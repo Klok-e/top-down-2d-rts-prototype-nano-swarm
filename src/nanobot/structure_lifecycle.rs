@@ -46,6 +46,7 @@ pub(crate) fn configure_structure_paint(app: &mut App) {
 #[allow(clippy::type_complexity)]
 fn reconcile_structure_paint_system(
     mut commands: Commands,
+    mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
     swarms: Query<&SwarmId>,
     mut structures: Query<
@@ -108,6 +109,11 @@ fn reconcile_structure_paint_system(
                 .is_some_and(|paint| paint.has_owned(intent, swarm))
         });
         if plan.is_some() && !covered {
+            if kind == PlannedKind::Charger
+                && let Some(counters) = counters.as_deref_mut()
+            {
+                counters.record(swarm, BattleEvent::ChargerPlanPaintCancelled);
+            }
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if let Some(mut condition) = condition
@@ -295,6 +301,11 @@ pub fn clear_finished_structures_system(
             false
         };
         if rejected {
+            if plan.kind == PlannedKind::Charger
+                && let Some(counters) = counters.as_deref_mut()
+            {
+                counters.record(swarm, BattleEvent::ChargerPlanAccessCancelled);
+            }
             access
                 .p1()
                 .record(&layout, entity, swarm, plan.kind, transform);
@@ -395,6 +406,9 @@ pub fn clear_finished_structures_system(
         if !occupied_now {
             if let Some(counters) = counters.as_deref_mut() {
                 counters.record(swarm, BattleEvent::StructureBuilt);
+                if plan.kind == PlannedKind::Charger {
+                    counters.record(swarm, BattleEvent::ChargerBuilt);
+                }
             }
             promote_planned_to_completion(
                 &mut commands,

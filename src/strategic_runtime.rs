@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    intent::IntentGrid,
+    intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ChargerServiceReservation,
         ClearingEvacuation, Commitment, DefenderDisengagement, DefenderEngagements,
@@ -86,6 +86,8 @@ impl Plugin for StrategicControllerPlugin {
 pub struct ControllerProfile {
     pub reviews: u64,
     pub intent_edits: u64,
+    #[serde(default)]
+    pub defend_erased: u64,
     pub work_units: u64,
     pub last_explanation: String,
 }
@@ -1065,7 +1067,7 @@ fn strategic_intent_system(
                 IntentEditAction::Paint => IntentWriteAction::Paint,
                 IntentEditAction::Erase => IntentWriteAction::Erase,
             };
-            if let Err(error) = apply_reachable_intent(
+            match apply_reachable_intent(
                 &mut grid,
                 &reachability,
                 owner,
@@ -1073,7 +1075,16 @@ fn strategic_intent_system(
                 edit.kind,
                 action,
             ) {
-                log::error!("Strategic Controller emitted rejected intent edit: {error}");
+                Ok(true)
+                    if edit.kind == IntentKind::Defend
+                        && edit.action == IntentEditAction::Erase =>
+                {
+                    telemetry.profiles.entry(owner.0).or_default().defend_erased += 1;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    log::error!("Strategic Controller emitted rejected intent edit: {error}")
+                }
             }
         }
     }
