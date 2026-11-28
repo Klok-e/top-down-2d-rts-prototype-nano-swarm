@@ -452,9 +452,7 @@ impl ChargerPlanningInputs<'_, '_> {
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<Obstacle> {
         let tuning = &service.tuning;
-        let planning_threshold = tuning.charge.low_threshold
-            + tuning.charge.drain_per_tick
-                * (tuning.construction.work_ticks + CHARGER_DELIVERY_ALLOWANCE_TICKS) as f32;
+        let planning_threshold = super::charger_service::planning_charge_threshold(tuning);
         let mut claims = HashMap::<Entity, u32>::new();
         let mut inbound_stock = HashMap::<Entity, u32>::new();
         let mut haulers = Vec::new();
