@@ -13,10 +13,11 @@ use crate::{
 
 use super::{
     Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress, CombatIdentity,
-    DefenderResponse, DefenderRotationCandidate, DefenderRotationDuty, DefenderRout, Health,
-    InteractionRegion, Nanobot, NanobotType, OwnerSwarm, RemainingTravel, SupportCondition, Swarm,
-    SwarmId, SwarmMember, WorkBlocked, charge::charger_can_serve_in_owned_zone, combat_key,
-    defender_rotation_capacity, minerals_to_fully_charge,
+    DefenderResponse, DefenderRotationCandidate, DefenderRotationDuty, DefenderRout,
+    EmptyChargeProgress, Health, InteractionRegion, Nanobot, NanobotType, OwnerSwarm,
+    RemainingTravel, SupportCondition, Swarm, SwarmId, SwarmMember, WorkBlocked,
+    charge::charger_can_serve_in_owned_zone, combat_key, defender_rotation_capacity,
+    minerals_to_fully_charge,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +80,7 @@ pub struct ChargerService<'w, 's> {
             Has<DefenderRout>,
             Option<&'static ChargerAssignment>,
             Option<&'static ChargerProgress>,
+            Option<&'static EmptyChargeProgress>,
         ),
         With<Nanobot>,
     >,

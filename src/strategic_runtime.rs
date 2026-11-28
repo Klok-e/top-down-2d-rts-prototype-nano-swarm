@@ -18,8 +18,8 @@ use crate::{
         Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ChargerServiceReservation,
         ClearingEvacuation, Commitment, DefenderDisengagement, DefenderEngagements,
         DefenderResponse, DefenderRout, DefenderStagingAssignments, DirectMovementComponent,
-        DropOffArea, EmptyChargeProgress, ExtractProgress, GatherAssignment, GatherQuotas,
-        HAUL_WINDOW_TICKS, HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
+        DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS,
+        HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
         NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
         PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
@@ -27,8 +27,8 @@ use crate::{
         SwarmMember, WorkBlocked,
         charger_service::{ChargerService, ServiceForecast},
         construction_access::ConstructionAccess,
-        effective_attack, empty_charge_death_tick, find_deposit_source_stockpile_placement,
-        footprint_intent_cells, gather_worker_slots,
+        effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
+        gather_worker_slots,
     },
     navigation::{Navigation, Obstacle, RouteGoal, RouteOutcome},
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -296,13 +296,12 @@ fn strategic_intent_system(
     ledger: Res<ResourceLedger>,
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
-    (navigation, staging_assignments, construction, charger_service, engagements, empty_charge): (
+    (navigation, staging_assignments, construction, charger_service, engagements): (
         Res<Navigation>,
         Option<Res<DefenderStagingAssignments>>,
         ConstructionAccess,
         ChargerService,
         Option<Res<DefenderEngagements>>,
-        Query<&EmptyChargeProgress>,
     ),
     (time, mut combat): (Res<Time<Fixed>>, MessageReader<ResolvedCombatFact>),
     economy: (
@@ -996,19 +995,12 @@ fn strategic_intent_system(
         };
     let withdrawal_service =
         |owner, site, on_frontline: bool, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
-            let mut deadlines = HashMap::new();
             let mut ids = Vec::with_capacity(bots.len());
             for bot in bots {
                 if !work() {
                     return false;
                 }
-                let id = Entity::from_bits(bot.id);
-                let progress = empty_charge.get(id).map_or(0, |p| p.ticks_elapsed);
-                ids.push(id);
-                deadlines.insert(
-                    id,
-                    empty_charge_death_tick(bot.charge, bot.health, progress, &tuning.charge),
-                );
+                ids.push(Entity::from_bits(bot.id));
             }
             !charger_service
                 .timely_defenders_at(
@@ -1017,7 +1009,6 @@ fn strategic_intent_system(
                     &ids,
                     |entity| entity.to_bits() == site,
                     ServiceForecast::Withdrawal {
-                        deadlines: &deadlines,
                         hold_site: on_frontline.then(|| Entity::from_bits(site)),
                     },
                     work,

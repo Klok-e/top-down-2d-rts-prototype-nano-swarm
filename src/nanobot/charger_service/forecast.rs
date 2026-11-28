@@ -1,19 +1,18 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use crate::nanobot::empty_charge_death_tick;
+use std::collections::HashSet;
 
-pub(crate) enum ServiceForecast<'a> {
+pub(crate) enum ServiceForecast {
     Frontline,
     Handoff,
-    Withdrawal {
-        deadlines: &'a HashMap<Entity, f32>,
-        hold_site: Option<Entity>,
-    },
+    Withdrawal { hold_site: Option<Entity> },
 }
 
 struct WaitingDefender {
     defender: ChargerServiceDefender,
     priority: DefenderRotationCandidate,
     low_at: f32,
+    admission_deadline: f32,
 }
 
 struct ScheduledPulse {
@@ -53,7 +52,7 @@ impl ChargerService<'_, '_> {
         grid: &IntentGrid,
         defenders: &[Entity],
         accepts: impl Fn(Entity) -> bool,
-        forecast: ServiceForecast<'_>,
+        forecast: ServiceForecast,
         allow_work: impl FnMut() -> bool,
     ) -> Vec<Entity> {
         self.forecast_with_navigation(
@@ -90,7 +89,7 @@ impl ChargerService<'_, '_> {
         swarm: SwarmId,
         defenders: &[Entity],
         accepts: impl Fn(Entity) -> bool,
-        forecast: ServiceForecast<'_>,
+        forecast: ServiceForecast,
         mut allow_work: impl FnMut() -> bool,
     ) -> Vec<Entity> {
         if defenders.is_empty() {
@@ -133,6 +132,7 @@ impl ChargerService<'_, '_> {
             routing,
             assigned,
             progress,
+            empty_charge,
         ) in &self.defenders
         {
             if !allow_work() {
@@ -164,9 +164,22 @@ impl ChargerService<'_, '_> {
             };
             let (_, low_at) = charge_window(defender, &self.tuning);
             if low_at.is_finite() {
+                let admission_deadline = if matches!(forecast, ServiceForecast::Withdrawal { .. }) {
+                    health.map_or(f32::INFINITY, |health| {
+                        empty_charge_death_tick(
+                            charge.current,
+                            health.current,
+                            empty_charge.map_or(0, |progress| progress.ticks_elapsed),
+                            &self.tuning.charge,
+                        )
+                    })
+                } else {
+                    f32::INFINITY
+                };
                 waiting.push(WaitingDefender {
                     defender,
                     low_at: low_at.ceil(),
+                    admission_deadline,
                     priority: DefenderRotationCandidate {
                         entity,
                         combat_key: combat_key(entity, identity),
@@ -215,7 +228,7 @@ impl RotationQueue {
         navigation: &Navigation,
         tuning: &Tuning,
         targets: &HashSet<Entity>,
-        forecast: ServiceForecast<'_>,
+        forecast: ServiceForecast,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<Entity> {
         let mut supported = Vec::new();
@@ -299,7 +312,7 @@ impl RotationQueue {
         now: f32,
         navigation: &Navigation,
         tuning: &Tuning,
-        forecast: &ServiceForecast<'_>,
+        forecast: &ServiceForecast,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Option<()> {
         self.releases.retain(|&release| release > now);
@@ -317,14 +330,7 @@ impl RotationQueue {
             if !allow_work() {
                 return None;
             }
-            if let ServiceForecast::Withdrawal { deadlines, .. } = forecast
-                && deadlines
-                    .get(&candidate.defender.entity)
-                    .is_some_and(|&deadline| now >= deadline)
-            {
-                continue;
-            }
-            if candidate.low_at <= now {
+            if candidate.low_at <= now && now < candidate.admission_deadline {
                 let charge = (candidate.defender.charge.current
                     - tuning.charge.drain_per_tick * now)
                     .max(0.);
@@ -346,9 +352,7 @@ impl RotationQueue {
             {
                 let at = first_pulse_after_arrival(now + travel, &tuning.charge);
                 let timely = match forecast {
-                    ServiceForecast::Withdrawal { deadlines, .. } => {
-                        deadlines.contains_key(&defender.entity)
-                    }
+                    ServiceForecast::Withdrawal { .. } => true,
                     _ => at <= charge_window(defender, tuning).0,
                 };
                 self.active.push(ScheduledPulse {
@@ -454,6 +458,7 @@ mod tests {
                 duty: DefenderRotationDuty::Staged,
             },
             low_at: 0.0,
+            admission_deadline: if entity == expired { 0.0 } else { 1.0 },
         });
         let minerals = tuning.charge.material_per_pulse;
         let mut queue = RotationQueue {
@@ -465,15 +470,11 @@ mod tests {
             active: Vec::new(),
             capacity: 1,
         };
-        let deadlines = HashMap::from([(expired, 0.0), (survivor, 1.0)]);
         let actual = queue.forecast(
-            &Navigation::default(),
+            &Navigation::new(&IntentGrid::new(4, 4), Vec::new()),
             &tuning,
-            &HashSet::from([expired, survivor]),
-            ServiceForecast::Withdrawal {
-                deadlines: &deadlines,
-                hold_site: None,
-            },
+            &HashSet::from([survivor]),
+            ServiceForecast::Withdrawal { hold_site: None },
             &mut || true,
         );
         assert_eq!(actual, [survivor]);
