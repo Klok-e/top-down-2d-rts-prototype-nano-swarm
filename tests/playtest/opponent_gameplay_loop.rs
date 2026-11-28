@@ -252,8 +252,8 @@ fn defender_rotates_to_the_charger_that_can_pulse_before_depletion() {
     let mut app = common::sim_app_with_charge();
     let owner = SwarmId::PLAYER;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let detour = stock_charger(&mut app, swarm, owner, IVec2::ZERO);
-    let direct = stock_charger(&mut app, swarm, owner, IVec2::NEG_X);
+    let detour = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
+    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
     for (charger, x) in [(detour, 110.0), (direct, -380.0)] {
         app.world_mut()
             .get_mut::<Transform>(charger)
@@ -333,9 +333,9 @@ fn defender_takes_the_known_route_while_charger_probes_keep_changing() {
     let mut app = common::sim_app_with_charge();
     let owner = SwarmId::PLAYER;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let direct = stock_charger(&mut app, swarm, owner, IVec2::NEG_X);
-    let detours =
-        [IVec2::ZERO, IVec2::NEG_Y].map(|cell| stock_charger(&mut app, swarm, owner, cell));
+    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
+    let detours = [IVec2::ZERO, IVec2::NEG_Y]
+        .map(|cell| common::spawn_defended_charger(&mut app, swarm, owner, cell));
     for (charger, x, y) in [
         (direct, -380.0, 25.0),
         (detours[0], 110.0, 150.0),
