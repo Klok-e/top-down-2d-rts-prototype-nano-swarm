@@ -7,3 +7,5 @@
 - AI Battle statistics track the duration of mineral starvation. Record the affected facility's hopper, pickup stock, and inbound Hauler phases at the start of each stall so recorded battles can identify where supply was delayed.
 
 - Standalone offscreen verification can resolve the wrong Bevy dynamic library in a shared Cargo target. A freshly built game failed to start with an undefined `App::run` symbol until it used the matching `bevy_dylib` build directory. Have the verification launcher capture Cargo’s runtime library path with the built binary.
+
+- Strategic Controller test snapshots repeat optional runtime observation fields across dozens of fixtures. Centralize the empty observations in the test builders so adding a planner input only changes fixtures that exercise it.

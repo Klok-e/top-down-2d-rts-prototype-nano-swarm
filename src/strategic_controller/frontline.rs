@@ -14,6 +14,7 @@ pub(super) struct Frontline {
     pub(super) direction: IVec2,
     pub(super) shortfall_since: Option<u64>,
     pub(super) holding: bool,
+    pub(super) last_withdrawal: Option<u64>,
     pub(super) timely_slots: usize,
     pub(super) cells: Arc<HashSet<IVec2>>,
     pub(super) secured: bool,
@@ -57,6 +58,7 @@ impl<'a> FrontlineReview<'a> {
             direction: IVec2::ZERO,
             shortfall_since: None,
             holding: true,
+            last_withdrawal: None,
             timely_slots: 0,
             cells: Arc::default(),
             secured: false,
@@ -104,8 +106,22 @@ impl<'a> FrontlineReview<'a> {
         front.secured = false;
         // An incumbent without a supplied fighter on its edge has no next step to route yet.
         if incumbent && (!self.at_edge.arrived || self.timely_slots == 0) {
-            if !self.at_edge.fighters.is_empty() && self.timely_slots == 0 {
-                front.shortfall_since.get_or_insert(state.tick);
+            if self.timely_slots == 0
+                && (!self.at_edge.fighters.is_empty()
+                    || front.shortfall_since.is_some()
+                    || state.bots.iter().any(|bot| {
+                        budget.spend(1)
+                            && bot.owner == owner
+                            && bot.kind == NanobotType::Defender
+                            && bot.health > 0
+                            && bot.charge <= state.charge.low_threshold
+                            && (world_to_intent_cell(bot.position) - front.edge)
+                                .abs()
+                                .max_element()
+                                <= 1
+                    }))
+            {
+                return self.shortfall(front, owner, state, budget);
             } else if self.timely_slots > 0 {
                 front.shortfall_since = None;
             }
@@ -150,8 +166,7 @@ impl<'a> FrontlineReview<'a> {
         if !at_edge.fighters.is_empty() && timely_slots == 0
             || ready_to_fight && timely_slots < slots_needed
         {
-            front.shortfall_since.get_or_insert(state.tick);
-            return Some(front);
+            return self.shortfall(front, owner, state, budget);
         }
         if !ready_to_fight || !at_edge.arrived {
             if timely_slots >= slots_needed {
@@ -171,6 +186,135 @@ impl<'a> FrontlineReview<'a> {
         }
         Some(front)
     }
+
+    fn shortfall(
+        &self,
+        mut front: Frontline,
+        owner: SwarmId,
+        state: &GameState<'_>,
+        budget: &mut WorkBudget,
+    ) -> Option<Frontline> {
+        let since = *front.shortfall_since.get_or_insert(state.tick);
+        if state.tick.saturating_sub(since)
+            < u64::from(crate::nanobot::CHARGER_DELIVERY_ALLOWANCE_TICKS)
+            || front
+                .last_withdrawal
+                .is_some_and(|tick| state.tick.saturating_sub(tick) < WORK_WINDOW_TICKS)
+        {
+            return Some(front);
+        }
+
+        let mut local_defenders = Vec::new();
+        let mut local_ids = HashSet::new();
+        for bot in state.bots {
+            if !budget.spend(1) {
+                return None;
+            }
+            if bot.owner == owner
+                && bot.kind == NanobotType::Defender
+                && bot.health > 0
+                && (world_to_intent_cell(bot.position) - front.edge)
+                    .abs()
+                    .max_element()
+                    <= 1
+            {
+                local_defenders.push(*bot);
+                local_ids.insert(bot.id);
+            }
+        }
+        let mut stocked = Vec::new();
+        for site in state.frontline_support.chargers {
+            if !budget.spend(1) {
+                return None;
+            }
+            if site.owner != owner {
+                continue;
+            }
+            if site.pending
+                && site
+                    .promised
+                    .iter()
+                    .any(|id| budget.spend(1) && local_ids.contains(id))
+            {
+                return Some(front);
+            }
+            if site.stocked {
+                stocked.push(site);
+            }
+        }
+        stocked.sort_by(|a, b| {
+            front
+                .ground
+                .distance_squared(a.center)
+                .total_cmp(&front.ground.distance_squared(b.center))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let home = state.swarms.iter().find(|s| s.id == owner)?.home;
+        for site in stocked.into_iter().map(Some).chain(std::iter::once(None)) {
+            // A home Production Facility can obstruct the exact swarm origin.
+            let home_ground = RouteGoal::Range {
+                center: intent_cell_center(world_to_intent_cell(home)),
+                radius: crate::ZONE_BLOCK_SIZE / 2.0 - crate::nanobot::STOP_THRESHOLD,
+            };
+            let goal = site.map_or(home_ground, |site| RouteGoal::Interaction(site.region));
+            let waypoints = if state.route_query.is_some() {
+                let Some(route) = query_route(state, front.ground, goal, budget) else {
+                    continue;
+                };
+                route.waypoints
+            } else {
+                let end = site.map_or(home, |site| site.region.approach(front.ground));
+                if !state
+                    .terrain
+                    .iter()
+                    .all(|rock| budget.spend(1) && rock.segment_clear(front.ground, end))
+                {
+                    continue;
+                }
+                vec![end]
+            };
+            let destination = waypoints.last().copied().unwrap_or(front.ground);
+            if let Some(site) = site {
+                let Some(service) = state.frontline_support.handoff_service else {
+                    continue;
+                };
+                // A stocked Charger may already owe every mineral to active rotations.
+                // Check the displaced force's service once it reaches the entrance.
+                if !budget.spend(local_defenders.len()) {
+                    return None;
+                }
+                for bot in &mut local_defenders {
+                    bot.position = destination;
+                }
+                let returning = local_defenders.iter().collect::<Vec<_>>();
+                if world_to_intent_cell(destination) == front.edge
+                    || service(owner, &[site.id], &returning, &mut || budget.spend(1)) == 0
+                {
+                    continue;
+                }
+            }
+            let target = world_to_intent_cell(destination);
+            if !cell_is_reachable(owner, state, target, budget)? {
+                continue;
+            }
+            if target == front.edge {
+                return Some(front);
+            }
+            let Some(next) = first_adjacent_ground(&front, target, waypoints, owner, state, budget)
+            else {
+                continue;
+            };
+            front.ground = next;
+            front.edge = world_to_intent_cell(next);
+            front.direction = front.edge - self.base.edge;
+            front.previous_edge = front.edge;
+            front.holding = false;
+            front.timely_slots = 0;
+            front.last_withdrawal = Some(state.tick);
+            break;
+        }
+        Some(front)
+    }
 }
 
 fn next_ground(
@@ -184,7 +328,7 @@ fn next_ground(
     if front.edge == target {
         return Some(front.ground);
     }
-    let mut start = front.ground;
+    let start = front.ground;
     let waypoints = if state.route_query.is_some() {
         query_route(state, start, goal, budget)?.waypoints
     } else {
@@ -198,6 +342,18 @@ fn next_ground(
         }
         vec![end]
     };
+    first_adjacent_ground(front, target, waypoints, owner, state, budget)
+}
+
+fn first_adjacent_ground(
+    front: &Frontline,
+    target: IVec2,
+    waypoints: Vec<Vec2>,
+    owner: SwarmId,
+    state: &GameState<'_>,
+    budget: &mut WorkBudget,
+) -> Option<Vec2> {
+    let mut start = front.ground;
     for end in waypoints {
         let steps = (((end - start).abs().max_element() / (crate::ZONE_BLOCK_SIZE / 4.0)).ceil()
             as u32)
