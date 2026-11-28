@@ -323,6 +323,68 @@ fn defender_rotates_to_the_charger_that_can_pulse_before_depletion() {
 }
 
 #[test]
+fn fresh_rotation_at_charger_starts_work_on_the_next_movement_tick() {
+    use bevy::ecs::system::RunSystemOnce;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Charge, Charger, ChargerAssignment, DirectMovementComponent, InteractionRegion,
+        charger_service::ChargerService,
+    };
+
+    for initial_charge in [1.5, 2.5] {
+        let mut app = common::sim_app_with_charge();
+        let owner = SwarmId::PLAYER;
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        let charger = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
+        {
+            let mut tuning = app.world_mut().resource_mut::<Tuning>();
+            tuning.charge.low_threshold = 5.;
+            tuning.charge.drain_per_tick = 1.;
+            tuning.charge.pulse_interval_ticks = 1;
+            tuning.charge.material_per_pulse = 1;
+            tuning.charge.per_pulse = 10.;
+        }
+        app.update();
+        let region = InteractionRegion::structure(app.world().get::<Transform>(charger).unwrap());
+        let position = region.approach(common::cell_world_center(IVec2::ZERO) + Vec2::Y * 100.);
+        let defender = common::spawn_defender_at(&mut app, position);
+        app.world_mut().entity_mut(defender).insert(Charge {
+            current: initial_charge,
+            max: 10.,
+        });
+        let forecast = app
+            .world_mut()
+            .run_system_once(move |service: ChargerService, grid: Res<IntentGrid>| {
+                service.timely_defenders(owner, &grid, &[defender], || true)
+            })
+            .unwrap();
+        let stock = app.world().get::<Charger>(charger).unwrap().amount;
+
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<ChargerAssignment>(defender)
+                .unwrap()
+                .charger,
+            charger
+        );
+        assert!(
+            app.world()
+                .get::<DirectMovementComponent>(defender)
+                .is_some()
+        );
+        assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, stock);
+
+        app.update();
+        assert_eq!(app.world().get::<Charge>(defender).unwrap().current, 10.);
+        assert_eq!(
+            app.world().get::<Charger>(charger).unwrap().amount,
+            stock - 1
+        );
+        assert_eq!(forecast.contains(&defender), initial_charge > 2.);
+    }
+}
+
+#[test]
 fn defender_takes_the_known_route_while_charger_probes_keep_changing() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{Charge, Charger, ChargerAssignment},

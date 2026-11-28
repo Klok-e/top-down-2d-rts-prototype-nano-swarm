@@ -481,7 +481,10 @@ impl RotationQueue {
             if let Some((site, travel)) =
                 self.nearest_site(navigation, tuning, defender.state.position, allow_work)
             {
-                let at = first_pulse_after_arrival(now + travel, &tuning.charge);
+                // A fresh assignment adds movement after this tick's movement phase,
+                // even if the Defender is already at the pad.
+                let arrival = now + travel.max(1.);
+                let at = first_pulse_after_arrival(arrival, &tuning.charge);
                 let timely = match forecast {
                     ServiceForecast::Withdrawal { .. } => true,
                     _ => at <= defender.charge_tick + charge_window(defender.state, tuning).0,
@@ -491,8 +494,8 @@ impl RotationQueue {
                     defender,
                     site,
                     at,
-                    arrival: now + travel,
-                    work_from: now + travel + 1.,
+                    arrival,
+                    work_from: arrival + 1.,
                     timely,
                     complete: false,
                 });

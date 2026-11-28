@@ -345,7 +345,7 @@ fn traveller_keeps_its_slot_until_arrival_checks_the_dry_charger() {
             max: 360.,
         },
     ));
-    let contenders = [12.13, 12.17].map(|current| {
+    let contenders = [12.23, 12.27].map(|current| {
         let entity = common::spawn_defender_at(&mut app, approach);
         app.world_mut()
             .entity_mut(entity)
