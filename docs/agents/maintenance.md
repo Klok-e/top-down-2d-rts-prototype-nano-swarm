@@ -2,8 +2,10 @@
 
 - Charger and expansion delivery forecasts discard cached detours when any navigation geometry changes. A remote structure activation can restart a prospective delivery probe. Retain cached routes that stay clear so unrelated construction does not repeat route work.
 - Cargo reports `pathfinding` as an unused direct dependency. There are no references in the source, tests, screenshots, or benches. Remove the manifest entry and refresh the lockfile to reduce build noise and the dependency surface.
-- Production restart can drain the hopper before the first delivery arrives. The default full hopper funds four seconds of production, and loading a full Hauler takes four seconds before travel and unloading. Evaluate ranking the first refill by how soon it can fund the next cycle to reduce restart stalls.
 - AI Battle statistics track the duration of mineral starvation. Record the affected facility's hopper, pickup stock, and inbound Hauler phases at the start of each stall so recorded battles can identify where supply was delayed.
+- Fixed-tick economy fixtures use `Tuning::default()`, whose material transfer interval is 75 ticks. The tracked `config/balance.ron` uses 24 ticks. Add a shared test helper for timing measured in material pulses so economy playtests expose the chosen interval and remain readable when tuning changes.
+- Offscreen logistics fixtures can silently suspend Sources and Production Facilities if they omit owned Gather or Build paint under the structure footprints. Share a fixture helper that paints each footprint and verifies that the structure is operational before waiting for deliveries.
+- Two ADRs are numbered 0033, covering economy-driven gathering and Swarm Elimination. Give Swarm Elimination an unused ADR number and update its references so each decision has a unique identifier.
 
 - A shared Cargo target can hand an integration test pre-change crate metadata after building another worktree. A test compiled from the changed checkout reported newly added telemetry fields as missing. Pass a distinct `NANO_SWARM_SOURCE_IDENTITY` for each checkout, or isolate their reflinked target directories, to tie the library and build stamp to the intended sources.
 
