@@ -39,15 +39,17 @@ const DEFENDER_ANCHORS: usize = 4;
 const CREW_PROBES: usize = 3;
 
 /// The progress grace window during which unfinished or dry support reserves future slots.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone)]
 pub struct ChargerServiceReservation {
     deadline: Duration,
+    pub(crate) defenders: Vec<u64>,
 }
 
 impl ChargerServiceReservation {
-    fn after(progress: Duration) -> Self {
+    fn after(progress: Duration, defenders: &BTreeSet<Entity>) -> Self {
         Self {
             deadline: progress + PROGRESS_GRACE,
+            defenders: defenders.iter().map(|id| id.to_bits()).collect(),
         }
     }
 
@@ -992,18 +994,14 @@ pub fn charger_auto_creation_system(
                 if matches!(progress, Progress::Stocked) {
                     commands
                         .entity(*entity)
-                        .remove::<(ChargerServiceReservation, super::FirstChargerDelivery)>();
+                        .remove::<ChargerServiceReservation>();
                 } else if !entry.promised.is_empty() {
                     commands
                         .entity(*entity)
                         .insert(ChargerServiceReservation::after(
                             entry.last_viable_progress(),
+                            &entry.promised,
                         ));
-                    if charger.is_some() {
-                        commands
-                            .entity(*entity)
-                            .insert(super::FirstChargerDelivery::new(&time));
-                    }
                 }
             }
             entry.progress = progress;
@@ -1110,10 +1108,10 @@ pub fn charger_auto_creation_system(
                 let previous_deadline = reservation.last_viable_progress();
                 reservation.last_plausible = now;
                 let deadline = reservation.last_viable_progress();
-                if previous_deadline != deadline || reservation.promised.is_empty() {
+                if previous_deadline != deadline || reservation.promised != covered {
                     commands
                         .entity(*entity)
-                        .insert(ChargerServiceReservation::after(deadline));
+                        .insert(ChargerServiceReservation::after(deadline, &covered));
                 }
                 reservation.promised = covered.clone();
             }
@@ -1181,7 +1179,7 @@ pub fn charger_auto_creation_system(
                 PlannedStructure::new(PlannedKind::Charger, site.cell)
                     .with_work_budget(tuning.construction.work_ticks),
                 OwnerSwarm(owner),
-                ChargerServiceReservation::after(now),
+                ChargerServiceReservation::after(now, &site.covered),
                 planned_visual_components(PlannedKind::Charger, &structure_sprites, site.position),
             ))
             .id();

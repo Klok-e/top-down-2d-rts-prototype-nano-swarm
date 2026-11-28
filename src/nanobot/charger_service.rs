@@ -74,6 +74,17 @@ impl ChargerService<'_, '_> {
         swarm: SwarmId,
         grid: &IntentGrid,
         defenders: &[ChargerServiceDefender],
+        allow_work: impl FnMut() -> bool,
+    ) -> Vec<Entity> {
+        self.timely_defenders_at(swarm, grid, defenders, |_| true, allow_work)
+    }
+
+    pub(crate) fn timely_defenders_at(
+        &self,
+        swarm: SwarmId,
+        grid: &IntentGrid,
+        defenders: &[ChargerServiceDefender],
+        accepts: impl Fn(Entity) -> bool,
         mut allow_work: impl FnMut() -> bool,
     ) -> Vec<Entity> {
         let mut sites = self.stocked_sites(swarm, grid, &mut allow_work);
@@ -104,6 +115,7 @@ impl ChargerService<'_, '_> {
                 releases.push(1.0);
             }
         }
+        sites.retain(|site| accepts(site.entity));
         releases.sort_unstable_by(f32::total_cmp);
         let mut ordered = defenders.to_vec();
         ordered.sort_unstable_by(|a, b| {

@@ -200,15 +200,14 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
 
 #[test]
 fn controller_retains_both_cells_under_a_charger_plan() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PlannedKind, PlannedStructure};
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        ChargerServiceReservation, PlannedKind, PlannedStructure,
+    };
     let mut app = common::sim_app_with_charge_planned();
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins(StrategicControllerPlugin);
     let home = IVec2::new(0, -3);
     let owner = common::spawn_swarm_at(&mut app, common::cell_world_center(home));
-    app.world_mut()
-        .entity_mut(owner)
-        .insert(StrategicController::new(SwarmId::PLAYER));
     install_empty_reachability(&mut app);
     let boundary = IVec2::X;
     let surplus = IVec2::new(2, 3);
@@ -229,7 +228,18 @@ fn controller_retains_both_cells_under_a_charger_plan() {
         ))
         .id();
     common::spawn_worker_at(&mut app, Vec2::new(540.0, 340.0));
-    common::spawn_defender_in_cell(&mut app, home);
+    common::spawn_charger_supply(&mut app, owner, Vec2::new(740.0, 400.0));
+    common::spawn_low_charge_defender_in_cell(&mut app, boundary);
+    assert!(
+        (0..60).any(|_| {
+            app.update();
+            app.world().get::<ChargerServiceReservation>(plan).is_some()
+        }),
+        "the two-cell site must have a viable construction and supply path"
+    );
+    app.world_mut()
+        .entity_mut(owner)
+        .insert(StrategicController::new(SwarmId::PLAYER));
     for _ in 0..90 {
         app.update();
         let grid = app.world().resource::<IntentGrid>();
@@ -608,16 +618,15 @@ fn strategic_intent_finishes_a_remnant_away_from_its_former_home() {
         let staging = world.resource::<DefenderStagingAssignments>();
         let defenders = bots
             .iter(world)
-            .filter_map(|(entity, owner, transform, charge, rotation, response)| {
-                (owner.0 == SwarmId::PLAYER).then(|| {
-                    (
-                        world_to_cell(transform.translation.truncate()),
-                        charge.map(|charge| charge.current),
-                        staging.destination(entity),
-                        rotation.map(|rotation| rotation.charger),
-                        response.map(|response| response.target),
-                    )
-                })
+            .filter(|(_, owner, ..)| owner.0 == SwarmId::PLAYER)
+            .map(|(entity, _, transform, charge, rotation, response)| {
+                (
+                    world_to_cell(transform.translation.truncate()),
+                    charge.map(|charge| charge.current),
+                    staging.destination(entity),
+                    rotation.map(|rotation| rotation.charger),
+                    response.map(|response| response.target),
+                )
             })
             .collect::<Vec<_>>();
         panic!(
@@ -1210,6 +1219,268 @@ fn strategic_front_waits_for_defenders_and_advances_around_rock_during_rotations
         "the supplied force did not pass the rock after support recovered: {previous:?} ({})",
         app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].last_explanation
     );
+}
+
+#[test]
+fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        ZONE_BLOCK_SIZE,
+        nanobot::{Charge, Charger, ChargerAssignment, ChargerProgress, DefenderRout, PlannedKind},
+        strategic_runtime::ControllerTelemetry,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    app.insert_resource(IntentGrid::new(24, 24))
+        .add_plugins(StrategicControllerPlugin);
+    let owner = SwarmId::PLAYER;
+    let home = common::cell_world_center(IVec2::ZERO);
+    install_empty_reachability(&mut app);
+    let own = common::spawn_swarm_at(&mut app, home);
+    app.world_mut()
+        .entity_mut(own)
+        .insert(StrategicController::new(owner));
+    let old_cell = IVec2::NEG_X;
+    let old_cells = [old_cell - IVec2::X, old_cell];
+    let old_position = Vec2::new(-ZONE_BLOCK_SIZE + 4., home.y);
+    let old = stock_charger(&mut app, own, owner, old_cell);
+    app.world_mut()
+        .entity_mut(old)
+        .insert(PlannedKind::Charger.footprint_transform(old_position.extend(0.)));
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(old_cells[0], IntentKind::Defend, owner);
+    let target = common::cell_world_center(IVec2::new(6, 0));
+    let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, target, &[]);
+    let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
+    common::spawn_facility_at(&mut app, enemy, target);
+    for offset in [-120., -60., 0., 60., 120., 180.] {
+        common::spawn_defender_at(&mut app, home + offset * Vec2::Y);
+    }
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.00005;
+        tuning.charge.max_defenders_per_charger = 10;
+        tuning.charge.per_pulse = 1.;
+        tuning.combat.rout_confirm_ticks = 1;
+        tuning.combat.rout_ratio = 1.;
+    }
+    let advanced = (0..1800)
+        .find_map(|_| {
+            app.update();
+            owned_defend(&app, owner)
+                .into_iter()
+                .find(|cell| cell.x >= 3)
+        })
+        .expect("supplied Defenders should reach the third tile");
+    assert!(
+        old_cells
+            .iter()
+            .all(|cell| owned_defend(&app, owner).contains(cell))
+    );
+
+    let rotating = common::spawn_defender_at(&mut app, old_position + Vec2::Y * 150.);
+    app.world_mut().get_mut::<Charge>(rotating).unwrap().current = 0.45;
+    app.world_mut().get_mut::<Charger>(old).unwrap().amount = 2;
+    // A delayed final pulse ties up all remaining minerals. No Hauler can refill this site.
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .pulse_interval_ticks = 1200;
+    let mut accepted = false;
+    let mut withdrew = false;
+    let old_in_use = |app: &App| {
+        app.world()
+            .get::<ChargerAssignment>(rotating)
+            .is_some_and(|a| a.charger == old)
+            || app
+                .world()
+                .get::<ChargerProgress>(rotating)
+                .is_some_and(|a| a.charger == old)
+    };
+    for _ in 0..1150 {
+        app.update();
+        accepted |= old_in_use(&app);
+        let paint = owned_defend(&app, owner);
+        assert!(old_cells.iter().all(|cell| paint.contains(cell)));
+        if !paint.contains(&advanced) {
+            assert!(
+                paint.iter().any(|c| c.x == advanced.x - 1),
+                "withdrawal skipped the adjacent tile: {paint:?}"
+            );
+            withdrew = true;
+            break;
+        }
+    }
+    assert!(
+        accepted,
+        "the old Charger never admitted the waiting Defender"
+    );
+    assert!(
+        withdrew,
+        "persistent loss of service did not withdraw the Frontline: {:?}",
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
+    );
+    assert!(old_in_use(&app));
+
+    let exposed = owned_defend(&app, owner)
+        .into_iter()
+        .max_by_key(|cell| cell.x)
+        .unwrap();
+    let position = common::cell_world_center(exposed);
+    let defender = common::spawn_defender_at(&mut app, position);
+    let hostiles: Vec<_> = (0..9)
+        .map(|index| {
+            common::spawn_stationary_defender_at(
+                &mut app,
+                position + Vec2::new(120., (index as f32 - 4.) * 22.),
+                enemy_id,
+            )
+        })
+        .collect();
+    let rout = (0..60)
+        .find_map(|_| {
+            app.update();
+            app.world().get::<DefenderRout>(defender).map(|r| r.cell)
+        })
+        .expect("an outnumbered Defender must find safe rear Defend paint");
+    assert!(rout.x < exposed.x && owned_defend(&app, owner).contains(&rout));
+    for hostile in hostiles {
+        app.world_mut().despawn(hostile);
+    }
+
+    assert!(
+        (0..1400).any(|_| {
+            app.update();
+            !old_in_use(&app) && app.world().get::<Charge>(rotating).unwrap().current > 0.8
+        }),
+        "the last minerals should recharge the accepted Defender"
+    );
+    for _ in 0..90 {
+        app.update();
+        let paint = owned_defend(&app, owner);
+        assert!(
+            old_cells.iter().all(|cell| paint.contains(cell)),
+            "a finished rotation alone cannot retire the only service footprint"
+        );
+    }
+    app.world_mut().get_mut::<Charger>(old).unwrap().amount = 2;
+    app.world_mut().get_mut::<Charge>(rotating).unwrap().current = 0.45;
+    assert!(
+        (0..120).any(|_| {
+            app.update();
+            old_in_use(&app)
+        }),
+        "the retained old site must still accept a rotation"
+    );
+    let replacement_cell = IVec2::Y;
+    let replacement = stock_charger(&mut app, own, owner, replacement_cell);
+    let mut completed = false;
+    for _ in 0..2400 {
+        app.update();
+        let paint = owned_defend(&app, owner);
+        if old_in_use(&app) {
+            assert!(
+                old_cells.iter().all(|cell| paint.contains(cell)),
+                "handoff interrupted active Charger work"
+            );
+        } else if app.world().get::<Charge>(rotating).unwrap().current > 0.8 {
+            completed = true;
+            if old_cells.iter().all(|cell| !paint.contains(cell)) {
+                assert!(paint.contains(&replacement_cell));
+                app.world_mut().get_mut::<Charge>(rotating).unwrap().current = 0.45;
+                assert!(
+                    (0..120).any(|_| {
+                        app.update();
+                        app.world()
+                            .get::<ChargerAssignment>(rotating)
+                            .is_some_and(|trip| trip.charger == replacement)
+                            || app
+                                .world()
+                                .get::<ChargerProgress>(rotating)
+                                .is_some_and(|pulse| pulse.charger == replacement)
+                    }),
+                    "the Defender's next rotation must use the replacement"
+                );
+                return;
+            }
+        }
+    }
+    panic!(
+        "old Charger retirement after a finished rotation: {completed}, paint {:?}",
+        owned_defend(&app, owner)
+    );
+}
+
+#[test]
+fn rear_cleanup_preserves_the_only_safe_defend_tile_for_a_new_rout() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderRout;
+
+    let mut app = common::sim_app();
+    app.insert_resource(IntentGrid::new(20, 20))
+        .add_plugins(StrategicControllerPlugin);
+    install_empty_reachability(&mut app);
+    let owner = SwarmId::PLAYER;
+    let home = common::cell_world_center(IVec2::ZERO);
+    let own = common::spawn_swarm_at(&mut app, home);
+    let target = common::cell_world_center(IVec2::new(5, 0));
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, target, &[]);
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    common::spawn_facility_at(&mut app, opponent, target);
+    for offset in [-100., -40., 20., 80.] {
+        common::spawn_stationary_defender_at(&mut app, home + Vec2::Y * offset, owner);
+    }
+    let edge = IVec2::X;
+    let front = common::cell_world_center(edge);
+    let contact = home.midpoint(front);
+    common::spawn_stationary_defender_at(&mut app, contact, enemy);
+    let rear = IVec2::new(-2, 1);
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(rear, IntentKind::Defend, owner);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.;
+        tuning.combat.rout_radius = 400.;
+        tuning.combat.rout_ratio = 1.;
+        tuning.combat.rout_confirm_ticks = 1;
+    }
+    app.world_mut()
+        .entity_mut(own)
+        .insert(StrategicController::new(owner));
+    for _ in 0..90 {
+        app.update();
+    }
+    let paint = owned_defend(&app, owner);
+    assert!(
+        paint.contains(&edge),
+        "the force should establish its leading tile: {paint:?}"
+    );
+    assert!(
+        paint.contains(&rear),
+        "cleanup erased the only safe rear Defend tile: {paint:?}"
+    );
+    assert!(
+        paint
+            .iter()
+            .filter(|&&cell| cell != rear)
+            .all(|&cell| common::cell_world_center(cell).distance(contact) <= 400.)
+    );
+
+    let defender = common::spawn_defender_at(&mut app, front);
+    for i in 0..7 {
+        common::spawn_stationary_defender_at(
+            &mut app,
+            front + Vec2::new(80., i as f32 * 24. - 72.),
+            enemy,
+        );
+    }
+    let routed = (0..30).find_map(|_| {
+        app.update();
+        app.world()
+            .get::<DefenderRout>(defender)
+            .map(|rout| rout.cell)
+    });
+    assert_eq!(routed, Some(rear));
 }
 
 fn owned_defend(app: &App, owner: SwarmId) -> Vec<IVec2> {

@@ -8,10 +8,12 @@ use super::{
 use crate::{nanobot::footprint_intent_cells, navigation::Route};
 use std::collections::VecDeque;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_plan(
     candidate: &PlanCandidate,
     economy: &EconomyPlan,
     frontline: Option<&Frontline>,
+    previous: Option<&IntentPlan>,
     owner: SwarmId,
     state: &GameState<'_>,
     tuning: &AutonomyTuning,
@@ -92,6 +94,7 @@ pub(super) fn materialize_plan(
     let defense = DefenderBudget::estimate(tuning, owner, swarm, state, budget);
     let key_charger = keep_charger_support(
         &defense,
+        frontline.map(|front| front.edge),
         tuning.strategy_charger_reserve,
         owner,
         state,
@@ -124,6 +127,14 @@ pub(super) fn materialize_plan(
     } else {
         None
     };
+    let supported_chargers = super::spending::retain_service_footprints(
+        &mut desired,
+        economy.threatened.is_some(),
+        previous,
+        owner,
+        state,
+        budget,
+    )?;
     let anchor_ground = frontline
         .map(|front| (front.edge, front.ground))
         .or_else(|| {
@@ -207,7 +218,45 @@ pub(super) fn materialize_plan(
                 primary_defend_cells.insert(cell);
             }
         }
-    } else if frontline.is_none() || supported > tuning.strategy_defender_baseline {
+    }
+    if frontline.is_some()
+        && let Some(safe) = state.frontline_support.rout_safe
+        && budget.spend(desired.len())
+        && !desired
+            .iter()
+            .any(|intent| intent.kind == IntentKind::Defend && safe(owner, intent.cell))
+    {
+        // Rout chooses owned Defend first. Keep a safe rear destination while
+        // the fighting tiles are threatened, including one on economic ground.
+        let mut fallback = None;
+        for (cell, intent) in state.grid.iter_active_cells() {
+            if !budget.spend(1) {
+                return None;
+            }
+            if intent.owned_mask(owner) == 0
+                || Some(cell) == protected_home
+                || !safe(owner, cell)
+                || !cell_is_reachable(owner, state, cell, budget)?
+            {
+                continue;
+            }
+            let rank = (
+                !intent.has_owned(IntentKind::Defend, owner),
+                (cell - anchor).length_squared(),
+                cell.y,
+                cell.x,
+            );
+            if fallback.is_none_or(|(best, _)| rank < best) {
+                fallback = Some((rank, cell));
+            }
+        }
+        if let Some((_, cell)) = fallback {
+            push_desired(&mut desired, owner, defend(cell), state, true, budget);
+        }
+    }
+    if !frontline.is_some_and(|front| front.holding && !front.cells.is_empty())
+        && (frontline.is_none() || supported > tuning.strategy_defender_baseline)
+    {
         widen_frontline(
             anchor,
             anchor_ground.map(|(_, ground)| ground),
@@ -248,6 +297,8 @@ pub(super) fn materialize_plan(
         attack,
         frontline,
         key_charger,
+        supported_chargers: Some(supported_chargers),
+        paint_capacity,
         desired: Arc::new(desired),
         withdrawal,
         reachability: state.reachability.cloned(),
@@ -289,6 +340,8 @@ pub(super) fn materialize_withdrawal(
         attack: None,
         frontline: None,
         key_charger: previous.key_charger,
+        supported_chargers: None,
+        paint_capacity: previous.paint_capacity,
         desired: Arc::clone(&withdrawal.desired),
         withdrawal: None,
         reachability: state.reachability.cloned(),
@@ -564,11 +617,12 @@ pub(super) fn intent_edits(
     owner: SwarmId,
     state: &GameState<'_>,
     previous: Option<&HashSet<DesiredIntent>>,
-    desired: &HashSet<DesiredIntent>,
+    plan: &IntentPlan,
     cleanup_cursor: &mut Option<IVec2>,
     unreachable_cleanup_cursor: &mut Option<IVec2>,
     budget: &mut WorkBudget,
 ) -> Vec<IntentEdit> {
+    let desired = &*plan.desired;
     let grid = state.grid;
     let mut edits = Vec::new();
     for intent in previous.into_iter().flatten() {
@@ -625,6 +679,29 @@ pub(super) fn intent_edits(
             break;
         }
         *cleanup_cursor = last_completed;
+    }
+    // Remove one obsolete reachable guard destination per review so the shared
+    // allocator can move the force as the front changes. Unreachable orders
+    // below still clear immediately.
+    if let Some(front) = &plan.frontline {
+        let retire = edits
+            .iter()
+            .filter(|edit| {
+                edit.kind == IntentKind::Defend && edit.action == IntentEditAction::Erase
+            })
+            .max_by_key(|edit| {
+                (
+                    (edit.cell - front.edge).length_squared(),
+                    edit.cell.y,
+                    edit.cell.x,
+                )
+            })
+            .map(|edit| edit.cell);
+        edits.retain(|edit| {
+            edit.kind != IntentKind::Defend
+                || edit.action != IntentEditAction::Erase
+                || Some(edit.cell) == retire
+        });
     }
     if let Some(reachability) = state.reachability {
         let previous_cursor = *unreachable_cleanup_cursor;

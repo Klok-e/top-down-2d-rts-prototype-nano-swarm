@@ -39,7 +39,7 @@
 //! gradually loses charger material and the defenders degrade.
 
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
@@ -375,25 +375,7 @@ pub fn defender_health_loss_when_empty_system(
     }
 }
 
-pub(super) const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
-
-/// Planning capacity stays reserved as the completed Charger waits for its initial delivery.
-#[derive(Component)]
-pub struct FirstChargerDelivery {
-    deadline: Duration,
-}
-
-impl FirstChargerDelivery {
-    pub(crate) fn new(time: &Time<Fixed>) -> Self {
-        Self {
-            deadline: time.elapsed() + time.timestep() * CHARGER_DELIVERY_ALLOWANCE_TICKS,
-        }
-    }
-
-    pub(crate) fn is_pending(&self, time: &Time<Fixed>) -> bool {
-        time.elapsed() <= self.deadline
-    }
-}
+pub(crate) const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
 
 /// Whether a Charger can serve its owner from its current physical state.
 pub(crate) fn charger_can_serve_in_owned_zone(

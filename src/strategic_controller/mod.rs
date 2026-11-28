@@ -199,7 +199,34 @@ pub struct SupplyState<'a> {
 pub type FrontlineServiceQuery<'a> =
     dyn Fn(SwarmId, &[&BotState], &mut dyn FnMut() -> bool) -> Vec<u64> + 'a;
 
+pub struct ChargerSupport {
+    pub region: crate::nanobot::InteractionRegion,
+    pub id: u64,
+    pub owner: SwarmId,
+    pub center: Vec2,
+    pub half: Vec2,
+    pub stocked: bool,
+    pub planned: bool,
+    pub pending: bool,
+    pub rotating: bool,
+    pub promised: Vec<u64>,
+    /// Defenders whose most recent rotation used this Charger.
+    pub users: Vec<u64>,
+}
+
+/// Count timely first pulses for these Defenders using only the retained Charger IDs.
+pub type HandoffServiceQuery<'a> =
+    dyn Fn(SwarmId, &[u64], &[&BotState], &mut dyn FnMut() -> bool) -> usize + 'a;
+
+#[derive(Clone, Copy, Default)]
+pub struct FrontlineSupport<'a> {
+    pub chargers: &'a [ChargerSupport],
+    pub handoff_service: Option<&'a HandoffServiceQuery<'a>>,
+    pub rout_safe: Option<&'a dyn Fn(SwarmId, IVec2) -> bool>,
+}
+
 pub struct GameState<'a> {
+    pub frontline_support: FrontlineSupport<'a>,
     pub frontline_service: Option<&'a FrontlineServiceQuery<'a>>,
     pub grid: &'a IntentGrid,
     pub swarms: &'a [SwarmState],
@@ -264,6 +291,9 @@ struct IntentPlan {
     attack: Option<AttackObligation>,
     frontline: Option<frontline::Frontline>,
     key_charger: Option<u64>,
+    /// Cached withdrawal paint is reconciled against current service when selected.
+    supported_chargers: Option<BTreeSet<u64>>,
+    paint_capacity: usize,
     desired: Arc<HashSet<DesiredIntent>>,
     withdrawal: Option<WithdrawalPaint>,
     reachability: Option<SwarmReachabilityMap>,

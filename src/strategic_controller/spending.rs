@@ -96,8 +96,10 @@ impl DefenderBudget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn keep_charger_support(
     defense: &DefenderBudget,
+    frontline_edge: Option<IVec2>,
     charger_reserve: u32,
     owner: SwarmId,
     state: &GameState<'_>,
@@ -107,6 +109,15 @@ pub(super) fn keep_charger_support(
 ) -> Option<u64> {
     let mut chargers = Vec::new();
     let half_extent = Vec2::splat(PlannedKind::Charger.footprint_half_extent());
+    if !budget.spend(state.frontline_support.chargers.len()) {
+        return None;
+    }
+    let bounds: BTreeMap<_, _> = state
+        .frontline_support
+        .chargers
+        .iter()
+        .map(|site| (site.id, site.half))
+        .collect();
     for structure in state.structures {
         if !budget.spend(1) {
             return None;
@@ -131,7 +142,11 @@ pub(super) fn keep_charger_support(
             }
         }
         let supplied = structure.minerals.min(charger_reserve);
-        let footprint = footprint_intent_cells(position, half_extent).collect::<Vec<_>>();
+        let footprint = footprint_intent_cells(
+            position,
+            bounds.get(&structure.id).copied().unwrap_or(half_extent),
+        )
+        .collect::<Vec<_>>();
         let already_painted = footprint.iter().all(|&cell| {
             state
                 .grid
@@ -139,7 +154,10 @@ pub(super) fn keep_charger_support(
                 .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
         });
         chargers.push((
-            std::cmp::Reverse((supplied, already_painted)),
+            (
+                std::cmp::Reverse((supplied, already_painted)),
+                frontline_edge.map_or(0, |edge| (cell - edge).length_squared()),
+            ),
             structure.id,
             cell,
             supplied,
@@ -204,6 +222,127 @@ pub(super) fn keep_charger_support(
     key_charger
 }
 
+/// Protect the service the swarm still uses, even when a newly selected plan
+/// prefers other Chargers. The replacement forecast shares the actual rotation
+/// admission, travel, occupied slots, and first-pulse mineral calculation.
+pub(super) fn retain_service_footprints(
+    desired: &mut HashSet<DesiredIntent>,
+    preserve: bool,
+    previous: Option<&IntentPlan>,
+    owner: SwarmId,
+    state: &GameState<'_>,
+    budget: &mut WorkBudget,
+) -> Option<BTreeSet<u64>> {
+    let mut supported = BTreeSet::new();
+    let mut retained = Vec::new();
+    let mut candidates = Vec::new();
+    let defend = |cell| DesiredIntent {
+        cell,
+        kind: IntentKind::Defend,
+    };
+    for site in state.frontline_support.chargers {
+        if !budget.spend(1) {
+            return None;
+        }
+        if site.owner != owner {
+            continue;
+        }
+        let mut cells = Vec::new();
+        for cell in footprint_intent_cells(site.center, site.half) {
+            if !budget.spend(1) {
+                return None;
+            }
+            if !super::materialize::cell_is_reachable(owner, state, cell, budget)? {
+                cells.clear();
+                break;
+            }
+            cells.push(defend(cell));
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let selected = cells.iter().all(|cell| desired.contains(cell));
+        if selected && site.stocked {
+            retained.push(site.id);
+        }
+        if selected {
+            supported.insert(site.id);
+            continue;
+        }
+        let relied_on = site.planned
+            || !site.users.is_empty()
+            || !site.promised.is_empty()
+            || previous
+                .and_then(|plan| plan.supported_chargers.as_ref())
+                .is_some_and(|sites| sites.contains(&site.id));
+        let still_owned = cells.iter().any(|intent| {
+            state
+                .grid
+                .cell(intent.cell)
+                .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+        });
+        if site.pending || site.rotating || (relied_on || preserve) && still_owned {
+            candidates.push((site, cells));
+        }
+    }
+    retained.sort_unstable();
+    candidates.sort_unstable_by_key(|(site, _)| site.id);
+    let mut handed_off = BTreeSet::new();
+    for (site, cells) in candidates {
+        if !preserve && !site.rotating && !site.pending && !retained.is_empty() {
+            if !budget
+                .spend(site.users.len() + site.promised.len() + handed_off.len() + state.bots.len())
+            {
+                return None;
+            }
+            let mut users = handed_off.clone();
+            users.extend(site.users.iter().chain(&site.promised).copied());
+            let mut defenders = Vec::new();
+            let mut nearest = None::<&BotState>;
+            for bot in state
+                .bots
+                .iter()
+                .filter(|b| b.owner == owner && b.kind == NanobotType::Defender && b.health > 0)
+            {
+                if users.contains(&bot.id) {
+                    defenders.push(bot);
+                }
+                if nearest.is_none_or(|other| {
+                    bot.position.distance_squared(site.center)
+                        < other.position.distance_squared(site.center)
+                }) {
+                    nearest = Some(bot);
+                }
+            }
+            if site.users.is_empty()
+                && site.promised.is_empty()
+                && let Some(bot) = nearest
+                && users.insert(bot.id)
+            {
+                defenders.push(bot);
+            }
+            if defenders.is_empty()
+                || state
+                    .frontline_support
+                    .handoff_service
+                    .is_some_and(|service| {
+                        service(owner, &retained, &defenders, &mut || budget.spend(1))
+                            == defenders.len()
+                    })
+            {
+                handed_off = users;
+                continue;
+            }
+        }
+        supported.insert(site.id);
+        desired.extend(cells);
+        if desired.len() > MAX_PLAN_CELLS || budget.exhausted {
+            return None;
+        }
+    }
+    Some(supported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +359,7 @@ mod tests {
         };
         let grid = IntentGrid::new(4, 4);
         let mut state = GameState {
+            frontline_support: Default::default(),
             frontline_service: None,
             grid: &grid,
             swarms: std::slice::from_ref(&swarm),

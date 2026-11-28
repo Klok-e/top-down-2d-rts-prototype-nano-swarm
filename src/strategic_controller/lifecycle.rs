@@ -219,7 +219,16 @@ impl PlannerState {
             };
             let home_candidate = PlanCandidate::hold_home(world_to_intent_cell(expansion.home));
             let materialize_home = |economy: &EconomyPlan, budget: &mut WorkBudget| {
-                materialize_plan(&home_candidate, economy, None, owner, state, tuning, budget)
+                materialize_plan(
+                    &home_candidate,
+                    economy,
+                    None,
+                    current,
+                    owner,
+                    state,
+                    tuning,
+                    budget,
+                )
             };
             let mut fallback = if invalidated || current.is_none() {
                 materialize_home(&economy, &mut budget).or(withdrawal)
@@ -381,6 +390,11 @@ impl PlannerState {
                 let label = retained.objective.label();
                 let explanation = if frontline
                     .as_ref()
+                    .is_some_and(|front| front.last_withdrawal == Some(state.tick))
+                {
+                    format!("withdrew toward support during {label}")
+                } else if frontline
+                    .as_ref()
                     .is_some_and(|front| front.shortfall_since.is_some())
                 {
                     format!("held {label} while the raid force recovers")
@@ -432,6 +446,7 @@ impl PlannerState {
                     selected,
                     &economy,
                     frontline.as_ref(),
+                    current,
                     owner,
                     state,
                     tuning,
@@ -469,6 +484,7 @@ impl PlannerState {
                     selected,
                     &economy,
                     frontline.as_ref(),
+                    current,
                     owner,
                     state,
                     tuning,
@@ -499,6 +515,22 @@ impl PlannerState {
         } else {
             plan
         };
+        let plan = plan.and_then(|mut plan| {
+            if plan.supported_chargers.is_none() {
+                plan.supported_chargers = Some(super::spending::retain_service_footprints(
+                    Arc::make_mut(&mut plan.desired),
+                    false,
+                    current,
+                    owner,
+                    state,
+                    &mut budget,
+                )?);
+                if plan.desired.len() > plan.paint_capacity {
+                    return None;
+                }
+            }
+            Some(plan)
+        });
         let Some(selected) = plan else {
             self.tuning_review_requested |= tuning_review && budget.exhausted;
             // Preserve valid paint when the planning allowance runs out, while
@@ -547,7 +579,7 @@ impl PlannerState {
             owner,
             state,
             previous,
-            &selected.desired,
+            &selected,
             &mut self.cleanup_cursor,
             &mut self.unreachable_cleanup_cursor,
             &mut budget,

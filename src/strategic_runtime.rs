@@ -13,18 +13,18 @@ use std::{
 };
 
 use crate::{
-    intent::{IntentGrid, IntentKind},
+    intent::IntentGrid,
     nanobot::{
-        Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ClearingEvacuation, Commitment,
-        DefenderDisengagement, DefenderResponse, DefenderRout, DefenderStagingAssignments,
-        DirectMovementComponent, DropOffArea, ExtractProgress, FirstChargerDelivery,
-        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, HaulerAssignment,
-        HaulerLoading, Health, InteractionRegion, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PopulationDemand, ProductionFacility,
-        RegionalAllocationSet, ResolvedCombatFact, ReturningToStockpile,
-        SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId, SwarmMember,
-        TerritorySnapshot, WorkBlocked,
+        Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ChargerServiceReservation,
+        ClearingEvacuation, Commitment, DefenderDisengagement, DefenderEngagements,
+        DefenderResponse, DefenderRout, DefenderStagingAssignments, DirectMovementComponent,
+        DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS,
+        HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
+        LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
+        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
+        PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
+        ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId,
+        SwarmMember, TerritorySnapshot, WorkBlocked,
         charger_service::{ChargerService, ChargerServiceDefender},
         construction_access::ConstructionAccess,
         effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
@@ -37,9 +37,9 @@ use crate::{
         buffered_minerals,
     },
     strategic_controller::{
-        BotState, BuildFootprint, Controller, DefenderDuty, DepositState, EconomyObservation,
-        GameState, IntentEditAction, MineObservationAt, SourceCheck, StructureKind, StructureState,
-        SupplyState, SwarmState,
+        BotState, BuildFootprint, ChargerSupport, Controller, DefenderDuty, DepositState,
+        EconomyObservation, FrontlineSupport, GameState, IntentEditAction, MineObservationAt,
+        SourceCheck, StructureKind, StructureState, SupplyState, SwarmState,
     },
     terrain::RockFormation,
 };
@@ -201,6 +201,7 @@ struct SwarmMineralFlows {
 struct StrategicObservations {
     routes: StrategicRouteCache,
     previous_positions: HashMap<Entity, Vec2>,
+    last_charger: HashMap<Entity, Entity>,
     mines: HashMap<(SwarmId, Entity), MineHistory>,
     active_workers: HashMap<(SwarmId, Entity), u32>,
     unladen_gatherers: HashMap<(SwarmId, Entity), u32>,
@@ -256,8 +257,8 @@ fn strategic_intent_system(
             ),
             (
                 Option<&Commitment>,
-                Has<ChargerAssignment>,
-                Has<ChargerProgress>,
+                Option<&ChargerAssignment>,
+                Option<&ChargerProgress>,
                 Has<DefenderDisengagement>,
                 Has<DefenderRout>,
                 Has<ClearingEvacuation>,
@@ -278,7 +279,7 @@ fn strategic_intent_system(
             Option<&Charger>,
             Option<&PlannedStructure>,
             Option<&SinkUpkeep>,
-            Option<&FirstChargerDelivery>,
+            Option<&ChargerServiceReservation>,
         ),
         Or<(
             With<Structure>,
@@ -293,11 +294,12 @@ fn strategic_intent_system(
     ledger: Res<ResourceLedger>,
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
-    (navigation, staging_assignments, construction, charger_service): (
+    (navigation, staging_assignments, construction, charger_service, engagements): (
         Res<Navigation>,
         Option<Res<DefenderStagingAssignments>>,
         ConstructionAccess,
         ChargerService,
+        Option<Res<DefenderEngagements>>,
     ),
     (time, mut combat): (Res<Time<Fixed>>, MessageReader<ResolvedCombatFact>),
     economy: (
@@ -324,6 +326,7 @@ fn strategic_intent_system(
     let StrategicObservations {
         routes,
         previous_positions,
+        last_charger,
         mines,
         active_workers,
         unladen_gatherers,
@@ -347,6 +350,8 @@ fn strategic_intent_system(
     unladen_gatherers.clear();
     let mut supply = BTreeMap::<SwarmId, EconomyObservation>::new();
     let mut reserved_room = HashMap::<Entity, u32>::new();
+    last_charger.retain(|bot, charger| bots.contains(*bot) && structures.contains(*charger));
+    let mut rotating = HashSet::new();
     let mut bot_states: Vec<_> = bots
         .iter()
         .map(
@@ -413,6 +418,14 @@ fn strategic_intent_system(
                         _ => {}
                     }
                 }
+                if health.current > 0
+                    && let Some(charger) = assigned_charger
+                        .map(|assignment| assignment.charger)
+                        .or_else(|| charging.map(|progress| progress.charger))
+                {
+                    last_charger.insert(entity, charger);
+                    rotating.insert(charger);
+                }
                 let position = transform.translation.truncate();
                 if *kind == NanobotType::Defender
                     && health.current > 0
@@ -426,8 +439,8 @@ fn strategic_intent_system(
                 let defender_duty = if *kind != NanobotType::Defender {
                     DefenderDuty::Available
                 } else if commitment.is_some_and(|task| *task != Commitment::Idle)
-                    || assigned_charger
-                    || charging
+                    || assigned_charger.is_some()
+                    || charging.is_some()
                     || disengaging
                     || routing
                     || evacuating
@@ -531,7 +544,14 @@ fn strategic_intent_system(
     let mut economies = BTreeMap::<SwarmId, MineralBuffers>::new();
     let mut sources = Vec::new();
     let mut build_footprints = Vec::new();
-    let mut protected_charger_cells = HashSet::new();
+    let mut charger_support = Vec::new();
+    let mut charger_users = HashMap::<Entity, Vec<u64>>::new();
+    for (&bot, &charger) in last_charger.iter() {
+        charger_users
+            .entry(charger)
+            .or_default()
+            .push(bot.to_bits());
+    }
     let mut structure_states: Vec<_> = structures
         .iter()
         .filter_map(
@@ -546,7 +566,7 @@ fn strategic_intent_system(
                 charger,
                 plan,
                 upkeep,
-                delivery,
+                reservation,
             )| {
                 let owner = match owner {
                     Some(owner) => Some(*owners.get(&owner.0)?),
@@ -596,16 +616,29 @@ fn strategic_intent_system(
                 }
                 let owner = owner?;
                 let health = condition.map_or(tuning.construction.max_health, |c| c.health);
-                let installing_charger = plan.is_some_and(|plan| plan.kind == PlannedKind::Charger)
-                    || charger.is_some_and(|charger| !charger.has_supply())
-                        && delivery.is_some_and(|delivery| delivery.is_pending(&time));
+                let planned = plan.is_some_and(|plan| plan.kind == PlannedKind::Charger);
                 if let Some(transform) = transform
                     && health > 0
-                    && installing_charger
+                    && (planned || charger.is_some())
                 {
                     let (center, half) = Obstacle::structure(transform).bounds();
-                    protected_charger_cells
-                        .extend(footprint_intent_cells(center, half).map(|cell| (owner, cell)));
+                    charger_support.push(ChargerSupport {
+                        region: InteractionRegion::structure(transform),
+                        owner,
+                        id: entity.to_bits(),
+                        center,
+                        half,
+                        planned,
+                        stocked: charger.is_some_and(|c| {
+                            crate::nanobot::charger_can_serve_in_owned_zone(
+                                c, owner, condition, &grid,
+                            )
+                        }),
+                        pending: reservation.is_some_and(|r| r.is_pending(&time)),
+                        promised: reservation.map_or_else(Vec::new, |r| r.defenders.clone()),
+                        users: charger_users.remove(&entity).unwrap_or_default(),
+                        rotating: rotating.contains(&entity),
+                    });
                 }
                 let needs_build = match kind {
                     StructureKind::Planned => plan.is_some_and(|plan| {
@@ -928,33 +961,58 @@ fn strategic_intent_system(
         observation.worker_capacity = ring_limit.min(usable_room.div_ceil(carry_capacity));
         Some(observation)
     };
-    let frontline_service =
-        |owner, defenders: &[&BotState], allow_work: &mut dyn FnMut() -> bool| {
-            let mut requests = Vec::with_capacity(defenders.len());
-            for bot in defenders {
-                if !allow_work() {
-                    return Vec::new();
-                }
-                requests.push(ChargerServiceDefender {
-                    entity: Entity::from_bits(bot.id),
-                    position: bot.position,
-                    charge: Charge {
-                        current: bot.charge,
-                        max: bot.max_charge,
-                    },
-                });
-            }
-            let mut complete = true;
-            let timely = charger_service.timely_defenders(owner, &grid, &requests, || {
-                complete &= allow_work();
-                complete
-            });
-            if !complete {
+    let estimate_service = |owner,
+                            sites: Option<&[u64]>,
+                            defenders: &[&BotState],
+                            allow_work: &mut dyn FnMut() -> bool| {
+        let mut requests = Vec::with_capacity(defenders.len());
+        for bot in defenders {
+            if !allow_work() {
                 return Vec::new();
             }
-            timely.into_iter().map(Entity::to_bits).collect()
+            requests.push(ChargerServiceDefender {
+                entity: Entity::from_bits(bot.id),
+                position: bot.position,
+                charge: Charge {
+                    current: bot.charge,
+                    max: bot.max_charge,
+                },
+            });
+        }
+        let mut complete = true;
+        let timely = charger_service.timely_defenders_at(
+            owner,
+            &grid,
+            &requests,
+            |entity| sites.is_none_or(|ids| ids.binary_search(&entity.to_bits()).is_ok()),
+            || {
+                complete &= allow_work();
+                complete
+            },
+        );
+        if !complete {
+            return Vec::new();
+        }
+        timely.into_iter().map(Entity::to_bits).collect()
+    };
+    let frontline_service = |owner, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+        estimate_service(owner, None, bots, work)
+    };
+    let handoff_service =
+        |owner, sites: &[u64], bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
+            estimate_service(owner, Some(sites), bots, work).len()
         };
+    let rout_safe = |owner, cell| {
+        engagements
+            .as_ref()
+            .is_none_or(|e| e.safe_rout_cell(owner, cell, tuning.combat.rout_radius))
+    };
     let state = GameState {
+        frontline_support: FrontlineSupport {
+            chargers: &charger_support,
+            handoff_service: Some(&handoff_service),
+            rout_safe: Some(&rout_safe),
+        },
         grid: &grid,
         swarms: &swarm_states,
         bots: &bot_states,
@@ -988,12 +1046,7 @@ fn strategic_intent_system(
             continue;
         }
         telemetry.profiles.entry(owner.0).or_default();
-        let mut decision = controller.planner.decide(&tuning.autonomy, &state);
-        decision.edits.retain(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || !protected_charger_cells.contains(&(owner, edit.cell))
-        });
+        let decision = controller.planner.decide(&tuning.autonomy, &state);
         if decision.reviewed {
             telemetry.record_review(
                 owner.0,
