@@ -1,8 +1,8 @@
 use super::{
     economy::{EconomyPlan, SUPPORT_PAINT_RESERVE},
+    frontline::Frontline,
     lifecycle::WorkBudget,
     spending::{DefenderBudget, keep_charger_support},
-    staging::{DefendBlock, StagingFront},
     *,
 };
 use crate::{nanobot::footprint_intent_cells, navigation::Route};
@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 pub(super) fn materialize_plan(
     candidate: &PlanCandidate,
     economy: &EconomyPlan,
-    staging: Option<&StagingFront>,
+    frontline: Option<&Frontline>,
     owner: SwarmId,
     state: &GameState<'_>,
     tuning: &AutonomyTuning,
@@ -21,12 +21,12 @@ pub(super) fn materialize_plan(
         objective,
         attack,
         anchor,
-        attack_target: _,
+        attack_target,
         approach: _,
         score: _,
         protected_home,
     } = *candidate;
-    let anchor = staging.map_or(anchor, StagingFront::point);
+    let anchor = frontline.map_or(attack_target.unwrap_or(anchor), |front| front.edge);
     let swarm = state.swarms.iter().find(|swarm| swarm.id == owner);
     let home = swarm.map_or(Vec2::ZERO, |swarm| swarm.home);
     let home_cell = world_to_intent_cell(home);
@@ -90,7 +90,7 @@ pub(super) fn materialize_plan(
     };
 
     let defense = DefenderBudget::estimate(tuning, owner, swarm, state, budget);
-    let (key_charger, supplied_slots) = keep_charger_support(
+    let key_charger = keep_charger_support(
         &defense,
         tuning.strategy_charger_reserve,
         owner,
@@ -119,41 +119,68 @@ pub(super) fn materialize_plan(
             kind: IntentKind::Defend,
         });
         Some(WithdrawalPaint {
-            home: home_cell,
             desired: Arc::new(desired),
         })
     } else {
         None
     };
-    let minimum_cells = if staging.is_some() {
-        super::staging::MINIMUM_STAGING_BLOCK_CELLS
-    } else {
-        1
-    }
-    .min(paint_capacity.saturating_sub(desired.len()).max(1));
-    let block_at_anchor = |count| DefendBlock::new(anchor, count).avoiding(anchor, protected_home);
-    let minimum = block_at_anchor(minimum_cells);
-    let anchor_ground = state.reachability.and_then(|map| {
-        map.planning_point_with_budget(owner, anchor, state.grid, &mut || budget.spend(1))
-            .ok()
-            .flatten()
-            .map(|point| (anchor, point))
-    });
-    let mut primary_defend_cells = HashSet::new();
-    paint_defend_block(
-        minimum,
-        anchor_ground,
-        owner,
-        state,
-        &mut desired,
-        &mut primary_defend_cells,
-        budget,
-    );
-    if !desired.contains(&DesiredIntent {
-        cell: anchor,
+    let anchor_ground = frontline
+        .map(|front| (front.edge, front.ground))
+        .or_else(|| {
+            state.reachability.and_then(|map| {
+                map.planning_point_with_budget(owner, anchor, state.grid, &mut || budget.spend(1))
+                    .ok()
+                    .flatten()
+                    .map(|point| (anchor, point))
+            })
+        });
+    let defend = |cell| DesiredIntent {
+        cell,
         kind: IntentKind::Defend,
-    }) {
+    };
+    let mut primary_defend_cells = HashSet::new();
+    if !budget.spend(desired.len()) {
         return None;
+    }
+    let guard_cells = desired
+        .iter()
+        .filter(|intent| intent.kind == IntentKind::Defend)
+        .count()
+        + usize::from(!desired.contains(&defend(anchor)));
+    let rear = frontline
+        .filter(|front| {
+            // Shared allocation fills existing destinations first. Extra rear paint
+            // must leave a Defender available for the newly reached leading tile.
+            if front.holding && !front.cells.is_empty() {
+                front.cells.contains(&front.previous_edge)
+            } else {
+                guard_cells < defense.field_defenders
+                    || desired.contains(&defend(front.previous_edge))
+            }
+        })
+        .map(|front| front.previous_edge);
+    for cell in std::iter::once(anchor).chain(rear) {
+        if Some(cell) != protected_home
+            && (desired.contains(&defend(cell))
+                || push_desired(&mut desired, owner, defend(cell), state, true, budget))
+        {
+            primary_defend_cells.insert(cell);
+        }
+    }
+    if !primary_defend_cells.contains(&anchor) {
+        return None;
+    }
+
+    if matches!(objective, Objective::DefendDeposit(_)) {
+        let ground = anchor_ground.map_or_else(|| intent_cell_center(anchor), |(_, point)| point);
+        for offset in [IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y] {
+            let cell = anchor + offset;
+            if desired.len() < paint_capacity
+                && visible_ground(owner, state, ground, cell, budget)?.is_some()
+            {
+                desired.insert(defend(cell));
+            }
+        }
     }
 
     if anchor != home_cell && mines.clone().all(|mine| mine.gather_cell != anchor) {
@@ -168,25 +195,32 @@ pub(super) fn materialize_plan(
         )?;
     }
 
-    let block = fit_defend_block(
-        block_at_anchor,
-        minimum,
-        minimum_cells,
-        defense.tiles_with_supply(supplied_slots),
-        &desired,
-        paint_capacity,
-        budget,
-    );
-    if block != minimum {
-        paint_defend_block(
-            block,
-            anchor_ground,
+    let supported = defense.supported_defenders(frontline.map_or(0, |front| front.timely_slots));
+    if let Some(front) = frontline.filter(|front| front.holding && !front.cells.is_empty()) {
+        for &cell in front.cells.iter() {
+            if !budget.spend(1) {
+                return None;
+            }
+            if desired.contains(&defend(cell))
+                || push_desired(&mut desired, owner, defend(cell), state, true, budget)
+            {
+                primary_defend_cells.insert(cell);
+            }
+        }
+    } else if frontline.is_none() || supported > tuning.strategy_defender_baseline {
+        widen_frontline(
+            anchor,
+            anchor_ground.map(|(_, ground)| ground),
+            frontline,
+            protected_home,
+            supported,
+            paint_capacity,
             owner,
             state,
             &mut desired,
             &mut primary_defend_cells,
             budget,
-        );
+        )?;
     }
     if budget.exhausted || desired.len() > paint_capacity || !budget.spend(desired.len()) {
         return None;
@@ -194,9 +228,8 @@ pub(super) fn materialize_plan(
     let owned_deposits = mines
         .map(|mine| budget.spend(mine.desired.len() + 1).then(|| mine.clone()))
         .collect::<Option<Vec<_>>>()?;
-    let primary_defend_cells = Arc::new(primary_defend_cells);
-    let staging = staging.cloned().map(|mut front| {
-        front.defend_cells = Arc::clone(&primary_defend_cells);
+    let frontline = frontline.cloned().map(|mut front| {
+        front.cells = Arc::new(primary_defend_cells);
         front
     });
     if !budget.spend(economy.recovery.retired.len() + economy.recovery.source_gather.len()) {
@@ -213,8 +246,7 @@ pub(super) fn materialize_plan(
         owned_deposits,
         mine_recovery,
         attack,
-        staging,
-        primary_defend_cells,
+        frontline,
         key_charger,
         desired: Arc::new(desired),
         withdrawal,
@@ -255,8 +287,7 @@ pub(super) fn materialize_withdrawal(
         owned_deposits: previous.owned_deposits.clone(),
         mine_recovery: previous.mine_recovery.clone(),
         attack: None,
-        staging: None,
-        primary_defend_cells: Arc::new(HashSet::from([withdrawal.home])),
+        frontline: None,
         key_charger: previous.key_charger,
         desired: Arc::clone(&withdrawal.desired),
         withdrawal: None,
@@ -359,96 +390,130 @@ fn keep_spare_build_room(
     }
 }
 
-fn paint_defend_block(
-    block: DefendBlock,
-    anchor_ground: Option<(IVec2, Vec2)>,
+#[allow(clippy::too_many_arguments)]
+fn widen_frontline(
+    anchor: IVec2,
+    ground: Option<Vec2>,
+    frontline: Option<&Frontline>,
+    protected: Option<IVec2>,
+    supported: u32,
+    paint_capacity: usize,
     owner: SwarmId,
     state: &GameState<'_>,
     desired: &mut HashSet<DesiredIntent>,
-    primary_defend_cells: &mut HashSet<IVec2>,
+    primary: &mut HashSet<IVec2>,
     budget: &mut WorkBudget,
-) {
-    let mut paint = |cell, budget: &mut WorkBudget| {
-        let intent = DesiredIntent {
-            cell,
-            kind: IntentKind::Defend,
-        };
-        if push_desired(desired, owner, intent, state, true, budget) || desired.contains(&intent) {
-            primary_defend_cells.insert(cell);
-        }
+) -> Option<()> {
+    // Account for existing ownership, even cells scheduled for later cleanup.
+    if !budget.spend(desired.len()) {
+        return None;
+    }
+    let already_owned = |cell| {
+        state
+            .grid
+            .cell(cell)
+            .is_some_and(|intent| intent.owned_mask(owner) != 0)
     };
-    let (Some(map), Some((anchor, ground))) = (state.reachability, anchor_ground) else {
-        for cell in block.cells() {
-            paint(cell, budget);
-        }
-        return;
-    };
-    let mut reached = HashSet::from([anchor]);
-    let mut frontier = VecDeque::from([(anchor, ground)]);
-    while let Some((cell, ground)) = frontier.pop_front() {
-        paint(cell, budget);
-        for offset in [IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y] {
-            let next = cell + offset;
-            if !block.contains(next) || reached.contains(&next) {
+    let existing = state.grid.swarm_tile_count(owner);
+    let mut new_tiles: HashSet<_> = desired
+        .iter()
+        .map(|intent| intent.cell)
+        .filter(|&cell| !already_owned(cell))
+        .collect();
+    let threats = state
+        .supply
+        .and_then(|supply| supply.economies.get(&owner))
+        .map_or(0, |economy| economy.threats);
+    let heading = frontline.map_or(IVec2::ZERO, |front| front.direction);
+    let mut queue =
+        VecDeque::from([(anchor, ground.unwrap_or_else(|| intent_cell_center(anchor)))]);
+    let mut visited = HashSet::from([anchor]);
+    while let Some((cell, ground)) = queue.pop_front() {
+        for step in [IVec2::Y, -IVec2::Y, IVec2::X, -IVec2::X] {
+            if !budget.spend(1) {
+                return None;
+            }
+            let next = cell + step;
+            let offset = next - anchor;
+            // The fighting band is at most two tiles deep. Width grows sideways,
+            // so a rich economy cannot project new paint ahead of its Defenders.
+            let depth = offset.dot(heading);
+            if offset.abs().max_element() > 4
+                || depth > 0
+                || depth < -heading.length_squared().max(1)
+                || protected == Some(next)
+                || visited.contains(&next)
+            {
                 continue;
             }
-            match map.visible_ground_from(owner, ground, next, state.grid, &mut || budget.spend(1))
+            if frontline.is_some()
+                && ![IVec2::ZERO, IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y]
+                    .iter()
+                    .any(|offset| {
+                        state
+                            .grid
+                            .cell(next + *offset)
+                            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+                    })
             {
-                Ok(Some(point)) => {
-                    reached.insert(next);
-                    frontier.push_back((next, point));
-                }
-                Ok(None) => {}
-                Err(()) => return,
+                continue;
             }
+            let intent = DesiredIntent {
+                cell: next,
+                kind: IntentKind::Defend,
+            };
+            if desired.len() >= paint_capacity {
+                return Some(());
+            }
+            let added_tile = !already_owned(next) && !new_tiles.contains(&next);
+            let tiles = existing + new_tiles.len() + usize::from(added_tile);
+            if crate::nanobot::defender_population_demand(
+                u32::try_from(tiles).unwrap_or(u32::MAX),
+                threats,
+            ) > supported
+            {
+                continue;
+            }
+            let Some(next_ground) = visible_ground(owner, state, ground, next, budget)? else {
+                continue;
+            };
+            visited.insert(next);
+            desired.insert(intent);
+            if added_tile {
+                new_tiles.insert(next);
+            }
+            primary.insert(next);
+            queue.push_back((next, next_ground));
         }
     }
+    Some(())
 }
 
-fn fit_defend_block(
-    block_at_anchor: impl Fn(usize) -> DefendBlock,
-    minimum: DefendBlock,
-    minimum_cells: usize,
-    affordable_tiles: usize,
-    desired: &HashSet<DesiredIntent>,
-    paint_capacity: usize,
+pub(super) fn visible_ground(
+    owner: SwarmId,
+    state: &GameState<'_>,
+    from: Vec2,
+    cell: IVec2,
     budget: &mut WorkBudget,
-) -> DefendBlock {
-    if affordable_tiles <= minimum_cells || !budget.spend(desired.len()) {
-        return minimum;
+) -> Option<Option<Vec2>> {
+    if !state.grid.in_bounds(cell) {
+        return Some(None);
     }
-    let occupied_tiles: HashSet<_> = desired.iter().map(|intent| intent.cell).collect();
-    let extra_tiles = affordable_tiles.saturating_sub(occupied_tiles.len());
-    let layer_room = paint_capacity.saturating_sub(desired.len());
-    for count in (minimum_cells + 1..=affordable_tiles).rev() {
-        let block = block_at_anchor(count);
-        if !minimum.cells().all(|cell| block.contains(cell)) {
-            continue;
+    if let Some(map) = state.reachability {
+        return map
+            .visible_ground_from(owner, from, cell, state.grid, &mut || budget.spend(1))
+            .ok();
+    }
+    let point = intent_cell_center(cell);
+    for rock in state.terrain {
+        if !budget.spend(1) {
+            return None;
         }
-        let mut new_tiles = 0;
-        let mut new_layers = 0;
-        for cell in block.cells() {
-            if !budget.spend(1) {
-                return minimum;
-            }
-            if !occupied_tiles.contains(&cell) {
-                new_tiles += 1;
-            }
-            if !desired.contains(&DesiredIntent {
-                cell,
-                kind: IntentKind::Defend,
-            }) {
-                new_layers += 1;
-            }
-            if new_tiles > extra_tiles || new_layers > layer_room {
-                break;
-            }
-        }
-        if new_tiles <= extra_tiles && new_layers <= layer_room {
-            return block;
+        if !rock.admits_body(point) || !rock.segment_clear(from, point) {
+            return Some(None);
         }
     }
-    minimum
+    Some(Some(point))
 }
 
 pub(super) fn cell_is_reachable(

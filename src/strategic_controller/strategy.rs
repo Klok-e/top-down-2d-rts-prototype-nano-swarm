@@ -60,6 +60,7 @@ pub(super) fn validate_plan(
     };
     let withdrawal_supported = withdrawal_reachable && validation.lost_deposit.is_none();
     if !unreachable.is_empty() {
+        validation.unreachable_paint = unreachable;
         validation.invalidation =
             Some("existing Intent Plan left the swarm-reachable map".to_string());
         if !withdrawal_supported {
@@ -67,30 +68,22 @@ pub(super) fn validate_plan(
         }
     }
     if let Some(id) = plan.key_charger {
-        let mut operational = false;
+        let mut exists = false;
         for structure in state.structures {
             if !budget.spend(1) {
-                return if validation.invalidation.is_some() {
-                    Ok(validation)
-                } else {
-                    Err(())
-                };
+                return Err(());
             }
             if structure.id == id
                 && structure.owner == owner
                 && structure.kind == StructureKind::Charger
                 && structure.health > 0
-                && structure.position.is_some()
             {
-                operational = true;
+                exists = true;
                 break;
             }
         }
-        if !operational {
-            return Ok(PlanValidation {
-                invalidation: Some(format!("key Charger {id} was lost")),
-                ..validation
-            });
+        if !exists {
+            validation.invalidation = Some(format!("key Charger {id} was lost"));
         }
     }
     if validation.invalidation.is_some() {
@@ -113,18 +106,14 @@ pub(super) fn validate_plan(
     };
     let moved = observed.cell != target.cell;
     let covered = plan
-        .staging
+        .frontline
         .as_ref()
         .is_some_and(|front| front.covers(observed.cell, owner, state));
-    let left_destination = moved
-        && plan
-            .staging
-            .as_ref()
-            .is_some_and(|front| !front.destination_contains(observed.cell, owner, state));
+    let left_destination = moved && !covered;
     Ok(PlanValidation {
         invalidation: left_destination.then(|| {
             format!(
-                "target {} {} moved outside its Defend block to {}",
+                "target {} {} moved outside the Frontline to {}",
                 target.label(),
                 target.id,
                 observed.cell

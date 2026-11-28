@@ -77,8 +77,6 @@
         controller_review_period_ticks: 30,
         controller_switch_margin: 1.15,
         controller_switch_bias: 10.0,
-        strategy_staging_spacing_cells: 3,
-        strategy_staging_arrival_fraction: 0.6,
         strategy_ledger_supply_weight: 0.1,
         strategy_buffer_supply_weight: 0.05,
         strategy_readiness_supply_target: 80.0,

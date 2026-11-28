@@ -180,6 +180,8 @@ pub type MineQuery<'a> = dyn Fn(
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EconomyObservation {
+    pub delivered_per_second: f32,
+    pub threats: u32,
     pub gather: SwarmEconomy,
     pub haul: Option<HaulEconomy>,
     pub low_reserve_ticks: u64,
@@ -193,7 +195,12 @@ pub struct SupplyState<'a> {
     pub logistics: &'a LogisticsTuning,
 }
 
+/// Requested fighting Defenders with timely first-pulse service under the review allowance.
+pub type FrontlineServiceQuery<'a> =
+    dyn Fn(SwarmId, &[&BotState], &mut dyn FnMut() -> bool) -> Vec<u64> + 'a;
+
 pub struct GameState<'a> {
+    pub frontline_service: Option<&'a FrontlineServiceQuery<'a>>,
     pub grid: &'a IntentGrid,
     pub swarms: &'a [SwarmState],
     pub bots: &'a [BotState],
@@ -255,8 +262,7 @@ struct IntentPlan {
     owned_deposits: Vec<economy::OwnedDeposit>,
     mine_recovery: economy::MineRecovery,
     attack: Option<AttackObligation>,
-    staging: Option<staging::StagingFront>,
-    primary_defend_cells: Arc<HashSet<IVec2>>,
+    frontline: Option<frontline::Frontline>,
     key_charger: Option<u64>,
     desired: Arc<HashSet<DesiredIntent>>,
     withdrawal: Option<WithdrawalPaint>,
@@ -266,12 +272,12 @@ struct IntentPlan {
 
 #[derive(Debug, Clone)]
 struct WithdrawalPaint {
-    home: IVec2,
     desired: Arc<HashSet<DesiredIntent>>,
 }
 
 #[derive(Debug, Default)]
 struct PlanValidation {
+    unreachable_paint: HashSet<DesiredIntent>,
     lost_deposit: Option<u64>,
     invalidation: Option<String>,
     can_reuse_economic_paint: bool,
@@ -374,10 +380,8 @@ impl Objective {
 
 impl IntentPlan {
     fn append_context(&self, explanation: &mut String) {
-        if let Some(front) = &self.staging {
-            explanation.push_str(&format!(", staging point {}", front.point()));
-        } else {
-            explanation.push_str(", no active staging point");
+        if let Some(front) = &self.frontline {
+            explanation.push_str(&format!(", Frontline at {}", front.edge));
         }
         explanation.push_str(&format!(
             ", owned Resource Deposits {:?}",
@@ -413,11 +417,11 @@ struct ForceEstimate {
 }
 
 mod economy;
+mod frontline;
 mod lifecycle;
 mod materialize;
 mod raid;
 mod spending;
-mod staging;
 mod strategy;
 
 #[cfg(test)]

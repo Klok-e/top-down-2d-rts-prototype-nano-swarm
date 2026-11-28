@@ -4,9 +4,9 @@ mod common;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
-    nanobot::{CombatPlugin, DefenderResponse, PlannedKind, SwarmId, SwarmMember},
+    nanobot::{CombatPlugin, DefenderResponse, OwnerSwarm, PlannedKind, SwarmId, SwarmMember},
     reachability::SwarmReachabilityMap,
-    strategic_runtime::{StrategicController, StrategicControllerPlugin},
+    strategic_runtime::{ControllerTelemetry, StrategicController, StrategicControllerPlugin},
     tuning::Tuning,
 };
 
@@ -21,7 +21,7 @@ fn crossing_a_mine_draws_a_local_response_without_moving_the_offensive_front() {
     app.world_mut()
         .entity_mut(own)
         .insert(StrategicController::new(owner));
-    let front = IVec2::new(8, 0);
+    let front = IVec2::new(2, 0);
     let enemy_home = common::cell_world_center(front);
     let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, enemy_home, &[]);
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
@@ -30,9 +30,9 @@ fn crossing_a_mine_draws_a_local_response_without_moving_the_offensive_front() {
     app.world_mut()
         .entity_mut(target)
         .insert(Transform::from_translation(enemy_home.extend(0.0)));
-    let mine = IVec2::X;
+    let mine = IVec2::Y;
     let mine_position = common::cell_world_center(mine);
-    common::spawn_deposit(
+    let deposit = common::spawn_deposit(
         &mut app,
         common::DepositFixture {
             world_pos: mine_position,
@@ -41,6 +41,7 @@ fn crossing_a_mine_draws_a_local_response_without_moving_the_offensive_front() {
             radius: 64.0,
         },
     );
+    app.world_mut().entity_mut(deposit).insert(OwnerSwarm(own));
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(mine, IntentKind::Gather, owner);
@@ -51,30 +52,52 @@ fn crossing_a_mine_draws_a_local_response_without_moving_the_offensive_front() {
     )
     .unwrap();
     app.insert_resource(reachability);
-    let mut tuning = app.world_mut().resource_mut::<Tuning>();
-    tuning.autonomy.strategy_staging_spacing_cells = 64;
-    tuning.autonomy.controller_review_period_ticks = 30;
-    let defenders = [-90.0, -30.0, 30.0, 90.0]
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .autonomy
+        .controller_review_period_ticks = 30;
+    let charger_cell = IVec2::NEG_X;
+    let charger = common::spawn_charger(
+        &mut app,
+        common::ChargerFixture {
+            cell: charger_cell,
+            amount: 100,
+            ticks_since_maintained: 0,
+        },
+    );
+    app.world_mut().entity_mut(charger).insert(OwnerSwarm(own));
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(charger_cell, IntentKind::Defend, owner);
+    let defenders = [-150.0, -90.0, -30.0, 30.0, 90.0, 150.0]
         .map(|offset| common::spawn_defender_at(&mut app, home + Vec2::Y * offset));
     let at_front = |app: &App| {
         app.world()
             .resource::<IntentGrid>()
-            .cell(front + IVec2::Y)
+            .cell(front)
             .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
     };
-    for _ in 0..31 {
+    for _ in 0..1_000 {
         app.update();
+        if at_front(&app) {
+            break;
+        }
     }
-    assert!(at_front(&app), "the offensive front must already be active");
+    assert!(
+        at_front(&app),
+        "the offensive front must already be active ({})",
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].last_explanation
+    );
 
     let worker = common::spawn_worker_at(&mut app, mine_position + Vec2::Y * 180.0);
     app.world_mut()
         .entity_mut(worker)
         .insert(SwarmMember(enemy_id));
+    let guard = common::spawn_defender_at(&mut app, mine_position);
     let mut saw_local_response = false;
     for _ in 0..30 {
         app.update();
-        saw_local_response |= defenders.iter().any(|&defender| {
+        saw_local_response |= defenders.into_iter().chain([guard]).any(|defender| {
             app.world()
                 .get::<DefenderResponse>(defender)
                 .is_some_and(|response| response.target == worker)

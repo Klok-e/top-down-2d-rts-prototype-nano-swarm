@@ -18,12 +18,15 @@ use crate::{
         Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ClearingEvacuation, Commitment,
         DefenderDisengagement, DefenderResponse, DefenderRout, DefenderStagingAssignments,
         DirectMovementComponent, DropOffArea, ExtractProgress, FirstChargerDelivery,
-        GatherAssignment, GatherQuotas, HaulQuotas, HaulerAssignment, HaulerLoading, Health,
-        InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
-        MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PopulationDemand, ProductionFacility, RegionalAllocationSet,
-        ResolvedCombatFact, ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure,
-        Swarm, SwarmId, SwarmMember, WorkBlocked, construction_access::ConstructionAccess,
+        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, HaulerAssignment,
+        HaulerLoading, Health, InteractionRegion, LogisticsReservation, MaintenanceAssignment,
+        MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, PopulationDemand, ProductionFacility,
+        RegionalAllocationSet, ResolvedCombatFact, ReturningToStockpile,
+        SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId, SwarmMember,
+        TerritorySnapshot, WorkBlocked,
+        charger_service::{ChargerService, ChargerServiceDefender},
+        construction_access::ConstructionAccess,
         effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
         gather_worker_slots,
     },
@@ -156,20 +159,19 @@ impl StrategicRouteCache {
 }
 
 #[derive(Default)]
-struct MineralIncomeHistory {
+struct MineralFlowHistory {
     samples: VecDeque<(u64, u64)>,
 }
 
-impl MineralIncomeHistory {
-    fn per_second(&mut self, tick: u64, extracted: u64) -> f32 {
+impl MineralFlowHistory {
+    fn per_second(&mut self, tick: u64, total: u64, window_ticks: u64, min_seconds: f32) -> f32 {
         const TICKS_PER_SECOND: u64 = crate::SIMULATION_HZ as u64;
-        const INCOME_WINDOW_SECONDS: u64 = 8;
 
         if self
             .samples
             .back()
             .is_some_and(|&(previous_tick, previous_total)| {
-                tick < previous_tick || extracted < previous_total
+                tick < previous_tick || total < previous_total
             })
         {
             self.samples.clear();
@@ -177,18 +179,22 @@ impl MineralIncomeHistory {
         if self.samples.back().is_none_or(|&(previous_tick, _)| {
             tick.saturating_sub(previous_tick) >= TICKS_PER_SECOND
         }) {
-            self.samples.push_back((tick, extracted));
+            self.samples.push_back((tick, total));
         }
-        while self.samples.len() > 1
-            && tick.saturating_sub(self.samples[1].0) >= INCOME_WINDOW_SECONDS * TICKS_PER_SECOND
-        {
+        while self.samples.len() > 1 && tick.saturating_sub(self.samples[1].0) >= window_ticks {
             self.samples.pop_front();
         }
 
-        let (start, total) = self.samples[0];
+        let (start, start_total) = self.samples[0];
         let elapsed_seconds = (tick - start) as f32 / TICKS_PER_SECOND as f32;
-        (extracted - total) as f32 / elapsed_seconds.max(1.0)
+        (total - start_total) as f32 / elapsed_seconds.max(min_seconds)
     }
+}
+
+#[derive(Default)]
+struct SwarmMineralFlows {
+    extraction: MineralFlowHistory,
+    delivery: MineralFlowHistory,
 }
 
 #[derive(Default)]
@@ -287,10 +293,11 @@ fn strategic_intent_system(
     ledger: Res<ResourceLedger>,
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
-    (navigation, staging_assignments, construction): (
+    (navigation, staging_assignments, construction, charger_service): (
         Res<Navigation>,
         Option<Res<DefenderStagingAssignments>>,
         ConstructionAccess,
+        ChargerService,
     ),
     (time, mut combat): (Res<Time<Fixed>>, MessageReader<ResolvedCombatFact>),
     economy: (
@@ -298,12 +305,13 @@ fn strategic_intent_system(
         Option<Res<GatherQuotas>>,
         Option<Res<HaulQuotas>>,
         Option<Res<PopulationDemand>>,
+        Option<Res<TerritorySnapshot>>,
     ),
     mut telemetry: ResMut<ControllerTelemetry>,
     mut observations: Local<StrategicObservations>,
-    mut income_history: Local<BTreeMap<Entity, MineralIncomeHistory>>,
+    mut mineral_flows: Local<BTreeMap<Entity, SwarmMineralFlows>>,
 ) {
-    let (outcome, gather_quotas, haul_quotas, population_demand) = economy;
+    let (outcome, gather_quotas, haul_quotas, population_demand, territory) = economy;
     if controllers.is_empty()
         || outcome
             .as_deref()
@@ -333,7 +341,7 @@ fn strategic_intent_system(
         }
     }
     mine_pressure.clear_links();
-    income_history.retain(|entity, _| owners.contains_key(entity));
+    mineral_flows.retain(|entity, _| owners.contains_key(entity));
     previous_positions.retain(|entity, _| bots.get(*entity).is_ok());
     active_workers.clear();
     unladen_gatherers.clear();
@@ -480,8 +488,21 @@ fn strategic_intent_system(
             .as_ref()
             .is_some_and(|quotas| quotas.economy(*owner).is_some())
     });
-    for (_, &owner, _) in &swarms {
+    for (entity, &owner, _) in &swarms {
         let entry = supply.entry(owner).or_default();
+        entry.delivered_per_second = mineral_flows
+            .entry(entity)
+            .or_default()
+            .delivery
+            .per_second(
+                tick,
+                ledger.delivered_minerals_for(owner),
+                HAUL_WINDOW_TICKS,
+                HAUL_WINDOW_TICKS as f32 / crate::SIMULATION_HZ as f32,
+            );
+        entry.threats = territory
+            .as_ref()
+            .map_or(0, |territory| territory.threat_count(owner));
         let Some(gather) = gather_quotas
             .as_ref()
             .and_then(|quotas| quotas.economy(owner))
@@ -635,10 +656,16 @@ fn strategic_intent_system(
                 id: *id,
                 home: position.map_or(Vec2::ZERO, |t| t.translation.truncate()),
                 minerals: economy.banked_minerals,
-                mineral_income_per_second: income_history
+                mineral_income_per_second: mineral_flows
                     .entry(entity)
                     .or_default()
-                    .per_second(tick, ledger.extracted_minerals_for(*id)),
+                    .extraction
+                    .per_second(
+                        tick,
+                        ledger.extracted_minerals_for(*id),
+                        8 * crate::SIMULATION_HZ as u64,
+                        1.0,
+                    ),
             }
         })
         .collect();
@@ -901,6 +928,32 @@ fn strategic_intent_system(
         observation.worker_capacity = ring_limit.min(usable_room.div_ceil(carry_capacity));
         Some(observation)
     };
+    let frontline_service =
+        |owner, defenders: &[&BotState], allow_work: &mut dyn FnMut() -> bool| {
+            let mut requests = Vec::with_capacity(defenders.len());
+            for bot in defenders {
+                if !allow_work() {
+                    return Vec::new();
+                }
+                requests.push(ChargerServiceDefender {
+                    entity: Entity::from_bits(bot.id),
+                    position: bot.position,
+                    charge: Charge {
+                        current: bot.charge,
+                        max: bot.max_charge,
+                    },
+                });
+            }
+            let mut complete = true;
+            let timely = charger_service.timely_defenders(owner, &grid, &requests, || {
+                complete &= allow_work();
+                complete
+            });
+            if !complete {
+                return Vec::new();
+            }
+            timely.into_iter().map(Entity::to_bits).collect()
+        };
     let state = GameState {
         grid: &grid,
         swarms: &swarm_states,
@@ -913,6 +966,7 @@ fn strategic_intent_system(
         reachability: Some(&reachability),
         route_query: Some(&route_query),
         mine_query: Some(&mine_query),
+        frontline_service: Some(&frontline_service),
         supply: Some(SupplyState {
             economies: &supply,
             logistics: &tuning.logistics,
@@ -1005,6 +1059,22 @@ pub fn reconcile_controller_tuning(
 mod tests {
     use super::*;
     use crate::navigation::Obstacle;
+
+    #[test]
+    fn delivery_rate_spreads_new_shipments_over_the_window_and_expires_old_shipments() {
+        let second = crate::SIMULATION_HZ as u64;
+        let mut history = MineralFlowHistory::default();
+        assert_eq!(history.per_second(0, 80, 20 * second, 20.0), 0.0);
+        assert_eq!(history.per_second(second, 100, 20 * second, 20.0), 1.0);
+
+        for elapsed in 2..=20 {
+            assert_eq!(
+                history.per_second(elapsed * second, 100, 20 * second, 20.0),
+                1.0
+            );
+        }
+        assert_eq!(history.per_second(21 * second, 100, 20 * second, 20.0), 0.0);
+    }
 
     #[test]
     fn revalidation_drops_unreachable_outcomes_and_keeps_clear_found_routes() {
