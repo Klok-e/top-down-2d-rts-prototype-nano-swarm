@@ -1106,6 +1106,103 @@ fn charger_availability_samples_count_operational_owned_stock_and_open_admission
 }
 
 #[test]
+fn charger_availability_samples_forecast_timely_waves_for_near_term_demand() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Charge, ChargerAssignment, Health, OwnerSwarm},
+        tuning::Tuning,
+    };
+
+    let mut app = common::minimal_app();
+    record_battle(&mut app);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.0001;
+        tuning.charge.low_threshold = 0.06;
+        tuning.charge.pulse_interval_ticks = 120;
+        tuning.charge.per_pulse = 1.;
+        tuning.charge.max_defenders_per_charger = 1;
+    }
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    let enemy_charger = IVec2::new(-2, 2);
+    for (cell, owner, id) in [
+        (IVec2::ZERO, player, SwarmId::PLAYER),
+        (enemy_charger, opponent, enemy),
+    ] {
+        let charger = common::spawn_operational_charger_at(&mut app, cell, 4);
+        app.world_mut()
+            .entity_mut(charger)
+            .insert(OwnerSwarm(owner));
+        app.world_mut()
+            .resource_mut::<IntentGrid>()
+            .paint(cell, IntentKind::Defend, id);
+    }
+
+    let near = common::cell_world_center(IVec2::ZERO) + Vec2::X * 80.;
+    for current in [0.018, 0.1] {
+        let defender = common::spawn_defender_at(&mut app, near);
+        app.world_mut().get_mut::<Charge>(defender).unwrap().current = current;
+    }
+    let far = common::cell_world_center(enemy_charger) + Vec2::X * 800.;
+    let defender = common::spawn_stationary_defender_at(&mut app, far, enemy);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.018;
+    let dead = common::spawn_defender_at(&mut app, near);
+    app.world_mut().get_mut::<Charge>(dead).unwrap().current = 0.018;
+    app.world_mut().get_mut::<Health>(dead).unwrap().current = 0;
+    let committed = common::spawn_defender_at(&mut app, near);
+    app.world_mut()
+        .get_mut::<Charge>(committed)
+        .unwrap()
+        .current = 0.018;
+    app.world_mut()
+        .entity_mut(committed)
+        .insert(ChargerAssignment {
+            charger: Entity::PLACEHOLDER,
+        });
+    common::spawn_defender_at(&mut app, near);
+
+    for _ in 0..61 {
+        app.update();
+    }
+    let player_row = latest_row(&mut app, 0);
+    let enemy_row = latest_row(&mut app, u64::from(enemy.0));
+    for row in [&player_row, &enemy_row] {
+        assert_eq!(row["chargers_supplied"], 1);
+        assert_eq!(row["available_charger_slots"], 1);
+        assert_eq!(row["charger_service_work_exhausted"], false);
+    }
+    assert_eq!(player_row["near_term_charge_demand_defenders"], 2);
+    assert_eq!(player_row["timely_charger_service_defenders"], 2);
+    assert_eq!(enemy_row["near_term_charge_demand_defenders"], 1);
+    assert_eq!(enemy_row["timely_charger_service_defenders"], 0);
+}
+
+#[test]
+fn charger_service_sample_keeps_demand_when_forecast_is_unavailable() {
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Charge, session::SessionRules};
+
+    let mut app = App::new();
+    app.add_plugins(bevy::time::TimePlugin)
+        .insert_resource(SessionRules {
+            record_statistics: true,
+            ..default()
+        });
+    record_battle(&mut app);
+    common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let defender = common::spawn_defender_at(&mut app, Vec2::ZERO);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+
+    for _ in 0..61 {
+        app.update();
+    }
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["near_term_charge_demand_defenders"], 1);
+    assert!(row["timely_charger_service_defenders"].is_null());
+    assert_eq!(row["charger_service_work_exhausted"], false);
+}
+
+#[test]
 fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         Charger, OwnerSwarm, PlannedKind, PlannedStructure, StructureClearing,

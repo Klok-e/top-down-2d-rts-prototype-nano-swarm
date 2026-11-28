@@ -90,6 +90,16 @@ impl ChargerService<'_, '_> {
         grid: &IntentGrid,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<ServiceSite> {
+        self.stocked_sites_with_navigation(&self.navigation, swarm, grid, allow_work)
+    }
+
+    fn stocked_sites_with_navigation(
+        &self,
+        navigation: &Navigation,
+        swarm: SwarmId,
+        grid: &IntentGrid,
+        allow_work: &mut dyn FnMut() -> bool,
+    ) -> Vec<ServiceSite> {
         let mut sites = Vec::new();
         let charge_tuning = &self.tuning.charge;
         for (entity, charger, transform, owner, condition, identity) in &self.chargers {
@@ -138,7 +148,7 @@ impl ChargerService<'_, '_> {
                     remaining.map(|remaining| remaining.0).map_or_else(
                         || {
                             route_to(
-                                &self.navigation,
+                                navigation,
                                 position,
                                 region,
                                 f32::INFINITY,
@@ -307,6 +317,12 @@ pub(super) fn pick_service(
 
 pub(super) fn first_pulse_after_arrival(arrival: f32, tuning: &ChargeTuning) -> f32 {
     arrival + f32::from(tuning.pulse_interval_ticks)
+}
+
+pub(crate) fn planning_charge_threshold(tuning: &Tuning) -> f32 {
+    tuning.charge.low_threshold
+        + tuning.charge.drain_per_tick
+            * (tuning.construction.work_ticks + super::CHARGER_DELIVERY_ALLOWANCE_TICKS) as f32
 }
 
 pub(super) fn charge_window(defender: ChargerServiceDefender, tuning: &Tuning) -> (f32, f32) {

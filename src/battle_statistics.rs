@@ -1,5 +1,7 @@
 //! Per-battle measurements, kept in memory and served by `battle.stats`.
 
+mod charger_service_observation;
+
 use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
@@ -15,7 +17,8 @@ use crate::{
     strategic_runtime::{ControllerProfile, ControllerTelemetry},
     tuning::{Tuning, TuningEdit, TuningJournal},
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemState, prelude::*};
+use charger_service_observation::ChargerServiceObservation;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -243,6 +246,12 @@ pub struct SwarmSample {
     pub chargers_supplied: u64,
     #[serde(default)]
     pub available_charger_slots: u64,
+    #[serde(default)]
+    pub near_term_charge_demand_defenders: u64,
+    #[serde(default)]
+    pub timely_charger_service_defenders: Option<u64>,
+    #[serde(default)]
+    pub charger_service_work_exhausted: bool,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -538,6 +547,9 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "charging_defenders": s.charging_defenders,
                 "chargers_supplied": s.chargers_supplied,
                 "available_charger_slots": s.available_charger_slots,
+                "near_term_charge_demand_defenders": s.near_term_charge_demand_defenders,
+                "timely_charger_service_defenders": s.timely_charger_service_defenders,
+                "charger_service_work_exhausted": s.charger_service_work_exhausted,
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
                 "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
@@ -750,7 +762,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
     }
 }
 
-fn collect_tick(world: &mut World) {
+fn collect_tick(world: &mut World, service: &mut SystemState<ChargerServiceObservation>) {
     let mut run = world.remove_resource::<BattleRun>().unwrap();
     if run.summary.status != RunStatus::InProgress {
         world.insert_resource(run);
@@ -789,7 +801,8 @@ fn collect_tick(world: &mut World) {
         world.resource_mut::<BattleCounters>().frozen = true;
     }
     if terminal || run.ticks as f64 * run.summary.timestep_seconds >= run.next_sample_seconds {
-        let sample = snapshot(world, &mut run);
+        let mut sample = snapshot(world, &mut run);
+        service.get(world).record(&mut sample.swarms);
         run.record_sample(sample);
         run.next_sample_seconds += 1.;
     }

@@ -51,13 +51,51 @@ impl ChargerService<'_, '_> {
         defenders: &[Entity],
         accepts: impl Fn(Entity) -> bool,
         forecast: ServiceForecast<'_>,
+        allow_work: impl FnMut() -> bool,
+    ) -> Vec<Entity> {
+        self.forecast_with_navigation(
+            (&self.navigation, grid),
+            swarm,
+            defenders,
+            accepts,
+            forecast,
+            allow_work,
+        )
+    }
+
+    pub(crate) fn observe_timely_defenders(
+        &self,
+        navigation: &Navigation,
+        grid: &IntentGrid,
+        swarm: SwarmId,
+        defenders: &[Entity],
+        allow_work: impl FnMut() -> bool,
+    ) -> Vec<Entity> {
+        self.forecast_with_navigation(
+            (navigation, grid),
+            swarm,
+            defenders,
+            |_| true,
+            ServiceForecast::Handoff,
+            allow_work,
+        )
+    }
+
+    fn forecast_with_navigation(
+        &self,
+        (navigation, grid): (&Navigation, &IntentGrid),
+        swarm: SwarmId,
+        defenders: &[Entity],
+        accepts: impl Fn(Entity) -> bool,
+        forecast: ServiceForecast<'_>,
         mut allow_work: impl FnMut() -> bool,
     ) -> Vec<Entity> {
         if defenders.is_empty() {
             return Vec::new();
         }
         let targets: HashSet<_> = defenders.iter().copied().collect();
-        let mut sites = self.stocked_sites(swarm, grid, &mut allow_work);
+        let mut sites =
+            self.stocked_sites_with_navigation(navigation, swarm, grid, &mut allow_work);
         let mut releases: Vec<_> = sites
             .iter()
             .flat_map(|site| &site.occupied_slots)
@@ -136,7 +174,7 @@ impl ChargerService<'_, '_> {
             capacity: defender_rotation_capacity(living) as usize,
         };
         queue.forecast(
-            &self.navigation,
+            navigation,
             &self.tuning,
             &targets,
             forecast,
