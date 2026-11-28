@@ -4280,6 +4280,7 @@ fn charger_support_requires_room_for_its_entire_footprint() {
     let mut support_with_capacity = |paint_capacity, desired: &mut HashSet<_>| {
         keep_charger_support(
             &defense,
+            None,
             tuning.strategy_charger_reserve,
             owner,
             &state,
