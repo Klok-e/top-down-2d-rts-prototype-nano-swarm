@@ -103,7 +103,7 @@ mod raid_readiness {
                 StrategicController::new(OWNER),
             ))
             .id();
-        install_charger(&mut app, swarm);
+        common::spawn_defended_charger(&mut app, swarm, OWNER, IVec2::ZERO);
         let enemy_home = common::cell_world_center(target + 4 * IVec2::X);
         let enemy = app
             .world_mut()
@@ -122,16 +122,6 @@ mod raid_readiness {
         tuning.autonomy.controller_review_period_ticks = REVIEW_TICKS;
         tuning.autonomy.strategy_raid_base = 10_000.0;
         (app, force)
-    }
-
-    fn install_charger(app: &mut App, swarm: Entity) {
-        let charger = common::spawn_operational_charger_at(app, IVec2::ZERO, 100);
-        app.world_mut()
-            .entity_mut(charger)
-            .insert(OwnerSwarm(swarm));
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(IVec2::ZERO, IntentKind::Defend, OWNER);
     }
 
     fn add_enemy_mine(app: &mut App, enemy: Entity, cell: IVec2) -> Entity {
@@ -256,6 +246,7 @@ mod raid_readiness {
 
     #[test]
     fn an_unavailable_or_unfit_force_holds_the_frontline_at_home() {
+        let at_first_edge = |app: &App| owns_intent(app, IVec2::X, IntentKind::Corridor);
         let (mut app, [_, defender]) = raid_fixture(common::minimal_app());
         let guard = common::spawn_stationary_defender_at(
             &mut app,
@@ -268,11 +259,7 @@ mod raid_readiness {
             .entity_mut(defender)
             .insert(ChargerAssignment { charger });
         review(&mut app);
-        assert!(
-            !explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
         assert!(owns_defend(&app, IVec2::ZERO));
 
         app.world_mut()
@@ -280,20 +267,12 @@ mod raid_readiness {
             .remove::<ChargerAssignment>();
         app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
         review(&mut app);
-        assert!(
-            !explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         app.world_mut().get_mut::<Health>(defender).unwrap().current = 1;
         app.world_mut().get_mut::<Charge>(defender).unwrap().current = 1.0;
         review(&mut app);
-        assert!(
-            !explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         let mut health = app.world_mut().get_mut::<Health>(defender).unwrap();
         health.current = health.max;
@@ -306,21 +285,13 @@ mod raid_readiness {
             .entity_mut(defender)
             .insert(DefenderResponse { target: intruder });
         review(&mut app);
-        assert!(
-            !explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!at_first_edge(&app), "{}", explanation(&app));
 
         app.world_mut()
             .entity_mut(defender)
             .remove::<DefenderResponse>();
         review(&mut app);
-        assert!(
-            explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(at_first_edge(&app), "{}", explanation(&app));
     }
 
     #[test]
@@ -332,7 +303,7 @@ mod raid_readiness {
         });
         review(&mut app);
         assert!(
-            explanation(&app).contains("Frontline at [0, 0]"),
+            owns_defend(&app, IVec2::ZERO) && !owns_defend(&app, IVec2::X),
             "{}",
             explanation(&app)
         );
@@ -344,11 +315,7 @@ mod raid_readiness {
                 .translation = common::cell_world_center(cell).extend(0.0);
         }
         review(&mut app);
-        assert!(
-            explanation(&app).contains("Frontline at [1, 0]"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
         assert!(!owns_defend(&app, TARGET));
     }
 
@@ -2649,6 +2616,7 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
 
     let owner = SwarmId::PLAYER;
     let enemy = SwarmId(9);
+    let replacement_owner = SwarmId(10);
     let cell_center = common::cell_world_center;
     let home = cell_center(IVec2::ZERO);
     let mut grid = IntentGrid::new(32, 32);
@@ -2665,6 +2633,12 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
             minerals: 100,
             mineral_income_per_second: 0.0,
         },
+        SwarmState {
+            id: replacement_owner,
+            home: cell_center(IVec2::new(3, 12)),
+            minerals: 100,
+            mineral_income_per_second: 0.0,
+        },
     ];
     let target = StructureState {
         id: 10,
@@ -2678,6 +2652,7 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
     };
     let replacement = StructureState {
         id: 11,
+        owner: replacement_owner,
         position: Some(cell_center(IVec2::new(3, 7))),
         ..target
     };
@@ -2709,62 +2684,63 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
             .into_iter()
             .collect()
     };
-    let mut review = |grid: &mut IntentGrid, tick, attack, bots: &[BotState]| {
-        let decision = controller.decide(
-            &tuning,
-            &GameState {
-                grid,
-                tick,
-                swarms: &swarms,
-                bots,
-                structures: &[attack],
-                build_footprints: &[],
-                deposits: &[],
-                terrain: &[],
-                charge: &DEFAULT_CHARGE,
-                reachability: None,
-                route_query: None,
-                mine_query: None,
-                frontline_support: Default::default(),
-                frontline_service: Some(&service),
-                supply: None,
-                finished: false,
-            },
-        );
-        assert!(decision.reviewed, "{decision:?}");
-        apply_decision(grid, owner, &decision);
-        decision
-    };
-    let has_front = |grid: &IntentGrid, at| {
+    let mut review =
+        |grid: &mut IntentGrid, tick, structures: &[StructureState], bots: &[BotState]| {
+            let decision = controller.decide(
+                &tuning,
+                &GameState {
+                    grid,
+                    tick,
+                    swarms: &swarms,
+                    bots,
+                    structures,
+                    build_footprints: &[],
+                    deposits: &[],
+                    terrain: &[],
+                    charge: &DEFAULT_CHARGE,
+                    reachability: None,
+                    route_query: None,
+                    mine_query: None,
+                    frontline_support: Default::default(),
+                    frontline_service: Some(&service),
+                    supply: None,
+                    finished: false,
+                },
+            );
+            assert!(decision.reviewed, "{decision:?}");
+            apply_decision(grid, owner, &decision);
+            decision
+        };
+    let owns = |grid: &IntentGrid, at, kind| {
         grid.cell(at)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+            .is_some_and(|cell| cell.has_owned(kind, owner))
     };
 
-    let first = review(&mut grid, 0, target, &bots);
-    assert!(
-        first.explanation.contains("Frontline at [1, 0]"),
-        "{first:?}"
-    );
+    let first = review(&mut grid, 0, &[target], &bots);
+    assert!(owns(&grid, IVec2::X, IntentKind::Defend), "{first:?}");
+    let edge = IVec2::new(2, 0);
+    assert!(!owns(&grid, edge, IntentKind::Defend), "{first:?}");
     for bot in &mut bots {
         bot.position = cell_center(IVec2::X);
     }
-    let advanced = review(&mut grid, 5, target, &bots);
-    let edge = IVec2::new(2, 0);
+    let advanced = review(&mut grid, 5, &[target], &bots);
+    assert!(owns(&grid, edge, IntentKind::Defend), "{advanced:?}");
     assert!(
-        advanced.explanation.contains("Frontline at [2, 0]"),
+        !owns(&grid, edge + IVec2::X, IntentKind::Defend),
         "{advanced:?}"
     );
-    assert!(has_front(&grid, edge));
-    assert!(!has_front(&grid, IVec2::new(8, 0)));
+    assert!(
+        !owns(&grid, IVec2::new(8, 0), IntentKind::Defend),
+        "{advanced:?}"
+    );
 
     for bot in &mut bots {
         bot.position = cell_center(edge);
     }
     supported.set(false);
-    let held = review(&mut grid, 10, replacement, &bots);
-    assert!(held.explanation.contains("structure 11"), "{held:?}");
-    assert!(held.explanation.contains("Frontline at [2, 0]"), "{held:?}");
-    assert!(has_front(&grid, edge));
+    let held = review(&mut grid, 10, &[replacement], &bots);
+    assert!(owns(&grid, edge, IntentKind::Defend), "{held:?}");
+    assert!(owns(&grid, edge, IntentKind::Corridor), "{held:?}");
     assert!(
         held.edits
             .iter()
@@ -2773,13 +2749,40 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
     );
 
     supported.set(true);
-    let recovered = review(&mut grid, 15, replacement, &bots);
+    // Damage to the replacement preserves it as the target if it took over during the hold.
+    // Otherwise, the weakened original target draws the advance east when it returns.
+    let recovered = review(
+        &mut grid,
+        15,
+        &[
+            StructureState {
+                health: 1,
+                minerals: 1_000,
+                ..target
+            },
+            StructureState {
+                health: replacement.health - 1,
+                ..replacement
+            },
+        ],
+        &bots,
+    );
     assert!(
-        recovered.explanation.contains("Frontline at [2, 1]"),
+        owns(&grid, edge + IVec2::Y, IntentKind::Defend),
         "{recovered:?}"
     );
-    assert!(has_front(&grid, edge + IVec2::Y));
-    assert!(!has_front(&grid, IVec2::new(3, 7)));
+    assert!(
+        owns(&grid, edge + IVec2::Y, IntentKind::Corridor),
+        "{recovered:?}"
+    );
+    assert!(
+        !owns(&grid, edge + IVec2::X, IntentKind::Defend),
+        "{recovered:?}"
+    );
+    assert!(
+        !owns(&grid, IVec2::new(3, 7), IntentKind::Defend),
+        "{recovered:?}"
+    );
 }
 
 #[test]
@@ -3076,14 +3079,14 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     finished: false,
                 },
             );
+            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            apply_decision(&mut grid, owner, &decision);
             assert!(
-                decision.explanation.contains("Frontline at [1, 0]"),
+                grid.cell(IVec2::X).is_some_and(|cell| {
+                    cell.has_owned(IntentKind::Defend, owner)
+                        && cell.has_owned(IntentKind::Corridor, owner)
+                }),
                 "{decision:?}"
-            );
-            apply_decision(
-                &mut app.world_mut().resource_mut::<IntentGrid>(),
-                owner,
-                &decision,
             );
         };
         review(&mut app, &bots, 0, 0.0, 1);

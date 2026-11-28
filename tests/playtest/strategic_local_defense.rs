@@ -60,18 +60,7 @@ fn crossing_a_mine_draws_a_local_response_without_moving_the_offensive_front() {
         .autonomy
         .controller_review_period_ticks = 30;
     let charger_cell = IVec2::NEG_X;
-    let charger = common::spawn_charger(
-        &mut app,
-        common::ChargerFixture {
-            cell: charger_cell,
-            amount: 100,
-            ticks_since_maintained: 0,
-        },
-    );
-    app.world_mut().entity_mut(charger).insert(OwnerSwarm(own));
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(charger_cell, IntentKind::Defend, owner);
+    common::spawn_defended_charger(&mut app, own, owner, charger_cell);
     let defenders = [-150.0, -90.0, -30.0, 30.0, 90.0, 150.0]
         .map(|offset| common::spawn_defender_at(&mut app, home + Vec2::Y * offset));
     let at_front = |app: &App| {
@@ -147,14 +136,11 @@ fn a_credible_mine_attack_holds_the_frontline_and_its_charger_until_the_force_ca
         },
     );
     app.world_mut().entity_mut(deposit).insert(OwnerSwarm(own));
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(mine, IntentKind::Gather, owner);
     let charger_cell = IVec2::NEG_X;
-    let charger = common::spawn_operational_charger_at(&mut app, charger_cell, 100);
-    app.world_mut().entity_mut(charger).insert(OwnerSwarm(own));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(mine, IntentKind::Gather, owner);
-        grid.paint(charger_cell, IntentKind::Defend, owner);
-    }
+    let charger = common::spawn_defended_charger(&mut app, own, owner, charger_cell);
     let reachability = SwarmReachabilityMap::new(
         app.world().resource::<IntentGrid>(),
         [],
@@ -188,13 +174,12 @@ fn a_credible_mine_attack_holds_the_frontline_and_its_charger_until_the_force_ca
             break;
         }
     }
-    assert!(
-        defend(&app, front),
-        "the offensive Frontline must exist before the attack"
-    );
     let explanation =
         &app.world().resource::<ControllerTelemetry>().profiles()[&owner.0].last_explanation;
-    assert!(explanation.contains("Frontline at [1, 0]"), "{explanation}");
+    assert!(
+        defend(&app, front),
+        "the offensive Frontline must exist before the attack ({explanation})"
+    );
     assert!(!defend(&app, next), "{explanation}");
     assert!(!defend(&app, reinforcement), "{explanation}");
 
