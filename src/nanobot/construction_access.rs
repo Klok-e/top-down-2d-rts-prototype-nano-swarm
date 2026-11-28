@@ -174,11 +174,7 @@ impl AccessLayout {
         ignored_plan: Option<Entity>,
         builder: Option<Vec2>,
     ) -> AccessStatus {
-        use std::hash::{Hash, Hasher};
         let shape = Obstacle::structure(candidate);
-        let Obstacle::Rectangle { center, half } = shape else {
-            unreachable!()
-        };
         if self
             .objects
             .iter()
@@ -187,32 +183,12 @@ impl AccessLayout {
         {
             return AccessStatus::Rejected;
         }
-        let builders: Vec<_> = builder.map_or_else(
-            || {
-                self.builders
-                    .iter()
-                    .filter(|(owner, _)| *owner == swarm)
-                    .map(|(_, position)| *position)
-                    .collect()
-            },
-            |position| vec![position],
-        );
+        let builders = builder.map_or_else(|| self.builders_for(swarm), |position| vec![position]);
         if builders.is_empty() {
             return AccessStatus::Rejected;
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.validation_key(grid).hash(&mut hasher);
-        swarm.hash(&mut hasher);
-        ignored_plan.hash(&mut hasher);
-        [
-            center.x.to_bits(),
-            center.y.to_bits(),
-            half.x.to_bits(),
-            half.y.to_bits(),
-        ]
-        .hash(&mut hasher);
         navigation.query_access(
-            hasher.finish(),
+            Self::access_key(self.validation_key(grid), swarm, shape, ignored_plan),
             &builders,
             || {
                 let baseline = self
@@ -256,6 +232,37 @@ impl AccessLayout {
                 RoutePriority::Routine
             },
         )
+    }
+
+    fn builders_for(&self, swarm: SwarmId) -> Vec<Vec2> {
+        self.builders
+            .iter()
+            .filter_map(|&(owner, position)| (owner == swarm).then_some(position))
+            .collect()
+    }
+
+    fn access_key(
+        layout: u64,
+        swarm: SwarmId,
+        shape: Obstacle,
+        ignored_plan: Option<Entity>,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let Obstacle::Rectangle { center, half } = shape else {
+            unreachable!()
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        layout.hash(&mut hasher);
+        swarm.hash(&mut hasher);
+        ignored_plan.hash(&mut hasher);
+        [
+            center.x.to_bits(),
+            center.y.to_bits(),
+            half.x.to_bits(),
+            half.y.to_bits(),
+        ]
+        .hash(&mut hasher);
+        hasher.finish()
     }
 
     fn protects(&self, object: &AccessObject, grid: &IntentGrid, swarm: SwarmId) -> bool {
@@ -488,6 +495,28 @@ impl ConstructionAccess<'_, '_> {
                 .collect(),
         )
     }
+    /// Test known rejections without scheduling checks for unranked sites.
+    pub(crate) fn known_rejection<'a>(
+        &'a self,
+        layout: &'a AccessLayout,
+        grid: &IntentGrid,
+        swarm: SwarmId,
+        kind: PlannedKind,
+    ) -> impl Fn(Vec2) -> bool + 'a {
+        let key = layout.validation_key(grid);
+        let builders = layout.builders_for(swarm);
+        move |position| {
+            let transform = kind.footprint_transform(position.extend(0.0));
+            self.cancelled
+                .as_ref()
+                .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
+                || self.navigation.cached_access(
+                    AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
+                    &builders,
+                ) == Some(AccessStatus::Rejected)
+        }
+    }
+
     pub fn accepts(
         &self,
         layout: &AccessLayout,
