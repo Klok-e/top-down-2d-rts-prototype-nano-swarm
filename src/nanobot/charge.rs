@@ -38,7 +38,6 @@
 //! stays charged. A defended cell with no haulers reaching it
 //! gradually loses charger material and the defenders degrade.
 
-use crate::navigation::Obstacle;
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
 use std::{collections::HashMap, time::Duration};
 
@@ -56,13 +55,11 @@ use crate::nanobot::components::{
     DirectMovementComponent, Health, Nanobot, Swarm, SwarmId, SwarmMember,
 };
 use crate::nanobot::maintenance::SupportCondition;
-use crate::nanobot::production::{OwnerSwarm, ProductionFacility};
+use crate::nanobot::production::OwnerSwarm;
 use crate::nanobot::{
-    CombatIdentity, DefenderDisengagement, DefenderRout, PlannedKind, PlannedStructure, combat_key,
-    planned_visual_components,
+    CombatIdentity, DefenderDisengagement, DefenderRout, charger_auto_creation_system, combat_key,
 };
-use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
-use crate::structure_sprites::StructureSprites;
+use crate::resources::{ResourceKind, ResourceLedger};
 
 // ---------------------------------------------------------------------------
 // Components
@@ -378,7 +375,7 @@ pub fn defender_health_loss_when_empty_system(
     }
 }
 
-const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
+pub(super) const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
 
 /// Planning capacity stays reserved as the completed Charger waits for its initial delivery.
 #[derive(Component)]
@@ -398,256 +395,6 @@ impl FirstChargerDelivery {
     }
 }
 
-/// Plan owner-scoped capacity for Defenders forecast to reach low Charge before
-/// a new Charger can be built and supplied.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn charger_auto_creation_system(
-    mut commands: Commands,
-    access: super::construction_access::ConstructionAccess,
-    grid: Res<IntentGrid>,
-    structure_sprites: Res<StructureSprites>,
-    tuning: Res<Tuning>,
-    time: Res<Time<Fixed>>,
-    chargers: Query<(
-        Entity,
-        &Charger,
-        &Transform,
-        Option<&OwnerSwarm>,
-        Option<&SupportCondition>,
-        Option<&FirstChargerDelivery>,
-    )>,
-    planned_chargers: Query<
-        (&PlannedStructure, &Transform, Option<&OwnerSwarm>),
-        With<PlannedStructure>,
-    >,
-    structure_obstacles: Query<&Transform, Or<(With<Stockpile>, With<ProductionFacility>)>>,
-    deposits: Query<(&ResourceDeposit, &Transform)>,
-    defenders: Query<
-        (
-            Entity,
-            &Transform,
-            &Charge,
-            &NanobotType,
-            &SwarmMember,
-            Option<&Health>,
-            Option<&ChargerAssignment>,
-            Option<&ChargerProgress>,
-            Option<&DefenderResponse>,
-            Has<DefenderRout>,
-            Option<&CombatIdentity>,
-        ),
-        (With<Nanobot>, With<Charge>),
-    >,
-    swarms: Query<(Entity, &SwarmId), With<Swarm>>,
-    mut lattices: Local<HashMap<SwarmId, crate::nanobot::placement::SiteLattice>>,
-) {
-    let mut access_layout = access.snapshot();
-    let swarm_by_id: HashMap<SwarmId, Entity> =
-        swarms.iter().map(|(entity, id)| (*id, entity)).collect();
-    let swarm_id_by_entity: HashMap<Entity, SwarmId> =
-        swarms.iter().map(|(entity, id)| (entity, *id)).collect();
-
-    let mut obstacles: Vec<Obstacle> = deposits
-        .iter()
-        .map(|(deposit, transform)| {
-            Obstacle::deposit(transform.translation.truncate(), deposit.radius)
-        })
-        .collect();
-    for transform in &structure_obstacles {
-        obstacles.push(Obstacle::structure(transform));
-    }
-    for (_, _, transform, ..) in &chargers {
-        obstacles.push(Obstacle::structure(transform));
-    }
-    for (_, transform, _) in &planned_chargers {
-        obstacles.push(Obstacle::structure(transform));
-    }
-
-    let mut living_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut rotating_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut charger_loads = HashMap::<Entity, u32>::new();
-    for (_, _, _, kind, member, health, assignment, progress, ..) in &defenders {
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
-            continue;
-        }
-        *living_by_swarm.entry(member.0).or_default() += 1;
-        if let Some(charger) = assignment
-            .map(|assignment| assignment.charger)
-            .or_else(|| progress.map(|progress| progress.charger))
-        {
-            *charger_loads.entry(charger).or_default() += 1;
-            *rotating_by_swarm.entry(member.0).or_default() += 1;
-        }
-    }
-
-    let mut available_capacity = HashMap::<SwarmId, u32>::new();
-    for (entity, charger, _, owner, condition, delivery) in &chargers {
-        let Some(swarm) = owner.and_then(|owner| swarm_id_by_entity.get(&owner.0).copied()) else {
-            continue;
-        };
-        let awaiting_supply =
-            delivery.is_some_and(|delivery| delivery.is_pending(&time)) && !charger.has_supply();
-        if delivery.is_some() && !awaiting_supply {
-            commands.entity(entity).remove::<FirstChargerDelivery>();
-        }
-        if (charger.has_supply() || awaiting_supply)
-            && charger_operates_in_owned_zone(charger, swarm, condition, &grid)
-        {
-            let spare = tuning
-                .charge
-                .max_defenders_per_charger
-                .saturating_sub(charger_loads.get(&entity).copied().unwrap_or_default());
-            *available_capacity.entry(swarm).or_default() += spare;
-        }
-    }
-
-    for (planned, _, owner) in &planned_chargers {
-        if planned.kind != PlannedKind::Charger {
-            continue;
-        }
-        let Some(swarm) = owner.and_then(|owner| swarm_id_by_entity.get(&owner.0).copied()) else {
-            continue;
-        };
-        if grid
-            .cell(planned.cell)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
-        {
-            *available_capacity.entry(swarm).or_default() +=
-                tuning.charge.max_defenders_per_charger;
-        }
-    }
-
-    let lead_ticks = tuning
-        .construction
-        .work_ticks
-        .saturating_add(CHARGER_DELIVERY_ALLOWANCE_TICKS);
-    let planning_threshold =
-        tuning.charge.low_threshold + tuning.charge.drain_per_tick * lead_ticks as f32;
-    let candidates = defenders
-        .iter()
-        .filter(
-            |(_, _, charge, kind, _, health, assignment, progress, _, routing, _)| {
-                **kind == NanobotType::Defender
-                    && !health.is_some_and(|health| health.current == 0)
-                    && charge.current <= planning_threshold
-                    && assignment.is_none()
-                    && progress.is_none()
-                    && !routing
-            },
-        )
-        .map(
-            |(entity, transform, charge, _, member, _, _, _, response, _, identity)| {
-                (
-                    member.0,
-                    DefenderRotationCandidate {
-                        entity,
-                        combat_key: combat_key(entity, identity),
-                        charge: charge.current,
-                        duty: if response.is_some() {
-                            DefenderRotationDuty::Tactical
-                        } else {
-                            DefenderRotationDuty::Staged
-                        },
-                    },
-                    transform.translation.truncate(),
-                )
-            },
-        )
-        .collect::<Vec<_>>();
-    let candidate_positions = candidates
-        .iter()
-        .map(|(_, candidate, position)| (candidate.entity, *position))
-        .collect::<HashMap<_, _>>();
-    let mut candidate_swarms = candidates
-        .iter()
-        .map(|(swarm, _, _)| *swarm)
-        .collect::<Vec<_>>();
-    candidate_swarms.sort_unstable();
-    candidate_swarms.dedup();
-    let mut selected_candidates = Vec::new();
-    for swarm in candidate_swarms {
-        let swarm_candidates = candidates
-            .iter()
-            .filter_map(|(candidate_swarm, candidate, _)| {
-                (*candidate_swarm == swarm).then_some(*candidate)
-            })
-            .collect::<Vec<_>>();
-        for entity in select_defenders_for_rotation(
-            &swarm_candidates,
-            living_by_swarm.get(&swarm).copied().unwrap_or_default(),
-            rotating_by_swarm.get(&swarm).copied().unwrap_or_default(),
-        ) {
-            if let Some(position) = candidate_positions.get(&entity) {
-                selected_candidates.push((swarm, *position));
-            }
-        }
-    }
-
-    for (swarm, defender_pos) in selected_candidates {
-        let capacity = available_capacity.entry(swarm).or_default();
-        if *capacity > 0 {
-            *capacity -= 1;
-            continue;
-        }
-        let Some(owner) = swarm_by_id.get(&swarm).copied() else {
-            continue;
-        };
-        // A Pending access answer makes every further search this tick fail.
-        if access_layout.is_pending() {
-            continue;
-        }
-        let mut defend_cells = grid
-            .iter_active_cells()
-            .filter_map(|(cell, intent)| {
-                (intent.has_owned(IntentKind::Defend, swarm)).then_some(cell)
-            })
-            .collect::<Vec<_>>();
-        defend_cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
-        let lattice = match lattices.entry(swarm) {
-            std::collections::hash_map::Entry::Occupied(entry)
-                if entry.get().is_for(&defend_cells, &obstacles) =>
-            {
-                entry.into_mut()
-            }
-            entry => {
-                let built =
-                    crate::nanobot::placement::SiteLattice::build(&defend_cells, &obstacles);
-                match entry {
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        entry.insert(built);
-                        entry.into_mut()
-                    }
-                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(built),
-                }
-            }
-        };
-        let Some((cell, placement_pos)) = lattice
-            // Once a check is Pending every further site is refused, so stop there.
-            .find_nearest(defender_pos, |position| {
-                (!access_layout.is_pending()).then(|| {
-                    access.accepts(&access_layout, &grid, swarm, PlannedKind::Charger, position)
-                })
-            })
-        else {
-            continue;
-        };
-        commands.spawn((
-            PlannedStructure::new(PlannedKind::Charger, cell)
-                .with_work_budget(tuning.construction.work_ticks),
-            OwnerSwarm(owner),
-            planned_visual_components(PlannedKind::Charger, &structure_sprites, placement_pos),
-        ));
-        access_layout.reserve(
-            swarm,
-            crate::navigation::align_structure(Transform::from_translation(
-                placement_pos.extend(0.0),
-            )),
-        );
-        obstacles.push(Obstacle::planned(placement_pos));
-        *capacity = tuning.charge.max_defenders_per_charger - 1;
-    }
-}
-
 /// Whether a Charger can serve its owner from its current physical state.
 pub(crate) fn charger_can_serve_in_owned_zone(
     charger: &Charger,
@@ -658,7 +405,7 @@ pub(crate) fn charger_can_serve_in_owned_zone(
     charger.has_supply() && charger_operates_in_owned_zone(charger, swarm, condition, grid)
 }
 
-fn charger_operates_in_owned_zone(
+pub(super) fn charger_operates_in_owned_zone(
     charger: &Charger,
     swarm: SwarmId,
     condition: Option<&SupportCondition>,

@@ -759,13 +759,14 @@ fn released_charger_slot_is_claimed_deterministically() {
 fn low_charge_defender_plans_charger_in_owned_defend_paint() {
     let mut app = build_app();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    let _swarm = common::spawn_swarm_at(&mut app, Vec2::new(0.0, 0.0));
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::new(0.0, 0.0));
     let cell = IVec2::new(1, 0);
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
     let cell_center = common::cell_world_center(cell);
     let defender = common::spawn_defender_at(&mut app, cell_center);
+    common::spawn_charger_supply(&mut app, swarm, cell_center + 220.0 * Vec2::X);
     app.world_mut()
         .entity_mut(defender)
         .get_mut::<Charge>()
@@ -811,8 +812,10 @@ fn low_charge_defender_plans_charger_in_owned_defend_paint() {
         .expect("Planned Charger exists");
     assert_eq!(planned.cell, cell);
     assert!(
-        (transform.translation.truncate() - Vec2::new(756.0, 252.0)).length() < 0.001,
-        "nearest whole-cell footprint spans x720..792, y216..288"
+        top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(
+            transform.translation.truncate()
+        ) == cell,
+        "the plan's aligned position must lie in the authorized Defend cell"
     );
 }
 

@@ -1150,14 +1150,7 @@ impl Navigation {
                 let snapshot = if request.access.is_some() {
                     Arc::new(self.shared_snapshot())
                 } else if let Some(footprint) = request.delivery_footprint {
-                    let obstacles = self
-                        .obstacles
-                        .iter()
-                        .chain(&self.clearing)
-                        .copied()
-                        .chain([footprint])
-                        .collect();
-                    Arc::new(self.variant(obstacles))
+                    Arc::new(self.with_prospective_obstacle(footprint))
                 } else {
                     self.request_geometry(request.start)
                 };

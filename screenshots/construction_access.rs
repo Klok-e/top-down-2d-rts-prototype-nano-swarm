@@ -137,7 +137,7 @@ fn prepare(world: &mut World) {
         world.spawn((
             Stockpile {
                 kind: ResourceKind::Minerals,
-                amount: 0,
+                amount: u32::from(center.x == 36.0) * 6,
                 capacity: 20,
                 radius: 32.0,
             },
@@ -163,6 +163,14 @@ fn prepare(world: &mut World) {
         },
         Transform::from_xyz(252.0, 252.0, GAMEPLAY_SPRITE_Z),
         Sprite::from_color(Color::srgb(0.2, 0.7, 0.9), Vec2::splat(48.0)),
+    ));
+    world.spawn((
+        NanobotBundle {
+            nanobot_type: NanobotType::Hauler,
+            ..Default::default()
+        },
+        Transform::from_xyz(112.0, 167.0, GAMEPLAY_SPRITE_Z),
+        Sprite::from_color(Color::srgb(0.9, 0.7, 0.35), Vec2::splat(48.0)),
     ));
     world.insert_resource(AccessScene {
         painted: false,

@@ -623,6 +623,15 @@ pub fn spawn_owned_source(
     source
 }
 
+pub fn spawn_charger_supply(app: &mut App, owner: Entity, position: Vec2) {
+    let swarm = *app.world().get::<SwarmId>(owner).unwrap();
+    spawn_owned_source(app, owner, position, 8, 8);
+    let hauler = spawn_hauler_at(app, position + 100.0 * Vec2::Y);
+    app.world_mut()
+        .entity_mut(hauler)
+        .insert(SwarmMember(swarm));
+}
+
 /// Spawn a [`Stockpile`] stamped [`StockpileRole::Sink`] at
 /// `world_pos` -- the build-zone buffer a hauler fills in leg 2 and
 /// drains in leg 3. Mirrors [`spawn_stockpile`] for the data shape;

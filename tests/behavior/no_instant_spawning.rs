@@ -320,10 +320,11 @@ fn low_charge_need_does_not_instant_spawn_completed_charger() {
     // appears as a side effect.
     let mut app = common::sim_app_with_charge_planned();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(0, 0);
     let cell_center = common::cell_world_center(cell);
     paint_owned(&mut app, cell, IntentKind::Defend);
+    common::spawn_charger_supply(&mut app, swarm, cell_center + 220.0 * Vec2::X);
     let _defender = {
         let d = common::spawn_defender_at(&mut app, cell_center);
         app.world_mut()
@@ -354,8 +355,8 @@ fn low_charge_need_does_not_instant_spawn_completed_charger() {
     );
     assert_eq!(
         stockpiles,
-        0,
-        "{} must not spawn a completed Stockpile",
+        1,
+        "{} must leave the supplied Stockpile count unchanged",
         DemandSource::ChargerServiceNeed.name()
     );
     assert_eq!(

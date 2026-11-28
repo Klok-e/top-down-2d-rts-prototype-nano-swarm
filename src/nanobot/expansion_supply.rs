@@ -726,15 +726,21 @@ enum RouteEstimate {
     Missing,
 }
 
+pub(super) enum DropoffDistance {
+    Found(f32),
+    Pending,
+    Unreachable,
+}
+
 #[derive(Default)]
-struct DeliveryPaths {
+pub(super) struct DeliveryPaths {
     geometry: Option<(u64, u64)>,
     pending: Option<(PathKey, PathProbe, RouteRequestId)>,
     finished: HashMap<PathKey, Vec<(Vec2, Option<f64>)>>,
 }
 
 impl DeliveryPaths {
-    fn begin(&mut self, navigation: &Navigation) {
+    pub(super) fn begin(&mut self, navigation: &Navigation) {
         let geometry = (navigation.clearance_identity(), navigation.revision());
         if self.geometry != Some(geometry) {
             if let Some((_, _, id)) = self.pending.take() {
@@ -761,6 +767,31 @@ impl DeliveryPaths {
             .or_default()
             .push((probe.start, result));
         self.pending = None;
+    }
+
+    pub(super) fn dropoff_distance(
+        &mut self,
+        navigation: &Navigation,
+        footprint: Obstacle,
+        start: Vec2,
+        destination: InteractionRegion,
+    ) -> DropoffDistance {
+        if !footprint.admits_body(start) {
+            return DropoffDistance::Unreachable;
+        }
+        let probe = PathProbe {
+            start,
+            goal: RouteGoal::Interaction(destination),
+        };
+        match self.estimate(navigation, footprint, probe, [start]) {
+            RouteEstimate::Known(distance) => DropoffDistance::Found(distance as f32),
+            RouteEstimate::Pending(probe) => {
+                self.request(navigation, footprint, probe);
+                DropoffDistance::Pending
+            }
+            RouteEstimate::Connecting => DropoffDistance::Pending,
+            RouteEstimate::Missing => DropoffDistance::Unreachable,
+        }
     }
 
     fn estimate_pickup(

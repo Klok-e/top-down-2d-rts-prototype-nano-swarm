@@ -8,6 +8,8 @@ use std::{
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use crate::nanobot::logistics_leg::{NEAREST_TERMINAL_SOURCE_SLACK, refilling_sliver};
+
 use super::{
     ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
     AllocationRegion, CandidateBounds, CategoryEligibility, CategoryWeights, OpportunityCategory,
@@ -861,21 +863,9 @@ pub fn regional_allocation_acquisition_system(
     }
 }
 
-/// A Sink other Haulers are refilling whose unclaimed stock is short of a
-/// full Hauler load. Only a Charger emergency takes a pickup from it; other
-/// terminals wait for the load to land or draw from another Sink.
-fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
-    inbound > 0 && unclaimed < hauler_capacity
-}
-
 /// Base urgency of a startable production cycle. Lower base urgencies are
 /// Charger emergencies that sustain committed Defenders.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
-
-/// How much farther than a terminal's nearest stocked Source or Sink
-/// Stockpile another pickup may be: two cells, so near-equal pickups share the
-/// load.
-const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
 
 /// Strict tier: urgency, waiting-age fairness, then proportional deficit.
 type StrictRank = (u8, u32, u64);

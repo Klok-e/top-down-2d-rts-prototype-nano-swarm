@@ -338,6 +338,17 @@ impl Navigation {
             expansions: self.expansions.clone(),
         }
     }
+    pub(crate) fn with_prospective_obstacle(&self, shape: Obstacle) -> Navigation {
+        self.variant(
+            self.obstacles
+                .iter()
+                .chain(&self.clearing)
+                .copied()
+                .chain([shape])
+                .collect(),
+        )
+    }
+
     fn rebuild_clearing_layer(&mut self) {
         self.clearing_layer = (!self.clearing.is_empty()).then(|| {
             let obstacles = self

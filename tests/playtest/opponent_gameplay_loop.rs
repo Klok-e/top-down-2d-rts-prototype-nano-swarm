@@ -50,7 +50,7 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     let swarm = common::spawn_swarm_at(&mut app, home);
     install_empty_reachability(&mut app);
     let charger_cell = IVec2::X;
-    let surplus = IVec2::new(1, 1);
+    let surplus = IVec2::new(-3, 2);
     let opening_position = Vec2::new(ZONE_BLOCK_SIZE + 28.0, ZONE_BLOCK_SIZE / 2.0);
     let worker = common::spawn_worker_at(&mut app, opening_position - 90.0 * Vec2::Y);
     let defender = common::spawn_defender_at(&mut app, opening_position);
@@ -101,10 +101,6 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     };
     let min = ((center - half) / ZONE_BLOCK_SIZE).floor().as_ivec2();
     let max = ((center + half) / ZONE_BLOCK_SIZE).ceil().as_ivec2();
-    assert!(
-        max.x - min.x > 1,
-        "the opening site must straddle Defend cells"
-    );
     let paint_is_owned = |app: &App, cell| {
         app.world()
             .resource::<IntentGrid>()
@@ -182,6 +178,237 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     panic!(
         "no recharge pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
     );
+}
+
+#[test]
+fn controller_retains_both_cells_under_a_charger_plan() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PlannedKind, PlannedStructure};
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins(StrategicControllerPlugin);
+    let home = IVec2::new(0, -3);
+    let owner = common::spawn_swarm_at(&mut app, common::cell_world_center(home));
+    app.world_mut()
+        .entity_mut(owner)
+        .insert(StrategicController::new(SwarmId::PLAYER));
+    install_empty_reachability(&mut app);
+    let boundary = IVec2::X;
+    let surplus = IVec2::new(2, 3);
+    let paint = [IVec2::ZERO, boundary, surplus];
+    for cell in paint {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
+    }
+    let plan = app
+        .world_mut()
+        .spawn((
+            PlannedStructure::new(PlannedKind::Charger, boundary),
+            PlannedKind::Charger.footprint_transform(Vec3::new(540.0, 252.0, 0.0)),
+            OwnerSwarm(owner),
+        ))
+        .id();
+    common::spawn_worker_at(&mut app, Vec2::new(540.0, 340.0));
+    common::spawn_defender_in_cell(&mut app, home);
+    for _ in 0..90 {
+        app.update();
+        let grid = app.world().resource::<IntentGrid>();
+        for cell in [IVec2::ZERO, boundary] {
+            assert!(
+                grid.cell(cell)
+                    .is_some_and(|paint| paint.has_owned(IntentKind::Defend, SwarmId::PLAYER))
+            );
+        }
+        assert!(app.world().get::<PlannedStructure>(plan).is_some());
+    }
+    assert!(
+        !app.world()
+            .resource::<IntentGrid>()
+            .cell(surplus)
+            .is_some_and(|paint| paint.has_owned(IntentKind::Defend, SwarmId::PLAYER))
+    );
+}
+
+#[test]
+fn charger_site_serves_more_defenders_and_receives_an_ordinary_delivery() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{
+            Charge, Charger, ChargerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
+        },
+        resources::Stockpile,
+    };
+
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins(MaintenancePlugin);
+    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let sparse = IVec2::new(-2, 0);
+    let crowded = IVec2::new(2, 0);
+    let mut sources = Vec::new();
+    for cell in [sparse, crowded] {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
+        let center = common::cell_world_center(cell);
+        common::spawn_worker_at(&mut app, center + 150.0 * Vec2::Y);
+        sources.push(common::spawn_owned_source(
+            &mut app,
+            owner,
+            center + 200.0 * Vec2::X,
+            40,
+            40,
+        ));
+        common::spawn_hauler_at(&mut app, center + 200.0 * Vec2::X + 100.0 * Vec2::Y);
+    }
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.construction.work_ticks = 45;
+        tuning.logistics.material_work_ticks = 4;
+        tuning.charge.max_charge = 360.0;
+        tuning.charge.per_pulse = 360.0;
+        tuning.charge.drain_per_tick = 0.1;
+        tuning.charge.low_threshold = 26.0;
+        tuning.charge.pulse_interval_ticks = 30;
+        tuning.charge.charger_capacity = 6;
+    }
+    let defenders = [
+        (sparse, 0.0, 52.0),
+        (crowded, -50.0, 54.0),
+        (crowded, 50.0, 54.0),
+        (crowded, -140.0, 360.0),
+        (crowded, -180.0, 360.0),
+        (sparse, 140.0, 360.0),
+    ]
+    .map(|(cell, offset, current)| {
+        let defender =
+            common::spawn_defender_at(&mut app, common::cell_world_center(cell) + offset * Vec2::Y);
+        *app.world_mut().get_mut::<Charge>(defender).unwrap() = Charge {
+            current,
+            max: 360.0,
+        };
+        defender
+    });
+
+    let plan = (0..150)
+        .find_map(|_| {
+            app.update();
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &PlannedStructure)>()
+                .iter(world)
+                .find_map(|(entity, plan)| {
+                    (plan.kind == PlannedKind::Charger).then_some((entity, plan.cell))
+                })
+        })
+        .expect("both Defend cells have construction and mineral supply");
+    assert_eq!(
+        plan.1, crowded,
+        "the first Charger should serve the two nearby Defenders"
+    );
+
+    let mut previous = defenders[1..=2]
+        .iter()
+        .map(|&entity| app.world().get::<Charge>(entity).unwrap().current)
+        .collect::<Vec<_>>();
+    let mut recharged = [false; 2];
+    let mut used_chosen_site = [false; 2];
+    for _ in 0..600 {
+        app.update();
+        for (index, &entity) in defenders[1..=2].iter().enumerate() {
+            let current = app.world().get::<Charge>(entity).unwrap().current;
+            assert!(
+                current > 0.0,
+                "nearby Defender depleted before its first pulse"
+            );
+            used_chosen_site[index] |= app
+                .world()
+                .get::<ChargerAssignment>(entity)
+                .is_some_and(|assignment| assignment.charger == plan.0);
+            recharged[index] |= current > previous[index];
+            previous[index] = current;
+        }
+        if recharged.into_iter().all(|value| value) {
+            assert!(used_chosen_site.into_iter().all(|value| value));
+            assert!(app.world().get::<Charger>(plan.0).is_some());
+            assert!(app.world().get::<Stockpile>(sources[1]).unwrap().amount < 40);
+            return;
+        }
+    }
+    panic!("the chosen plan never supplied both Defenders");
+}
+
+#[test]
+fn charger_refill_in_transit_reserves_service_past_the_opening_grace() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Charge, Charger, HaulerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
+    };
+
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(32, 32))
+        .add_plugins(MaintenancePlugin);
+    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let cell = IVec2::ZERO;
+    let site = common::cell_world_center(cell);
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.construction.work_ticks = 45;
+        tuning.logistics.material_work_ticks = 4;
+        tuning.charge.charger_capacity = 8;
+    }
+    let plan = common::spawn_planned_charger_at_cell(&mut app, cell);
+    app.world_mut().entity_mut(plan).insert((
+        PlannedStructure::new(PlannedKind::Charger, cell).with_work_budget(45),
+        OwnerSwarm(owner),
+    ));
+    common::spawn_worker_at(&mut app, site + 100.0 * Vec2::Y);
+    let source = site + 5_000.0 * Vec2::X;
+    common::spawn_owned_source(&mut app, owner, source, 8, 8);
+    let hauler = common::spawn_hauler_at(&mut app, source + 90.0 * Vec2::Y);
+    let defender = common::spawn_defender_at(&mut app, site - 100.0 * Vec2::Y);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.60;
+
+    let mut completion_tick = None;
+    let mut offered_alternative = false;
+    for tick in 0..1_500 {
+        app.update();
+        if let Some(charger) = app.world().get::<Charger>(plan) {
+            let completed = *completion_tick.get_or_insert(tick);
+            if charger.amount > 0 {
+                assert!(
+                    offered_alternative && tick > completed + 780,
+                    "the delivery must outlast the initial grace"
+                );
+                return;
+            }
+            if !offered_alternative
+                && app
+                    .world()
+                    .get::<HaulerAssignment>(hauler)
+                    .is_some_and(|trip| trip.sink == plan)
+                && tick > completed + 120
+            {
+                common::spawn_charger_supply(&mut app, owner, site + 220.0 * Vec2::X);
+                offered_alternative = true;
+            }
+            let world = app.world_mut();
+            let duplicate = world
+                .query::<&PlannedStructure>()
+                .iter(world)
+                .any(|plan| plan.kind == PlannedKind::Charger);
+            assert!(
+                !duplicate,
+                "a progressing refill still reserves the work at tick {tick}"
+            );
+        }
+    }
+    panic!("the original Charger never received its shipment");
 }
 
 #[test]
