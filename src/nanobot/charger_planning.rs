@@ -125,6 +125,7 @@ struct Inbound {
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub struct ChargerPlanningInputs<'w, 's> {
+    structure_sprites: Res<'w, StructureSprites>,
     swarms: Query<'w, 's, (Entity, &'static SwarmId), With<Swarm>>,
     structures: Query<
         'w,
@@ -141,6 +142,7 @@ pub struct ChargerPlanningInputs<'w, 's> {
         ),
         Or<(
             With<PlannedStructure>,
+            With<SupportCondition>,
             With<Charger>,
             With<Stockpile>,
             With<ProductionFacility>,
@@ -450,9 +452,7 @@ impl ChargerPlanningInputs<'_, '_> {
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Vec<Obstacle> {
         let tuning = &service.tuning;
-        let planning_threshold = tuning.charge.low_threshold
-            + tuning.charge.drain_per_tick
-                * (tuning.construction.work_ticks + CHARGER_DELIVERY_ALLOWANCE_TICKS) as f32;
+        let planning_threshold = super::charger_service::planning_charge_threshold(tuning);
         let mut claims = HashMap::<Entity, u32>::new();
         let mut inbound_stock = HashMap::<Entity, u32>::new();
         let mut haulers = Vec::new();
@@ -807,15 +807,26 @@ struct RankedSite {
     position: Vec2,
 }
 
-fn rank_sites(
+fn site_shortlist(
     lattice: &SiteLattice,
     work: &SwarmWork,
-    service: &ChargerService,
-    routes: &mut SupplyRoutes,
     defenders: &[ChargerServiceDefender],
-    allow_work: &mut dyn FnMut() -> bool,
-) -> Vec<RankedSite> {
+    known_rejection: impl Fn(Vec2) -> bool,
+) -> Vec<(IVec2, Vec2)> {
     let mut shortlist = Vec::new();
+    let mut rejected = HashMap::new();
+    let mut add_sites = |anchor, count| {
+        shortlist.extend(
+            lattice
+                .nearest_sites(anchor)
+                .filter(|&(_, position)| {
+                    !*rejected
+                        .entry((position.x.to_bits(), position.y.to_bits()))
+                        .or_insert_with(|| known_rejection(position))
+                })
+                .take(count),
+        );
+    };
     let centroid = defenders
         .iter()
         .map(|defender| defender.position)
@@ -829,24 +840,35 @@ fn rank_sites(
         }))
         .take(DEFENDER_ANCHORS)
     {
-        shortlist.extend(lattice.nearest_sites(center).take(3));
+        add_sites(center, 3);
     }
     if let Some((position, _, _)) = work.stock.iter().min_by(|a, b| {
         centroid
             .distance_squared(a.0)
             .total_cmp(&centroid.distance_squared(b.0))
     }) {
-        shortlist.extend(lattice.nearest_sites(*position).take(2));
+        add_sites(*position, 2);
     }
     if let Some((position, _)) = work.workers.iter().min_by(|a, b| {
         centroid
             .distance_squared(a.0)
             .total_cmp(&centroid.distance_squared(b.0))
     }) {
-        shortlist.extend(lattice.nearest_sites(*position).take(2));
+        add_sites(*position, 2);
     }
     let mut unique = BTreeSet::new();
     shortlist.retain(|(_, position)| unique.insert((position.x.to_bits(), position.y.to_bits())));
+    shortlist
+}
+
+fn rank_sites(
+    shortlist: Vec<(IVec2, Vec2)>,
+    work: &SwarmWork,
+    service: &ChargerService,
+    routes: &mut SupplyRoutes,
+    defenders: &[ChargerServiceDefender],
+    allow_work: &mut dyn FnMut() -> bool,
+) -> Vec<RankedSite> {
     let tuning = &service.tuning;
     let navigation = &service.navigation;
     let mut ranked = Vec::new();
@@ -919,7 +941,6 @@ pub fn charger_auto_creation_system(
     access: ConstructionAccess,
     inputs: ChargerPlanningInputs,
     service: ChargerService,
-    structure_sprites: Res<StructureSprites>,
     (grid, time): (Res<IntentGrid>, Res<Time<Fixed>>),
     mut planning: Local<ChargerPlanning>,
 ) {
@@ -1160,15 +1181,21 @@ pub fn charger_auto_creation_system(
         if !lattice.is_for(&defend_cells, &obstacles) {
             *lattice = SiteLattice::build(&defend_cells, &obstacles);
         }
-        let ranked = rank_sites(
+        let layout = layout.get_or_insert_with(|| access.snapshot());
+        let shortlist = site_shortlist(
             lattice,
+            work,
+            &defenders,
+            access.known_rejection(layout, &grid, swarm, PlannedKind::Charger),
+        );
+        let ranked = rank_sites(
+            shortlist,
             work,
             &service,
             &mut routes,
             &defenders,
             &mut allow_work,
         );
-        let layout = layout.get_or_insert_with(|| access.snapshot());
         let Some(site) = ranked
             .into_iter()
             .take_while(|_| !layout.is_pending())
@@ -1182,7 +1209,11 @@ pub fn charger_auto_creation_system(
                     .with_work_budget(tuning.construction.work_ticks),
                 OwnerSwarm(owner),
                 ChargerServiceReservation::after(now, &site.covered),
-                planned_visual_components(PlannedKind::Charger, &structure_sprites, site.position),
+                planned_visual_components(
+                    PlannedKind::Charger,
+                    &inputs.structure_sprites,
+                    site.position,
+                ),
             ))
             .id();
         if let Some(counters) = counters.as_deref_mut() {

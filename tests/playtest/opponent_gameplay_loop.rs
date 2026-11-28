@@ -242,6 +242,146 @@ fn controller_retains_both_cells_under_a_charger_plan() {
 }
 
 #[test]
+fn defender_rotates_to_the_charger_that_can_pulse_before_depletion() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Charge, Charger, InteractionRegion},
+        navigation::{ConnectivityStatus, Navigation, RouteGoal},
+        terrain::RockFormation,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    let owner = SwarmId::PLAYER;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let detour = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
+    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
+    for (charger, x) in [(detour, 110.0), (direct, -380.0)] {
+        app.world_mut()
+            .get_mut::<Transform>(charger)
+            .unwrap()
+            .translation = Vec3::new(x, 256.0, 0.0);
+    }
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 256.0, 0.0),
+        RockFormation::Rectangle {
+            half: Vec2::new(12.0, 680.0),
+        },
+    ));
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.bot_speed = 5.0;
+        tuning.charge.drain_per_tick = 0.002;
+        tuning.charge.pulse_interval_ticks = 12;
+    }
+    let start = Vec2::new(-80.0, 256.0);
+    let [detour_endpoint, direct_endpoint] = [detour, direct].map(|charger| {
+        let goal = RouteGoal::Interaction(InteractionRegion::structure(
+            app.world().get::<Transform>(charger).unwrap(),
+        ));
+        (0..60)
+            .find_map(|_| {
+                app.update();
+                let navigation = app.world().resource::<Navigation>();
+                match navigation.query_connectivity(start, goal) {
+                    ConnectivityStatus::Connected { endpoint } => Some(endpoint),
+                    ConnectivityStatus::Pending => None,
+                    ConnectivityStatus::Unreachable => panic!("both Chargers must be reachable"),
+                }
+            })
+            .expect("connectivity settles before admitting the Defender")
+    });
+    assert!(start.distance(detour_endpoint) < start.distance(direct_endpoint));
+
+    let defender = common::spawn_defender_at(&mut app, start);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.22;
+    let mut previous_charge = 0.22;
+    assert!(
+        (0..110).any(|_| {
+            app.update();
+            let charge = app.world().get::<Charge>(defender).unwrap().current;
+            let pulsed = charge > previous_charge;
+            previous_charge = charge;
+            pulsed
+        }),
+        "the Defender must receive its first pulse before running out of Charge"
+    );
+    assert!(app.world().get::<Charger>(direct).unwrap().amount < 100);
+    assert_eq!(app.world().get::<Charger>(detour).unwrap().amount, 100);
+
+    // When the faster Charger runs dry, the reachable detour still offers rescue.
+    app.world_mut().despawn(defender);
+    app.world_mut().get_mut::<Charger>(direct).unwrap().amount = 0;
+    let stranded = common::spawn_defender_at(&mut app, start);
+    app.world_mut().get_mut::<Charge>(stranded).unwrap().current = 0.0;
+    assert!(
+        (0..600).any(|_| {
+            app.update();
+            app.world().get::<Charge>(stranded).unwrap().current > 0.0
+        }),
+        "the depleted Defender must still be rescued by a stocked, reachable Charger"
+    );
+    assert!(app.world().get::<Charger>(detour).unwrap().amount < 100);
+}
+
+#[test]
+fn defender_takes_the_known_route_while_charger_probes_keep_changing() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Charge, Charger, ChargerAssignment},
+        navigation_runtime::NavigationBudget,
+        terrain::RockFormation,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    let owner = SwarmId::PLAYER;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
+    let detours = [IVec2::ZERO, IVec2::NEG_Y]
+        .map(|cell| common::spawn_defended_charger(&mut app, swarm, owner, cell));
+    for (charger, x, y) in [
+        (direct, -380.0, 25.0),
+        (detours[0], 110.0, 150.0),
+        (detours[1], 110.0, -100.0),
+    ] {
+        app.world_mut()
+            .get_mut::<Transform>(charger)
+            .unwrap()
+            .translation = Vec3::new(x, y, 0.0);
+    }
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 25.0, 0.0),
+        RockFormation::Rectangle {
+            half: Vec2::new(12.0, 680.0),
+        },
+    ));
+    app.world_mut().resource_mut::<NavigationBudget>().0 = 1;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .drain_per_tick = 0.0;
+    let defender = common::spawn_defender_at(&mut app, Vec2::new(-80.0, 25.0));
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.22;
+
+    for tick in 0..30 {
+        for (index, charger) in detours.into_iter().enumerate() {
+            app.world_mut().get_mut::<Charger>(charger).unwrap().amount =
+                u32::from(tick % 2 == index);
+        }
+        app.update();
+        let assignment = app.world().get::<ChargerAssignment>(defender);
+        if tick == 0 {
+            assert!(
+                assignment.is_none(),
+                "the first unresolved contender must be considered"
+            );
+        }
+        if let Some(assignment) = assignment {
+            assert_eq!(assignment.charger, direct);
+            return;
+        }
+    }
+    panic!("changing unsettled contenders must not keep extending the wait");
+}
+
+#[test]
 fn charger_site_serves_more_defenders_and_receives_an_ordinary_delivery() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
