@@ -129,11 +129,6 @@ fn full_charge_defender_does_not_create_planned_charger() {
 
 #[test]
 fn existing_rotations_and_stocked_minerals_limit_timely_service() {
-    use bevy::ecs::system::RunSystemOnce;
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::charger_service::{
-        ChargerService, ChargerServiceDefender,
-    };
-
     let mut app = planning_app();
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::ZERO;
@@ -172,26 +167,13 @@ fn existing_rotations_and_stocked_minerals_limit_timely_service() {
             charger: busy_charger,
         });
     }
-    let snapshot = [85.0, -85.0]
-        .into_iter()
-        .zip(candidates)
-        .map(|(x, entity)| ChargerServiceDefender {
-            entity,
-            position: nearby + x * Vec2::X,
-            charge: Charge {
-                current: 0.24,
-                max: 1.0,
-            },
-        })
-        .collect::<Vec<_>>();
-    let forecast = |app: &mut App| {
-        let snapshot = snapshot.clone();
-        app.world_mut()
-            .run_system_once(move |service: ChargerService, grid: Res<IntentGrid>| {
-                service.timely_defenders(SwarmId::PLAYER, &grid, &snapshot, || true)
-            })
-            .unwrap()
-    };
+    for entity in candidates {
+        *app.world_mut().get_mut::<Charge>(entity).unwrap() = Charge {
+            current: 0.24,
+            max: 1.0,
+        };
+    }
+    let forecast = |app: &mut App| forecast_for(app, &candidates);
     assert!(
         forecast(&mut app).is_empty(),
         "both swarm-wide rotation places are occupied past the deadline"
@@ -200,6 +182,7 @@ fn existing_rotations_and_stocked_minerals_limit_timely_service() {
         app.world_mut()
             .entity_mut(defender)
             .remove::<ChargerAssignment>();
+        app.world_mut().get_mut::<Charge>(defender).unwrap().current = 1.;
     }
     app.world_mut()
         .entity_mut(busy_charger)
@@ -211,6 +194,92 @@ fn existing_rotations_and_stocked_minerals_limit_timely_service() {
         1,
         "two free rotation places share only one stocked pulse"
     );
+}
+
+fn forecast_for(app: &mut App, defenders: &[Entity]) -> Vec<Entity> {
+    use bevy::ecs::system::RunSystemOnce;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::charger_service::ChargerService;
+    let snapshot = defenders.to_vec();
+    app.world_mut()
+        .run_system_once(move |service: ChargerService, grid: Res<IntentGrid>| {
+            service.timely_defenders(SwarmId::PLAYER, &grid, &snapshot, || true)
+        })
+        .unwrap()
+}
+
+fn stocked_rotation_fixture(stock: u32) -> (App, Entity, Vec2) {
+    let mut app = planning_app();
+    let charger = common::spawn_projected_charger(
+        &mut app,
+        common::ProjectedChargerFixture {
+            cell: IVec2::ZERO,
+            amount: stock,
+            ticks_since_maintained: 0,
+            owner: SwarmId::PLAYER,
+            defend_paint_owner: SwarmId::PLAYER,
+        },
+    );
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.low_threshold = 60.;
+        tuning.charge.max_charge = 360.;
+        tuning.charge.per_pulse = 360.;
+        tuning.charge.pulse_interval_ticks = 120;
+        tuning.charge.drain_per_tick = 0.1;
+        tuning.charge.material_per_pulse = 2;
+    }
+    app.update();
+    let center = common::cell_world_center(IVec2::ZERO);
+    let position = top_down_2d_rts_prototype_nano_swarm::nanobot::InteractionRegion::structure(
+        app.world().get::<Transform>(charger).unwrap(),
+    )
+    .approach(center + Vec2::Y * 50.);
+    (app, charger, position)
+}
+
+#[test]
+fn stocked_service_accounts_for_the_rear_defender_reaching_low_first() {
+    let (mut app, charger, position) = stocked_rotation_fixture(2);
+    let edge = common::spawn_defender_at(&mut app, position);
+    let rear = common::spawn_defender_at(&mut app, position);
+    for (defender, current) in [(edge, 61.), (rear, 60.5)] {
+        *app.world_mut().get_mut::<Charge>(defender).unwrap() = Charge { current, max: 360. };
+    }
+    assert!(forecast_for(&mut app, &[edge]).is_empty());
+    assert_eq!(forecast_for(&mut app, &[rear]), [rear]);
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().get::<ChargerAssignment>(rear).unwrap().charger,
+        charger
+    );
+    assert!(app.world().get::<ChargerAssignment>(edge).is_none());
+}
+
+#[test]
+fn stocked_service_reserves_only_the_final_pulse_of_an_empty_active_defender() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::ChargerPulseProgress;
+    let (mut app, charger, position) = stocked_rotation_fixture(4);
+    let active = common::spawn_defender_at(&mut app, position);
+    let waiting = common::spawn_defender_at(&mut app, position);
+    app.world_mut().entity_mut(active).insert((
+        Charge {
+            current: 0.,
+            max: 360.,
+        },
+        ChargerAssignment { charger },
+        ChargerProgress { charger },
+        ChargerPulseProgress { ticks_elapsed: 119 },
+    ));
+    *app.world_mut().get_mut::<Charge>(waiting).unwrap() = Charge {
+        current: 60.,
+        max: 360.,
+    };
+    assert_eq!(forecast_for(&mut app, &[waiting]), [waiting]);
+    app.update();
+    assert_eq!(app.world().get::<Charge>(active).unwrap().current, 360.);
+    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 2);
 }
 
 #[test]

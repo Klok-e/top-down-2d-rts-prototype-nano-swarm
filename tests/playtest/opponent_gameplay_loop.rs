@@ -1392,9 +1392,8 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
     let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, target, &[]);
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
     common::spawn_facility_at(&mut app, enemy, target);
-    for offset in [-120., -60., 0., 60., 120., 180.] {
-        common::spawn_defender_at(&mut app, home + offset * Vec2::Y);
-    }
+    let defenders = [-120., -60., 0., 60., 120., 180.]
+        .map(|offset| common::spawn_defender_at(&mut app, home + offset * Vec2::Y));
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.charge.drain_per_tick = 0.00005;
@@ -1518,6 +1517,40 @@ fn sustained_support_loss_withdraws_to_safe_ground_and_hands_off_rear_charger() 
             "a finished rotation alone cannot retire the only service footprint"
         );
     }
+    // More former users than the global admission limit depend on this footprint.
+    // They complete ordinary rotations in successive waves before the handoff.
+    app.world_mut().get_mut::<Charger>(old).unwrap().amount = 18;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .pulse_interval_ticks = 20;
+    for defender in defenders {
+        app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.45;
+    }
+    let mut used_old = std::collections::HashSet::new();
+    assert!(
+        (0..1600).any(|_| {
+            app.update();
+            for defender in defenders {
+                if app
+                    .world()
+                    .get::<ChargerAssignment>(defender)
+                    .is_some_and(|trip| trip.charger == old)
+                {
+                    used_old.insert(defender);
+                }
+            }
+            used_old.len() == defenders.len()
+                && defenders
+                    .iter()
+                    .all(|&d| app.world().get::<Charge>(d).unwrap().current > 0.8)
+        }),
+        "the former service cohort must finish both waves at the old Charger"
+    );
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .pulse_interval_ticks = 1200;
     app.world_mut().get_mut::<Charger>(old).unwrap().amount = 2;
     app.world_mut().get_mut::<Charge>(rotating).unwrap().current = 0.45;
     assert!(

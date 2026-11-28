@@ -25,7 +25,7 @@ use crate::{
         PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
         ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId,
         SwarmMember, TerritorySnapshot, WorkBlocked,
-        charger_service::{ChargerService, ChargerServiceDefender},
+        charger_service::{ChargerService, ServiceForecast},
         construction_access::ConstructionAccess,
         effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
         gather_worker_slots,
@@ -40,6 +40,7 @@ use crate::{
         BotState, BuildFootprint, ChargerSupport, Controller, DefenderDuty, DepositState,
         EconomyObservation, FrontlineSupport, GameState, IntentEditAction, MineObservationAt,
         SourceCheck, StructureKind, StructureState, SupplyState, SwarmState,
+        WithdrawalServiceDefender,
     },
     terrain::RockFormation,
 };
@@ -967,42 +968,58 @@ fn strategic_intent_system(
                             sites: Option<&[u64]>,
                             defenders: &[&BotState],
                             allow_work: &mut dyn FnMut() -> bool| {
-        let mut requests = Vec::with_capacity(defenders.len());
+        let mut ids = Vec::with_capacity(defenders.len());
         for bot in defenders {
             if !allow_work() {
                 return Vec::new();
             }
-            requests.push(ChargerServiceDefender {
-                entity: Entity::from_bits(bot.id),
-                position: bot.position,
-                charge: Charge {
-                    current: bot.charge,
-                    max: bot.max_charge,
-                },
-            });
+            ids.push(Entity::from_bits(bot.id));
         }
-        let mut complete = true;
-        let timely = charger_service.timely_defenders_at(
+        charger_service.timely_defenders_at(
             owner,
             &grid,
-            &requests,
+            &ids,
             |entity| sites.is_none_or(|ids| ids.binary_search(&entity.to_bits()).is_ok()),
-            || {
-                complete &= allow_work();
-                complete
+            if sites.is_some() {
+                ServiceForecast::Handoff
+            } else {
+                ServiceForecast::Frontline
             },
-        );
-        if !complete {
-            return Vec::new();
-        }
-        timely.into_iter().map(Entity::to_bits).collect()
+            allow_work,
+        )
     };
     let frontline_service = |owner, bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
         estimate_service(owner, None, bots, work)
+            .into_iter()
+            .map(Entity::to_bits)
+            .collect()
     };
     let handoff_service =
         |owner, sites: &[u64], bots: &[&BotState], work: &mut dyn FnMut() -> bool| {
             estimate_service(owner, Some(sites), bots, work).len()
+        };
+    let withdrawal_service =
+        |owner, site, bots: &[WithdrawalServiceDefender<'_>], work: &mut dyn FnMut() -> bool| {
+            let mut deadlines = HashMap::new();
+            let mut ids = Vec::with_capacity(bots.len());
+            for request in bots {
+                if !work() {
+                    return false;
+                }
+                let id = Entity::from_bits(request.bot.id);
+                ids.push(id);
+                deadlines.insert(id, request.admission_deadline);
+            }
+            !charger_service
+                .timely_defenders_at(
+                    owner,
+                    &grid,
+                    &ids,
+                    |entity| entity.to_bits() == site,
+                    ServiceForecast::Withdrawal(&deadlines),
+                    work,
+                )
+                .is_empty()
         };
     let rout_safe = |owner, cell| {
         engagements
@@ -1013,6 +1030,7 @@ fn strategic_intent_system(
         frontline_support: FrontlineSupport {
             chargers: &charger_support,
             handoff_service: Some(&handoff_service),
+            withdrawal_service: Some(&withdrawal_service),
             rout_safe: Some(&rout_safe),
         },
         grid: &grid,
