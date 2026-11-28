@@ -218,10 +218,20 @@ pub struct ChargerSupport {
 pub type HandoffServiceQuery<'a> =
     dyn Fn(SwarmId, &[u64], &[&BotState], &mut dyn FnMut() -> bool) -> usize + 'a;
 
+pub struct WithdrawalServiceDefender<'a> {
+    pub bot: &'a BotState,
+    pub admission_deadline: f32,
+}
+
+/// Check recovery service for the displaced force, including empty Defenders that can still rotate.
+pub type WithdrawalServiceQuery<'a> =
+    dyn Fn(SwarmId, u64, &[WithdrawalServiceDefender<'_>], &mut dyn FnMut() -> bool) -> bool + 'a;
+
 #[derive(Clone, Copy, Default)]
 pub struct FrontlineSupport<'a> {
     pub chargers: &'a [ChargerSupport],
     pub handoff_service: Option<&'a HandoffServiceQuery<'a>>,
+    pub withdrawal_service: Option<&'a WithdrawalServiceQuery<'a>>,
     pub rout_safe: Option<&'a dyn Fn(SwarmId, IVec2) -> bool>,
 }
 
