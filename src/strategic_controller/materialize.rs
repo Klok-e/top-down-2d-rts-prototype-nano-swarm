@@ -477,6 +477,32 @@ impl TerritoryPaint {
         })
     }
 
+    fn project_threats(
+        &mut self,
+        owner: SwarmId,
+        state: &GameState<'_>,
+        may_add: impl Fn(IVec2) -> bool,
+        budget: &mut WorkBudget,
+    ) -> Option<HashMap<IVec2, u32>> {
+        let threats = projected_threats(
+            owner,
+            state,
+            |cell| {
+                self.new_tiles.contains(&cell) || (may_add(cell) && !owns_tile(owner, state, cell))
+            },
+            budget,
+        )?;
+        if !budget.spend(self.new_tiles.len()) {
+            return None;
+        }
+        for cell in &self.new_tiles {
+            self.threats = self
+                .threats
+                .saturating_add(threats.get(cell).copied().unwrap_or(0));
+        }
+        Some(threats)
+    }
+
     fn adds_tile(&self, owner: SwarmId, state: &GameState<'_>, cell: IVec2) -> bool {
         !owns_tile(owner, state, cell) && !self.new_tiles.contains(&cell)
     }
@@ -500,13 +526,10 @@ fn owns_tile(owner: SwarmId, state: &GameState<'_>, cell: IVec2) -> bool {
 fn projected_threats(
     owner: SwarmId,
     state: &GameState<'_>,
-    cells: &HashSet<IVec2>,
+    is_potential_tile: impl Fn(IVec2) -> bool,
     budget: &mut WorkBudget,
 ) -> Option<HashMap<IVec2, u32>> {
     let mut counts = HashMap::<IVec2, u32>::new();
-    if cells.is_empty() {
-        return Some(counts);
-    }
     if !budget.spend(state.bots.len() + state.structures.len()) {
         return None;
     }
@@ -528,7 +551,7 @@ fn projected_threats(
         );
     for position in hostiles {
         let cell = world_to_intent_cell(position);
-        if !cells.contains(&cell) {
+        if !is_potential_tile(cell) {
             continue;
         }
         if let Some(map) = state.reachability
@@ -565,21 +588,7 @@ fn reinforce_mine(
     let mut cells =
         [IVec2::ZERO, IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y].map(|offset| target + offset);
     cells.sort_by_key(|&cell| territory.adds_tile(owner, state, cell));
-    if !budget.spend(territory.new_tiles.len()) {
-        return None;
-    }
-    let mut potential_tiles = territory.new_tiles.clone();
-    potential_tiles.extend(
-        cells
-            .into_iter()
-            .filter(|&cell| territory.adds_tile(owner, state, cell)),
-    );
-    let threats = projected_threats(owner, state, &potential_tiles, budget)?;
-    for cell in &territory.new_tiles {
-        territory.threats = territory
-            .threats
-            .saturating_add(threats.get(cell).copied().unwrap_or(0));
-    }
+    let threats = territory.project_threats(owner, state, |cell| cells.contains(&cell), budget)?;
     for cell in cells {
         if desired.len() >= paint_capacity {
             break;
@@ -618,7 +627,31 @@ fn widen_frontline(
     budget: &mut WorkBudget,
 ) -> Option<()> {
     let mut territory = TerritoryPaint::observe(owner, state, desired, budget)?;
+    if territory.demand_with(false, 0) > supported || desired.len() >= paint_capacity {
+        return Some(());
+    }
     let heading = frontline.map_or(IVec2::ZERO, |front| front.direction);
+    let can_widen_at = |cell| {
+        let offset: IVec2 = cell - anchor;
+        let depth = offset.dot(heading);
+        // The fighting band is at most two tiles deep. Width grows sideways,
+        // so a rich economy cannot project new paint ahead of its Defenders.
+        offset.abs().max_element() <= 4
+            && depth <= 0
+            && depth >= -heading.length_squared().max(1)
+            && protected != Some(cell)
+            && state.grid.in_bounds(cell)
+            && (frontline.is_none()
+                || [IVec2::ZERO, IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y]
+                    .iter()
+                    .any(|offset| {
+                        state
+                            .grid
+                            .cell(cell + *offset)
+                            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+                    }))
+    };
+    let threats = territory.project_threats(owner, state, can_widen_at, budget)?;
     let mut queue =
         VecDeque::from([(anchor, ground.unwrap_or_else(|| intent_cell_center(anchor)))]);
     let mut visited = HashSet::from([anchor]);
@@ -628,28 +661,7 @@ fn widen_frontline(
                 return None;
             }
             let next = cell + step;
-            let offset = next - anchor;
-            // The fighting band is at most two tiles deep. Width grows sideways,
-            // so a rich economy cannot project new paint ahead of its Defenders.
-            let depth = offset.dot(heading);
-            if offset.abs().max_element() > 4
-                || depth > 0
-                || depth < -heading.length_squared().max(1)
-                || protected == Some(next)
-                || visited.contains(&next)
-            {
-                continue;
-            }
-            if frontline.is_some()
-                && ![IVec2::ZERO, IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y]
-                    .iter()
-                    .any(|offset| {
-                        state
-                            .grid
-                            .cell(next + *offset)
-                            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
-                    })
-            {
+            if visited.contains(&next) || !can_widen_at(next) {
                 continue;
             }
             let intent = DesiredIntent {
@@ -660,7 +672,12 @@ fn widen_frontline(
                 return Some(());
             }
             let added_tile = territory.adds_tile(owner, state, next);
-            if territory.demand_with(added_tile, 0) > supported {
+            let added_threats = if added_tile {
+                threats.get(&next).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            if territory.demand_with(added_tile, added_threats) > supported {
                 continue;
             }
             let Some(next_ground) = visible_ground(owner, state, ground, next, budget)? else {
@@ -670,6 +687,7 @@ fn widen_frontline(
             desired.insert(intent);
             if added_tile {
                 territory.new_tiles.insert(next);
+                territory.threats = territory.threats.saturating_add(added_threats);
             }
             primary.insert(next);
             queue.push_back((next, next_ground));

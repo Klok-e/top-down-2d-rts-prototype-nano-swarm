@@ -2783,6 +2783,122 @@ fn frontline_retargets_in_place_and_resumes_when_charger_service_recovers() {
 }
 
 #[test]
+fn a_weak_fighter_with_timely_service_cannot_support_an_advance_against_opposition() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::NanobotType,
+        strategic_controller::{
+            BotState, Controller, GameState, StructureKind, StructureState, SwarmState,
+        },
+        tuning::AutonomyTuning,
+    };
+
+    let owner = SwarmId::PLAYER;
+    let enemy = SwarmId(9);
+    let center = common::cell_world_center;
+    let home = center(IVec2::ZERO);
+    let edge = IVec2::X;
+    let next = edge + IVec2::X;
+    let mut grid = IntentGrid::new(24, 24);
+    let mut controller = Controller::new(owner);
+    let tuning = AutonomyTuning::default();
+    let swarms = [SwarmState {
+        id: owner,
+        home,
+        minerals: 100,
+        mineral_income_per_second: 0.0,
+    }];
+    let target = StructureState {
+        id: 10,
+        owner: enemy,
+        position: Some(center(6 * IVec2::X)),
+        kind: StructureKind::Facility,
+        operational: false,
+        health: 80,
+        max_health: 100,
+        minerals: 0,
+    };
+    let healthy = BotState {
+        id: 1,
+        owner,
+        kind: NanobotType::Defender,
+        position: home,
+        health: 100,
+        max_health: 100,
+        charge: 1.0,
+        max_charge: 1.0,
+        cargo: 0,
+        displacement: Vec2::ZERO,
+        defender_duty: Default::default(),
+    };
+    let mut bots = vec![
+        healthy,
+        BotState { id: 2, ..healthy },
+        BotState {
+            id: 3,
+            health: 10,
+            ..healthy
+        },
+    ];
+    let mut review = |grid: &mut IntentGrid, bots: &[BotState], tick, serviced| {
+        let service = |_, fighters: &[&BotState], spend: &mut dyn FnMut() -> bool| {
+            fighters
+                .iter()
+                .take_while(|_| spend())
+                .filter(|bot| bot.id == serviced)
+                .map(|bot| bot.id)
+                .collect()
+        };
+        let decision = controller.decide(
+            &tuning,
+            &GameState {
+                grid,
+                tick,
+                swarms: &swarms,
+                bots,
+                structures: &[target],
+                build_footprints: &[],
+                deposits: &[],
+                terrain: &[],
+                charge: &DEFAULT_CHARGE,
+                reachability: None,
+                route_query: None,
+                mine_query: None,
+                frontline_support: Default::default(),
+                frontline_service: Some(&service),
+                supply: None,
+                finished: false,
+            },
+        );
+        assert!(decision.reviewed, "{decision:?}");
+        apply_decision(grid, owner, &decision);
+    };
+    let has_front = |grid: &IntentGrid, at| {
+        grid.cell(at)
+            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+    };
+    review(&mut grid, &bots, 0, healthy.id);
+    assert!(has_front(&grid, edge));
+    for bot in &mut bots {
+        bot.position = center(edge);
+    }
+    bots.push(BotState {
+        id: 4,
+        owner: enemy,
+        position: center(next),
+        ..healthy
+    });
+    let period = tuning.controller_review_period_ticks;
+    review(&mut grid, &bots, period, 3);
+    assert!(has_front(&grid, edge));
+    assert!(
+        !has_front(&grid, next),
+        "a rotation slot that serves only the wounded Defender cannot sustain the attack"
+    );
+    review(&mut grid, &bots, 2 * period, healthy.id);
+    assert!(has_front(&grid, next));
+}
+
+#[test]
 fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_population_budget() {
     use std::collections::BTreeMap;
 
@@ -2792,16 +2908,22 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
             BotState, Controller, EconomyObservation, GameState, StructureKind, StructureState,
             SupplyState, SwarmState,
         },
-        tuning::{AutonomyTuning, LogisticsTuning},
+        tuning::{AutonomyTuning, ChargeTuning, LogisticsTuning},
     };
 
-    let run = |delivered_per_second, timely, hostile_workers, extra_tiles, overlap| {
+    let run = |delivered_per_second,
+               timely,
+               hostile_workers,
+               lateral_workers,
+               extra_tiles,
+               overlap| {
         let mut app = common::sim_app_with_population_demand();
         app.insert_resource(IntentGrid::new(24, 24));
         let owner = SwarmId::PLAYER;
         let enemy = SwarmId(9);
         let home = common::cell_world_center(IVec2::ZERO);
         let edge = common::cell_world_center(IVec2::X);
+        let lateral = IVec2::ONE;
         common::spawn_swarm_at(&mut app, home);
         install_empty_reachability(&mut app, [owner, enemy]);
         app.world_mut()
@@ -2823,6 +2945,19 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     .entity_mut(worker)
                     .insert(SwarmMember(enemy));
             }
+            if lateral_workers > 0 {
+                app.world_mut().resource_mut::<IntentGrid>().paint(
+                    lateral,
+                    IntentKind::Build,
+                    enemy,
+                );
+            }
+            for _ in 0..lateral_workers {
+                let worker = common::spawn_worker_at(app, common::cell_world_center(lateral));
+                app.world_mut()
+                    .entity_mut(worker)
+                    .insert(SwarmMember(enemy));
+            }
             app.update();
             let threats = app
                 .world()
@@ -2833,6 +2968,11 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         };
         let tuning = AutonomyTuning::default();
         let mut controller = Controller::new(owner);
+        let period = tuning.controller_review_period_ticks;
+        let charge = ChargeTuning {
+            per_pulse: 0.04,
+            ..*DEFAULT_CHARGE
+        };
         let swarms = [
             SwarmState {
                 id: owner,
@@ -2889,16 +3029,31 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                         .map(|bot| bot.id)
                         .collect()
                 };
+                let observed_bots: Vec<_> = bots
+                    .iter()
+                    .copied()
+                    .chain(
+                        (0..lateral_workers)
+                            .filter(|_| tick == 3 * period)
+                            .map(|id| BotState {
+                                id: 100 + id as u64,
+                                owner: enemy,
+                                kind: NanobotType::Worker,
+                                position: common::cell_world_center(lateral),
+                                ..bots[0]
+                            }),
+                    )
+                    .collect();
                 let decision = controller.decide(
                     &tuning,
                     &GameState {
                         grid: app.world().resource::<IntentGrid>(),
                         swarms: &swarms,
-                        bots,
+                        bots: &observed_bots,
                         structures: &[attack],
                         deposits: &[],
                         terrain: &[],
-                        charge: &DEFAULT_CHARGE,
+                        charge: &charge,
                         reachability: Some(app.world().resource::<SwarmReachabilityMap>()),
                         route_query: None,
                         mine_query: None,
@@ -2923,7 +3078,6 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                     &decision,
                 );
             };
-        let period = tuning.controller_review_period_ticks;
         review(&mut app, &bots, 0, 0.0, 1, 0);
         for bot in &mut bots {
             bot.position = edge;
@@ -2954,6 +3108,32 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
                 .iter()
                 .all(|&cell| reachability.contains(owner, cell, grid))
         );
+        let active_threats = app
+            .world()
+            .resource::<TerritorySnapshot>()
+            .threat_count(owner);
+        if lateral_workers > 0 {
+            assert!(
+                grid.cell(lateral)
+                    .unwrap()
+                    .has_owned(IntentKind::Build, enemy)
+            );
+            let can_cover_lateral = threats + lateral_workers <= 8;
+            assert_eq!(
+                frontline.contains(&lateral),
+                can_cover_lateral,
+                "paint at {lateral} activates {active_threats} Threats, and the force can support eight Defenders"
+            );
+            assert_eq!(
+                active_threats,
+                threats
+                    + if can_cover_lateral {
+                        lateral_workers
+                    } else {
+                        0
+                    }
+            );
+        }
         let demand = app
             .world()
             .resource::<PopulationDemand>()
@@ -2963,12 +3143,12 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
             grid.swarm_tiles(owner)
                 .len()
                 .div_ceil(2)
-                .max(threats as usize)
+                .max(active_threats as usize)
         );
-        let charge = &*DEFAULT_CHARGE;
-        let supported = (slots as f32 * charge.per_pulse
-            / (f32::from(charge.pulse_interval_ticks) * charge.drain_per_tick))
-            .floor() as u32;
+        let supported = (slots as f32
+            / (f32::from(charge.pulse_interval_ticks) * charge.drain_per_tick / charge.per_pulse)
+                .max(0.5))
+        .floor() as u32;
         assert!(
             demand
                 <= threats.max(if timely && delivered_per_second > 0.0 {
@@ -2979,9 +3159,9 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         );
         (frontline.len(), demand)
     };
-    let without_delivery = run(0.0, true, 0, 0, false);
-    let without_service = run(100.0, false, 0, 0, false);
-    let supplied = run(100.0, true, 0, 0, false);
+    let without_delivery = run(0.0, true, 0, 0, 0, false);
+    let without_service = run(100.0, false, 0, 0, 0, false);
+    let supplied = run(100.0, true, 0, 0, 0, false);
     assert!(
         supplied.0 > without_delivery.0 && supplied.0 > without_service.0,
         "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
@@ -2990,18 +3170,14 @@ fn delivered_minerals_and_timely_slots_widen_the_reachable_frontline_within_popu
         supplied.1 > without_delivery.1 && supplied.1 > without_service.1,
         "supplied {supplied:?}, without delivery {without_delivery:?}, without service {without_service:?}"
     );
-    let extra_territory = run(100.0, true, 0, 8, false);
+    let extra_territory = run(100.0, true, 0, 0, 10, false);
     assert!(
         extra_territory.0 < supplied.0,
         "existing territory {extra_territory:?}, supplied {supplied:?}"
     );
-    assert_eq!(extra_territory, run(100.0, true, 0, 8, true));
-    let active_threats = run(100.0, true, 7, 0, false);
-    assert!(
-        active_threats.0 < supplied.0,
-        "active threats {active_threats:?}, supplied {supplied:?}"
-    );
-    assert_eq!(active_threats.1, 7);
+    assert_eq!(extra_territory, run(100.0, true, 0, 0, 10, true));
+    run(100.0, true, 6, 2, 0, false);
+    run(100.0, true, 7, 2, 0, false);
 }
 
 #[test]

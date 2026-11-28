@@ -3,9 +3,11 @@ use super::{
     materialize::{
         cell_is_reachable, intent_cell_center, query_route, visible_ground, world_to_intent_cell,
     },
-    raid::{EdgeForce, RaidForces},
+    raid::{EdgeForce, RaidForces, fighter_strength},
     *,
 };
+
+const DEFENDERS_PER_ROTATION_SLOT: usize = 2;
 
 #[derive(Debug, Clone)]
 pub(super) struct Frontline {
@@ -36,6 +38,7 @@ pub(super) struct FrontlineReview<'a> {
     forces: RaidForces<'a>,
     at_edge: EdgeForce<'a>,
     timely_slots: usize,
+    sustainable_strength: f32,
 }
 
 impl<'a> FrontlineReview<'a> {
@@ -65,15 +68,30 @@ impl<'a> FrontlineReview<'a> {
         });
         let forces = RaidForces::observe(owner, state, budget);
         let at_edge = forces.at_edge(front.ground, &front.cells, owner, state, budget)?;
-        let timely_slots = if state.charge.drain_per_tick == 0.0 {
-            at_edge.fighters.len().div_ceil(2)
+        let (timely_slots, sustainable_strength) = if state.charge.drain_per_tick == 0.0 {
+            (
+                at_edge.fighters.len().div_ceil(DEFENDERS_PER_ROTATION_SLOT),
+                at_edge.strength,
+            )
         } else {
-            state
-                .frontline_service
-                .map_or_else(Vec::new, |service| {
-                    service(owner, &at_edge.fighters, &mut || budget.spend(1))
-                })
-                .len()
+            let timely = state.frontline_service.map_or_else(Vec::new, |service| {
+                service(owner, &at_edge.fighters, &mut || budget.spend(1))
+            });
+            if !budget.spend(timely.len() + at_edge.fighters.len()) {
+                return None;
+            }
+            let timely: HashSet<_> = timely.into_iter().collect();
+            let mut served = 0;
+            let mut served_strength = 0.0;
+            for bot in &at_edge.fighters {
+                if timely.contains(&bot.id) {
+                    served += 1;
+                    served_strength += fighter_strength(bot, state.charge);
+                }
+            }
+            // At most half the force rotates at once. Estimate two waves at
+            // the actual effective strength of the Defenders service can reach.
+            (served, served_strength * DEFENDERS_PER_ROTATION_SLOT as f32)
         };
         if budget.exhausted {
             return None;
@@ -83,6 +101,7 @@ impl<'a> FrontlineReview<'a> {
             forces,
             at_edge,
             timely_slots,
+            sustainable_strength,
         })
     }
 
@@ -111,14 +130,8 @@ impl<'a> FrontlineReview<'a> {
                     || front.shortfall_since.is_some()
                     || state.bots.iter().any(|bot| {
                         budget.spend(1)
-                            && bot.owner == owner
-                            && bot.kind == NanobotType::Defender
-                            && bot.health > 0
+                            && is_local_defender(bot, owner, front.edge)
                             && bot.charge <= state.charge.low_threshold
-                            && (world_to_intent_cell(bot.position) - front.edge)
-                                .abs()
-                                .max_element()
-                                <= 1
                     }))
             {
                 return self.shortfall(front, owner, state, budget);
@@ -162,14 +175,13 @@ impl<'a> FrontlineReview<'a> {
         front.holding = true;
         let required = EdgeForce::required_strength(opposition);
         let ready_to_fight = at_edge.can_fight(required);
-        let slots_needed = (required.ceil() as usize).div_ceil(2);
-        if !at_edge.fighters.is_empty() && timely_slots == 0
-            || ready_to_fight && timely_slots < slots_needed
-        {
+        let slots_needed = (required.ceil() as usize).div_ceil(DEFENDERS_PER_ROTATION_SLOT);
+        let can_sustain = timely_slots >= slots_needed && self.sustainable_strength >= required;
+        if !at_edge.fighters.is_empty() && timely_slots == 0 || ready_to_fight && !can_sustain {
             return self.shortfall(front, owner, state, budget);
         }
         if !ready_to_fight || !at_edge.arrived {
-            if timely_slots >= slots_needed {
+            if can_sustain {
                 front.shortfall_since = None;
             }
             return Some(front);
@@ -210,15 +222,11 @@ impl<'a> FrontlineReview<'a> {
             if !budget.spend(1) {
                 return None;
             }
-            if bot.owner == owner
-                && bot.kind == NanobotType::Defender
-                && bot.health > 0
-                && (world_to_intent_cell(bot.position) - front.edge)
-                    .abs()
-                    .max_element()
-                    <= 1
-            {
-                local_defenders.push(*bot);
+            if is_local_defender(bot, owner, front.edge) {
+                local_defenders.push(WithdrawalServiceDefender {
+                    bot,
+                    admission_deadline: withdrawal_admission_deadline(bot, state.charge),
+                });
                 local_ids.insert(bot.id);
             }
         }
@@ -274,27 +282,19 @@ impl<'a> FrontlineReview<'a> {
                 vec![end]
             };
             let destination = waypoints.last().copied().unwrap_or(front.ground);
-            if let Some(site) = site {
-                let Some(service) = state.frontline_support.handoff_service else {
-                    continue;
-                };
-                // A stocked Charger may already owe every mineral to active rotations.
-                // Check the displaced force's service once it reaches the entrance.
-                if !budget.spend(local_defenders.len()) {
-                    return None;
-                }
-                for bot in &mut local_defenders {
-                    bot.position = destination;
-                }
-                let returning = local_defenders.iter().collect::<Vec<_>>();
-                if world_to_intent_cell(destination) == front.edge
-                    || service(owner, &[site.id], &returning, &mut || budget.spend(1)) == 0
-                {
-                    continue;
-                }
-            }
             let target = world_to_intent_cell(destination);
             if !cell_is_reachable(owner, state, target, budget)? {
+                continue;
+            }
+            if let Some(site) = site
+                && (target == front.edge
+                    || !state
+                        .frontline_support
+                        .withdrawal_service
+                        .is_some_and(|service| {
+                            service(owner, site.id, &local_defenders, &mut || budget.spend(1))
+                        }))
+            {
                 continue;
             }
             if target == front.edge {
@@ -314,6 +314,31 @@ impl<'a> FrontlineReview<'a> {
             break;
         }
         Some(front)
+    }
+}
+
+fn is_local_defender(bot: &BotState, owner: SwarmId, edge: IVec2) -> bool {
+    bot.owner == owner
+        && bot.kind == NanobotType::Defender
+        && bot.health > 0
+        && (world_to_intent_cell(bot.position) - edge)
+            .abs()
+            .max_element()
+            <= 1
+}
+
+fn withdrawal_admission_deadline(bot: &BotState, charge: &crate::tuning::ChargeTuning) -> f32 {
+    if charge.empty_health_damage == 0 || (charge.drain_per_tick == 0.0 && bot.charge > 0.0) {
+        return f32::INFINITY;
+    }
+    let pulses_to_death = bot.health.div_ceil(charge.empty_health_damage);
+    let pulse_interval = f32::from(charge.empty_damage_interval_ticks);
+    // An empty Defender may be due for its next damage pulse immediately.
+    // Admission to a rotation stops empty-Charge damage during travel and recharge.
+    if bot.charge <= 0.0 {
+        pulses_to_death.saturating_sub(1) as f32 * pulse_interval
+    } else {
+        bot.charge / charge.drain_per_tick + pulses_to_death as f32 * pulse_interval
     }
 }
 

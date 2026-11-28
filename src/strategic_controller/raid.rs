@@ -15,7 +15,7 @@ pub(super) struct RaidForces<'a> {
 pub(super) struct EdgeForce<'a> {
     pub(super) fighters: Vec<&'a BotState>,
     pub(super) arrived: bool,
-    strength: f32,
+    pub(super) strength: f32,
 }
 
 impl EdgeForce<'_> {
@@ -43,9 +43,7 @@ impl<'a> RaidForces<'a> {
             if bot.kind != NanobotType::Defender || bot.health == 0 || !bot.position.is_finite() {
                 continue;
             }
-            let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
-            let strength =
-                health * crate::nanobot::charge_strength_multiplier(bot.charge, state.charge);
+            let strength = fighter_strength(bot, state.charge);
             if bot.owner == owner {
                 if bot.charge > state.charge.low_threshold
                     && strength > 0.0
@@ -136,4 +134,9 @@ impl<'a> RaidForces<'a> {
         }
         Some(strength)
     }
+}
+
+pub(super) fn fighter_strength(bot: &BotState, charge: &crate::tuning::ChargeTuning) -> f32 {
+    let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
+    health * crate::nanobot::charge_strength_multiplier(bot.charge, charge)
 }
