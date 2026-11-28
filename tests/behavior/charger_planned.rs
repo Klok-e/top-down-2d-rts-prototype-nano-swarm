@@ -432,6 +432,97 @@ fn stranded_defender_takes_the_alternate_charger_before_a_later_low_defender() {
     );
 }
 
+#[test]
+fn interrupted_charger_travel_rebooks_from_the_release_position() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{InteractionRegion, RemainingTravel};
+
+    let mut app = common::sim_app_with_movement();
+    app.add_plugins(ChargePlugin);
+    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let origin_cell = IVec2::ZERO;
+    let alternate_cell = IVec2::X;
+    let destination_cell = 2 * IVec2::X;
+    let [origin_site, alternate, destination] = [origin_cell, alternate_cell, destination_cell]
+        .map(|cell| {
+            let charger = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, cell);
+            app.world_mut().get_mut::<Charger>(charger).unwrap().amount = 1;
+            charger
+        });
+    app.world_mut()
+        .get_mut::<Transform>(alternate)
+        .unwrap()
+        .translation
+        .y += 180.;
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.bot_speed = 5.;
+        tuning.charge.low_threshold = 14.;
+        tuning.charge.drain_per_tick = 0.1;
+        tuning.charge.pulse_interval_ticks = 120;
+        tuning.charge.per_pulse = 360.;
+        tuning.charge.material_per_pulse = 1;
+        tuning.charge.max_defenders_per_charger = 1;
+    }
+    app.update();
+
+    let origin = common::cell_world_center(origin_cell);
+    let target_position =
+        InteractionRegion::structure(app.world().get::<Transform>(origin_site).unwrap())
+            .approach(origin + Vec2::Y * 100.);
+    let trip_start = origin + Vec2::splat(80.);
+    let destination_region =
+        InteractionRegion::structure(app.world().get::<Transform>(destination).unwrap());
+    let booked_position =
+        destination_region.approach(common::cell_world_center(destination_cell) + Vec2::Y * 100.);
+    book_charging_defender(&mut app, destination, booked_position, 50);
+    let traveller = common::spawn_defender_at(&mut app, trip_start);
+    app.world_mut().entity_mut(traveller).insert((
+        ChargerAssignment {
+            charger: destination,
+        },
+        destination_region.movement_from(trip_start),
+        Charge {
+            current: 13.,
+            max: 360.,
+        },
+    ));
+    let target = common::spawn_defender_at(&mut app, target_position);
+    app.world_mut().entity_mut(target).insert(Charge {
+        current: 24.,
+        max: 360.,
+    });
+    let reserve = common::spawn_defender_at(&mut app, origin - Vec2::Y * 100.);
+    app.world_mut().entity_mut(reserve).insert(Charge {
+        current: 360.,
+        max: 360.,
+    });
+
+    // Take the forecast while the traveller is still nearer the origin Charger.
+    for _ in 0..10 {
+        app.update();
+    }
+    assert!(app.world().get::<RemainingTravel>(traveller).is_some());
+    let forecast = forecast_for(&mut app, &[target]);
+
+    for _ in 0..62 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Charger>(destination).unwrap().amount, 0);
+    assert_eq!(
+        app.world()
+            .get::<ChargerAssignment>(traveller)
+            .unwrap()
+            .charger,
+        alternate
+    );
+    for _ in 0..150 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Charger>(origin_site).unwrap().amount, 0);
+    assert!(app.world().get::<Charge>(target).unwrap().current > 300.);
+    assert_eq!(forecast, [target]);
+}
+
 fn spawn_expiring_defender(app: &mut App, position: Vec2) -> Entity {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::EmptyChargeProgress;
     let entity = common::spawn_defender_at(app, position);

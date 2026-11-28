@@ -1154,7 +1154,7 @@ fn charger_availability_samples_forecast_timely_waves_for_near_term_demand() {
     app.world_mut()
         .get_mut::<Charge>(committed)
         .unwrap()
-        .current = 0.018;
+        .current = 0.2;
     app.world_mut()
         .entity_mut(committed)
         .insert(ChargerAssignment {

@@ -177,6 +177,35 @@ pub(super) fn charge_window(defender: ChargerServiceDefender, tuning: &Tuning) -
 pub(super) struct Trip {
     pub(super) ticks: f32,
     pub(super) endpoint: Vec2,
+    waypoints: Vec<Vec2>,
+}
+
+impl Trip {
+    fn position_after(
+        &self,
+        mut position: Vec2,
+        mut distance: f32,
+        allow_work: &mut dyn FnMut() -> bool,
+    ) -> Option<Vec2> {
+        let waypoints = if self.waypoints.is_empty() {
+            std::slice::from_ref(&self.endpoint)
+        } else {
+            &self.waypoints
+        };
+        for &waypoint in waypoints {
+            if !allow_work() {
+                return None;
+            }
+            let leg = waypoint - position;
+            let length = leg.length();
+            if distance < length {
+                return Some(position + leg * (distance / length));
+            }
+            position = waypoint;
+            distance -= length;
+        }
+        Some(position)
+    }
 }
 
 pub(super) fn route_to(
@@ -197,6 +226,7 @@ pub(super) fn route_to(
         return Some(Trip {
             ticks: 0.0,
             endpoint: from,
+            waypoints: Vec::new(),
         });
     }
     if navigation
@@ -206,6 +236,7 @@ pub(super) fn route_to(
         return (straight <= max_ticks * speed).then_some(Trip {
             ticks: straight / speed,
             endpoint: closest,
+            waypoints: Vec::new(),
         });
     }
     let RouteOutcome::Found(route) =
@@ -215,7 +246,7 @@ pub(super) fn route_to(
     };
     let mut prev = from;
     let mut distance = 0.0;
-    for waypoint in route.waypoints {
+    for &waypoint in &route.waypoints {
         if !allow_work() {
             return None;
         }
@@ -225,5 +256,6 @@ pub(super) fn route_to(
     (distance <= max_ticks * speed).then_some(Trip {
         ticks: distance / speed,
         endpoint: prev,
+        waypoints: route.waypoints,
     })
 }

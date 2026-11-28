@@ -48,7 +48,9 @@ struct ScheduledPulse {
     defender: ForecastDefender,
     site: usize,
     at: f32,
+    departure: f32,
     arrival: f32,
+    trip: Option<Trip>,
     work_from: f32,
     timely: bool,
     complete: bool,
@@ -218,20 +220,20 @@ impl ChargerService<'_, '_> {
                     queue.releasing.push(defender);
                     continue;
                 };
-                let travel = if blocked {
-                    f32::INFINITY
+                let (travel, trip) = if blocked {
+                    (f32::INFINITY, None)
                 } else if let Some(remaining) = remaining {
-                    remaining.0 / self.tuning.logistics.bot_speed
+                    (remaining.0 / self.tuning.logistics.bot_speed, None)
                 } else {
-                    route_to(
+                    let trip = route_to(
                         navigation,
                         position,
                         queue.sites[site].region,
                         f32::INFINITY,
                         &self.tuning,
                         &mut allow_work,
-                    )
-                    .map_or(f32::INFINITY, |trip| trip.ticks)
+                    );
+                    (trip.as_ref().map_or(f32::INFINITY, |trip| trip.ticks), trip)
                 };
                 let saved_ticks = pulse.map_or(0, |pulse| pulse.ticks_elapsed);
                 let work_ticks = self
@@ -246,7 +248,9 @@ impl ChargerService<'_, '_> {
                     defender,
                     site,
                     at,
+                    departure: 0.,
                     arrival: travel.ceil(),
+                    trip,
                     work_from: if progress.is_some() {
                         0.
                     } else {
@@ -345,7 +349,19 @@ impl RotationQueue {
                     site.last_consumer = Some(pulse.defender.priority.combat_key);
                 }
             }
-            self.release_finished(now, tuning);
+            if self
+                .sites
+                .iter()
+                .all(|site| !site.accepts_new || site.minerals == 0)
+            {
+                break;
+            }
+            if self
+                .release_finished(now, navigation, tuning, allow_work)
+                .is_none()
+            {
+                return Vec::new();
+            }
             if self
                 .admit(now, navigation, tuning, &forecast, allow_work)
                 .is_none()
@@ -355,10 +371,6 @@ impl RotationQueue {
             if matches!(forecast, ServiceForecast::Frontline)
                 && supported.len() >= defender_rotation_capacity(self.living) as usize
                 || !self.has_pending_target(now, tuning, targets, &forecast)
-                || self
-                    .sites
-                    .iter()
-                    .all(|site| !site.accepts_new || site.minerals == 0)
             {
                 break;
             }
@@ -380,23 +392,39 @@ impl RotationQueue {
         supported
     }
 
-    fn release_finished(&mut self, now: f32, tuning: &Tuning) {
+    fn release_finished(
+        &mut self,
+        now: f32,
+        navigation: &Navigation,
+        tuning: &Tuning,
+        allow_work: &mut dyn FnMut() -> bool,
+    ) -> Option<()> {
+        let mut exhausted = false;
         self.active.retain_mut(|pulse| {
             let site = &mut self.sites[pulse.site];
-            if !pulse.complete && site.last_consumer.is_none() {
+            if exhausted || !pulse.complete && site.last_consumer.is_none() {
                 return true;
             }
-            let defender = &mut pulse.defender;
             // Travellers already passed arrival, and earlier workers already
             // checked stock. Both still occupy their slot at this admission.
             let delayed = !pulse.complete
                 && site.last_consumer.is_some_and(|consumer| {
-                    pulse.work_from > now || defender.priority.combat_key < consumer
+                    pulse.work_from > now || pulse.defender.priority.combat_key < consumer
                 });
             let release = if delayed { now + 1. } else { now };
-            if now >= pulse.arrival && !site.region.contains(defender.state.position) {
-                defender.state.position = site.region.approach(defender.state.position);
-            }
+            let Some(position) = pulse.position_at_release(
+                now,
+                release,
+                site.region,
+                navigation,
+                tuning,
+                allow_work,
+            ) else {
+                exhausted = true;
+                return true;
+            };
+            let defender = &mut pulse.defender;
+            defender.state.position = position;
             defender.state.charge.current = defender.charge_at(release, &tuning.charge);
             defender.charge_tick = release;
             defender.priority.duty = DefenderRotationDuty::Staged;
@@ -404,6 +432,9 @@ impl RotationQueue {
             site.slots_used -= 1;
             false
         });
+        if exhausted {
+            return None;
+        }
         self.releasing.retain(|defender| {
             if defender.charge_tick <= now {
                 self.waiting.push(defender.wait(tuning));
@@ -412,6 +443,7 @@ impl RotationQueue {
                 true
             }
         });
+        Some(())
     }
 
     fn has_pending_target(
@@ -478,12 +510,12 @@ impl RotationQueue {
         for (index, _) in candidates.into_iter().take(places) {
             let waiting = &self.waiting[index];
             let mut defender = waiting.defender;
-            if let Some((site, travel)) =
+            if let Some((site, trip)) =
                 self.nearest_site(navigation, tuning, defender.state.position, allow_work)
             {
                 // A fresh assignment adds movement after this tick's movement phase,
                 // even if the Defender is already at the pad.
-                let arrival = now + travel.max(1.);
+                let arrival = now + trip.ticks.ceil().max(1.);
                 let at = first_pulse_after_arrival(arrival, &tuning.charge);
                 let timely = match forecast {
                     ServiceForecast::Withdrawal { .. } => true,
@@ -494,7 +526,9 @@ impl RotationQueue {
                     defender,
                     site,
                     at,
+                    departure: now,
                     arrival,
+                    trip: Some(trip),
                     work_from: arrival + 1.,
                     timely,
                     complete: false,
@@ -516,8 +550,8 @@ impl RotationQueue {
         tuning: &Tuning,
         position: Vec2,
         allow_work: &mut dyn FnMut() -> bool,
-    ) -> Option<(usize, f32)> {
-        let mut nearest: Option<(f32, u64, usize)> = None;
+    ) -> Option<(usize, Trip)> {
+        let mut nearest: Option<(Trip, u64, usize)> = None;
         for (index, site) in self.sites.iter().enumerate() {
             if !allow_work() {
                 return None;
@@ -528,27 +562,73 @@ impl RotationQueue {
             {
                 continue;
             }
-            if let Some(trip) = route_to(
+            let Some(trip) = route_to(
                 navigation,
                 position,
                 site.region,
                 f32::INFINITY,
                 tuning,
                 allow_work,
-            ) {
-                let travel = trip.ticks;
-                if nearest.is_none_or(|(best, key, ..)| {
-                    travel.total_cmp(&best).then(site.key.cmp(&key)).is_lt()
-                }) {
-                    nearest = Some((travel, site.key, index));
-                }
+            ) else {
+                continue;
+            };
+            if nearest.as_ref().is_none_or(|(best, key, ..)| {
+                trip.ticks
+                    .total_cmp(&best.ticks)
+                    .then(site.key.cmp(key))
+                    .is_lt()
+            }) {
+                nearest = Some((trip, site.key, index));
             }
         }
-        nearest.map(|(travel, _, index)| (index, travel.ceil()))
+        nearest.map(|(trip, _, index)| (index, trip))
     }
 }
 
 impl ScheduledPulse {
+    fn position_at_release(
+        &self,
+        now: f32,
+        release: f32,
+        region: InteractionRegion,
+        navigation: &Navigation,
+        tuning: &Tuning,
+        allow_work: &mut dyn FnMut() -> bool,
+    ) -> Option<Vec2> {
+        let position = self.defender.state.position;
+        if now >= self.arrival {
+            return Some(match &self.trip {
+                Some(trip) => trip.endpoint,
+                None if region.contains(position) => position,
+                None => region.approach(position),
+            });
+        }
+        let elapsed = release - self.departure;
+        if !self.arrival.is_finite() || elapsed <= 0. {
+            return Some(position);
+        }
+        // RemainingTravel supplies the live trip's duration. Resolve the geometry
+        // only when dry stock interrupts that trip before arrival.
+        let estimated;
+        let trip = if let Some(trip) = &self.trip {
+            trip
+        } else {
+            estimated = route_to(
+                navigation,
+                position,
+                region,
+                f32::INFINITY,
+                tuning,
+                allow_work,
+            );
+            let Some(trip) = &estimated else {
+                return allow_work().then_some(position);
+            };
+            trip
+        };
+        trip.position_after(position, elapsed * tuning.logistics.bot_speed, allow_work)
+    }
+
     fn consume(&mut self, minerals: &mut u32, tuning: &ChargeTuning) {
         *minerals = minerals.saturating_sub(tuning.material_per_pulse);
         let defender = &mut self.defender;
@@ -618,7 +698,9 @@ mod tests {
                 defender: booked,
                 site: 0,
                 at: 1.,
+                departure: 0.,
                 arrival: 0.,
+                trip: None,
                 work_from: 0.,
                 timely: false,
                 complete: false,
