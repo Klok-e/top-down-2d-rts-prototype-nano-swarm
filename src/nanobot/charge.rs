@@ -575,13 +575,12 @@ fn find_swarm_capacity_aware_charger(
 ) -> Option<(Entity, InteractionRegion)> {
     let position = defender.position;
     let speed = tuning.logistics.bot_speed;
-    let pulse_at = |distance: f32| {
-        let arrival = if distance > 0.0 {
+    let travel_ticks = |distance: f32| {
+        if distance > 0.0 {
             distance / speed
         } else {
             0.0
-        };
-        first_pulse_after_arrival(arrival, &tuning.charge)
+        }
     };
     let mut candidates = chargers
         .iter()
