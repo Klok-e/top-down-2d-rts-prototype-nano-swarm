@@ -281,7 +281,7 @@ impl RotationQueue {
             if let Some((site, travel)) =
                 self.nearest_site(navigation, tuning, defender.position, allow_work)
             {
-                let at = now + travel + f32::from(tuning.charge.pulse_interval_ticks);
+                let at = first_pulse_after_arrival(now + travel, &tuning.charge);
                 let timely = match forecast {
                     ServiceForecast::Withdrawal(deadlines) => deadlines
                         .get(&defender.entity)
@@ -317,7 +317,7 @@ impl RotationQueue {
         position: Vec2,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Option<(usize, f32)> {
-        let mut nearest: Option<(f32, u64, usize, f32)> = None;
+        let mut nearest: Option<(f32, u64, usize)> = None;
         for (index, site) in self.sites.iter().enumerate() {
             if !allow_work() {
                 return None;
@@ -336,15 +336,15 @@ impl RotationQueue {
                 tuning,
                 allow_work,
             ) {
-                let distance = position.distance_squared(trip.endpoint);
+                let travel = trip.ticks;
                 if nearest.is_none_or(|(best, key, ..)| {
-                    distance.total_cmp(&best).then(site.key.cmp(&key)).is_lt()
+                    travel.total_cmp(&best).then(site.key.cmp(&key)).is_lt()
                 }) {
-                    nearest = Some((distance, site.key, index, trip.ticks.ceil()));
+                    nearest = Some((travel, site.key, index));
                 }
             }
         }
-        nearest.map(|(_, _, index, travel)| (index, travel))
+        nearest.map(|(travel, _, index)| (index, travel.ceil()))
     }
 }
 
