@@ -11,3 +11,5 @@
 
 - Strategic Controller test snapshots repeat optional runtime observation fields across dozens of fixtures. Centralize the empty observations in the test builders so adding a planner input only changes fixtures that exercise it.
 - Offscreen fixtures that replace the authored `IntentGrid` with different dimensions can silently hide Defend paint because `ZoneMaterial` still uses the authored dimensions. Match the authored dimensions or rebuild the material in the fixture so captures show the same paint the simulation owns.
+
+- Charger and production placement call `ConstructionAccess::accepts`, which returns `false` for both rejected and pending sites. Callers inspect `AccessLayout::is_pending` separately to avoid passing unresolved candidates. Return `AccessStatus` from the placement check so callers can distinguish a definitive rejection from a pending route check directly.
