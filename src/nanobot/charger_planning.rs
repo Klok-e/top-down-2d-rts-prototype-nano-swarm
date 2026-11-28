@@ -23,7 +23,8 @@ use super::{
     RemainingTravel, SupportCondition, Swarm, SwarmId, SwarmMember, WorkBlocked,
     charge::CHARGER_DELIVERY_ALLOWANCE_TICKS,
     charger_service::{
-        ChargerService, ChargerServiceDefender, ServiceSite, charge_window, pick_service, route_to,
+        ChargerService, ChargerServiceDefender, PendingService, ServiceForecast, charge_window,
+        route_to,
     },
     combat_key,
     construction_access::ConstructionAccess,
@@ -696,7 +697,7 @@ fn estimate_supply(
     transform: &Transform,
     build_work: Option<u32>,
     allow_work: &mut dyn FnMut() -> bool,
-) -> Option<ServiceSite> {
+) -> Option<PendingService> {
     let region = InteractionRegion::structure(transform);
     let position = transform.translation.truncate();
     let completion = if let Some(work_ticks) = build_work {
@@ -730,18 +731,11 @@ fn estimate_supply(
             allow_work,
         )?
     };
-    (delivery.ready <= recovery_ticks(tuning))
-        .then(|| delivery_at(entity, region, delivery, tuning))
+    (delivery.ready <= recovery_ticks(tuning)).then(|| delivery_at(region, delivery, tuning))
 }
 
-fn delivery_at(
-    entity: Entity,
-    region: InteractionRegion,
-    delivery: Delivery,
-    tuning: &Tuning,
-) -> ServiceSite {
-    ServiceSite::pending(
-        entity,
+fn delivery_at(region: InteractionRegion, delivery: Delivery, tuning: &Tuning) -> PendingService {
+    PendingService::new(
         region,
         delivery.amount,
         delivery.ready,
@@ -751,7 +745,7 @@ fn delivery_at(
 }
 
 fn score_service(
-    site: &mut ServiceSite,
+    site: &mut PendingService,
     navigation: &Navigation,
     tuning: &Tuning,
     defenders: &[ChargerServiceDefender],
@@ -894,12 +888,7 @@ fn rank_sites(
             &mut allow_site,
         );
         if let Some(quote) = routes.pending_delivery.take() {
-            let mut pending = delivery_at(
-                Entity::PLACEHOLDER,
-                InteractionRegion::structure(&transform),
-                quote,
-                tuning,
-            );
+            let mut pending = delivery_at(InteractionRegion::structure(&transform), quote, tuning);
             let (timely, covered) =
                 score_service(&mut pending, navigation, tuning, defenders, &mut allow_site);
             if !covered.is_empty() {
@@ -1072,17 +1061,19 @@ pub fn charger_auto_creation_system(
         if defenders.is_empty() || work.stock.is_empty() && work.inbound.is_empty() {
             continue;
         }
-        let mut stocked = service.stocked_sites(swarm, &grid, &mut allow_work);
-        defenders.retain(|&defender| {
-            !pick_service(
-                navigation,
-                tuning,
-                &mut stocked,
-                defender,
-                0.0,
-                &mut allow_work,
-            )
-        });
+        let targets = defenders
+            .iter()
+            .map(|defender| defender.entity)
+            .collect::<Vec<_>>();
+        let covered = service.timely_defenders_at(
+            swarm,
+            &grid,
+            &targets,
+            |_| true,
+            ServiceForecast::Handoff,
+            &mut allow_work,
+        );
+        defenders.retain(|defender| !covered.contains(&defender.entity));
 
         for (entity, transform, _, plan, ..) in &existing {
             let Some(reservation) = reservations.get_mut(entity) else {
@@ -1112,12 +1103,8 @@ pub fn charger_auto_creation_system(
                 && covered.is_empty()
                 && now - reservation.last_viable_progress() <= PROGRESS_GRACE
             {
-                let mut pending = delivery_at(
-                    *entity,
-                    InteractionRegion::structure(transform),
-                    quote,
-                    tuning,
-                );
+                let mut pending =
+                    delivery_at(InteractionRegion::structure(transform), quote, tuning);
                 let (_, provisionally_covered) = score_service(
                     &mut pending,
                     navigation,

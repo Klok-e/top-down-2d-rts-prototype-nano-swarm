@@ -8,22 +8,50 @@ pub(crate) enum ServiceForecast {
     Withdrawal { hold_site: Option<Entity> },
 }
 
-struct WaitingDefender {
-    defender: ChargerServiceDefender,
+#[derive(Clone, Copy)]
+struct ForecastDefender {
+    state: ChargerServiceDefender,
     priority: DefenderRotationCandidate,
+    charge_tick: f32,
+    // Remaining unassigned ticks at empty Charge, including the lethal tick.
+    empty_life: f32,
+    needs_first_pulse: bool,
+}
+
+impl ForecastDefender {
+    fn charge_at(&self, now: f32, tuning: &ChargeTuning) -> f32 {
+        (self.state.charge.current - (now - self.charge_tick) * tuning.drain_per_tick).max(0.)
+    }
+
+    fn wait(mut self, tuning: &Tuning) -> WaitingDefender {
+        if self.state.charge.current > tuning.charge.drain_per_tick {
+            let interval = f32::from(tuning.charge.empty_damage_interval_ticks);
+            self.empty_life = (self.empty_life / interval).ceil() * interval;
+        }
+        let (depletion, low) = charge_window(self.state, tuning);
+        let first_empty = (depletion.ceil() - 1.).max(0.);
+        WaitingDefender {
+            low_at: self.charge_tick + (low.ceil() - 1.).max(0.),
+            admission_deadline: self.charge_tick + first_empty + self.empty_life - 1.,
+            defender: self,
+        }
+    }
+}
+
+struct WaitingDefender {
+    defender: ForecastDefender,
     low_at: f32,
     admission_deadline: f32,
 }
 
 struct ScheduledPulse {
-    entity: Entity,
-    key: u64,
+    defender: ForecastDefender,
     site: usize,
     at: f32,
-    first: bool,
-    charge_before: f32,
-    max_charge: f32,
+    arrival: f32,
+    work_from: f32,
     timely: bool,
+    complete: bool,
 }
 
 impl ChargerService<'_, '_> {
@@ -100,26 +128,29 @@ impl ChargerService<'_, '_> {
             ServiceForecast::Withdrawal { hold_site, .. } => hold_site,
             _ => None,
         };
-        let mut sites = self.stocked_sites_with_navigation(
-            navigation,
-            swarm,
-            grid,
-            recovery_site,
-            &mut allow_work,
-        );
-        if let Some(defender) = sites.iter().find_map(|site| {
-            site.first_existing_pulse
-                .filter(|defender| targets.contains(defender))
-        }) {
-            return vec![defender];
+        let mut queue = RotationQueue::default();
+        for (entity, charger, transform, owner, condition, identity) in &self.chargers {
+            if !allow_work() {
+                return Vec::new();
+            }
+            if self.swarms.get(owner.0) == Ok(&swarm)
+                && charger_can_serve_in_owned_zone(charger, swarm, condition, grid)
+            {
+                queue.sites.push(StockedSite {
+                    entity,
+                    key: combat_key(entity, identity),
+                    region: InteractionRegion::structure(transform),
+                    minerals: charger.amount,
+                    accepts_new: accepts(entity),
+                    slots_used: 0,
+                    last_consumer: None,
+                });
+            }
         }
-        let mut releases: Vec<_> = sites
-            .iter()
-            .flat_map(|site| &site.occupied_slots)
-            .copied()
-            .collect();
-        let mut waiting = Vec::new();
-        let mut living = 0;
+        if !queue.sites.iter().any(|site| site.accepts_new) {
+            return Vec::new();
+        }
+        queue.sites.sort_unstable_by_key(|site| site.entity);
         for (
             entity,
             kind,
@@ -133,6 +164,9 @@ impl ChargerService<'_, '_> {
             assigned,
             progress,
             empty_charge,
+            pulse,
+            remaining,
+            blocked,
         ) in &self.defenders
         {
             if !allow_work() {
@@ -144,66 +178,94 @@ impl ChargerService<'_, '_> {
             {
                 continue;
             }
-            living += 1;
-            if let Some(target) = assigned
-                .map(|a| a.charger)
-                .or_else(|| progress.map(|p| p.charger))
-            {
-                if !sites.iter().any(|s| s.entity == target) {
-                    releases.push(1.0);
-                }
-                continue;
-            }
-            if routing {
-                continue;
-            }
-            let defender = ChargerServiceDefender {
-                entity,
-                position: position.translation.truncate(),
-                charge: *charge,
-            };
-            let (_, low_at) = charge_window(defender, &self.tuning);
-            if low_at.is_finite() {
-                let admission_deadline = if matches!(forecast, ServiceForecast::Withdrawal { .. }) {
-                    health.map_or(f32::INFINITY, |health| {
-                        empty_charge_death_tick(
-                            charge.current,
-                            health.current,
-                            empty_charge.map_or(0, |progress| progress.ticks_elapsed),
-                            &self.tuning.charge,
-                        )
-                    })
-                } else {
-                    f32::INFINITY
-                };
-                waiting.push(WaitingDefender {
-                    defender,
-                    low_at: low_at.ceil(),
-                    admission_deadline,
-                    priority: DefenderRotationCandidate {
-                        entity,
-                        combat_key: combat_key(entity, identity),
-                        charge: defender.charge.current,
-                        duty: if responding {
-                            DefenderRotationDuty::Tactical
-                        } else {
-                            DefenderRotationDuty::Staged
-                        },
+            queue.living += 1;
+            let position = position.translation.truncate();
+            let key = combat_key(entity, identity);
+            let empty_ticks = empty_charge.map_or(0, |progress| progress.ticks_elapsed);
+            let empty_life = health.map_or(f32::INFINITY, |health| {
+                empty_charge_death_tick(0., health.current, empty_ticks, &self.tuning.charge) + 1.
+            });
+            let mut defender = ForecastDefender {
+                state: ChargerServiceDefender {
+                    entity,
+                    position,
+                    charge: *charge,
+                },
+                priority: DefenderRotationCandidate {
+                    entity,
+                    combat_key: key,
+                    charge: charge.current,
+                    duty: if responding {
+                        DefenderRotationDuty::Tactical
+                    } else {
+                        DefenderRotationDuty::Staged
                     },
+                },
+                charge_tick: 0.,
+                empty_life,
+                needs_first_pulse: true,
+            };
+            if let Some(target) = assigned
+                .map(|assignment| assignment.charger)
+                .or_else(|| progress.map(|progress| progress.charger))
+            {
+                let Ok(site) = queue
+                    .sites
+                    .binary_search_by_key(&target, |site| site.entity)
+                else {
+                    defender.state.charge.current = defender.charge_at(1., &self.tuning.charge);
+                    defender.charge_tick = 1.;
+                    queue.releasing.push(defender);
+                    continue;
+                };
+                let travel = if blocked {
+                    f32::INFINITY
+                } else if let Some(remaining) = remaining {
+                    remaining.0 / self.tuning.logistics.bot_speed
+                } else {
+                    route_to(
+                        navigation,
+                        position,
+                        queue.sites[site].region,
+                        f32::INFINITY,
+                        &self.tuning,
+                        &mut allow_work,
+                    )
+                    .map_or(f32::INFINITY, |trip| trip.ticks)
+                };
+                let saved_ticks = pulse.map_or(0, |pulse| pulse.ticks_elapsed);
+                let work_ticks = self
+                    .tuning
+                    .charge
+                    .pulse_interval_ticks
+                    .saturating_sub(saved_ticks)
+                    .max(1);
+                let at = travel.ceil() + f32::from(work_ticks);
+                queue.sites[site].slots_used += 1;
+                queue.active.push(ScheduledPulse {
+                    defender,
+                    site,
+                    at,
+                    arrival: travel.ceil(),
+                    work_from: if progress.is_some() {
+                        0.
+                    } else {
+                        travel.ceil() + 1.
+                    },
+                    timely: recovery_site == Some(target),
+                    complete: false,
                 });
+                continue;
+            }
+            let waiting = defender.wait(&self.tuning);
+            if routing || !waiting.low_at.is_finite() {
+                if waiting.admission_deadline.is_finite() {
+                    queue.non_candidate_deaths.push(waiting.admission_deadline);
+                }
+            } else {
+                queue.waiting.push(waiting);
             }
         }
-        sites.retain(|site| accepts(site.entity));
-        if sites.is_empty() {
-            return Vec::new();
-        }
-        let mut queue = RotationQueue {
-            sites,
-            waiting,
-            releases,
-            active: Vec::new(),
-            capacity: defender_rotation_capacity(living) as usize,
-        };
         queue.forecast(
             navigation,
             &self.tuning,
@@ -214,12 +276,24 @@ impl ChargerService<'_, '_> {
     }
 }
 
+struct StockedSite {
+    entity: Entity,
+    key: u64,
+    region: InteractionRegion,
+    minerals: u32,
+    accepts_new: bool,
+    slots_used: usize,
+    last_consumer: Option<u64>,
+}
+
+#[derive(Default)]
 struct RotationQueue {
-    sites: Vec<ServiceSite>,
+    sites: Vec<StockedSite>,
     waiting: Vec<WaitingDefender>,
-    releases: Vec<f32>,
+    releasing: Vec<ForecastDefender>,
+    non_candidate_deaths: Vec<f32>,
     active: Vec<ScheduledPulse>,
-    capacity: usize,
+    living: u32,
 }
 
 impl RotationQueue {
@@ -235,17 +309,14 @@ impl RotationQueue {
         let mut credited = vec![0; self.sites.len()];
         let mut now = 0.;
         loop {
-            if !allow_work()
-                || self
-                    .admit(now, navigation, tuning, &forecast, allow_work)
-                    .is_none()
-            {
+            if !allow_work() {
                 return Vec::new();
             }
-            let mut released = false;
-            // Work follows admission. Combat identity determines who gets the last
-            // mineral when competitors arrive together.
-            self.active.sort_unstable_by_key(|p| p.key);
+            let capacity = defender_rotation_capacity(self.living) as usize;
+            // A pulse after N ticks of work finishes before the next admission at N.
+            // Combat identity orders simultaneous work on the final mineral.
+            self.active
+                .sort_unstable_by_key(|p| p.defender.priority.combat_key);
             for pulse in &mut self.active {
                 if !allow_work() {
                     return Vec::new();
@@ -254,39 +325,40 @@ impl RotationQueue {
                 if site.minerals == 0 || pulse.at > now {
                     continue;
                 }
-                if pulse.first
+                if pulse.defender.needs_first_pulse
                     && pulse.timely
-                    && targets.contains(&pulse.entity)
+                    && targets.contains(&pulse.defender.state.entity)
                     && (!matches!(forecast, ServiceForecast::Frontline)
-                        || (supported.len() < self.capacity
+                        || (supported.len() < capacity
                             && credited[pulse.site] < tuning.charge.max_defenders_per_charger))
                 {
-                    supported.push(pulse.entity);
+                    supported.push(pulse.defender.state.entity);
+                    if supported.len() == targets.len()
+                        || matches!(forecast, ServiceForecast::Withdrawal { .. })
+                    {
+                        return supported;
+                    }
                     credited[pulse.site] += 1;
                 }
                 pulse.consume(&mut site.minerals, &tuning.charge);
-            }
-            self.active.retain(|pulse| {
-                if self.sites[pulse.site].minerals == 0 || !pulse.at.is_finite() {
-                    self.sites[pulse.site].slots_used -= 1;
-                    released = true;
-                    false
-                } else {
-                    true
+                if site.minerals == 0 {
+                    site.last_consumer = Some(pulse.defender.priority.combat_key);
                 }
-            });
-            if supported.len() == targets.len()
-                || matches!(forecast, ServiceForecast::Frontline)
-                    && supported.len() == self.capacity
-                || !self
-                    .waiting
+            }
+            self.release_finished(now, tuning);
+            if self
+                .admit(now, navigation, tuning, &forecast, allow_work)
+                .is_none()
+            {
+                return Vec::new();
+            }
+            if matches!(forecast, ServiceForecast::Frontline)
+                && supported.len() >= defender_rotation_capacity(self.living) as usize
+                || !self.has_pending_target(now, tuning, targets, &forecast)
+                || self
+                    .sites
                     .iter()
-                    .any(|w| targets.contains(&w.defender.entity))
-                    && !self
-                        .active
-                        .iter()
-                        .any(|p| p.first && targets.contains(&p.entity))
-                || self.sites.iter().all(|s| s.minerals == 0)
+                    .all(|site| !site.accepts_new || site.minerals == 0)
             {
                 break;
             }
@@ -295,8 +367,9 @@ impl RotationQueue {
                 .iter()
                 .map(|w| w.low_at)
                 .chain(self.active.iter().map(|p| p.at))
-                .chain(self.releases.iter().copied())
-                .chain(released.then_some(now + 1.))
+                .chain(self.waiting.iter().map(|w| w.admission_deadline))
+                .chain(self.releasing.iter().map(|defender| defender.charge_tick))
+                .chain(self.non_candidate_deaths.iter().copied())
                 .filter(|&when| when > now && when.is_finite())
                 .min_by(f32::total_cmp)
             else {
@@ -307,6 +380,65 @@ impl RotationQueue {
         supported
     }
 
+    fn release_finished(&mut self, now: f32, tuning: &Tuning) {
+        self.active.retain_mut(|pulse| {
+            let site = &mut self.sites[pulse.site];
+            if !pulse.complete && site.last_consumer.is_none() {
+                return true;
+            }
+            let defender = &mut pulse.defender;
+            // Travellers already passed arrival, and earlier workers already
+            // checked stock. Both still occupy their slot at this admission.
+            let delayed = !pulse.complete
+                && site.last_consumer.is_some_and(|consumer| {
+                    pulse.work_from > now || defender.priority.combat_key < consumer
+                });
+            let release = if delayed { now + 1. } else { now };
+            if now >= pulse.arrival && !site.region.contains(defender.state.position) {
+                defender.state.position = site.region.approach(defender.state.position);
+            }
+            defender.state.charge.current = defender.charge_at(release, &tuning.charge);
+            defender.charge_tick = release;
+            defender.priority.duty = DefenderRotationDuty::Staged;
+            self.releasing.push(*defender);
+            site.slots_used -= 1;
+            false
+        });
+        self.releasing.retain(|defender| {
+            if defender.charge_tick <= now {
+                self.waiting.push(defender.wait(tuning));
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn has_pending_target(
+        &self,
+        now: f32,
+        tuning: &Tuning,
+        targets: &HashSet<Entity>,
+        forecast: &ServiceForecast,
+    ) -> bool {
+        let requested = |defender: &ForecastDefender| {
+            defender.needs_first_pulse && targets.contains(&defender.state.entity)
+        };
+        let can_rebook = |defender: &ForecastDefender| {
+            matches!(forecast, ServiceForecast::Withdrawal { .. })
+                || now < defender.charge_tick + charge_window(defender.state, tuning).0
+        };
+        self.releasing.iter().any(requested)
+            || self
+                .waiting
+                .iter()
+                .any(|waiting| requested(&waiting.defender) && can_rebook(&waiting.defender))
+            || self.active.iter().any(|pulse| {
+                requested(&pulse.defender)
+                    && (pulse.timely && pulse.at.is_finite() || can_rebook(&pulse.defender))
+            })
+    }
+
     fn admit(
         &mut self,
         now: f32,
@@ -315,13 +447,13 @@ impl RotationQueue {
         forecast: &ServiceForecast,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Option<()> {
-        self.releases.retain(|&release| release > now);
-        for site in &mut self.sites {
-            site.occupied_slots.retain(|&release| release > now);
-        }
-        let places = self
-            .capacity
-            .saturating_sub(self.releases.len() + self.active.len());
+        let before = self.non_candidate_deaths.len() + self.waiting.len();
+        self.non_candidate_deaths.retain(|&death| death > now);
+        self.waiting
+            .retain(|candidate| candidate.admission_deadline > now);
+        self.living -= (before - self.non_candidate_deaths.len() - self.waiting.len()) as u32;
+        let occupied = self.active.len() + self.releasing.len();
+        let places = (defender_rotation_capacity(self.living) as usize).saturating_sub(occupied);
         if places == 0 {
             return Some(());
         }
@@ -330,41 +462,39 @@ impl RotationQueue {
             if !allow_work() {
                 return None;
             }
-            if candidate.low_at <= now && now < candidate.admission_deadline {
-                let charge = (candidate.defender.charge.current
-                    - tuning.charge.drain_per_tick * now)
-                    .max(0.);
+            if candidate.low_at <= now {
+                let charge = candidate.defender.charge_at(now + 1., &tuning.charge);
                 candidates.push((
                     index,
                     DefenderRotationCandidate {
                         charge,
-                        ..candidate.priority
+                        ..candidate.defender.priority
                     },
                 ));
             }
         }
         candidates.sort_unstable_by(|(_, a), (_, b)| a.priority(b));
         let mut admitted = Vec::new();
-        for (index, candidate) in candidates.into_iter().take(places) {
-            let defender = self.waiting[index].defender;
+        for (index, _) in candidates.into_iter().take(places) {
+            let waiting = &self.waiting[index];
+            let mut defender = waiting.defender;
             if let Some((site, travel)) =
-                self.nearest_site(navigation, tuning, defender.position, allow_work)
+                self.nearest_site(navigation, tuning, defender.state.position, allow_work)
             {
                 let at = first_pulse_after_arrival(now + travel, &tuning.charge);
                 let timely = match forecast {
                     ServiceForecast::Withdrawal { .. } => true,
-                    _ => at <= charge_window(defender, tuning).0,
+                    _ => at <= defender.charge_tick + charge_window(defender.state, tuning).0,
                 };
+                defender.empty_life = defender.empty_life.min(waiting.admission_deadline - now);
                 self.active.push(ScheduledPulse {
-                    entity: defender.entity,
-                    key: candidate.combat_key,
+                    defender,
                     site,
                     at,
-                    first: true,
-                    charge_before: (defender.charge.current - at * tuning.charge.drain_per_tick)
-                        .max(0.),
-                    max_charge: defender.charge.max,
+                    arrival: now + travel,
+                    work_from: now + travel + 1.,
                     timely,
+                    complete: false,
                 });
                 self.sites[site].slots_used += 1;
                 admitted.push(index);
@@ -389,9 +519,9 @@ impl RotationQueue {
             if !allow_work() {
                 return None;
             }
-            if site.minerals == 0
-                || site.occupied_slots.len() + site.slots_used
-                    >= tuning.charge.max_defenders_per_charger as usize
+            if !site.accepts_new
+                || site.minerals == 0
+                || site.slots_used >= tuning.charge.max_defenders_per_charger as usize
             {
                 continue;
             }
@@ -416,17 +546,16 @@ impl RotationQueue {
 }
 
 impl ScheduledPulse {
-    fn consume(&mut self, minerals: &mut u32, tuning: &crate::tuning::ChargeTuning) {
+    fn consume(&mut self, minerals: &mut u32, tuning: &ChargeTuning) {
         *minerals = minerals.saturating_sub(tuning.material_per_pulse);
-        let filled = (self.charge_before + tuning.per_pulse).min(self.max_charge);
-        self.first = false;
-        if filled >= self.max_charge {
-            self.at = f32::INFINITY;
-        } else {
-            let interval = f32::from(tuning.pulse_interval_ticks);
-            self.charge_before = (filled - interval * tuning.drain_per_tick).max(0.);
-            self.at += interval;
-        }
+        let defender = &mut self.defender;
+        let charge = &defender.state.charge;
+        let filled = (defender.charge_at(self.at, tuning) + tuning.per_pulse).min(charge.max);
+        self.complete = filled >= charge.max;
+        defender.state.charge.current = filled;
+        defender.charge_tick = self.at;
+        defender.needs_first_pulse = false;
+        self.at += f32::from(tuning.pulse_interval_ticks);
     }
 }
 
@@ -442,33 +571,57 @@ mod tests {
         let region = InteractionRegion::structure(&Transform::default());
         let position = region.approach(Vec2::splat(200.0));
         let tuning = Tuning::default();
-        let waiting = [expired, survivor].map(|entity| WaitingDefender {
-            defender: ChargerServiceDefender {
-                entity,
-                position,
-                charge: Charge {
-                    current: 0.0,
-                    max: tuning.charge.max_charge,
+        let waiting = [expired, survivor].map(|entity| {
+            ForecastDefender {
+                state: ChargerServiceDefender {
+                    entity,
+                    position,
+                    charge: Charge {
+                        current: 0.,
+                        max: tuning.charge.max_charge,
+                    },
                 },
-            },
-            priority: DefenderRotationCandidate {
-                entity,
-                combat_key: entity.to_bits(),
-                charge: 0.0,
-                duty: DefenderRotationDuty::Staged,
-            },
-            low_at: 0.0,
-            admission_deadline: if entity == expired { 0.0 } else { 1.0 },
+                priority: DefenderRotationCandidate {
+                    entity,
+                    combat_key: entity.to_bits(),
+                    charge: 0.,
+                    duty: DefenderRotationDuty::Staged,
+                },
+                charge_tick: 0.,
+                empty_life: if entity == expired { 2. } else { 3. },
+                needs_first_pulse: true,
+            }
+            .wait(&tuning)
         });
-        let minerals = tuning.charge.material_per_pulse;
+        let mut booked = waiting[0].defender;
+        booked.state.entity = Entity::from_bits(4);
+        booked.priority.entity = booked.state.entity;
+        booked.priority.combat_key = booked.state.entity.to_bits();
+        booked.state.charge.current = tuning.charge.max_charge;
+        booked.empty_life = f32::INFINITY;
+        let minerals = 2 * tuning.charge.material_per_pulse;
         let mut queue = RotationQueue {
-            sites: vec![ServiceSite::pending(
-                charger, region, minerals, 0.0, 0.0, minerals,
-            )],
+            sites: vec![StockedSite {
+                entity: charger,
+                key: charger.to_bits(),
+                region,
+                minerals,
+                accepts_new: true,
+                slots_used: 1,
+                last_consumer: None,
+            }],
             waiting: waiting.into(),
-            releases: Vec::new(),
-            active: Vec::new(),
-            capacity: 1,
+            active: vec![ScheduledPulse {
+                defender: booked,
+                site: 0,
+                at: 1.,
+                arrival: 0.,
+                work_from: 0.,
+                timely: false,
+                complete: false,
+            }],
+            living: 3,
+            ..default()
         };
         let actual = queue.forecast(
             &Navigation::new(&IntentGrid::new(4, 4), Vec::new()),

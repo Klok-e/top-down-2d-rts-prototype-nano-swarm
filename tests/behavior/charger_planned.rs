@@ -282,6 +282,247 @@ fn stocked_service_reserves_only_the_final_pulse_of_an_empty_active_defender() {
     assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 2);
 }
 
+fn book_charging_defender(app: &mut App, charger: Entity, position: Vec2, elapsed: u16) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::ChargerPulseProgress;
+    let entity = common::spawn_defender_at(app, position);
+    app.world_mut().entity_mut(entity).insert((
+        Charge {
+            current: 0.,
+            max: 360.,
+        },
+        ChargerAssignment { charger },
+        ChargerProgress { charger },
+        ChargerPulseProgress {
+            ticks_elapsed: elapsed,
+        },
+    ));
+    entity
+}
+
+#[test]
+fn booked_rotation_releases_the_global_slot_when_its_charger_runs_dry() {
+    let (mut app, charger, position) = stocked_rotation_fixture(1);
+    app.world_mut().resource_mut::<Tuning>().charge.per_pulse = 80.;
+    let owner = app.world().get::<OwnerSwarm>(charger).unwrap().0;
+    let remote = IVec2::X;
+    let alternate = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, remote);
+    let at_alternate =
+        position + common::cell_world_center(remote) - common::cell_world_center(IVec2::ZERO);
+    let active = book_charging_defender(&mut app, charger, position, 119);
+    let waiting = common::spawn_defender_at(&mut app, at_alternate);
+    app.world_mut().get_mut::<Charge>(waiting).unwrap().current = 30.;
+
+    let forecast = forecast_for(&mut app, &[waiting]);
+    app.update();
+    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 0);
+    assert!(app.world().get::<ChargerAssignment>(active).is_none());
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<ChargerAssignment>(waiting)
+            .unwrap()
+            .charger,
+        alternate
+    );
+    assert_eq!(forecast, [waiting]);
+}
+
+#[test]
+fn traveller_keeps_its_slot_until_arrival_checks_the_dry_charger() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::WorkBlocked;
+    let (mut app, charger, position) = stocked_rotation_fixture(1);
+    let owner = app.world().get::<OwnerSwarm>(charger).unwrap().0;
+    let alternate = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, IVec2::X);
+    let approach =
+        position + common::cell_world_center(IVec2::X) - common::cell_world_center(IVec2::ZERO);
+    book_charging_defender(&mut app, charger, position, 119);
+    let traveller = common::spawn_defender_at(&mut app, position);
+    app.world_mut().entity_mut(traveller).insert((
+        ChargerAssignment { charger },
+        WorkBlocked,
+        Charge {
+            current: 360.,
+            max: 360.,
+        },
+    ));
+    let contenders = [12.13, 12.17].map(|current| {
+        let entity = common::spawn_defender_at(&mut app, approach);
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(Charge { current, max: 360. });
+        entity
+    });
+
+    let forecast = forecast_for(&mut app, &contenders);
+    app.update();
+    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 0);
+    assert!(app.world().get::<ChargerAssignment>(traveller).is_some());
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<ChargerAssignment>(contenders[0])
+            .unwrap()
+            .charger,
+        alternate
+    );
+    assert!(app.world().get::<ChargerAssignment>(traveller).is_none());
+    assert!(
+        app.world()
+            .get::<ChargerAssignment>(contenders[1])
+            .is_none()
+    );
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<ChargerAssignment>(contenders[1])
+            .unwrap()
+            .charger,
+        alternate
+    );
+    assert_eq!(forecast, [contenders[0]]);
+}
+
+#[test]
+fn stranded_defender_takes_the_alternate_charger_before_a_later_low_defender() {
+    let (mut app, charger, position) = stocked_rotation_fixture(1);
+    let owner = app.world().get::<OwnerSwarm>(charger).unwrap().0;
+    let alternate = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, IVec2::X);
+    app.world_mut()
+        .get_mut::<Charger>(alternate)
+        .unwrap()
+        .amount = 1;
+    let approach =
+        position + common::cell_world_center(IVec2::X) - common::cell_world_center(IVec2::ZERO);
+    book_charging_defender(&mut app, charger, position, 119);
+    let stranded = common::spawn_defender_at(&mut app, approach);
+    app.world_mut().entity_mut(stranded).insert((
+        ChargerAssignment { charger },
+        Charge {
+            current: 20.,
+            max: 360.,
+        },
+    ));
+    let target = common::spawn_defender_at(&mut app, approach);
+    app.world_mut().entity_mut(target).insert(Charge {
+        current: 100.,
+        max: 360.,
+    });
+    let reserve = common::spawn_defender_at(&mut app, approach);
+    app.world_mut().entity_mut(reserve).insert(Charge {
+        current: 360.,
+        max: 360.,
+    });
+    let forecast = forecast_for(&mut app, &[target]);
+    let rescued = forecast_for(&mut app, &[stranded]);
+
+    app.update();
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<ChargerAssignment>(stranded)
+            .unwrap()
+            .charger,
+        alternate
+    );
+    assert_eq!(rescued, [stranded]);
+    assert!(
+        forecast.is_empty(),
+        "the earlier rotation spends the only remaining mineral"
+    );
+}
+
+fn spawn_expiring_defender(app: &mut App, position: Vec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::EmptyChargeProgress;
+    let entity = common::spawn_defender_at(app, position);
+    let elapsed = app
+        .world()
+        .resource::<Tuning>()
+        .charge
+        .empty_damage_interval_ticks
+        - 1;
+    app.world_mut().entity_mut(entity).insert((
+        Charge {
+            current: 0.,
+            max: 360.,
+        },
+        Health { current: 1, max: 1 },
+        EmptyChargeProgress {
+            ticks_elapsed: elapsed,
+        },
+    ));
+    entity
+}
+
+#[test]
+fn expired_contender_leaves_the_next_booked_slot_to_a_living_defender() {
+    let (mut app, charger, position) = stocked_rotation_fixture(4);
+    book_charging_defender(&mut app, charger, position, 119);
+    let expired = spawn_expiring_defender(&mut app, position);
+    let waiting = common::spawn_defender_at(&mut app, position);
+    app.world_mut().get_mut::<Charge>(waiting).unwrap().current = 20.;
+
+    let forecast = forecast_for(&mut app, &[waiting]);
+    app.update();
+    assert_eq!(app.world().get::<Health>(expired).unwrap().current, 0);
+    app.update();
+    assert!(app.world().get::<ChargerAssignment>(waiting).is_some());
+    assert_eq!(forecast, [waiting]);
+}
+
+#[test]
+fn empty_charge_casualty_shrinks_the_global_cap_before_readmission() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::WorkBlocked;
+    let (mut app, charger, position) = stocked_rotation_fixture(100);
+    let blocked = book_charging_defender(&mut app, charger, position, 0);
+    app.world_mut().entity_mut(blocked).insert(WorkBlocked);
+    book_charging_defender(&mut app, charger, position, 119);
+    let expired = spawn_expiring_defender(&mut app, position);
+    let waiting = common::spawn_defender_at(&mut app, position);
+    app.world_mut().get_mut::<Charge>(waiting).unwrap().current = 30.;
+
+    let forecast = forecast_for(&mut app, &[waiting]);
+    app.update();
+    assert_eq!(app.world().get::<Health>(expired).unwrap().current, 0);
+    app.update();
+    assert!(app.world().get::<ChargerAssignment>(waiting).is_none());
+    assert!(
+        forecast.is_empty(),
+        "the remaining active rotation occupies the only slot"
+    );
+}
+
+#[test]
+fn planned_service_accounts_for_two_pulses_spent_before_the_far_defender_arrives() {
+    let (mut app, charger, near) = stocked_rotation_fixture(4);
+    let owner = app.world().get::<OwnerSwarm>(charger).unwrap().0;
+    let far = common::cell_world_center(IVec2::X);
+    paint_defend_owned(&mut app, IVec2::X);
+    common::spawn_worker_at(&mut app, far + Vec2::Y * 150.);
+    common::spawn_charger_supply(&mut app, owner, far + Vec2::X * 210.);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.pulse_interval_ticks = 12;
+        tuning.charge.per_pulse = 80.;
+    }
+    for (index, position) in [near, far, near, far].into_iter().enumerate() {
+        let entity = common::spawn_defender_at(&mut app, position);
+        app.world_mut().entity_mut(entity).insert(Charge {
+            current: if index < 2 { 70. } else { 360. },
+            max: 360.,
+        });
+    }
+    for _ in 0..70 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 4);
+    assert_eq!(
+        planned_charger_count(app.world_mut()),
+        1,
+        "the far Defender needs another site before either rotation starts"
+    );
+}
+
 #[test]
 fn stocked_charger_behind_a_long_detour_leaves_local_service_demand() {
     use top_down_2d_rts_prototype_nano_swarm::terrain::RockFormation;
