@@ -108,7 +108,7 @@ A carrying nanobot's temporary claim on source minerals and destination capacity
 _Avoid_: Resource transfer, inventory deduction, delivery
 
 **Charge**:
-A Defender sustain resource restored by the nearest valid supplied Charger in owned Defend paint. New rotations are capacity-limited and release any Threat response; accepted rotations may finish travel and charging after casualties reduce the cap, weakened engaged Defenders disengage and hold outside the front while awaiting admission. Recharged Defenders re-enter current allocation.
+A Defender sustain resource restored by an operational, supplied Charger in owned Defend paint. Admitted Defenders seek the earliest first recharge pulse by a navigable route. A reachable Charger can restore Charge after depletion. Admission is capacity-limited and releases any Threat response. Accepted rotations may finish after casualties reduce the cap. Weakened engaged Defenders disengage and hold outside the front while awaiting admission. Recharged Defenders re-enter current allocation.
 _Avoid_: Ammo, mana, stamina
 
 **Charger**:

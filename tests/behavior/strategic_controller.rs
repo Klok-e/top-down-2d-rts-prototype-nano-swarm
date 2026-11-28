@@ -80,6 +80,7 @@ mod raid_readiness {
     const OWNER: SwarmId = SwarmId::PLAYER;
     const ENEMY: SwarmId = SwarmId(9);
     const TARGET: IVec2 = IVec2::new(9, 0);
+    const FINISHING_WORKER_CELL: IVec2 = IVec2::new(0, 4);
     const REVIEW_TICKS: u64 = 5;
 
     fn raid_fixture<const N: usize>(app: App) -> (App, [Entity; N]) {
@@ -211,11 +212,7 @@ mod raid_readiness {
             review(&mut app);
 
             assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-            assert!(
-                explanation(&app).contains("raid enemy Resource Deposit"),
-                "{}",
-                explanation(&app)
-            );
+            assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
             assert!(!owns_defend(&app, TARGET));
         }
     }
@@ -319,7 +316,7 @@ mod raid_readiness {
         assert!(!owns_defend(&app, TARGET));
     }
 
-    fn finishing_fixture<const N: usize>() -> (App, Entity, Entity) {
+    fn finishing_fixture() -> (App, Entity) {
         use top_down_2d_rts_prototype_nano_swarm::nanobot::{
             PlannedKind, ProductionFacility, Structure, StructureKind,
         };
@@ -330,12 +327,16 @@ mod raid_readiness {
         let home = common::cell_world_center(IVec2::ZERO);
         let target = common::cell_world_center(TARGET);
         let enemy_home = common::cell_world_center(TARGET + IVec2::Y * 8);
-        app.world_mut().spawn((
-            Swarm {},
-            OWNER,
-            Transform::from_translation(home.extend(0.0)),
-            StrategicController::new(OWNER),
-        ));
+        let swarm = app
+            .world_mut()
+            .spawn((
+                Swarm {},
+                OWNER,
+                Transform::from_translation(home.extend(0.0)),
+                StrategicController::new(OWNER),
+            ))
+            .id();
+        common::spawn_defended_charger(&mut app, swarm, OWNER, IVec2::ZERO);
         let enemy = app
             .world_mut()
             .spawn((
@@ -344,20 +345,17 @@ mod raid_readiness {
                 Transform::from_translation(enemy_home.extend(0.0)),
             ))
             .id();
-        let facility = app
-            .world_mut()
-            .spawn((
-                ProductionFacility::new(),
-                OwnerSwarm(enemy),
-                Structure {
-                    paint_suspended: true,
-                    ..Structure::new(StructureKind::Basic)
-                },
-                Transform::from_translation(target.extend(0.0)),
-            ))
-            .id();
+        app.world_mut().spawn((
+            ProductionFacility::new(),
+            OwnerSwarm(enemy),
+            Structure {
+                paint_suspended: true,
+                ..Structure::new(StructureKind::Basic)
+            },
+            Transform::from_translation(target.extend(0.0)),
+        ));
         let worker =
-            common::spawn_worker_at(&mut app, common::cell_world_center(TARGET + IVec2::Y * 4));
+            common::spawn_worker_at(&mut app, common::cell_world_center(FINISHING_WORKER_CELL));
         app.world_mut()
             .entity_mut(worker)
             .insert(SwarmMember(ENEMY));
@@ -372,49 +370,33 @@ mod raid_readiness {
             .entity_mut(planned)
             .insert((OwnerSwarm(enemy), ProductionFacility::new()));
 
-        for _ in 0..N {
+        for _ in 0..2 {
             common::spawn_stationary_defender_at(&mut app, home, OWNER);
         }
         install_empty_reachability(&mut app, [OWNER, ENEMY]);
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.autonomy.controller_review_period_ticks = REVIEW_TICKS;
 
-        (app, enemy, facility)
+        (app, enemy)
     }
 
     #[test]
     fn ready_force_finishes_an_inactive_facility_despite_a_worker_and_idle_neutral_site() {
-        let (mut app, enemy, _) = finishing_fixture::<2>();
+        let (mut app, enemy) = finishing_fixture();
         let neutral = IVec2::new(-4, 0);
         neutral_deposit(&mut app, neutral);
-        let worker_cell = TARGET + IVec2::Y * 4;
-        let enemy_mine = neutral_deposit(&mut app, worker_cell);
+        let enemy_mine = neutral_deposit(&mut app, FINISHING_WORKER_CELL);
         app.world_mut()
             .entity_mut(enemy_mine)
             .insert(OwnerSwarm(enemy));
 
         review(&mut app);
 
-        assert!(
-            explanation(&app).contains("attack remaining structure"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
         assert!(!owns_defend(&app, TARGET));
-        assert!(!owns_defend(&app, worker_cell));
+        assert!(!owns_defend(&app, IVec2::Y), "{}", explanation(&app));
+        assert!(!owns_defend(&app, FINISHING_WORKER_CELL));
         assert!(!owns_intent(&app, neutral, IntentKind::Gather));
-    }
-
-    #[test]
-    fn an_unstaffed_swarm_does_not_pick_a_finishing_attack() {
-        let (mut app, _, _) = finishing_fixture::<0>();
-        review(&mut app);
-        assert!(
-            !explanation(&app).contains("attack remaining structure"),
-            "{}",
-            explanation(&app)
-        );
-        assert!(!owns_defend(&app, TARGET));
     }
 
     #[test]
@@ -425,7 +407,7 @@ mod raid_readiness {
             (1_000, false, false),
             (100, true, false),
         ] {
-            let (mut app, enemy, _) = finishing_fixture::<2>();
+            let (mut app, enemy) = finishing_fixture();
             if extra_complete {
                 app.world_mut()
                     .spawn((Stockpile::default(), OwnerSwarm(enemy)));
@@ -435,16 +417,8 @@ mod raid_readiness {
             review(&mut app);
 
             let explanation = explanation(&app);
-            assert_eq!(
-                explanation.contains("attack remaining structure"),
-                finishing,
-                "{explanation}"
-            );
-            assert_eq!(
-                explanation.contains("raid enemy Resource Deposit"),
-                !finishing,
-                "{explanation}"
-            );
+            assert_eq!(owns_defend(&app, IVec2::X), finishing, "{explanation}");
+            assert_eq!(owns_defend(&app, IVec2::NEG_X), !finishing, "{explanation}");
             assert!(!owns_defend(&app, TARGET));
             assert!(!owns_defend(&app, raid_target));
         }
@@ -476,15 +450,14 @@ mod raid_readiness {
     fn raid_withdraws_when_an_obstacle_closes_the_target_approach() {
         let (mut app, _) = raid_fixture::<2>(common::minimal_app());
         review(&mut app);
-        assert!(
-            explanation(&app).contains("raid enemy Resource Deposit"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(owns_defend(&app, IVec2::X), "{}", explanation(&app));
+        let edge_ground = common::cell_world_center(IVec2::X);
+        let target_ground = common::cell_world_center(TARGET);
         let rock = RockFormation::Rectangle {
-            half: Vec2::splat(384.0),
+            half: Vec2::new((target_ground.x - edge_ground.x) / 2.0 + 255.0, 384.0),
         };
-        let transform = Transform::from_translation(common::cell_world_center(TARGET).extend(0.0));
+        let transform =
+            Transform::from_translation(edge_ground.midpoint(target_ground).extend(0.0));
         let reachability = SwarmReachabilityMap::new(
             app.world().resource::<IntentGrid>(),
             [rock.obstacle(&transform)],
@@ -498,11 +471,7 @@ mod raid_readiness {
         app.insert_resource(reachability);
         app.world_mut().spawn((rock, transform));
         review(&mut app);
-        assert!(
-            !explanation(&app).contains("raid enemy Resource Deposit"),
-            "{}",
-            explanation(&app)
-        );
+        assert!(!owns_defend(&app, IVec2::X), "{}", explanation(&app));
         assert!(owns_defend(&app, IVec2::ZERO));
     }
 }
@@ -647,18 +616,25 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
     app.add_plugins(StrategicControllerPlugin);
     let enemy = SwarmId(9);
     let deposit = IVec2::new(5, 0);
+    let approach = IVec2::X;
     let deposit_position = common::cell_world_center(deposit);
+    let home = common::cell_world_center(IVec2::ZERO);
     let swarm = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
-        Vec2::ZERO,
+        home,
         &[(NanobotType::Worker, 2), (NanobotType::Hauler, 1)],
     );
     let owner = *app.world().get::<SwarmId>(swarm).unwrap();
     app.world_mut()
         .entity_mut(swarm)
         .insert(StrategicController::new(owner));
+    common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
+    for _ in 0..2 {
+        common::spawn_stationary_defender_at(&mut app, home, owner);
+    }
     install_empty_reachability(&mut app, [owner]);
-    let enemy_home = common::cell_world_center(IVec2::new(0, -4));
+    let enemy_home_cell = IVec2::new(0, -4);
+    let enemy_home = common::cell_world_center(enemy_home_cell);
     let enemy_swarm = app
         .world_mut()
         .spawn((
@@ -668,6 +644,11 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
         ))
         .id();
     common::spawn_facility_at(&mut app, enemy_swarm, enemy_home);
+    common::spawn_facility_at(
+        &mut app,
+        enemy_swarm,
+        common::cell_world_center(enemy_home_cell + IVec2::X),
+    );
     common::spawn_deposit(
         &mut app,
         common::DepositFixture {
@@ -685,11 +666,11 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
     tuning.autonomy.controller_review_period_ticks = 1;
     tuning.autonomy.strategy_expansion_income_weight = 0.0;
 
-    let owns_deposit_block = |app: &App| {
+    let owns_intent = |app: &App, position, kind| {
         app.world()
             .resource::<IntentGrid>()
-            .cell(deposit)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner))
+            .cell(position)
+            .is_some_and(|cell| cell.has_owned(kind, owner))
     };
     let explanation = |app: &App| {
         app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
@@ -697,8 +678,12 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
             .clone()
     };
     app.update();
-    assert!(!explanation(&app).contains("contest neutral Resource Deposit"));
-    assert!(!owns_deposit_block(&app));
+    assert!(
+        !owns_intent(&app, approach, IntentKind::Corridor),
+        "{}",
+        explanation(&app)
+    );
+    assert!(!owns_intent(&app, deposit, IntentKind::Defend));
 
     app.world_mut()
         .get_mut::<Transform>(worker)
@@ -707,11 +692,12 @@ fn strategic_adapter_contests_a_deposit_when_a_hostile_worker_moves_toward_it() 
         .x -= 4.0;
     app.update();
     assert!(
-        explanation(&app).contains("contest neutral Resource Deposit"),
+        owns_intent(&app, approach, IntentKind::Corridor),
         "{}",
         explanation(&app)
     );
-    assert!(!owns_deposit_block(&app));
+    assert!(owns_intent(&app, approach, IntentKind::Defend));
+    assert!(!owns_intent(&app, deposit, IntentKind::Defend));
 }
 
 #[test]

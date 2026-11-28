@@ -95,6 +95,11 @@ impl Controller {
         self.owner
     }
 
+    #[cfg(test)]
+    pub(super) fn current_objective(&self) -> Option<Objective> {
+        self.state.current.as_ref().map(|plan| plan.objective)
+    }
+
     pub(crate) fn retained_mine_cells(&self) -> impl Iterator<Item = (u64, [IVec2; 2])> + '_ {
         self.state.current.iter().flat_map(|plan| {
             plan.owned_deposits

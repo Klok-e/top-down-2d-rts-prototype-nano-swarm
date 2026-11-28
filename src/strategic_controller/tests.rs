@@ -3407,6 +3407,41 @@ fn live_scoring_review_changes_intent_without_refilling_the_planning_allowance()
 }
 
 #[test]
+fn an_unstaffed_swarm_does_not_select_a_finishing_attack() {
+    let owner = SwarmId::PLAYER;
+    let grid = IntentGrid::new(32, 32);
+    let facility = StructureState {
+        id: 30,
+        owner: SwarmId(2),
+        position: Some(world(IVec2::new(6, 0))),
+        kind: StructureKind::Facility,
+        operational: false,
+        health: 100,
+        max_health: 100,
+        minerals: 0,
+    };
+    let mut controller = Controller::new(owner);
+    let decision = controller.decide(
+        &AutonomyTuning::default(),
+        &GameState {
+            swarms: &[SwarmState {
+                id: owner,
+                home: world(IVec2::ZERO),
+                minerals: 0,
+                mineral_income_per_second: 0.0,
+            }],
+            structures: &[facility],
+            ..empty_state(&grid, 0)
+        },
+    );
+    assert_eq!(
+        controller.current_objective(),
+        Some(Objective::HoldHome),
+        "{decision:?}"
+    );
+}
+
+#[test]
 fn wounded_target_priority_uses_the_edited_health_maximum() {
     let owner = SwarmId::PLAYER;
     let enemy = SwarmId(2);
@@ -3675,45 +3710,34 @@ fn undefended_enemy_deposit_is_denied_after_a_supplied_advance_and_can_be_raided
             },
         );
         apply(grid, owner, &decision);
-        decision
+        (decision, controller.current_objective())
     };
 
-    let opening = review(&mut grid, IVec2::ZERO, 0);
-    let raid = "raid enemy Resource Deposit 30";
-    assert!(opening.explanation.contains(raid), "{opening:?}");
-    assert!(
-        opening.explanation.contains("Frontline at [1, 0]"),
-        "{opening:?}"
-    );
-    let waiting = review(&mut grid, IVec2::ZERO, 1);
-    assert!(waiting.explanation.contains(raid), "{waiting:?}");
-    assert!(
-        waiting.explanation.contains("Frontline at [1, 0]"),
-        "{waiting:?}"
-    );
+    let owns_defend = |grid: &IntentGrid, cell| {
+        grid.cell(cell)
+            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
+    };
+    let raid = Some(Objective::DenyDeposit(deposit.id));
+    let push_home = Some(Objective::PushHome(enemy));
+    for tick in 0..2 {
+        let (decision, objective) = review(&mut grid, IVec2::ZERO, tick);
+        assert_eq!(objective, raid, "{decision:?}");
+        assert!(owns_defend(&grid, IVec2::X), "{decision:?}");
+        assert!(!owns_defend(&grid, enemy_mine), "{decision:?}");
+    }
 
-    let advanced = review(&mut grid, IVec2::X, 2);
-    assert!(advanced.explanation.contains(raid), "{advanced:?}");
-    assert!(
-        advanced.explanation.contains("Frontline at [2, 0]"),
-        "{advanced:?}"
-    );
-    assert!(
-        grid.cell(enemy_mine)
-            .unwrap()
-            .has_owned(IntentKind::Defend, owner)
-    );
+    let (advanced, objective) = review(&mut grid, IVec2::X, 2);
+    assert_eq!(objective, raid, "{advanced:?}");
+    assert!(owns_defend(&grid, enemy_mine), "{advanced:?}");
     assert!(
         grid.cell(enemy_mine)
             .unwrap()
             .has_owned(IntentKind::Gather, enemy)
     );
 
-    let secured = review(&mut grid, enemy_mine, 3);
-    assert!(
-        secured.explanation.contains("push enemy home"),
-        "{secured:?}"
-    );
+    let (secured, objective) = review(&mut grid, enemy_mine, 3);
+    assert_eq!(objective, push_home, "{secured:?}");
+    assert!(owns_defend(&grid, enemy_mine + IVec2::X), "{secured:?}");
     assert!(
         !grid
             .cell(enemy_home)
@@ -3727,11 +3751,11 @@ fn undefended_enemy_deposit_is_denied_after_a_supplied_advance_and_can_be_raided
     );
 
     grid.erase(enemy_mine, IntentKind::Gather, enemy);
-    let released = review(&mut grid, enemy_mine, 4);
-    assert!(!released.explanation.contains(raid), "{released:?}");
+    let (released, objective) = review(&mut grid, enemy_mine, 4);
+    assert_eq!(objective, push_home, "{released:?}");
     grid.paint(enemy_mine, IntentKind::Gather, enemy);
-    let reclaimed = review(&mut grid, enemy_mine, 5);
-    assert!(reclaimed.explanation.contains(raid), "{reclaimed:?}");
+    let (reclaimed, objective) = review(&mut grid, enemy_mine, 5);
+    assert_eq!(objective, raid, "{reclaimed:?}");
 }
 
 #[test]

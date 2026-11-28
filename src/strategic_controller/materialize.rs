@@ -504,6 +504,24 @@ impl TerritoryPaint {
         !owns_tile(owner, state, cell) && !self.new_tiles.contains(&cell)
     }
 
+    fn try_add_tile(
+        &mut self,
+        cell: IVec2,
+        supported: u32,
+        threats: &ProjectedThreats,
+        owner: SwarmId,
+        state: &GameState<'_>,
+        budget: &mut WorkBudget,
+    ) -> Option<bool> {
+        let added_threats = threats.count_at(owner, state, cell, budget)?;
+        if self.demand_with(true, added_threats) > supported {
+            return Some(false);
+        }
+        self.new_tiles.insert(cell);
+        self.threats = self.threats.saturating_add(added_threats);
+        Some(true)
+    }
+
     fn demand_with(&self, added_tile: bool, added_threats: u32) -> u32 {
         let tiles = self.existing_tiles + self.new_tiles.len() + usize::from(added_tile);
         crate::nanobot::defender_population_demand(
@@ -621,13 +639,8 @@ fn reinforce_mine(
         if visible_ground(owner, state, ground, cell, budget)?.is_none() {
             continue;
         }
-        if added_tile {
-            let added_threats = threats.count_at(owner, state, cell, budget)?;
-            if territory.demand_with(true, added_threats) > supported {
-                continue;
-            }
-            territory.new_tiles.insert(cell);
-            territory.threats = territory.threats.saturating_add(added_threats);
+        if added_tile && !territory.try_add_tile(cell, supported, &threats, owner, state, budget)? {
+            continue;
         }
         desired.insert(DesiredIntent {
             cell,
@@ -708,13 +721,10 @@ fn widen_frontline(
                 continue;
             };
             visited.insert(next);
-            if added_tile {
-                let added_threats = threats.count_at(owner, state, next, budget)?;
-                if territory.demand_with(true, added_threats) > supported {
-                    continue;
-                }
-                territory.new_tiles.insert(next);
-                territory.threats = territory.threats.saturating_add(added_threats);
+            if added_tile
+                && !territory.try_add_tile(next, supported, &threats, owner, state, budget)?
+            {
+                continue;
             }
             desired.insert(intent);
             primary.insert(next);
