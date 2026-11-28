@@ -794,7 +794,12 @@ struct Request {
     movement_paint: Option<Arc<PaintCosts>>,
     result: RouteStatus,
     access: Option<Arc<AccessCheck>>,
-    delivery_footprint: Option<Obstacle>,
+    physical_route: Option<PhysicalRoute>,
+}
+#[derive(Clone, Copy)]
+enum PhysicalRoute {
+    Existing,
+    WithFootprint(Obstacle),
 }
 #[derive(Default)]
 pub(super) struct Scheduler {
@@ -907,7 +912,7 @@ impl Navigation {
                 movement_paint: None,
                 result: RouteStatus::Pending,
                 access: None,
-                delivery_footprint: None,
+                physical_route: None,
             },
         );
         id
@@ -919,6 +924,20 @@ impl Navigation {
         goal: RouteGoal,
         footprint: Obstacle,
     ) -> RouteRequestId {
+        self.request_background_route(start, goal, PhysicalRoute::WithFootprint(footprint))
+    }
+
+    /// Estimate uncommitted physical travel on the background navigation budget.
+    pub(crate) fn request_physical_route(&self, start: Vec2, goal: RouteGoal) -> RouteRequestId {
+        self.request_background_route(start, goal, PhysicalRoute::Existing)
+    }
+
+    fn request_background_route(
+        &self,
+        start: Vec2,
+        goal: RouteGoal,
+        physical_route: PhysicalRoute,
+    ) -> RouteRequestId {
         let id = self.request(start, goal, SwarmId::PLAYER, false, RoutePriority::Routine);
         let mut scheduler = self.scheduler.lock().unwrap();
         let request = scheduler
@@ -926,7 +945,7 @@ impl Navigation {
             .get_mut(&id)
             .expect("route was just queued");
         request.purpose = RequestPurpose::Connectivity;
-        request.delivery_footprint = Some(footprint);
+        request.physical_route = Some(physical_route);
         id
     }
 
@@ -1149,7 +1168,8 @@ impl Navigation {
                 // Hypothetical construction geometry derives from the main hierarchy.
                 let snapshot = if request.access.is_some() {
                     Arc::new(self.shared_snapshot())
-                } else if let Some(footprint) = request.delivery_footprint {
+                } else if let Some(PhysicalRoute::WithFootprint(footprint)) = request.physical_route
+                {
                     Arc::new(self.with_prospective_obstacle(footprint))
                 } else {
                     self.request_geometry(request.start)
@@ -1158,14 +1178,27 @@ impl Navigation {
                     (request.start, request.goal, request.swarm, request.hauler);
                 let access = request.access.clone();
                 let traffic = request.traffic.clone();
-                let delivery = request.delivery_footprint.is_some();
+                let physical_route = request.physical_route;
                 let connectivity = request.purpose == RequestPurpose::Connectivity;
                 request.future = Some(Box::pin(async move {
                     if let Some(check) = access {
                         return snapshot.async_access(&check, &paint, None).await;
                     }
-                    if delivery {
-                        return snapshot.async_delivery_route(start, goal).await;
+                    match physical_route {
+                        Some(PhysicalRoute::Existing) => {
+                            return snapshot
+                                .async_solve(
+                                    start,
+                                    goal,
+                                    RouteCosts::physical(&PaintCosts::default()),
+                                    true,
+                                )
+                                .await;
+                        }
+                        Some(PhysicalRoute::WithFootprint(_)) => {
+                            return snapshot.async_delivery_route(start, goal).await;
+                        }
+                        None => {}
                     }
                     if connectivity {
                         return snapshot.async_connectivity(start, goal).await;

@@ -11,3 +11,4 @@
 
 - Strategic Controller test snapshots repeat optional runtime observation fields across dozens of fixtures. Centralize the empty observations in the test builders so adding a planner input only changes fixtures that exercise it.
 - Offscreen fixtures that replace the authored `IntentGrid` with different dimensions can silently hide Defend paint because `ZoneMaterial` still uses the authored dimensions. Match the authored dimensions or rebuild the material in the fixture so captures show the same paint the simulation owns.
+- Charge rotation can leave slots unused when the highest-priority low-Charge Defender has no eligible Charger route. Runtime and forecast select only as many candidates as the remaining swarm slots before checking destinations. Exercise an unreachable priority Defender and a reachable lower-priority Defender with one free slot, then evaluate checking further candidates after a confirmed unreachable result.
