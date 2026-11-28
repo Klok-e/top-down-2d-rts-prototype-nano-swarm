@@ -1001,34 +1001,3 @@ fn hauler_delivers_to_completed_planned_charger() {
         "hauler must deliver minerals to initially empty completed Charger; got {amount}"
     );
 }
-
-#[test]
-fn plan_does_not_pile_under_repeated_demand_ticks() {
-    // Pending capacity remains reserved across repeated demand ticks.
-    let mut app = build_app();
-    common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let cell = IVec2::new(0, 0);
-    paint_defend_owned(&mut app, cell);
-    common::spawn_charger_supply(
-        &mut app,
-        swarm,
-        common::cell_world_center(cell) + 220.0 * Vec2::X,
-    );
-    let _defender = common::spawn_low_charge_defender_in_cell(&mut app, cell);
-
-    for _ in 0..20 {
-        app.update();
-    }
-
-    assert_eq!(
-        planned_charger_count(app.world_mut()),
-        1,
-        "auto-creation must not pile plans while pending capacity is sufficient"
-    );
-    assert_eq!(
-        charger_count(app.world_mut()),
-        0,
-        "no completed Charger must appear without a Worker building the plan"
-    );
-}

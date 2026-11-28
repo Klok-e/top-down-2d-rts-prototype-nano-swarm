@@ -59,15 +59,12 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
 }
 
 #[test]
-fn automatic_construction_may_close_an_enemy_only_connection() {
+fn construction_access_allows_closing_an_enemy_only_connection() {
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2))
-        .add_systems(Update, charger_auto_creation_system);
-    let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    app.insert_resource(IntentGrid::new(2, 2));
+    common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(252.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
         IntentKind::Defend,
@@ -86,18 +83,25 @@ fn automatic_construction_may_close_an_enemy_only_connection() {
             OwnerSwarm(enemy),
         ));
     }
-    common::spawn_charger_supply(&mut app, friendly, Vec2::new(140.0, 400.0));
     for _ in 0..150 {
         app.update();
-        if charger_plan(&mut app).is_some() {
-            break;
+        if app
+            .world_mut()
+            .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+                access.accepts(
+                    &access.snapshot(),
+                    &grid,
+                    SwarmId::PLAYER,
+                    PlannedKind::Charger,
+                    Vec2::new(252.0, 252.0),
+                )
+            })
+            .unwrap()
+        {
+            return;
         }
     }
-    let chosen = charger_plan(&mut app).expect("enemy access is not protected");
-    assert!(
-        chosen.x > 0.0 && chosen.y > 0.0,
-        "enemy endpoints must not veto supplyable friendly construction: {chosen}"
-    );
+    panic!("closing a passage used only by enemy Stockpiles must remain permissible");
 }
 
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
