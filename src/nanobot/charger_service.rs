@@ -1,22 +1,26 @@
 //! Estimates of when a Defender can receive its first Charger pulse.
 
+mod forecast;
+pub(crate) use forecast::ServiceForecast;
+
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     intent::IntentGrid,
     navigation::{Navigation, RouteGoal, RouteOutcome},
-    tuning::Tuning,
+    tuning::{ChargeTuning, Tuning},
 };
 
 use super::{
-    Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress, Health,
-    InteractionRegion, Nanobot, OwnerSwarm, RemainingTravel, SupportCondition, Swarm, SwarmId,
-    SwarmMember, WorkBlocked, charge::charger_can_serve_in_owned_zone, defender_rotation_capacity,
-    minerals_to_fully_charge,
+    Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress, CombatIdentity,
+    DefenderResponse, DefenderRotationCandidate, DefenderRotationDuty, DefenderRout, Health,
+    InteractionRegion, Nanobot, NanobotType, OwnerSwarm, RemainingTravel, SupportCondition, Swarm,
+    SwarmId, SwarmMember, WorkBlocked, charge::charger_can_serve_in_owned_zone, combat_key,
+    defender_rotation_capacity, minerals_to_fully_charge,
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct ChargerServiceDefender {
+pub(super) struct ChargerServiceDefender {
     pub entity: Entity,
     pub position: Vec2,
     pub charge: Charge,
@@ -36,6 +40,7 @@ pub struct ChargerService<'w, 's> {
             &'static Transform,
             &'static OwnerSwarm,
             Option<&'static SupportCondition>,
+            Option<&'static CombatIdentity>,
         ),
     >,
     rotations: Query<
@@ -60,95 +65,25 @@ pub struct ChargerService<'w, 's> {
     defenders: Query<
         'w,
         's,
-        (&'static SwarmMember, Option<&'static Health>),
-        (With<Nanobot>, With<Charge>),
+        (
+            Entity,
+            &'static NanobotType,
+            &'static SwarmMember,
+            &'static Transform,
+            &'static Charge,
+            Option<&'static Health>,
+            Option<&'static CombatIdentity>,
+            Has<DefenderResponse>,
+            Has<DefenderRout>,
+            Option<&'static ChargerAssignment>,
+            Option<&'static ChargerProgress>,
+        ),
+        With<Nanobot>,
     >,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
 }
 
 impl ChargerService<'_, '_> {
-    /// Select Defenders whose stocked Charger can supply a first pulse before depletion.
-    /// Each accepted Defender uses one slot and at least one pulse from the forecast.
-    pub fn timely_defenders(
-        &self,
-        swarm: SwarmId,
-        grid: &IntentGrid,
-        defenders: &[ChargerServiceDefender],
-        allow_work: impl FnMut() -> bool,
-    ) -> Vec<Entity> {
-        self.timely_defenders_at(swarm, grid, defenders, |_| true, allow_work)
-    }
-
-    pub(crate) fn timely_defenders_at(
-        &self,
-        swarm: SwarmId,
-        grid: &IntentGrid,
-        defenders: &[ChargerServiceDefender],
-        accepts: impl Fn(Entity) -> bool,
-        mut allow_work: impl FnMut() -> bool,
-    ) -> Vec<Entity> {
-        let mut sites = self.stocked_sites(swarm, grid, &mut allow_work);
-        let mut living = 0;
-        for (member, health) in &self.defenders {
-            if !allow_work() {
-                return Vec::new();
-            }
-            living +=
-                u32::from(member.0 == swarm && health.is_none_or(|health| health.current > 0));
-        }
-        let capacity = defender_rotation_capacity(living) as usize;
-        let mut releases = sites
-            .iter()
-            .flat_map(|site| site.occupied_slots.iter().copied())
-            .collect::<Vec<_>>();
-        for (member, _, _, health, assignment, progress, ..) in &self.rotations {
-            if !allow_work() {
-                return Vec::new();
-            }
-            let target = assignment
-                .map(|assignment| assignment.charger)
-                .or_else(|| progress.map(|progress| progress.charger));
-            if member.0 == swarm
-                && health.is_none_or(|health| health.current > 0)
-                && !sites.iter().any(|site| Some(site.entity) == target)
-            {
-                releases.push(1.0);
-            }
-        }
-        sites.retain(|site| accepts(site.entity));
-        releases.sort_unstable_by(f32::total_cmp);
-        let mut ordered = defenders.to_vec();
-        ordered.sort_unstable_by(|a, b| {
-            a.charge
-                .current
-                .total_cmp(&b.charge.current)
-                .then_with(|| a.entity.cmp(&b.entity))
-        });
-        let mut supported = Vec::new();
-        for defender in ordered {
-            if supported.len() >= capacity {
-                break;
-            }
-            let released = (releases.len() + supported.len() + 1).saturating_sub(capacity);
-            let admission_ready = if released == 0 {
-                0.0
-            } else {
-                releases[released - 1]
-            };
-            if pick_service(
-                &self.navigation,
-                &self.tuning,
-                &mut sites,
-                defender,
-                admission_ready,
-                &mut allow_work,
-            ) {
-                supported.push(defender.entity);
-            }
-        }
-        supported
-    }
-
     pub(super) fn stocked_sites(
         &self,
         swarm: SwarmId,
@@ -157,7 +92,7 @@ impl ChargerService<'_, '_> {
     ) -> Vec<ServiceSite> {
         let mut sites = Vec::new();
         let charge_tuning = &self.tuning.charge;
-        for (entity, charger, transform, owner, condition) in &self.chargers {
+        for (entity, charger, transform, owner, condition, identity) in &self.chargers {
             if !allow_work() {
                 break;
             }
@@ -206,7 +141,7 @@ impl ChargerService<'_, '_> {
                                 &self.navigation,
                                 position,
                                 region,
-                                charge_tuning.low_threshold / charge_tuning.drain_per_tick,
+                                f32::INFINITY,
                                 &self.tuning,
                                 allow_work,
                             )
@@ -215,17 +150,25 @@ impl ChargerService<'_, '_> {
                         |distance| distance / self.tuning.logistics.bot_speed,
                     )
                 };
-                let arrive_charge = charge.current - travel * charge_tuning.drain_per_tick;
-                let cost = minerals_to_fully_charge(arrive_charge, charge.max, charge_tuning);
-                let refill = interval * cost.div_ceil(charge_tuning.material_per_pulse) as f32;
                 let saved_work = pulse.map_or(0.0, |pulse| f32::from(pulse.ticks_elapsed));
-                released.push(travel + (refill - saved_work).max(0.0));
+                let first_pulse = travel + (interval - saved_work).max(1.0);
+                let before_pulse =
+                    (charge.current - first_pulse * charge_tuning.drain_per_tick).max(0.0);
+                let after_pulse = (before_pulse + charge_tuning.per_pulse).min(charge.max);
+                let remaining_cost =
+                    minerals_to_fully_charge(after_pulse, charge.max, charge_tuning);
+                let cost = charge_tuning
+                    .material_per_pulse
+                    .saturating_add(remaining_cost);
+                let remaining_pulses = remaining_cost.div_ceil(charge_tuning.material_per_pulse);
+                released.push(first_pulse + interval * remaining_pulses as f32);
                 minerals = minerals.saturating_sub(cost);
             }
             if complete {
                 released.sort_unstable_by(f32::total_cmp);
                 sites.push(ServiceSite {
                     entity,
+                    key: combat_key(entity, identity),
                     region,
                     minerals,
                     mineral_ready: 0.0,
@@ -244,6 +187,7 @@ impl ChargerService<'_, '_> {
 
 pub(super) struct ServiceSite {
     entity: Entity,
+    key: u64,
     pub(super) region: InteractionRegion,
     pub(super) minerals: u32,
     pub(super) mineral_ready: f32,
@@ -265,6 +209,7 @@ impl ServiceSite {
     ) -> Self {
         Self {
             entity,
+            key: entity.to_bits(),
             region,
             minerals,
             mineral_ready,
@@ -319,7 +264,7 @@ impl ServiceSite {
             tuning,
             allow_work,
         )?;
-        Some((depart + trip.ticks + interval).max(pulse_minerals))
+        Some(first_pulse_after_arrival(depart + trip.ticks, &tuning.charge).max(pulse_minerals))
     }
 
     pub(super) fn reserve_pulse(&mut self, tuning: &Tuning) {
@@ -358,6 +303,10 @@ pub(super) fn pick_service(
     } else {
         false
     }
+}
+
+pub(super) fn first_pulse_after_arrival(arrival: f32, tuning: &ChargeTuning) -> f32 {
+    arrival + f32::from(tuning.pulse_interval_ticks)
 }
 
 pub(super) fn charge_window(defender: ChargerServiceDefender, tuning: &Tuning) -> (f32, f32) {
