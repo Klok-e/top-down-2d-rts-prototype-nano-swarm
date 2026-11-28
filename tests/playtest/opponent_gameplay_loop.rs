@@ -30,6 +30,161 @@ fn install_empty_reachability(app: &mut App) {
 }
 
 #[test]
+fn supported_opening_recharges_before_depletion_through_controller_reviews() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        ZONE_BLOCK_SIZE,
+        nanobot::{
+            Charge, Charger, ChargerAssignment, HaulerAssignment, MaintenancePlugin, PlannedKind,
+            PlannedStructure, PlannedStructureClaim,
+        },
+        navigation::Obstacle,
+        resources::Stockpile,
+    };
+
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins((MaintenancePlugin, StrategicControllerPlugin));
+    let owner = SwarmId::PLAYER;
+    let home_cell = IVec2::new(0, -3);
+    let home = common::cell_world_center(home_cell);
+    let swarm = common::spawn_swarm_at(&mut app, home);
+    install_empty_reachability(&mut app);
+    let charger_cell = IVec2::X;
+    let surplus = IVec2::new(1, 1);
+    let opening_position = Vec2::new(ZONE_BLOCK_SIZE + 28.0, ZONE_BLOCK_SIZE / 2.0);
+    let worker = common::spawn_worker_at(&mut app, opening_position - 90.0 * Vec2::Y);
+    let defender = common::spawn_defender_at(&mut app, opening_position);
+    let source_position = opening_position + 148.0 * Vec2::X;
+    let stockpile = common::spawn_owned_source(&mut app, swarm, source_position, 60, 60);
+    let hauler = common::spawn_hauler_at(&mut app, source_position + 90.0 * Vec2::X);
+
+    let (low_threshold, charge) = {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.construction.work_ticks = 300;
+        tuning.logistics.material_work_ticks = 24;
+        tuning.logistics.bot_speed = 5.0;
+        tuning.charge.drain_per_tick = 0.1;
+        tuning.charge.pulse_interval_ticks = 120;
+        tuning.charge.per_pulse = 360.0;
+        tuning.charge.max_charge = 360.0;
+        tuning.charge.low_threshold = 60.0;
+        (tuning.charge.low_threshold, Charge::with_tuning(&tuning))
+    };
+    *app.world_mut().get_mut::<Charge>(defender).unwrap() = Charge {
+        current: low_threshold + 100.0,
+        ..charge
+    };
+    for cell in [IVec2::ZERO, charger_cell, surplus] {
+        app.world_mut()
+            .resource_mut::<IntentGrid>()
+            .paint(cell, IntentKind::Defend, owner);
+    }
+    let find_plan = |app: &mut App, except: Option<Entity>| {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &PlannedStructure)>()
+            .iter(world)
+            .find_map(|(entity, plan)| {
+                (Some(entity) != except && plan.kind == PlannedKind::Charger).then_some(entity)
+            })
+    };
+    let plan = (0..120)
+        .find_map(|_| {
+            app.update();
+            find_plan(&mut app, None)
+        })
+        .expect("forecast must plan a reachable Charger before the Defender reaches low Charge");
+    let Obstacle::Rectangle { center, half } =
+        Obstacle::structure(app.world().get::<Transform>(plan).unwrap())
+    else {
+        panic!("Charger footprint must be rectangular");
+    };
+    let min = ((center - half) / ZONE_BLOCK_SIZE).floor().as_ivec2();
+    let max = ((center + half) / ZONE_BLOCK_SIZE).ceil().as_ivec2();
+    assert!(
+        max.x - min.x > 1,
+        "the opening site must straddle Defend cells"
+    );
+    let paint_is_owned = |app: &App, cell| {
+        app.world()
+            .resource::<IntentGrid>()
+            .cell(cell)
+            .is_some_and(|paint| paint.has_owned(IntentKind::Defend, owner))
+    };
+    assert!(app.world().get::<Charge>(defender).unwrap().current > low_threshold);
+
+    app.world_mut()
+        .entity_mut(swarm)
+        .insert(StrategicController::new(owner));
+    let mut was_empty_charger = false;
+    let mut saw_worker_claim = false;
+    let mut delivered = false;
+    let mut previous_charge = app.world().get::<Charge>(defender).unwrap().current;
+    for tick in 0..1800 {
+        app.update();
+        let world = app.world();
+        for x in min.x..max.x {
+            for y in min.y..max.y {
+                let cell = IVec2::new(x, y);
+                assert!(
+                    paint_is_owned(&app, cell),
+                    "review erased Charger footprint at {cell}"
+                );
+            }
+        }
+        let charge = world.get::<Charge>(defender).unwrap();
+        assert!(
+            !charge.is_empty(),
+            "the Defender ran out of Charge at tick {tick}, Charger {:?}, plan {:?}, first delivery: {delivered}, rotation: {:?}, haul: {:?}",
+            world.get::<Charger>(plan),
+            world
+                .get::<PlannedStructure>(plan)
+                .map(PlannedStructure::available_work),
+            world.get::<ChargerAssignment>(defender),
+            world.get::<HaulerAssignment>(hauler),
+        );
+        let assignment = world.get::<ChargerAssignment>(defender);
+        if charge.current > low_threshold && charge.current <= previous_charge {
+            assert!(
+                assignment.is_none(),
+                "forecast sent a charged Defender to rotate"
+            );
+        }
+        if let Some(charger) = world.get::<Charger>(plan) {
+            was_empty_charger |= charger.amount == 0;
+            delivered |=
+                charger.amount > 0 && world.get::<Stockpile>(stockpile).unwrap().amount < 60;
+        } else {
+            assert!(
+                world.get::<PlannedStructure>(plan).is_some(),
+                "the original plan was lost"
+            );
+        }
+        saw_worker_claim |= world
+            .get::<PlannedStructureClaim>(worker)
+            .is_some_and(|claim| claim.target == plan);
+        let current = charge.current;
+        let mineral_buffer = world.get::<Charger>(plan).map(|charger| charger.amount);
+        assert!(
+            find_plan(&mut app, Some(plan)).is_none(),
+            "duplicate Charger plan at tick {tick}, buffer {mineral_buffer:?}, Charge {previous_charge} -> {current}, delivered: {delivered}"
+        );
+        if current > previous_charge {
+            assert!(
+                paint_is_owned(&app, home_cell) && !paint_is_owned(&app, surplus),
+                "a review must replace surplus Defend paint with home coverage"
+            );
+            assert!(saw_worker_claim && was_empty_charger && delivered);
+            return;
+        }
+        previous_charge = current;
+    }
+    panic!(
+        "no recharge pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
+    );
+}
+
+#[test]
 fn strategic_economy_replaces_a_depleted_mine_when_a_hauler_arrives_later() {
     use top_down_2d_rts_prototype_nano_swarm::resources::{ResourceDeposit, Stockpile};
 

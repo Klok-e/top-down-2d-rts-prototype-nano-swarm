@@ -421,7 +421,7 @@ fn planned_charger_is_owned_by_swarm_that_painted_defend_cell() {
 }
 
 #[test]
-fn each_swarm_plans_only_in_its_owned_defend_paint() {
+fn forecast_plans_for_each_swarm_only_in_its_owned_defend_paint() {
     let mut app = planning_app();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -441,13 +441,17 @@ fn each_swarm_plans_only_in_its_owned_defend_paint() {
         grid.paint(player_cell, IntentKind::Defend, SwarmId::PLAYER);
         grid.paint(opponent_cell, IntentKind::Defend, opponent_id);
     }
+    let tuning = Tuning::default();
+    let horizon = tuning.construction.work_ticks + 600;
+    let forecast_charge =
+        tuning.charge.low_threshold + tuning.charge.drain_per_tick * horizon as f32;
     let player_defender =
         common::spawn_defender_at(&mut app, common::cell_world_center(player_cell));
     app.world_mut()
         .entity_mut(player_defender)
         .get_mut::<Charge>()
         .expect("player Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
+        .current = forecast_charge;
     let opponent_defender =
         common::spawn_defender_at(&mut app, common::cell_world_center(opponent_cell));
     app.world_mut()
@@ -457,7 +461,7 @@ fn each_swarm_plans_only_in_its_owned_defend_paint() {
         .entity_mut(opponent_defender)
         .get_mut::<Charge>()
         .expect("opponent Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
+        .current = forecast_charge;
 
     for _ in 0..100 {
         app.update();
@@ -467,12 +471,17 @@ fn each_swarm_plans_only_in_its_owned_defend_paint() {
     }
 
     let world = app.world_mut();
-    let owners = world
+    let placements = world
         .query::<(&PlannedStructure, &OwnerSwarm)>()
         .iter(world)
-        .filter_map(|(planned, owner)| (planned.kind == PlannedKind::Charger).then_some(owner.0))
+        .filter_map(|(planned, owner)| {
+            (planned.kind == PlannedKind::Charger).then_some((owner.0, planned.cell))
+        })
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(owners, std::collections::HashSet::from([player, opponent]));
+    assert_eq!(
+        placements,
+        std::collections::HashSet::from([(player, player_cell), (opponent, opponent_cell)])
+    );
 }
 
 #[test]

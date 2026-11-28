@@ -4,7 +4,7 @@
 //! resupply defenders with `Charge`. Defenders use Charge, low
 //! Charge weakens their attack and defense, empty/ignored
 //! Charge causes defender health loss, and defenders rotate to
-//! working chargers automatically. Unserved low Charge creates
+//! working chargers automatically. Forecast Charge demand creates
 //! owner-scoped Charger plans in eligible Defend paint, and Chargers require
 //! logistics support via physical resources so isolated defenses
 //! degrade when haulers cannot reach them.
@@ -40,7 +40,7 @@
 
 use crate::navigation::Obstacle;
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
@@ -70,7 +70,7 @@ use crate::structure_sprites::StructureSprites;
 
 /// A local support structure that refills defender Charge.
 /// Planned automatically in owned Defend paint by
-/// [`charger_auto_creation_system`] when observed low-Charge service need
+/// [`charger_auto_creation_system`] when forecast service need
 /// exceeds available capacity, then refilled physically by haulers (the
 /// hauler's sink selection includes chargers with free space).
 ///
@@ -378,9 +378,28 @@ pub fn defender_health_loss_when_empty_system(
     }
 }
 
-/// Plan owner-scoped Charger capacity for low-Charge Defenders that cannot use
-/// a valid completed or pending Charger. Each plan reserves the same three-user
-/// capacity as a completed Charger, keeping repeated fixed steps idempotent.
+const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
+
+/// Planning capacity stays reserved as the completed Charger waits for its initial delivery.
+#[derive(Component)]
+pub struct FirstChargerDelivery {
+    deadline: Duration,
+}
+
+impl FirstChargerDelivery {
+    pub(crate) fn new(time: &Time<Fixed>) -> Self {
+        Self {
+            deadline: time.elapsed() + time.timestep() * CHARGER_DELIVERY_ALLOWANCE_TICKS,
+        }
+    }
+
+    pub(crate) fn is_pending(&self, time: &Time<Fixed>) -> bool {
+        time.elapsed() <= self.deadline
+    }
+}
+
+/// Plan owner-scoped capacity for Defenders forecast to reach low Charge before
+/// a new Charger can be built and supplied.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn charger_auto_creation_system(
     mut commands: Commands,
@@ -388,12 +407,14 @@ pub fn charger_auto_creation_system(
     grid: Res<IntentGrid>,
     structure_sprites: Res<StructureSprites>,
     tuning: Res<Tuning>,
+    time: Res<Time<Fixed>>,
     chargers: Query<(
         Entity,
         &Charger,
         &Transform,
         Option<&OwnerSwarm>,
         Option<&SupportCondition>,
+        Option<&FirstChargerDelivery>,
     )>,
     planned_chargers: Query<
         (&PlannedStructure, &Transform, Option<&OwnerSwarm>),
@@ -435,7 +456,7 @@ pub fn charger_auto_creation_system(
     for transform in &structure_obstacles {
         obstacles.push(Obstacle::structure(transform));
     }
-    for (_, _, transform, _, _) in &chargers {
+    for (_, _, transform, ..) in &chargers {
         obstacles.push(Obstacle::structure(transform));
     }
     for (_, transform, _) in &planned_chargers {
@@ -460,12 +481,18 @@ pub fn charger_auto_creation_system(
     }
 
     let mut available_capacity = HashMap::<SwarmId, u32>::new();
-    for (entity, charger, _, owner, condition) in &chargers {
+    for (entity, charger, _, owner, condition, delivery) in &chargers {
         let Some(swarm) = owner.and_then(|owner| swarm_id_by_entity.get(&owner.0).copied()) else {
             continue;
         };
-        let valid = charger_can_serve_in_owned_zone(charger, swarm, condition, &grid);
-        if valid {
+        let awaiting_supply =
+            delivery.is_some_and(|delivery| delivery.is_pending(&time)) && !charger.has_supply();
+        if delivery.is_some() && !awaiting_supply {
+            commands.entity(entity).remove::<FirstChargerDelivery>();
+        }
+        if (charger.has_supply() || awaiting_supply)
+            && charger_operates_in_owned_zone(charger, swarm, condition, &grid)
+        {
             let spare = tuning
                 .charge
                 .max_defenders_per_charger
@@ -490,13 +517,19 @@ pub fn charger_auto_creation_system(
         }
     }
 
+    let lead_ticks = tuning
+        .construction
+        .work_ticks
+        .saturating_add(CHARGER_DELIVERY_ALLOWANCE_TICKS);
+    let planning_threshold =
+        tuning.charge.low_threshold + tuning.charge.drain_per_tick * lead_ticks as f32;
     let candidates = defenders
         .iter()
         .filter(
             |(_, _, charge, kind, _, health, assignment, progress, _, routing, _)| {
                 **kind == NanobotType::Defender
                     && !health.is_some_and(|health| health.current == 0)
-                    && charge.needs_rotation(&tuning.charge)
+                    && charge.current <= planning_threshold
                     && assignment.is_none()
                     && progress.is_none()
                     && !routing
@@ -622,9 +655,17 @@ pub(crate) fn charger_can_serve_in_owned_zone(
     condition: Option<&SupportCondition>,
     grid: &IntentGrid,
 ) -> bool {
+    charger.has_supply() && charger_operates_in_owned_zone(charger, swarm, condition, grid)
+}
+
+fn charger_operates_in_owned_zone(
+    charger: &Charger,
+    swarm: SwarmId,
+    condition: Option<&SupportCondition>,
+    grid: &IntentGrid,
+) -> bool {
     grid.cell(charger.cell)
         .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
-        && charger.has_supply()
         && condition.is_some_and(SupportCondition::is_operational)
 }
 
@@ -1055,7 +1096,7 @@ pub fn defender_charger_work_system(
 /// and before planned-structure work):
 ///
 /// 1. [`charger_auto_creation_system`] -- spawn new planned
-///    Chargers from unmet low-Charge service need. The regional allocator sees
+///    Chargers from unmet forecast service need. The regional allocator sees
 ///    the plan on its next projection/acquisition pass; a
 ///    Worker then builds it through the planned-structure
 ///    lifecycle.

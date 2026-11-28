@@ -53,18 +53,8 @@ pub enum PlannedKind {
     /// Completes into a [`ProductionFacility`]. The planner uses owned Build
     /// paint for recovery or expansion justified by funding and spare delivery.
     ProductionFacility,
-    /// Completes into a [`crate::nanobot::Charger`]. The
-    /// kind emerges when a low-Charge Defender has no available
-    /// completed or pending swarm-wide capacity. The nearest
-    /// non-overlapping site in owned Defend paint receives the
-    /// plan. A Worker then builds it through the
-    /// same lifecycle as the other kinds; the completed
-    /// charger uses the default `Charger::new(cell)` shape
-    /// so the existing charge sustain loop picks it up
-    /// without any further wiring. The planned kind stays
-    /// a const-friendly tag and does not carry the cell on
-    /// the enum because `PlannedStructure` already records
-    /// it.
+    /// Completes into a [`crate::nanobot::Charger`] when forecast Defender
+    /// demand calls for additional recharge capacity in owned Defend paint.
     Charger,
 }
 

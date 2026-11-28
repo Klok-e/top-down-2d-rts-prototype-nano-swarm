@@ -9,22 +9,23 @@ use mines::MineHistory;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
 };
 
 use crate::{
-    intent::IntentGrid,
+    intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, Charge, Charger, ChargerAssignment, ChargerProgress, ClearingEvacuation, Commitment,
         DefenderDisengagement, DefenderResponse, DefenderRout, DefenderStagingAssignments,
-        DirectMovementComponent, DropOffArea, ExtractProgress, GatherAssignment, GatherQuotas,
-        HaulQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-        LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
-        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
-        PopulationDemand, ProductionFacility, RegionalAllocationSet, ResolvedCombatFact,
-        ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure, Swarm, SwarmId,
-        SwarmMember, WorkBlocked, construction_access::ConstructionAccess, effective_attack,
-        find_deposit_source_stockpile_placement, footprint_intent_cells, gather_worker_slots,
+        DirectMovementComponent, DropOffArea, ExtractProgress, FirstChargerDelivery,
+        GatherAssignment, GatherQuotas, HaulQuotas, HaulerAssignment, HaulerLoading, Health,
+        InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
+        MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+        PlannedStructureClaim, PopulationDemand, ProductionFacility, RegionalAllocationSet,
+        ResolvedCombatFact, ReturningToStockpile, SOURCE_STOCKPILE_PLACEMENT_COUNT, Structure,
+        Swarm, SwarmId, SwarmMember, WorkBlocked, construction_access::ConstructionAccess,
+        effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
+        gather_worker_slots,
     },
     navigation::{Navigation, Obstacle, RouteGoal, RouteOutcome},
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -271,6 +272,7 @@ fn strategic_intent_system(
             Option<&Charger>,
             Option<&PlannedStructure>,
             Option<&SinkUpkeep>,
+            Option<&FirstChargerDelivery>,
         ),
         Or<(
             With<Structure>,
@@ -508,6 +510,7 @@ fn strategic_intent_system(
     let mut economies = BTreeMap::<SwarmId, MineralBuffers>::new();
     let mut sources = Vec::new();
     let mut build_footprints = Vec::new();
+    let mut protected_charger_cells = HashSet::new();
     let mut structure_states: Vec<_> = structures
         .iter()
         .filter_map(
@@ -522,6 +525,7 @@ fn strategic_intent_system(
                 charger,
                 plan,
                 upkeep,
+                delivery,
             )| {
                 let owner = match owner {
                     Some(owner) => Some(*owners.get(&owner.0)?),
@@ -571,6 +575,17 @@ fn strategic_intent_system(
                 }
                 let owner = owner?;
                 let health = condition.map_or(tuning.construction.max_health, |c| c.health);
+                let installing_charger = plan.is_some_and(|plan| plan.kind == PlannedKind::Charger)
+                    || charger.is_some_and(|charger| !charger.has_supply())
+                        && delivery.is_some_and(|delivery| delivery.is_pending(&time));
+                if let Some(transform) = transform
+                    && health > 0
+                    && installing_charger
+                {
+                    let (center, half) = Obstacle::structure(transform).bounds();
+                    protected_charger_cells
+                        .extend(footprint_intent_cells(center, half).map(|cell| (owner, cell)));
+                }
                 let needs_build = match kind {
                     StructureKind::Planned => plan.is_some_and(|plan| {
                         plan.kind.placement_intent() == crate::intent::IntentKind::Build
@@ -830,7 +845,7 @@ fn strategic_intent_system(
                     .chain(
                         structures
                             .iter()
-                            .filter(|(_, _, _, _, facility, stockpile, _, charger, plan, _)| {
+                            .filter(|(_, _, _, _, facility, stockpile, _, charger, plan, ..)| {
                                 facility.is_some()
                                     || stockpile.is_some()
                                     || charger.is_some()
@@ -919,7 +934,12 @@ fn strategic_intent_system(
             continue;
         }
         telemetry.profiles.entry(owner.0).or_default();
-        let decision = controller.planner.decide(&tuning.autonomy, &state);
+        let mut decision = controller.planner.decide(&tuning.autonomy, &state);
+        decision.edits.retain(|edit| {
+            edit.action != IntentEditAction::Erase
+                || edit.kind != IntentKind::Defend
+                || !protected_charger_cells.contains(&(owner, edit.cell))
+        });
         if decision.reviewed {
             telemetry.record_review(
                 owner.0,

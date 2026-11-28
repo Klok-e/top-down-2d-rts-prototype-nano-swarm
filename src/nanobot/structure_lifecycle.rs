@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, InteractionRegion, Nanobot, NanobotType,
-    OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
+    Charger, Commitment, DirectMovementComponent, FirstChargerDelivery, InteractionRegion, Nanobot,
+    NanobotType, OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
     placement::footprint_intent_cells,
@@ -224,6 +224,7 @@ fn stop_evacuation(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn clear_finished_structures_system(
     tuning: Res<Tuning>,
+    time: Res<Time<Fixed>>,
     mut commands: Commands,
     mut access: ParamSet<(ConstructionAccess, ResMut<CancelledSites>)>,
     grid: Res<IntentGrid>,
@@ -405,6 +406,11 @@ pub fn clear_finished_structures_system(
                 &sprites,
                 &tuning,
             );
+            if plan.kind == PlannedKind::Charger {
+                commands
+                    .entity(entity)
+                    .insert(FirstChargerDelivery::new(&time));
+            }
         }
     }
 }
