@@ -8,7 +8,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     intent::IntentGrid,
     navigation::{Navigation, RouteGoal, RouteOutcome},
-    tuning::Tuning,
+    tuning::{ChargeTuning, Tuning},
 };
 
 use super::{
@@ -264,7 +264,7 @@ impl ServiceSite {
             tuning,
             allow_work,
         )?;
-        Some((depart + trip.ticks + interval).max(pulse_minerals))
+        Some(first_pulse_after_arrival(depart + trip.ticks, &tuning.charge).max(pulse_minerals))
     }
 
     pub(super) fn reserve_pulse(&mut self, tuning: &Tuning) {
@@ -303,6 +303,10 @@ pub(super) fn pick_service(
     } else {
         false
     }
+}
+
+pub(super) fn first_pulse_after_arrival(arrival: f32, tuning: &ChargeTuning) -> f32 {
+    arrival + f32::from(tuning.pulse_interval_ticks)
 }
 
 pub(super) fn charge_window(defender: ChargerServiceDefender, tuning: &Tuning) -> (f32, f32) {
