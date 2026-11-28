@@ -219,6 +219,7 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
 #[test]
 fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
     use top_down_2d_rts_prototype_nano_swarm::{
+        ZONE_BLOCK_SIZE,
         nanobot::{Charge, Charger, MaintenancePlugin, construction_access::CancelledSites},
         navigation::CELL_WIDTH,
     };
@@ -250,8 +251,9 @@ fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
         .run_system_once(|access: ConstructionAccess| access.snapshot())
         .unwrap();
     let mut cancellations = app.world_mut().resource_mut::<CancelledSites>();
-    for x in 0..7 {
-        for y in 0..7 {
+    let sites_per_side = (ZONE_BLOCK_SIZE / CELL_WIDTH) as i32;
+    for x in 0..sites_per_side {
+        for y in 0..sites_per_side {
             let position = (Vec2::new(x as f32, y as f32) + Vec2::splat(0.5)) * CELL_WIDTH;
             if position != destination {
                 cancellations.record(

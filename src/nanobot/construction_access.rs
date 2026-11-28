@@ -175,6 +175,7 @@ impl AccessLayout {
         builder: Option<Vec2>,
     ) -> AccessStatus {
         let shape = Obstacle::structure(candidate);
+        let (center, half) = shape.bounds();
         if self
             .objects
             .iter()
@@ -248,9 +249,7 @@ impl AccessLayout {
         ignored_plan: Option<Entity>,
     ) -> u64 {
         use std::hash::{Hash, Hasher};
-        let Obstacle::Rectangle { center, half } = shape else {
-            unreachable!()
-        };
+        let (center, half) = shape.bounds();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         layout.hash(&mut hasher);
         swarm.hash(&mut hasher);
