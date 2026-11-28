@@ -1807,13 +1807,7 @@ impl Navigation {
         Ok(matches!(outcome, RouteOutcome::Found(_)))
     }
 
-    pub fn query_access(
-        &self,
-        key: u64,
-        builders: &[Vec2],
-        build: impl FnOnce() -> AccessCheck,
-        priority: RoutePriority,
-    ) -> AccessStatus {
+    pub(crate) fn cached_access(&self, key: u64, builders: &[Vec2]) -> Option<AccessStatus> {
         let cache_key = (key, self.revision);
         let mut scheduler = self.scheduler.lock().unwrap();
         let tick = scheduler.tick;
@@ -1849,16 +1843,29 @@ impl Navigation {
             if compatible {
                 scheduler.access_cached.get_mut(&cache_key).unwrap().1 = tick;
                 drop(scheduler);
-                return match self.poll(id) {
+                return Some(match self.poll(id) {
                     RouteStatus::Pending => AccessStatus::Pending,
                     RouteStatus::Found(_) => AccessStatus::Accepted,
                     RouteStatus::Unreachable => AccessStatus::Rejected,
-                };
+                });
             }
             scheduler.access_cached.remove(&cache_key);
             scheduler.requests.remove(&id);
         }
-        drop(scheduler);
+        None
+    }
+
+    pub fn query_access(
+        &self,
+        key: u64,
+        builders: &[Vec2],
+        build: impl FnOnce() -> AccessCheck,
+        priority: RoutePriority,
+    ) -> AccessStatus {
+        if let Some(status) = self.cached_access(key, builders) {
+            return status;
+        }
+        let cache_key = (key, self.revision);
         let check = Arc::new(build());
         let id = self.request(
             Vec2::ZERO,
@@ -1868,6 +1875,7 @@ impl Navigation {
             priority,
         );
         let mut scheduler = self.scheduler.lock().unwrap();
+        let tick = scheduler.tick;
         let request = scheduler.requests.get_mut(&id).unwrap();
         request.access = Some(check);
         request.purpose = RequestPurpose::Construction;

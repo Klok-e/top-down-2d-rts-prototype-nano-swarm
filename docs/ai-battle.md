@@ -79,7 +79,10 @@ Charge support fields are recorded for each swarm.
 | `charger_pulses` | Cumulative recharge pulses that consumed minerals. |
 | `travelling_to_charge`, `charging_defenders` | Defenders with an assigned trip in progress or already charging at sample time. |
 | `chargers_supplied` | Completed, operational Chargers with owner Defend paint and a nonempty mineral buffer at sample time. |
-| `available_charger_slots` | Sum of open stocked slots at sample time. For each supplied Charger, round its minerals up to the next pulse, cap that count by its admission limit, and subtract live assignments down to zero. A stocked slot can still be too far away for a Defender to reach before depletion. |
+| `available_charger_slots` | Sum of open stocked slots at sample time. For each supplied Charger, round its minerals up to the next pulse, cap that count by its admission limit, and subtract live assignments down to zero. |
+| `near_term_charge_demand_defenders` | Living Defenders without an active Charge trip or Rout who will reach low Charge within the configured construction duration plus the Charger planning delivery allowance. |
+| `timely_charger_service_defenders` | Defenders in that demand count whose first pulse can arrive by their depletion tick using current Charger minerals, navigable travel, and admission across successive rotation waves. `null` indicates that the forecast was unavailable. |
+| `charger_service_work_exhausted` | Whether the forecast needed more than its equal share of the sample's 40,000 work units. A completed forecast with no timely service reports zero. |
 
 The `battle.stats` summary uses schema version 11. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 

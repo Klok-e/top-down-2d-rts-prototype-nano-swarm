@@ -305,59 +305,40 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
         SwarmId::PLAYER,
     );
     common::spawn_charger_supply(&mut app, friendly, Vec2::new(430.0, 252.0));
-    for _ in 0..200 {
-        app.update();
-        if app
+    let next_plan = |app: &mut App| {
+        (0..200).find_map(|_| {
+            app.update();
+            let world = app.world_mut();
+            world
+                .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
+                .single(world)
+                .ok()
+                .map(|(entity, transform)| (entity, *transform))
+        })
+    };
+    let mut cancelled = Vec::new();
+    for _ in 0..7 {
+        let (entity, transform) = next_plan(&mut app)
+            .unwrap_or_else(|| panic!("demand stalled after cancelling {cancelled:?}"));
+        assert!(!cancelled.contains(&transform.translation));
+        let layout = app
             .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
+            .run_system_once(|access: ConstructionAccess| access.snapshot())
+            .unwrap();
+        app.world_mut().resource_mut::<CancelledSites>().record(
+            &layout,
+            entity,
+            SwarmId::PLAYER,
+            PlannedKind::Charger,
+            &transform,
+        );
+        app.world_mut().despawn(entity);
+        cancelled.push(transform.translation);
     }
-    let (entity, first) = app
-        .world_mut()
-        .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
-        .single(app.world())
-        .map(|(e, t)| (e, *t))
-        .unwrap();
-    let layout = app
-        .world_mut()
-        .run_system_once(|access: ConstructionAccess| access.snapshot())
-        .unwrap();
-    app.world_mut().resource_mut::<CancelledSites>().record(
-        &layout,
-        entity,
-        SwarmId::PLAYER,
-        PlannedKind::Charger,
-        &first,
-    );
-    app.world_mut().despawn(entity);
-    for _ in 0..100 {
-        app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
-    }
-    let (_, second) = app
-        .world_mut()
-        .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
-        .single(app.world())
-        .map(|(e, t)| (e, *t))
-        .unwrap();
-    assert!(
-        first.translation.distance(second.translation) > 1.0,
-        "continued capacity demand must choose an alternative to the cancelled site"
-    );
-    for coordinate in [second.translation.x, second.translation.y] {
+    let (_, alternative) =
+        next_plan(&mut app).expect("continued demand must find a site beyond the rejected ones");
+    assert!(!cancelled.contains(&alternative.translation));
+    for coordinate in [alternative.translation.x, alternative.translation.y] {
         assert!(
             ((coordinate - 36.0) / 72.0).fract().abs() < 0.001,
             "alternative site remains snapped to the physical grid"
@@ -365,15 +346,6 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
     }
     for _ in 0..100 {
         app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
     }
     assert_eq!(
         app.world_mut()
