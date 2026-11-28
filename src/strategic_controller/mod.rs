@@ -262,6 +262,8 @@ struct IntentPlan {
     owned_deposits: Vec<economy::OwnedDeposit>,
     mine_recovery: economy::MineRecovery,
     attack: Option<AttackObligation>,
+    mine_defense: Option<u64>,
+    protected_home: Option<IVec2>,
     frontline: Option<frontline::Frontline>,
     key_charger: Option<u64>,
     desired: Arc<HashSet<DesiredIntent>>,
@@ -328,7 +330,6 @@ struct AttackObligation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Objective {
     HoldHome,
-    DefendDeposit(u64),
     ContestDeposit(u64),
     RaidDeposit { deposit: u64, target: u64 },
     DenyDeposit(u64),
@@ -351,7 +352,6 @@ impl Objective {
 
     fn priority(self) -> u8 {
         match self {
-            Self::DefendDeposit(_) => 6,
             Self::ContestDeposit(_) => 5,
             Self::RaidDeposit { .. }
             | Self::DenyDeposit(_)
@@ -365,7 +365,6 @@ impl Objective {
     fn label(self) -> String {
         match self {
             Self::HoldHome => "hold the home economy".to_string(),
-            Self::DefendDeposit(id) => format!("defend owned Resource Deposit {id}"),
             Self::ContestDeposit(id) => format!("contest neutral Resource Deposit {id}"),
             Self::RaidDeposit { deposit, target } => {
                 format!("raid enemy Resource Deposit {deposit} at target {target}")
@@ -382,6 +381,9 @@ impl IntentPlan {
     fn append_context(&self, explanation: &mut String) {
         if let Some(front) = &self.frontline {
             explanation.push_str(&format!(", Frontline at {}", front.edge));
+        }
+        if let Some(deposit) = self.mine_defense {
+            explanation.push_str(&format!(", temporary Defend at Resource Deposit {deposit}"));
         }
         explanation.push_str(&format!(
             ", owned Resource Deposits {:?}",

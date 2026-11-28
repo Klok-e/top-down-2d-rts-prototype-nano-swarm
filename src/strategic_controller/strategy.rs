@@ -90,7 +90,7 @@ pub(super) fn validate_plan(
         validation.can_reuse_economic_paint = withdrawal_supported;
         return Ok(validation);
     }
-    let Some(target) = plan.attack else {
+    let Some(target) = plan.attack.filter(|_| plan.mine_defense.is_none()) else {
         return Ok(validation);
     };
     let Some(observed) = observe_attack_target(target, owner, state, budget)? else {
@@ -200,15 +200,6 @@ pub(super) fn generate_candidates(
     let home_cell = world_to_intent_cell(home);
     let base = PlanCandidate::hold_home(home_cell);
     let mut candidates = vec![base.clone()];
-    if let Some((deposit, target)) = economy.threatened {
-        candidates.push(PlanCandidate {
-            objective: Objective::DefendDeposit(deposit),
-            attack_target: Some(target),
-            ..base
-        });
-        return candidates;
-    }
-
     for &(deposit, cell, approach) in &economy.contested_deposits {
         candidates.push(PlanCandidate {
             objective: Objective::ContestDeposit(deposit),

@@ -218,6 +218,55 @@ impl PlannerState {
                 break 'review with_fallback(withdrawal, reason);
             };
             let home_candidate = PlanCandidate::hold_home(world_to_intent_cell(expansion.home));
+            if let Some((deposit, _)) = economy.threatened {
+                let mut held = home_candidate.clone();
+                let frontline = current.and_then(|plan| {
+                    held.objective = plan.objective;
+                    held.attack = plan.attack;
+                    held.protected_home = plan.protected_home;
+                    let mut front = plan.frontline.clone()?;
+                    front.holding = true;
+                    Some(front)
+                });
+                let defend = |economy: &EconomyPlan, budget: &mut WorkBudget| {
+                    materialize_plan(
+                        &held,
+                        economy,
+                        frontline.as_ref(),
+                        owner,
+                        state,
+                        tuning,
+                        budget,
+                    )
+                };
+                let fallback = defend(&economy, &mut budget);
+                let explanation =
+                    format!("selected temporary paint to defend owned Resource Deposit {deposit}");
+                if fallback.is_none() {
+                    break 'review with_fallback(
+                        None,
+                        "could not review temporary mine defense within the current allowance",
+                    );
+                }
+                if observe_contested(&mut expansion, &mut economy, owner, state, &mut budget)
+                    .is_none()
+                    || choose_claim(expansion, &mut economy, tuning, owner, state, &mut budget)
+                        .is_none()
+                    || economy.expansion.as_ref().is_none_or(|claim| {
+                        claim
+                            .replacement
+                            .as_ref()
+                            .is_some_and(|mine| mine.retires == deposit)
+                    })
+                {
+                    break 'review (fallback, explanation);
+                }
+                let with_claim = defend(&economy, &mut budget);
+                if with_claim.is_some() {
+                    claim = economy.expansion;
+                }
+                break 'review (with_claim.or(fallback), explanation);
+            }
             let materialize_home = |economy: &EconomyPlan, budget: &mut WorkBudget| {
                 materialize_plan(&home_candidate, economy, None, owner, state, tuning, budget)
             };
@@ -226,11 +275,9 @@ impl PlannerState {
             } else {
                 None
             };
-            let defending_mine = economy.threatened.is_some();
             if budget.exhausted
-                || !defending_mine
-                    && observe_contested(&mut expansion, &mut economy, owner, state, &mut budget)
-                        .is_none()
+                || observe_contested(&mut expansion, &mut economy, owner, state, &mut budget)
+                    .is_none()
             {
                 break 'review with_fallback(
                     fallback,
@@ -270,10 +317,7 @@ impl PlannerState {
             });
             let front_review = candidates
                 .iter()
-                .any(|candidate| {
-                    candidate.attack_target.is_some()
-                        && !matches!(candidate.objective, Objective::DefendDeposit(_))
-                })
+                .any(|candidate| candidate.attack_target.is_some())
                 .then(|| FrontlineReview::observe(current, owner, state, &mut budget))
                 .flatten();
             let current_raid = current
@@ -296,10 +340,7 @@ impl PlannerState {
             }
             let mut secured_mine = None;
             let mut assess_candidate = |index, candidate: &PlanCandidate| {
-                if matches!(
-                    candidate.objective,
-                    Objective::HoldHome | Objective::DefendDeposit(_)
-                ) {
+                if candidate.objective == Objective::HoldHome {
                     return Some(None);
                 }
                 if budget.exhausted
@@ -421,10 +462,10 @@ impl PlannerState {
                     objective.priority() >= selected.objective.priority()
                         && incumbent_front.is_none()
                 });
-            let urgent_defense = matches!(selected.objective, Objective::DefendDeposit(_));
             // Finish a plan without the optional claim before spending the
             // remaining allowance on the combined plan.
-            if (urgent_defense || (current.is_some() && replace_invalid_plan))
+            if current.is_some()
+                && replace_invalid_plan
                 && fallback
                     .as_ref()
                     .is_none_or(|plan| plan.objective != selected.objective)
@@ -446,12 +487,7 @@ impl PlannerState {
                     "planning allowance exhausted during paint fulfillment",
                 );
             }
-            if defending_mine
-                && observe_contested(&mut expansion, &mut economy, owner, state, &mut budget)
-                    .is_none()
-                || choose_claim(expansion, &mut economy, tuning, owner, state, &mut budget)
-                    .is_none()
-            {
+            if choose_claim(expansion, &mut economy, tuning, owner, state, &mut budget).is_none() {
                 break 'review with_fallback(
                     fallback,
                     "planning allowance exhausted while reviewing a new Resource Deposit claim",
@@ -488,10 +524,12 @@ impl PlannerState {
         };
         // Incomplete observations cannot justify dismantling a reachable Frontline.
         let plan = if budget.exhausted
-            && current.is_some_and(|plan| plan.frontline.is_some())
-            && unreachable_paint.is_empty()
-            && lost_deposit.is_none()
-        {
+            && plan.as_ref().is_none_or(|plan| plan.mine_defense.is_none())
+            && current.is_some_and(|plan| {
+                plan.frontline.is_some()
+                    && (plan.mine_defense.is_some()
+                        || unreachable_paint.is_empty() && lost_deposit.is_none())
+            }) {
             if let Some((reason, _)) = explanation.split_once("; selected") {
                 explanation = reason.to_string();
             }
@@ -531,7 +569,7 @@ impl PlannerState {
                 work_units: budget.call_work(),
             };
         };
-        if let Some(reason) = invalidation {
+        if let Some(reason) = invalidation.filter(|_| selected.mine_defense.is_none()) {
             explanation = format!("{reason}; {explanation}");
         }
         if let Some(id) = lost_deposit {

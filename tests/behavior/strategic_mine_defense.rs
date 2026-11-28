@@ -88,6 +88,7 @@ impl Fixture {
         });
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.autonomy.controller_review_period_ticks = REVIEW_TICKS;
+        tuning.autonomy.strategy_defender_baseline = 16;
 
         tuning.combat.attack_interval_ticks = 600;
         let mut fixture = Self {
@@ -195,6 +196,55 @@ fn active_attack_on_the_outpost_takes_precedence_over_a_passing_worker_at_home()
         );
         assert!(!fixture.reinforces(HOME_MINE));
     }
+}
+
+#[test]
+fn a_mine_can_use_existing_territory_when_additional_tiles_exceed_the_defender_budget() {
+    let mut fixture = Fixture::new(false);
+    let reinforcement = OUTPOST + IVec2::Y;
+    assert!(!fixture.owns_defend(reinforcement));
+    let tiles_before = {
+        let mut grid = fixture.app.world_mut().resource_mut::<IntentGrid>();
+        grid.paint(reinforcement, IntentKind::Corridor, OWNER);
+        grid.swarm_tiles(OWNER)
+    };
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .autonomy
+        .strategy_defender_baseline = 1;
+    fixture.attack(OUTPOST, 1);
+    fixture.advance(REVIEW_TICKS);
+
+    assert!(fixture.owns_defend(reinforcement));
+    assert!(
+        fixture
+            .app
+            .world()
+            .resource::<IntentGrid>()
+            .swarm_tiles(OWNER)
+            .iter()
+            .all(|cell| tiles_before.contains(cell))
+    );
+}
+
+#[test]
+fn reinforcement_accounts_for_threats_on_newly_owned_tiles() {
+    let mut fixture = Fixture::new(false);
+    let threatened_neighbor = OUTPOST + IVec2::Y;
+    let clear_neighbor = OUTPOST + IVec2::X;
+    let grid = fixture.app.world().resource::<IntentGrid>();
+    assert!(!grid.swarm_tiles(OWNER).contains(&threatened_neighbor));
+    assert!(!fixture.owns_defend(clear_neighbor));
+    for _ in 0..17 {
+        fixture.passer_at(threatened_neighbor);
+    }
+    fixture.attack(OUTPOST, 1);
+    fixture.advance(REVIEW_TICKS);
+
+    assert!(!fixture.owns_defend(threatened_neighbor));
+    assert!(fixture.owns_defend(clear_neighbor));
 }
 
 #[test]
