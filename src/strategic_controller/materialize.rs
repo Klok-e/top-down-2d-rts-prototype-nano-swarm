@@ -1,6 +1,7 @@
 use super::{
     economy::{EconomyPlan, SUPPORT_PAINT_RESERVE},
     frontline::Frontline,
+    growth::GuardAreas,
     lifecycle::WorkBudget,
     spending::{DefenderBudget, keep_charger_support},
     *,
@@ -14,6 +15,7 @@ pub(super) fn materialize_plan(
     economy: &EconomyPlan,
     frontline: Option<&Frontline>,
     previous: Option<&IntentPlan>,
+    growth_cells: &HashSet<IVec2>,
     owner: SwarmId,
     state: &GameState<'_>,
     tuning: &AutonomyTuning,
@@ -150,26 +152,26 @@ pub(super) fn materialize_plan(
         kind: IntentKind::Defend,
     };
     let mut primary_defend_cells = HashSet::new();
-    if !budget.spend(desired.len()) {
+    if !budget.spend(desired.len() + growth_cells.len()) {
         return None;
     }
-    let guard_cells = desired
-        .iter()
-        .filter(|intent| intent.kind == IntentKind::Defend)
-        .count()
-        + usize::from(!desired.contains(&defend(anchor)));
-    let rear = frontline
-        .filter(|front| {
-            // Shared allocation fills existing destinations first. Extra rear paint
-            // must leave a Defender available for the newly reached leading tile.
-            if front.holding && !front.cells.is_empty() {
-                front.cells.contains(&front.previous_edge)
-            } else {
-                guard_cells < defense.field_defenders
-                    || desired.contains(&defend(front.previous_edge))
-            }
-        })
-        .map(|front| front.previous_edge);
+    let rear = if let Some(front) = frontline {
+        let areas = if growth_cells.is_empty() || front.holding && !front.cells.is_empty() {
+            GuardAreas::default()
+        } else {
+            GuardAreas::observe(home_cell, mines.clone(), owner, state, budget)?
+        };
+        rear_guard_cell(
+            &desired,
+            growth_cells,
+            anchor,
+            front,
+            defense.field_defenders,
+            |cell| areas.allows_growth_at(cell, protected_home, Some(front), budget),
+        )?
+    } else {
+        None
+    };
     for cell in std::iter::once(anchor).chain(rear) {
         if Some(cell) != protected_home
             && (desired.contains(&defend(cell))
@@ -257,6 +259,7 @@ pub(super) fn materialize_plan(
             state,
             &mut desired,
             &mut primary_defend_cells,
+            growth_cells,
             budget,
         )?;
     }
@@ -268,6 +271,7 @@ pub(super) fn materialize_plan(
             owner,
             state,
             &mut desired,
+            growth_cells,
             budget,
         )?;
     }
@@ -307,6 +311,76 @@ pub(super) fn materialize_plan(
         grid_size: IVec2::new(state.grid.width(), state.grid.height()),
     };
     plan.is_coordinated().then_some(plan)
+}
+
+fn rear_guard_cell(
+    desired: &HashSet<DesiredIntent>,
+    growth_cells: &HashSet<IVec2>,
+    anchor: IVec2,
+    frontline: &Frontline,
+    field_defenders: usize,
+    mut growth_allowed: impl FnMut(IVec2) -> Option<bool>,
+) -> Option<Option<IVec2>> {
+    let rear = frontline.previous_edge;
+    if frontline.holding && !frontline.cells.is_empty() {
+        return Some(frontline.cells.contains(&rear).then_some(rear));
+    }
+    if desired.contains(&DesiredIntent {
+        cell: rear,
+        kind: IntentKind::Defend,
+    }) {
+        return Some(Some(rear));
+    }
+    let desired_tiles: HashSet<_> = desired.iter().map(|intent| intent.cell).collect();
+    let required = desired
+        .iter()
+        .filter(|intent| intent.kind == IntentKind::Defend)
+        .count()
+        + usize::from(!desired.contains(&DesiredIntent {
+            cell: anchor,
+            kind: IntentKind::Defend,
+        }));
+    let mut retained_growth = 0;
+    for &cell in growth_cells {
+        if cell != anchor && !desired_tiles.contains(&cell) && growth_allowed(cell)? {
+            retained_growth += 1;
+        }
+    }
+    // Extra rear paint must leave a Defender for the newly reached leading tile.
+    Some((required + retained_growth < field_defenders).then_some(rear))
+}
+
+#[cfg(test)]
+#[test]
+fn retained_growth_uses_a_defender_slot_before_adding_rear_paint() {
+    let mut front = Frontline::at_home(Vec2::ZERO, 0);
+    front.direction = IVec2::X;
+    front.previous_edge = IVec2::NEG_X;
+    front.holding = false;
+    let desired = HashSet::new();
+    let growth = HashSet::from([IVec2::Y, IVec2::X]);
+    let mut budget = WorkBudget::planning(0);
+    let areas = GuardAreas::default();
+    let mut allowed = |cell| areas.allows_growth_at(cell, None, Some(&front), &mut budget);
+    assert_eq!(
+        rear_guard_cell(
+            &desired,
+            &HashSet::new(),
+            front.edge,
+            &front,
+            2,
+            &mut allowed
+        ),
+        Some(Some(front.previous_edge))
+    );
+    assert_eq!(
+        rear_guard_cell(&desired, &growth, front.edge, &front, 2, &mut allowed),
+        Some(None)
+    );
+    assert_eq!(
+        rear_guard_cell(&desired, &growth, front.edge, &front, 3, &mut allowed),
+        Some(Some(front.previous_edge))
+    );
 }
 
 pub(super) fn materialize_withdrawal(
@@ -449,6 +523,7 @@ fn keep_spare_build_room(
 
 struct TerritoryPaint {
     existing_tiles: usize,
+    growth_only: HashSet<IVec2>,
     new_tiles: HashSet<IVec2>,
     threats: u32,
 }
@@ -458,13 +533,28 @@ impl TerritoryPaint {
         owner: SwarmId,
         state: &GameState<'_>,
         desired: &HashSet<DesiredIntent>,
+        growth_cells: &HashSet<IVec2>,
         budget: &mut WorkBudget,
     ) -> Option<Self> {
-        if !budget.spend(desired.len()) {
+        if !budget.spend(desired.len() + growth_cells.len()) {
             return None;
         }
+        let mut growth_only: HashSet<_> = growth_cells
+            .iter()
+            .copied()
+            .filter(|&cell| {
+                state
+                    .grid
+                    .cell(cell)
+                    .is_some_and(|intent| intent.owned_mask(owner) == IntentKind::Defend.bit())
+            })
+            .collect();
+        for intent in desired {
+            growth_only.remove(&intent.cell);
+        }
         Some(Self {
-            existing_tiles: state.grid.swarm_tile_count(owner),
+            existing_tiles: state.grid.swarm_tile_count(owner) - growth_only.len(),
+            growth_only,
             new_tiles: desired
                 .iter()
                 .map(|intent| intent.cell)
@@ -472,6 +562,10 @@ impl TerritoryPaint {
                 .collect(),
             threats: 0,
         })
+    }
+
+    fn owns_required_tile(&self, owner: SwarmId, state: &GameState<'_>, cell: IVec2) -> bool {
+        !self.growth_only.contains(&cell) && owns_tile(owner, state, cell)
     }
 
     fn project_threats(
@@ -484,14 +578,18 @@ impl TerritoryPaint {
         let threats = ProjectedThreats::observe(
             owner,
             state,
-            |cell| owns_tile(owner, state, cell) || self.new_tiles.contains(&cell) || may_add(cell),
+            |cell| {
+                self.owns_required_tile(owner, state, cell)
+                    || self.new_tiles.contains(&cell)
+                    || may_add(cell)
+            },
             budget,
         )?;
         for &cell in threats.positions.keys() {
             if !budget.spend(1) {
                 return None;
             }
-            if owns_tile(owner, state, cell) || self.new_tiles.contains(&cell) {
+            if self.owns_required_tile(owner, state, cell) || self.new_tiles.contains(&cell) {
                 self.threats = self
                     .threats
                     .saturating_add(threats.count_at(owner, state, cell, budget)?);
@@ -501,7 +599,7 @@ impl TerritoryPaint {
     }
 
     fn adds_tile(&self, owner: SwarmId, state: &GameState<'_>, cell: IVec2) -> bool {
-        !owns_tile(owner, state, cell) && !self.new_tiles.contains(&cell)
+        !self.owns_required_tile(owner, state, cell) && !self.new_tiles.contains(&cell)
     }
 
     fn try_add_tile(
@@ -608,6 +706,7 @@ impl ProjectedThreats {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reinforce_mine(
     target: IVec2,
     supported: u32,
@@ -615,9 +714,10 @@ fn reinforce_mine(
     owner: SwarmId,
     state: &GameState<'_>,
     desired: &mut HashSet<DesiredIntent>,
+    growth_cells: &HashSet<IVec2>,
     budget: &mut WorkBudget,
 ) -> Option<()> {
-    let mut territory = TerritoryPaint::observe(owner, state, desired, budget)?;
+    let mut territory = TerritoryPaint::observe(owner, state, desired, growth_cells, budget)?;
     let ground = if let Some(map) = state.reachability {
         map.planning_point_with_budget(owner, target, state.grid, &mut || budget.spend(1))
             .ok()??
@@ -650,6 +750,43 @@ fn reinforce_mine(
     Some(())
 }
 
+#[cfg(test)]
+#[test]
+fn retained_growth_does_not_block_required_mine_reinforcement() {
+    let owner = SwarmId::PLAYER;
+    let mut grid = IntentGrid::new(16, 16);
+    let target = IVec2::ZERO;
+    let growth = [IVec2::splat(2), IVec2::splat(3)];
+    for cell in growth {
+        grid.paint(cell, IntentKind::Defend, owner);
+    }
+    grid.paint(target, IntentKind::Gather, owner);
+    let state = super::tests::empty_state(&grid, 0);
+    let base = HashSet::from([DesiredIntent {
+        cell: target,
+        kind: IntentKind::Gather,
+    }]);
+    let mut ordinary = base.clone();
+    let mut with_growth = base;
+    for (desired, excluded) in [
+        (&mut ordinary, &HashSet::new()),
+        (&mut with_growth, &HashSet::from(growth)),
+    ] {
+        reinforce_mine(
+            target,
+            1,
+            8,
+            owner,
+            &state,
+            desired,
+            excluded,
+            &mut WorkBudget::planning(0),
+        )
+        .unwrap();
+    }
+    assert_eq!(with_growth.len(), ordinary.len() + 1);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn widen_frontline(
     anchor: IVec2,
@@ -662,9 +799,10 @@ fn widen_frontline(
     state: &GameState<'_>,
     desired: &mut HashSet<DesiredIntent>,
     primary: &mut HashSet<IVec2>,
+    growth_cells: &HashSet<IVec2>,
     budget: &mut WorkBudget,
 ) -> Option<()> {
-    let mut territory = TerritoryPaint::observe(owner, state, desired, budget)?;
+    let mut territory = TerritoryPaint::observe(owner, state, desired, growth_cells, budget)?;
     if territory.demand_with(false, 0) > supported || desired.len() >= paint_capacity {
         return Some(());
     }
@@ -784,32 +922,44 @@ pub(super) fn push_desired(
     avoid_terrain: bool,
     budget: &mut WorkBudget,
 ) -> bool {
-    if !budget.spend(1)
-        || desired.len() >= MAX_PLAN_CELLS
-        || desired.contains(&intent)
-        || cell_is_reachable(owner, state, intent.cell, budget) != Some(true)
-    {
+    if !budget.spend(1) || desired.len() >= MAX_PLAN_CELLS || desired.contains(&intent) {
         return false;
     }
+    paint_cell_is_reachable(owner, state, intent.cell, avoid_terrain, budget) == Some(true)
+        && desired.insert(intent)
+}
+
+pub(super) fn paint_cell_is_reachable(
+    owner: SwarmId,
+    state: &GameState<'_>,
+    cell: IVec2,
+    avoid_terrain: bool,
+    budget: &mut WorkBudget,
+) -> Option<bool> {
+    if !cell_is_reachable(owner, state, cell, budget)? {
+        return Some(false);
+    }
     if avoid_terrain && state.reachability.is_none() {
-        let center = intent_cell_center(intent.cell);
+        let center = intent_cell_center(cell);
         for obstacle in state.terrain {
             if !budget.spend(1) {
-                return false;
+                return None;
             }
             if !obstacle.admits_body(center) {
-                return false;
+                return Some(false);
             }
         }
     }
-    desired.insert(intent)
+    Some(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn intent_edits(
     owner: SwarmId,
     state: &GameState<'_>,
     previous: Option<&HashSet<DesiredIntent>>,
     plan: &IntentPlan,
+    previous_growth: &HashSet<IVec2>,
     cleanup_cursor: &mut Option<IVec2>,
     unreachable_cleanup_cursor: &mut Option<IVec2>,
     budget: &mut WorkBudget,
@@ -879,7 +1029,9 @@ pub(super) fn intent_edits(
         let retire = edits
             .iter()
             .filter(|edit| {
-                edit.kind == IntentKind::Defend && edit.action == IntentEditAction::Erase
+                edit.kind == IntentKind::Defend
+                    && edit.action == IntentEditAction::Erase
+                    && !previous_growth.contains(&edit.cell)
             })
             .max_by_key(|edit| {
                 (
@@ -892,6 +1044,7 @@ pub(super) fn intent_edits(
         edits.retain(|edit| {
             edit.kind != IntentKind::Defend
                 || edit.action != IntentEditAction::Erase
+                || previous_growth.contains(&edit.cell)
                 || Some(edit.cell) == retire
         });
     }

@@ -1,6 +1,9 @@
 use super::{
-    economy::{EconomyPlan, choose_claim, observe_contested, plan_economy},
+    economy::{
+        ClaimReason, EconomyPlan, choose_claim, observe_contested, plan_economy, threatened_deposit,
+    },
     frontline::FrontlineReview,
+    growth::SurplusGrowth,
     materialize::{intent_edits, materialize_plan, materialize_withdrawal, world_to_intent_cell},
     strategy::{generate_candidates, validate_plan},
     *,
@@ -19,6 +22,7 @@ pub(super) struct PlannerState {
     covered_stall_grace_used: bool,
     current: Option<IntentPlan>,
     denied_deposits: BTreeSet<(u64, SwarmId)>,
+    growth: SurplusGrowth,
 }
 
 #[derive(Debug)]
@@ -58,6 +62,10 @@ impl WorkBudget {
         }
     }
 
+    pub(super) fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.used)
+    }
+
     pub(super) fn optional_probe(
         &mut self,
         max_work: usize,
@@ -65,7 +73,34 @@ impl WorkBudget {
     ) -> bool {
         let limit = self.used.saturating_add(max_work);
         // Leave planning room for required paint after a full optional probe.
-        if self.exhausted || self.limit.saturating_sub(limit) < max_work {
+        if self.limit.saturating_sub(limit) < max_work {
+            return false;
+        }
+        self.probe_until(limit, probe)
+    }
+
+    pub(super) fn bounded_probe(
+        &mut self,
+        max_work: usize,
+        probe: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        self.probe_until(self.limit.min(self.used.saturating_add(max_work)), probe)
+    }
+
+    fn use_growth_reserve(&mut self, reserve: usize, grow: impl FnOnce(&mut Self) -> bool) -> bool {
+        // An exhausted review can still use allowance held back for growth and edits.
+        let mut growth_budget = Self {
+            limit: (self.used + reserve).min(PLANNING_WORK_BUDGET - EDIT_WORK_RESERVE),
+            exhausted: false,
+            ..*self
+        };
+        let changed = grow(&mut growth_budget);
+        self.used = growth_budget.used;
+        changed
+    }
+
+    fn probe_until(&mut self, limit: usize, probe: impl FnOnce(&mut Self) -> bool) -> bool {
+        if self.exhausted || limit <= self.used {
             return false;
         }
         let mut probe_budget = Self { limit, ..*self };
@@ -117,6 +152,52 @@ impl Controller {
 }
 
 impl PlannerState {
+    fn adjust_retained_growth(
+        &mut self,
+        owner: SwarmId,
+        state: &GameState<'_>,
+        reserve: usize,
+        mines_clear: Option<bool>,
+        budget: &mut WorkBudget,
+    ) -> Option<Vec<IntentEdit>> {
+        let current = self.current.as_ref()?;
+        let shrinking = self.growth.should_shrink(state.tick);
+        if !shrinking && (!self.growth.ready(state.tick) || current.mine_defense.is_some()) {
+            return None;
+        }
+        let mut retained = current.clone();
+        let previous_growth = Arc::clone(self.growth.attached_cells());
+        let changed = budget.use_growth_reserve(reserve, |budget| {
+            let may_expand = !shrinking
+                && mines_clear.unwrap_or_else(|| {
+                    budget.bounded_probe(reserve / 4, |budget| {
+                        threatened_deposit(&current.owned_deposits, owner, state, budget)
+                            == Some(None)
+                    })
+                });
+            (shrinking || may_expand)
+                && self
+                    .growth
+                    .apply(&mut retained, owner, state, budget, true, may_expand)
+        });
+        if !changed {
+            return None;
+        }
+        budget.release_edit_reserve(current.desired.len() + retained.desired.len());
+        let edits = intent_edits(
+            owner,
+            state,
+            Some(&current.desired),
+            &retained,
+            &previous_growth,
+            &mut self.cleanup_cursor,
+            &mut self.unreachable_cleanup_cursor,
+            budget,
+        );
+        self.current = Some(retained);
+        Some(edits)
+    }
+
     fn describe_active_plan(&self, reason: &str) -> String {
         let Some(plan) = &self.current else {
             return reason.to_string();
@@ -143,6 +224,23 @@ impl PlannerState {
             self.unreachable_cleanup_cursor = None;
         }
         self.last_grid_revision = Some(state.grid.revision());
+        let mineral_ready = state.swarms.iter().any(|swarm| {
+            swarm.id == owner && swarm.minerals as f32 >= tuning.strategy_readiness_supply_target
+        });
+        let idle = state
+            .supply
+            .as_ref()
+            .and_then(|supply| supply.economies.get(&owner))
+            .is_some_and(|economy| economy.idle_full_production)
+            && mineral_ready;
+        let operational_facility = state.structures.iter().any(|structure| {
+            structure.owner == owner
+                && structure.kind == StructureKind::Facility
+                && structure.operational
+        });
+        self.growth.observe(idle, state.tick);
+        self.growth
+            .observe_support(mineral_ready && operational_facility, state.tick);
         let window_start = state.tick - state.tick % WORK_WINDOW_TICKS;
         if self.work_window_start_tick != Some(window_start) {
             self.work_window_start_tick = Some(window_start);
@@ -204,12 +302,15 @@ impl PlannerState {
         }
 
         let current = self.current.as_ref();
+        let growth_reserve = self.growth.reserve(state.tick, current);
+        budget.limit -= growth_reserve;
         let withdrawal = current
             .filter(|_| can_reuse_economic_paint)
             .and_then(|plan| materialize_withdrawal(plan, state, &mut budget));
         let mut incumbent_front = None;
         let mut denied_deposits = None;
         let mut claim = None;
+        let mut mines_clear = None;
         let (plan, mut explanation) = 'review: {
             let Some((mut economy, mut expansion)) =
                 plan_economy(owner, state, current, &mut budget)
@@ -222,6 +323,7 @@ impl PlannerState {
                 };
                 break 'review with_fallback(withdrawal, reason);
             };
+            mines_clear = Some(economy.threatened.is_none());
             let home_candidate = PlanCandidate::hold_home(world_to_intent_cell(expansion.home));
             if let Some((deposit, _)) = economy.threatened {
                 let mut held = home_candidate.clone();
@@ -239,6 +341,7 @@ impl PlannerState {
                         economy,
                         frontline.as_ref(),
                         current,
+                        self.growth.attached_cells(),
                         owner,
                         state,
                         tuning,
@@ -256,8 +359,16 @@ impl PlannerState {
                 }
                 if observe_contested(&mut expansion, &mut economy, owner, state, &mut budget)
                     .is_none()
-                    || choose_claim(expansion, &mut economy, tuning, owner, state, &mut budget)
-                        .is_none()
+                    || choose_claim(
+                        expansion,
+                        &mut economy,
+                        tuning,
+                        owner,
+                        state,
+                        &mut budget,
+                        ClaimReason::Economy,
+                    )
+                    .is_none()
                     || economy.expansion.as_ref().is_none_or(|claim| {
                         claim
                             .replacement
@@ -279,6 +390,7 @@ impl PlannerState {
                     economy,
                     None,
                     current,
+                    self.growth.attached_cells(),
                     owner,
                     state,
                     tuning,
@@ -433,7 +545,9 @@ impl PlannerState {
                     }
                 }
             }
-            let (selected, frontline, explanation) = if let Some((retained, frontline)) = retained {
+            let (selected, mut frontline, explanation) = if let Some((retained, frontline)) =
+                retained
+            {
                 let label = retained.objective.label();
                 let explanation = if frontline
                     .as_ref()
@@ -464,6 +578,12 @@ impl PlannerState {
                 };
                 (best, best_front, explanation)
             };
+            if attack_progressed
+                && covered_attack
+                && let Some(frontline) = &mut frontline
+            {
+                frontline.record_progress(state.tick);
+            }
 
             if budget.exhausted {
                 break 'review with_fallback(
@@ -494,6 +614,7 @@ impl PlannerState {
                     &economy,
                     frontline.as_ref(),
                     current,
+                    self.growth.attached_cells(),
                     owner,
                     state,
                     tuning,
@@ -508,14 +629,33 @@ impl PlannerState {
                     "planning allowance exhausted during paint fulfillment",
                 );
             }
-            if choose_claim(expansion, &mut economy, tuning, owner, state, &mut budget).is_none() {
-                break 'review with_fallback(
-                    fallback,
-                    "planning allowance exhausted while reviewing a new Resource Deposit claim",
-                );
-            }
+            let stall_expansion = if frontline
+                .as_ref()
+                .is_some_and(|front| front.can_claim_after_stall(state.tick))
+                && expansion.may_claim_after_stall(&economy)
+            {
+                Some(expansion)
+            } else {
+                if choose_claim(
+                    expansion,
+                    &mut economy,
+                    tuning,
+                    owner,
+                    state,
+                    &mut budget,
+                    ClaimReason::Economy,
+                )
+                .is_none()
+                {
+                    break 'review with_fallback(
+                        fallback,
+                        "planning allowance exhausted while reviewing a new Resource Deposit claim",
+                    );
+                }
+                None
+            };
 
-            let plan = if economy.expansion.is_none()
+            let mut plan = if economy.expansion.is_none()
                 && fallback
                     .as_ref()
                     .is_some_and(|plan| plan.objective == selected.objective)
@@ -527,6 +667,7 @@ impl PlannerState {
                     &economy,
                     frontline.as_ref(),
                     current,
+                    self.growth.attached_cells(),
                     owner,
                     state,
                     tuning,
@@ -540,6 +681,48 @@ impl PlannerState {
                     "coordinated paint could not be fulfilled within the review limits"
                 };
                 break 'review with_fallback(fallback, reason);
+            }
+            if let Some(expansion) = stall_expansion {
+                let accepted = budget.probe_until(budget.limit, |probe| {
+                    let Some(base_plan) = plan.as_ref() else {
+                        return false;
+                    };
+                    if choose_claim(
+                        expansion,
+                        &mut economy,
+                        tuning,
+                        owner,
+                        state,
+                        probe,
+                        ClaimReason::FrontlineStall(&base_plan.desired),
+                    )
+                    .is_none()
+                        || economy.expansion.is_none()
+                    {
+                        return false;
+                    }
+                    let Some(combined) = materialize_plan(
+                        selected,
+                        &economy,
+                        frontline.as_ref(),
+                        current,
+                        self.growth.attached_cells(),
+                        owner,
+                        state,
+                        tuning,
+                        probe,
+                    ) else {
+                        return false;
+                    };
+                    plan = Some(combined);
+                    true
+                });
+                if !accepted {
+                    economy.expansion = None;
+                }
+                if let Some(front) = plan.as_mut().and_then(|plan| plan.frontline.as_mut()) {
+                    front.record_stall_claim_attempt(state.tick, accepted);
+                }
             }
             claim = economy.expansion;
             (plan, explanation)
@@ -575,12 +758,22 @@ impl PlannerState {
             }
             Some(plan)
         });
-        let Some(selected) = plan else {
+        let Some(mut selected) = plan else {
             self.tuning_review_requested |= tuning_review && budget.exhausted;
             // Preserve valid paint when the planning allowance runs out, while
             // removing cells the completed validation already proved inaccessible.
             let mut edits = Vec::new();
-            if !unreachable_paint.is_empty() {
+            if !invalidated
+                && let Some(growth_edits) = self.adjust_retained_growth(
+                    owner,
+                    state,
+                    growth_reserve,
+                    mines_clear,
+                    &mut budget,
+                )
+            {
+                edits = growth_edits;
+            } else if !unreachable_paint.is_empty() {
                 budget.release_edit_reserve(unreachable_paint.len());
                 edits.extend(
                     unreachable_paint
@@ -597,8 +790,8 @@ impl PlannerState {
                             action: IntentEditAction::Erase,
                         }),
                 );
-                edits.sort_by_key(|edit| (edit.cell.y, edit.cell.x, edit.kind.index()));
             }
+            edits.sort_by_key(|edit| (edit.cell.y, edit.cell.x, edit.kind.index()));
             self.work_used = budget.used;
             return Decision {
                 edits,
@@ -607,6 +800,22 @@ impl PlannerState {
                 work_units: budget.call_work(),
             };
         };
+        let previous_growth = Arc::clone(self.growth.attached_cells());
+        if growth_reserve > 0 {
+            budget.use_growth_reserve(
+                growth_reserve.max(self.growth.reserve(state.tick, Some(&selected))),
+                |budget| {
+                    self.growth.apply(
+                        &mut selected,
+                        owner,
+                        state,
+                        budget,
+                        false,
+                        mines_clear == Some(true),
+                    )
+                },
+            );
+        }
         if let Some(reason) = invalidation.filter(|_| selected.mine_defense.is_none()) {
             explanation = format!("{reason}; {explanation}");
         }
@@ -624,6 +833,7 @@ impl PlannerState {
             state,
             previous,
             &selected,
+            &previous_growth,
             &mut self.cleanup_cursor,
             &mut self.unreachable_cleanup_cursor,
             &mut budget,
@@ -642,6 +852,11 @@ impl PlannerState {
                 explanation.push_str(&format!(
                     ", replaced stalled Resource Deposit {} with {}",
                     replacement.retires, claim.mine.id
+                ));
+            } else if claim.after_frontline_stall {
+                explanation.push_str(&format!(
+                    ", claimed neutral Resource Deposit {} after the Frontline stalled",
+                    claim.mine.id
                 ));
             } else {
                 explanation.push_str(&format!(
@@ -672,4 +887,77 @@ fn with_fallback(fallback: Option<IntentPlan>, reason: &str) -> (Option<IntentPl
         },
     );
     (fallback, explanation)
+}
+
+#[cfg(test)]
+#[test]
+fn exhausted_reviews_can_extend_and_retire_growth_on_a_validated_plan() {
+    use super::tests::{apply, empty_state, world};
+
+    let owner = SwarmId::PLAYER;
+    let mut grid = IntentGrid::new(16, 16);
+    let swarms = [SwarmState {
+        id: owner,
+        home: world(IVec2::ZERO),
+        minerals: 1_000,
+        mineral_income_per_second: 0.0,
+    }];
+    let mut planner = PlannerState::default();
+    let opening = planner.decide(
+        owner,
+        &AutonomyTuning::default(),
+        &GameState {
+            swarms: &swarms,
+            ..empty_state(&grid, 1)
+        },
+    );
+    apply(&mut grid, owner, &opening);
+    assert!(planner.current.is_some());
+    planner.growth.observe(true, 1);
+    let state = GameState {
+        swarms: &swarms,
+        ..empty_state(&grid, 61)
+    };
+    let reserve = planner.growth.reserve(state.tick, planner.current.as_ref());
+    let mut budget = WorkBudget::planning(0);
+    budget.limit -= reserve;
+    assert!(budget.spend(budget.limit));
+    assert!(!budget.spend(1));
+
+    let edits = planner
+        .adjust_retained_growth(owner, &state, reserve, None, &mut budget)
+        .unwrap();
+    assert!(matches!(
+        edits.as_slice(),
+        [IntentEdit {
+            kind: IntentKind::Defend,
+            action: IntentEditAction::Paint,
+            ..
+        }]
+    ));
+    assert!(budget.used <= PLANNING_WORK_BUDGET);
+    let grown_cell = edits[0].cell;
+    grid.paint(grown_cell, IntentKind::Defend, owner);
+
+    planner.growth.observe(false, 62);
+    planner.growth.observe_support(false, 62);
+    let state = empty_state(&grid, 62 + 20 * crate::SIMULATION_HZ as u64);
+    let reserve = planner.growth.reserve(state.tick, planner.current.as_ref());
+    let mut budget = WorkBudget::planning(0);
+    budget.limit -= reserve;
+    assert!(budget.spend(budget.limit));
+    assert!(!budget.spend(1));
+
+    let edits = planner
+        .adjust_retained_growth(owner, &state, reserve, None, &mut budget)
+        .unwrap();
+    assert_eq!(
+        edits,
+        [IntentEdit {
+            cell: grown_cell,
+            kind: IntentKind::Defend,
+            action: IntentEditAction::Erase,
+        }]
+    );
+    assert!(budget.used <= PLANNING_WORK_BUDGET);
 }

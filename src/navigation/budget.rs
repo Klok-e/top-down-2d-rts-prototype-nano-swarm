@@ -811,7 +811,7 @@ enum SearchKind {
     PhysicalTravelEstimate,
     ChargerRotation,
     ProspectiveDelivery(Obstacle),
-    Construction(Arc<AccessCheck>),
+    Construction(Arc<AccessCheck>, Option<crate::nanobot::InteractionRegion>),
 }
 
 impl SearchKind {
@@ -822,7 +822,7 @@ impl SearchKind {
                 RequestPurpose::Connectivity
             }
             Self::PhysicalTravelEstimate => RequestPurpose::PhysicalRoute,
-            Self::Construction(_) => RequestPurpose::Construction,
+            Self::Construction(..) => RequestPurpose::Construction,
         }
     }
 }
@@ -1219,7 +1219,7 @@ impl Navigation {
                     .clone();
                 let snapshot = match request.kind {
                     // Hypothetical construction geometry derives from the main hierarchy.
-                    SearchKind::Construction(_) => Arc::new(self.shared_snapshot()),
+                    SearchKind::Construction(..) => Arc::new(self.shared_snapshot()),
                     SearchKind::ProspectiveDelivery(footprint) => {
                         Arc::new(self.with_prospective_obstacle(footprint))
                     }
@@ -1264,8 +1264,10 @@ impl Navigation {
                         SearchKind::ProspectiveDelivery(_) => {
                             snapshot.async_delivery_route(start, goal).await
                         }
-                        SearchKind::Construction(check) => {
-                            snapshot.async_access(&check, &paint, None).await
+                        SearchKind::Construction(check, required_interaction) => {
+                            snapshot
+                                .async_access(&check, &paint, required_interaction)
+                                .await
                         }
                     }
                 }));
@@ -1943,7 +1945,7 @@ impl Navigation {
                 .requests
                 .get(&id)
                 .and_then(|request| match &request.kind {
-                    SearchKind::Construction(check) => Some(check),
+                    SearchKind::Construction(check, _) => Some(check),
                     _ => None,
                 })
                 .is_some_and(|check| {
@@ -1992,6 +1994,17 @@ impl Navigation {
         build: impl FnOnce() -> AccessCheck,
         priority: RoutePriority,
     ) -> AccessStatus {
+        self.query_access_with_interaction(key, builders, build, priority, None)
+    }
+
+    pub(crate) fn query_access_with_interaction(
+        &self,
+        key: u64,
+        builders: &[Vec2],
+        build: impl FnOnce() -> AccessCheck,
+        priority: RoutePriority,
+        required_interaction: Option<crate::nanobot::InteractionRegion>,
+    ) -> AccessStatus {
         if let Some(status) = self.cached_access(key, builders) {
             return status;
         }
@@ -2003,7 +2016,7 @@ impl Navigation {
             self.revision,
             Vec2::ZERO,
             RouteGoal::Point(Vec2::ZERO),
-            SearchKind::Construction(check),
+            SearchKind::Construction(check, required_interaction),
             priority,
         );
         scheduler.access_cached.insert(cache_key, (id, tick));

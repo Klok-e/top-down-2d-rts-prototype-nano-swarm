@@ -1609,6 +1609,215 @@ fn terminal_delivery_widens_the_frontline_without_activating_excess_threats() {
 }
 
 #[test]
+fn idle_full_facility_gets_new_defender_demand_without_a_charger() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    app.insert_resource(IntentGrid::new(24, 24)).add_plugins((
+        StrategicControllerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.production.cost_per_bot = 5;
+        tuning.production.input_capacity = 10;
+        tuning.autonomy.controller_review_period_ticks = 7;
+    }
+    let owner = SwarmId::PLAYER;
+    let home = common::cell_world_center(IVec2::ZERO);
+    let swarm = common::spawn_swarm_at(&mut app, home);
+    install_empty_reachability(&mut app);
+    let facility = common::spawn_facility_with_hopper(&mut app, swarm, home, 0);
+    app.world_mut()
+        .entity_mut(swarm)
+        .insert(StrategicController::new(owner));
+    for _ in 0..120 {
+        app.update();
+    }
+
+    let defender_demand = |app: &App| {
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(owner, NanobotType::Defender)
+    };
+    let initial_demand = defender_demand(&app);
+    let owned_paint = |app: &App, kind| {
+        app.world()
+            .resource::<IntentGrid>()
+            .iter_active_cells()
+            .filter_map(|(cell, intent)| intent.has_owned(kind, owner).then_some(cell))
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let opening_build = owned_paint(&app, IntentKind::Build);
+    let opening_defend = owned_paint(&app, IntentKind::Defend);
+    assert!(initial_demand > 0);
+    for _ in 0..initial_demand {
+        common::spawn_stationary_defender_at(&mut app, home + Vec2::X * 60.0, owner);
+    }
+    common::fill_facility_input(&mut app, facility);
+    for _ in 0..150 {
+        app.update();
+        assert_eq!(defender_demand(&app), initial_demand);
+        assert_eq!(
+            app.world()
+                .get::<ProductionFacility>(facility)
+                .unwrap()
+                .current_target,
+            None
+        );
+    }
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .autonomy
+        .strategy_readiness_supply_target = 10.0;
+    for _ in 0..(top_down_2d_rts_prototype_nano_swarm::SIMULATION_HZ as u64 / 2) {
+        app.update();
+        assert_eq!(owned_paint(&app, IntentKind::Defend), opening_defend);
+    }
+    assert!((0..180).any(|_| {
+        app.update();
+        defender_demand(&app) > initial_demand
+            && app
+                .world()
+                .get::<ProductionFacility>(facility)
+                .is_some_and(|facility| facility.current_target == Some(NanobotType::Defender))
+    }));
+    let growth: Vec<_> = owned_paint(&app, IntentKind::Defend)
+        .difference(&opening_defend)
+        .copied()
+        .collect();
+    assert!(!growth.is_empty());
+    for _ in 0..70 {
+        app.update();
+        let defend = owned_paint(&app, IntentKind::Defend);
+        assert!(growth.iter().all(|cell| defend.contains(cell)));
+        assert_eq!(owned_paint(&app, IntentKind::Build), opening_build);
+        assert!(defender_demand(&app) > initial_demand);
+    }
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .autonomy
+        .strategy_readiness_supply_target = 80.0;
+    assert!(
+        (0..(21 * top_down_2d_rts_prototype_nano_swarm::SIMULATION_HZ as u64)).any(|_| {
+            app.update();
+            let defend = owned_paint(&app, IntentKind::Defend);
+            growth.iter().any(|cell| !defend.contains(cell))
+        })
+    );
+    app.update();
+    assert_eq!(defender_demand(&app), initial_demand);
+}
+
+#[test]
+fn sustained_frontline_stall_adds_one_neutral_mine_with_spare_crew() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{PopulationDemandPlugin, ProductionPlugin, Structure, StructureKind},
+        strategic_runtime::ControllerTelemetry,
+    };
+
+    let mut app = common::sim_app_with_charge();
+    app.insert_resource(IntentGrid::new(24, 24)).add_plugins((
+        StrategicControllerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    install_empty_reachability(&mut app);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.drain_per_tick = 0.0;
+        tuning.production.cost_per_bot = 5;
+        tuning.production.ticks_per_bot = 120;
+        tuning.production.input_capacity = 10;
+    }
+    let owner = SwarmId::PLAYER;
+    let home = common::cell_world_center(IVec2::ZERO);
+    let swarm = common::spawn_swarm_with_nanobots(
+        &mut app,
+        home,
+        &[(NanobotType::Worker, 4), (NanobotType::Hauler, 6)],
+    );
+    app.world_mut()
+        .entity_mut(swarm)
+        .insert(StrategicController::new(owner));
+    for y in [-90., -30., 30., 90.] {
+        common::spawn_stationary_defender_at(&mut app, home + y * Vec2::Y, owner);
+    }
+    let facility = common::spawn_facility_with_hopper(&mut app, swarm, home + Vec2::Y * 160.0, 0);
+    common::fill_facility_input(&mut app, facility);
+
+    let opening = IVec2::NEG_X;
+    let prospects = [IVec2::new(0, 4), IVec2::new(0, -6)];
+    for cell in std::iter::once(opening).chain(prospects) {
+        let world_pos = common::cell_world_center(cell);
+        let deposit = common::spawn_deposit(
+            &mut app,
+            common::DepositFixture {
+                world_pos,
+                amount: 72_000,
+                capacity: 72_000,
+                radius: 64.0,
+            },
+        );
+        if cell == opening {
+            app.world_mut()
+                .entity_mut(deposit)
+                .insert(OwnerSwarm(swarm));
+            common::spawn_owned_source(&mut app, swarm, world_pos + Vec2::Y * 144.0, 60, 60);
+        }
+    }
+    let enemy_home = common::cell_world_center(6 * IVec2::X);
+    let enemy = common::spawn_opponent_swarm_with_nanobots(&mut app, enemy_home, &[]);
+    let target = common::spawn_facility_at(
+        &mut app,
+        enemy,
+        common::cell_world_center(IVec2::X) + 150.0 * Vec2::X,
+    );
+    app.world_mut()
+        .entity_mut(target)
+        .insert(Structure::new(StructureKind::Basic));
+
+    let gathers_at = |app: &App, cell| {
+        app.world()
+            .resource::<IntentGrid>()
+            .cell(cell)
+            .is_some_and(|entry| entry.has_owned(IntentKind::Gather, owner))
+    };
+    for _ in 0..1_150 {
+        app.update();
+    }
+    assert!(gathers_at(&app, opening));
+    assert!(prospects.iter().all(|&cell| !gathers_at(&app, cell)));
+    assert!(
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
+            .last_explanation
+            .contains("Frontline at")
+    );
+    assert!(
+        (0..450).any(|_| {
+            app.update();
+            gathers_at(&app, prospects[0])
+        }),
+        "the stalled Frontline did not claim the reachable neutral mine: {:?}",
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
+    );
+    assert!(
+        app.world().resource::<ControllerTelemetry>().profiles()[&owner.0]
+            .last_explanation
+            .contains("after the Frontline stalled")
+    );
+    for _ in 0..1_300 {
+        app.update();
+    }
+    assert!(gathers_at(&app, opening));
+    assert!(gathers_at(&app, prospects[0]));
+    assert!(!gathers_at(&app, prospects[1]));
+}
+
+#[test]
 fn depleted_frontline_withdraws_toward_a_stocked_rear_charger() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{Charge, Charger, ChargerAssignment, ChargerProgress},

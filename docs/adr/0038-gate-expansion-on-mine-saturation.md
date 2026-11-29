@@ -4,9 +4,13 @@ status: accepted
 
 # Gate expansion on Mine Saturation
 
-Before adding a mine, the Strategic Controller requires Mine Saturation at each Owned Resource Deposit it plans to keep and a spare crew for the new site. A spare crew has the Worker and Hauler capacity to build the site's support, extract minerals, and deliver its output while meeting existing commitments. This puts Workers to use at existing sites and gives each new site time to start delivering minerals before the controller commits to another.
+Normal expansion requires Mine Saturation at each Owned Resource Deposit the Strategic Controller plans to keep and a spare crew for the new site. A spare crew has the Worker and Hauler capacity to build the site's support, extract minerals, and deliver its output while meeting existing commitments. This puts Workers to use at existing sites and gives each new site time to start delivering minerals before the controller commits to another.
 
 Normal expansion also requires a sustained mineral supply gap that extra extraction can help close. When the existing supply path is stalled, the controller prioritizes restoring delivery.
+
+After 20 simulated seconds without advancing the Frontline or seeing health loss on a target covered by it, the controller can claim one neutral Resource Deposit when reserves exceed their target, no sustained reserve shortage is recorded, and retained mines have usable Source paths. The new mine still needs a spare crew and a viable route. The claim needs a complete plan that preserves existing mining and Frontline commitments. An active mine defense defers this claim. Another claim under this rule requires fresh Frontline progress followed by another stall.
+
+The controller tries nearer deposits first and estimates what spare Haulers could deliver from the new mine using round-trip travel, loading, and unloading times. The navigation queue validates prospective Source access from the mine's reachable approach. The controller can revisit the claim after one simulated second.
 
 Replacing a lost or exhausted mine serves economic recovery. A reachable deposit also qualifies for replacement when sustained evidence shows that its delivery path cannot be restored and a viable replacement is ready.
 

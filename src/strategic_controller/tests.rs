@@ -63,11 +63,11 @@ fn one_timely_slot(
         .collect()
 }
 
-fn world(cell: IVec2) -> Vec2 {
+pub(super) fn world(cell: IVec2) -> Vec2 {
     (cell.as_vec2() + Vec2::splat(0.5)) * crate::ZONE_BLOCK_SIZE
 }
 
-fn apply(grid: &mut IntentGrid, owner: SwarmId, decision: &Decision) {
+pub(super) fn apply(grid: &mut IntentGrid, owner: SwarmId, decision: &Decision) {
     for edit in &decision.edits {
         if edit.action == IntentEditAction::Paint {
             grid.paint(edit.cell, edit.kind, owner);
@@ -77,7 +77,7 @@ fn apply(grid: &mut IntentGrid, owner: SwarmId, decision: &Decision) {
     }
 }
 
-fn empty_state<'a>(grid: &'a IntentGrid, tick: u64) -> GameState<'a> {
+pub(super) fn empty_state<'a>(grid: &'a IntentGrid, tick: u64) -> GameState<'a> {
     GameState {
         grid,
         swarms: &[],

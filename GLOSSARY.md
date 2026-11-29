@@ -220,6 +220,10 @@ _Avoid_: Charger rotation, elimination
 The per-Nanobot-Type capacity justified by actionable workload: the Gather Quota plus construction and maintenance require Workers, physical transport requires Haulers, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves its greatest relative shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
 _Avoid_: Population cap, unit quota
 
+**Surplus Growth**:
+The Strategic Controller’s addition of reachable Defend territory around home, owned Production Facilities, and retained Owned Resource Deposits when a well-supplied swarm has an idle Production Facility. It raises Defender Population Demand and excludes protected homes. The Frontline does not block growth within four tiles of any economic anchor (Chebyshev distance). Outside those surroundings, a tile ahead of and within nine tiles of the Frontline edge must be strictly closer to an economic anchor than to the edge, using straight-line distance. This territory contracts when the swarm loses production or mineral support.
+_Avoid_: Frontline widening, facility expansion
+
 **Spending Capacity**:
 The mineral rate a swarm would spend if every Production Facility with unmet Population Demand produced continuously and every Defender's charge upkeep were paid. It measures what the swarm could use, not what supply currently allows.
 _Avoid_: Expenditure, consumption rate, burn rate

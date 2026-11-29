@@ -156,7 +156,10 @@ pub struct MinePressure {
 pub enum SourceCheck {
     Existing,
     Restore,
-    Claim { allow_construction: bool },
+    Claim {
+        allow_construction: bool,
+        defer_placement: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,6 +189,8 @@ pub struct EconomyObservation {
     pub low_reserve_ticks: u64,
     pub upkeep_workers: u32,
     pub committed_haulers: u32,
+    /// An operational Production Facility has a full hopper and nothing to produce.
+    pub idle_full_production: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -454,6 +459,7 @@ struct ForceEstimate {
 
 mod economy;
 mod frontline;
+mod growth;
 mod lifecycle;
 mod materialize;
 mod raid;

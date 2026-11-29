@@ -8,6 +8,8 @@ use super::{
 };
 
 const DEFENDERS_PER_ROTATION_SLOT: usize = 2;
+const STALL_TICKS: u64 = 20 * crate::SIMULATION_HZ as u64;
+const STALL_CLAIM_RETRY_TICKS: u64 = crate::SIMULATION_HZ as u64;
 
 #[derive(Debug, Clone)]
 pub(super) struct Frontline {
@@ -21,9 +23,49 @@ pub(super) struct Frontline {
     pub(super) cells: Arc<HashSet<IVec2>>,
     pub(super) secured: bool,
     pub(super) ground: Vec2,
+    last_progress_tick: u64,
+    claimed_during_stall: bool,
+    last_stall_claim_attempt: Option<u64>,
 }
 
 impl Frontline {
+    pub(super) fn at_home(home: Vec2, tick: u64) -> Self {
+        let cell = world_to_intent_cell(home);
+        Self {
+            edge: cell,
+            previous_edge: cell,
+            ground: home,
+            direction: IVec2::ZERO,
+            shortfall_since: None,
+            holding: true,
+            last_withdrawal: None,
+            timely_slots: 0,
+            cells: Arc::default(),
+            secured: false,
+            last_progress_tick: tick,
+            claimed_during_stall: false,
+            last_stall_claim_attempt: None,
+        }
+    }
+    pub(super) fn record_progress(&mut self, tick: u64) {
+        self.last_progress_tick = tick;
+        self.claimed_during_stall = false;
+        self.last_stall_claim_attempt = None;
+    }
+
+    pub(super) fn can_claim_after_stall(&self, tick: u64) -> bool {
+        !self.claimed_during_stall
+            && tick.saturating_sub(self.last_progress_tick) >= STALL_TICKS
+            && self
+                .last_stall_claim_attempt
+                .is_none_or(|last| tick.saturating_sub(last) >= STALL_CLAIM_RETRY_TICKS)
+    }
+
+    pub(super) fn record_stall_claim_attempt(&mut self, tick: u64, accepted: bool) {
+        self.last_stall_claim_attempt = Some(tick);
+        self.claimed_during_stall = accepted;
+    }
+
     pub(super) fn covers(&self, target: IVec2, owner: SwarmId, state: &GameState<'_>) -> bool {
         self.cells.contains(&target)
             && state
@@ -54,18 +96,9 @@ impl<'a> FrontlineReview<'a> {
             _ => None,
         };
         let home = state.swarms.iter().find(|s| s.id == owner)?.home;
-        let front = prior.cloned().unwrap_or_else(|| Frontline {
-            edge: world_to_intent_cell(home),
-            previous_edge: world_to_intent_cell(home),
-            ground: home,
-            direction: IVec2::ZERO,
-            shortfall_since: None,
-            holding: true,
-            last_withdrawal: None,
-            timely_slots: 0,
-            cells: Arc::default(),
-            secured: false,
-        });
+        let front = prior
+            .cloned()
+            .unwrap_or_else(|| Frontline::at_home(home, state.tick));
         let forces = RaidForces::observe(owner, state, budget);
         let at_edge = forces.at_edge(front.ground, &front.cells, owner, state, budget)?;
         let (timely_slots, sustainable_strength) = if state.charge.drain_per_tick == 0.0 {
@@ -195,6 +228,7 @@ impl<'a> FrontlineReview<'a> {
             front.direction = next_cell - front.edge;
             front.edge = next_cell;
             front.ground = next;
+            front.record_progress(state.tick);
         }
         Some(front)
     }

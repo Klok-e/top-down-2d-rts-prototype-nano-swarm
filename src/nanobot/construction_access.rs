@@ -48,6 +48,7 @@ struct DerivedKeys {
 }
 
 impl AccessLayout {
+    #[allow(clippy::too_many_arguments)]
     fn assess_source_site(
         &self,
         navigation: &Navigation,
@@ -55,8 +56,9 @@ impl AccessLayout {
         candidate: &Transform,
         mine: (InteractionRegion, Vec2),
         gather_cells: &[IVec2],
+        deferred: bool,
         allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
+    ) -> Result<AccessStatus, ()> {
         let shape = Obstacle::structure(candidate);
         let (center, half) = shape.bounds();
         let mut baseline = Vec::new();
@@ -67,7 +69,7 @@ impl AccessLayout {
                 return Err(());
             }
             if object.shape.overlaps_rectangle(center, half, 0.0) {
-                return Ok(false);
+                return Ok(AccessStatus::Rejected);
             }
             if !object.planned {
                 baseline.push(object.shape);
@@ -101,27 +103,54 @@ impl AccessLayout {
         }
         let (gather, approach) = mine;
         let mut builders = vec![approach];
-        for &(owner, position) in &self.builders {
-            if !allow_work() {
-                return Err(());
-            }
-            if owner == swarm {
-                builders.push(position);
+        // The controller has already proved a route to this approach. Keeping it
+        // as the sole queued origin lets the check survive moving Workers.
+        if !deferred {
+            for &(owner, position) in &self.builders {
+                if !allow_work() {
+                    return Err(());
+                }
+                if owner == swarm {
+                    builders.push(position);
+                }
             }
         }
         completed.push(shape);
-        navigation.assess_construction_with_budget(
-            &AccessCheck {
-                baseline,
-                completed,
-                builders,
-                target: InteractionRegion::structure(candidate),
-                endpoints,
-                swarm,
-            },
-            gather,
-            allow_work,
-        )
+        let check = || AccessCheck {
+            baseline,
+            completed,
+            builders: builders.clone(),
+            target: InteractionRegion::structure(candidate),
+            endpoints,
+            swarm,
+        };
+        if deferred {
+            use std::hash::{Hash, Hasher};
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            "prospective source".hash(&mut key);
+            self.derived().objects_hash.hash(&mut key);
+            gather_cells.hash(&mut key);
+            gather.bits().hash(&mut key);
+            approach.to_array().map(f32::to_bits).hash(&mut key);
+            let key = Self::access_key(key.finish(), swarm, shape, None);
+            Ok(navigation.query_access_with_interaction(
+                key,
+                &builders,
+                check,
+                RoutePriority::Routine,
+                Some(gather),
+            ))
+        } else {
+            navigation
+                .assess_construction_with_budget(&check(), gather, allow_work)
+                .map(|accepted| {
+                    if accepted {
+                        AccessStatus::Accepted
+                    } else {
+                        AccessStatus::Rejected
+                    }
+                })
+        }
     }
 
     #[cfg(test)]
@@ -417,6 +446,7 @@ pub struct ConstructionAccess<'w, 's> {
     cancelled: Option<Res<'w, CancelledSites>>,
 }
 impl ConstructionAccess<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn assess_source_site(
         &self,
         layout: &AccessLayout,
@@ -424,8 +454,9 @@ impl ConstructionAccess<'_, '_> {
         position: Vec2,
         mine: (InteractionRegion, Vec2),
         gather_cells: &[IVec2],
+        deferred: bool,
         allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
+    ) -> Result<AccessStatus, ()> {
         let kind = PlannedKind::SourceStockpile;
         let transform = kind.footprint_transform(position.extend(0.0));
         if self
@@ -433,7 +464,7 @@ impl ConstructionAccess<'_, '_> {
             .as_ref()
             .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
         {
-            return Ok(false);
+            return Ok(AccessStatus::Rejected);
         }
         layout.assess_source_site(
             &self.navigation,
@@ -441,6 +472,7 @@ impl ConstructionAccess<'_, '_> {
             &transform,
             mine,
             gather_cells,
+            deferred,
             allow_work,
         )
     }
@@ -639,9 +671,10 @@ mod tests {
                 &source,
                 (gather, approach),
                 &[cell],
+                false,
                 &mut || true
             ),
-            Ok(true)
+            Ok(AccessStatus::Accepted)
         );
     }
 

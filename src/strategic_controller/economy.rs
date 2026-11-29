@@ -28,6 +28,21 @@ pub(super) struct OwnedDeposit {
     blocked_since: Option<u64>,
 }
 
+#[cfg(test)]
+impl OwnedDeposit {
+    pub(super) fn at_cell(id: u64, cell: IVec2) -> Self {
+        Self {
+            id,
+            position: super::materialize::intent_cell_center(cell),
+            haul_distance: 0.0,
+            gather_cell: cell,
+            build_cell: cell,
+            desired: Vec::new(),
+            blocked_since: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct MineRecovery {
     pub(super) vacancies: usize,
@@ -38,6 +53,13 @@ pub(super) struct MineRecovery {
 pub(super) struct MineClaim {
     pub(super) mine: OwnedDeposit,
     pub(super) replacement: Option<MineReplacement>,
+    pub(super) after_frontline_stall: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ClaimReason<'a> {
+    Economy,
+    FrontlineStall(&'a HashSet<DesiredIntent>),
 }
 
 pub(super) struct MineReplacement {
@@ -160,6 +182,17 @@ pub(super) struct ExpansionReview<'a> {
     structural_support: HashSet<DesiredIntent>,
     pub(super) home: Vec2,
     enemy_home: Option<Vec2>,
+}
+
+impl ExpansionReview<'_> {
+    pub(super) fn may_claim_after_stall(&self, economy: &EconomyPlan) -> bool {
+        !self.opportunities.is_empty()
+            && !economy.owned_deposits.is_empty()
+            && economy.recovery.vacancies == 0
+            && self.failed_mine.is_none()
+            && self.observation.low_reserve_ticks < HAUL_WINDOW_TICKS
+            && self.observation.gather.reserve_stock > self.observation.gather.reserve_target
+    }
 }
 
 pub(super) fn plan_economy<'a>(
@@ -549,6 +582,7 @@ pub(super) fn choose_claim(
     owner: SwarmId,
     state: &GameState<'_>,
     budget: &mut WorkBudget,
+    reason: ClaimReason<'_>,
 ) -> Option<()> {
     let ExpansionReview {
         opportunities: mut unchecked,
@@ -562,9 +596,17 @@ pub(super) fn choose_claim(
     if unchecked.is_empty() {
         return Some(());
     }
+    let committed_paint = match reason {
+        ClaimReason::Economy => None,
+        ClaimReason::FrontlineStall(paint) => Some(paint),
+    };
+    let after_frontline_stall = committed_paint.is_some();
     let recovering = economy.recovery.vacancies > 0 || failed_mine.is_some();
     let establishing_supply = economy.owned_deposits.is_empty() || recovering;
-    if !establishing_supply && observation.low_reserve_ticks < HAUL_WINDOW_TICKS {
+    if !after_frontline_stall
+        && !establishing_supply
+        && observation.low_reserve_ticks < HAUL_WINDOW_TICKS
+    {
         return Some(());
     }
     let other_gather = gather_support(
@@ -594,13 +636,22 @@ pub(super) fn choose_claim(
         }
     }
     let retained_services: Vec<_> = retained.values().copied().collect();
-    if !establishing_supply
+    if !after_frontline_stall
+        && !establishing_supply
         && (retained_services
             .iter()
             .any(|mine| mine.source_path == Some(false) || !mine.is_saturated())
             || !needs_more_extraction(observation, &retained_services))
     {
         return Some(());
+    }
+    if after_frontline_stall
+        && (!budget.spend(retained_services.len())
+            || retained_services
+                .iter()
+                .any(|mine| mine.source_path != Some(true)))
+    {
+        return (!budget.exhausted).then_some(());
     }
     let capacity = expansion_capacity(owner, state, observation, &retained_services, budget)?;
     if capacity.workers == 0 || capacity.haulers == 0 {
@@ -685,6 +736,7 @@ pub(super) fn choose_claim(
         if optimistic <= best.as_ref().map_or(0.0, |(_, score)| *score) {
             continue;
         }
+        let mut quote_pending = false;
         let support = mine_support_where(
             owner,
             deposit,
@@ -700,6 +752,7 @@ pub(super) fn choose_claim(
                     || !capacity.can_deliver(
                         state.supply.map(|supply| supply.logistics),
                         candidate.haul_distance,
+                        reason,
                     )
                     || !can_fit(
                         retained_paint,
@@ -707,6 +760,15 @@ pub(super) fn choose_claim(
                         ECONOMY_EXPANSION_PAINT_LIMIT,
                         budget,
                     )
+                    || committed_paint.is_some_and(|paint| {
+                        let support_room = tuning.strategy_production_room_cells as usize;
+                        !can_fit(
+                            paint,
+                            candidate,
+                            EXPANSION_PLAN_CELLS.saturating_sub(support_room),
+                            budget,
+                        )
+                    })
                     || workers_released_at.is_some_and(|site| {
                         cell_overlaps_circle(candidate.gather_cell, site.position, site.radius)
                     })
@@ -716,28 +778,36 @@ pub(super) fn choose_claim(
                 if state.mine_query.is_none() {
                     return Some(capacity.workers > 1);
                 }
-                let service = mine_observation(
+                let Some(service) = mine_observation(
                     owner,
                     deposit,
                     candidate.gather_cell,
                     &other_gather,
                     SourceCheck::Claim {
                         allow_construction: capacity.workers > 1,
+                        defer_placement: after_frontline_stall,
                     },
                     state,
                     budget,
-                )?;
+                ) else {
+                    quote_pending = true;
+                    return None;
+                };
                 Some(service.source_path == Some(true))
             },
         );
         let (mine, distance) = match support {
             Ok(Some(support)) => support,
             Ok(None) if budget.exhausted => return None,
+            Ok(None) if after_frontline_stall && quote_pending => return Some(()),
             Ok(None) => continue,
             Err(_) => continue,
         };
         let score = value - distance / crate::ZONE_BLOCK_SIZE * tuning.strategy_expansion_haul_cost;
         best = Some((mine, score));
+        if after_frontline_stall {
+            break;
+        }
     }
     if budget.exhausted {
         return None;
@@ -758,7 +828,11 @@ pub(super) fn choose_claim(
         {
             return Some(());
         }
-        economy.expansion = Some(MineClaim { mine, replacement });
+        economy.expansion = Some(MineClaim {
+            mine,
+            replacement,
+            after_frontline_stall,
+        });
     }
     Some(())
 }
@@ -959,15 +1033,33 @@ pub(super) struct ExpansionCapacity {
 }
 
 impl ExpansionCapacity {
-    pub(super) fn can_deliver(&self, logistics: Option<&LogisticsTuning>, distance: f32) -> bool {
+    fn can_deliver(
+        &self,
+        logistics: Option<&LogisticsTuning>,
+        distance: f32,
+        reason: ClaimReason<'_>,
+    ) -> bool {
         let Some(logistics) = logistics else {
             return true;
         };
-        let haul_rate = logistics.hauler_carry_capacity.max(1) as f32 * crate::SIMULATION_HZ as f32
-            / estimated_lead_ticks(logistics, distance).max(1.0);
-        let haul_rate = self
-            .measured_haul_rate
-            .map_or(haul_rate, |measured| haul_rate.min(measured));
+        let load = logistics.hauler_carry_capacity.max(1);
+        let load_per_second =
+            |ticks: f32| load as f32 * crate::SIMULATION_HZ as f32 / ticks.max(1.0);
+        let haul_rate = match reason {
+            ClaimReason::Economy => {
+                let rate = load_per_second(estimated_lead_ticks(logistics, distance));
+                self.measured_haul_rate
+                    .map_or(rate, |measured| rate.min(measured))
+            }
+            ClaimReason::FrontlineStall(_) => {
+                // Full terminals can keep the observed rate below what idle Haulers
+                // could move on a new route.
+                let transfer_ticks = load.div_ceil(logistics.hauler_transfer_per_pulse.max(1))
+                    as f32
+                    * logistics.material_work_ticks as f32;
+                load_per_second(2.0 * (distance / logistics.bot_speed + transfer_ticks))
+            }
+        };
         haul_rate * self.haulers as f32 >= self.worker_rate
     }
 }
@@ -1072,7 +1164,7 @@ fn approaches(bot: &BotState, deposit: &DepositState) -> bool {
             >= 0.8
 }
 
-fn threatened_deposit(
+pub(super) fn threatened_deposit(
     owned: &[OwnedDeposit],
     owner: SwarmId,
     state: &GameState<'_>,

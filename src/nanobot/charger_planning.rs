@@ -39,8 +39,9 @@ use super::{
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 const PROGRESS_GRACE: Duration = Duration::from_secs(13);
-const PLANNING_WORK: usize = 12_288;
-const SITE_WORK: usize = 2_048;
+const PLANNING_WORK: usize = 24_576;
+const SITE_WORK: usize = 4_096;
+const PREFERRED_SITE_REVIEW_WORK: usize = 2_048;
 const DEFENDER_ANCHORS: usize = 4;
 const CREW_PROBES: usize = 3;
 
@@ -1173,7 +1174,7 @@ fn rank_sites(
                 )
             }));
         }
-        if shortlist_order == preferred && (complete.get() || used >= SITE_WORK) {
+        if shortlist_order == preferred && (complete.get() || used >= PREFERRED_SITE_REVIEW_WORK) {
             *cursor = cursor.wrapping_add(1);
         }
     }

@@ -30,7 +30,7 @@ use crate::{
         effective_attack, find_deposit_source_stockpile_placement, footprint_intent_cells,
         gather_worker_slots,
     },
-    navigation::{Navigation, Obstacle, RouteGoal, RouteOutcome},
+    navigation::{AccessStatus, Navigation, Obstacle, RouteGoal, RouteOutcome},
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
     resources::{
         ResourceDeposit, ResourceKind, ResourceLedger, SinkUpkeep, Stockpile, StockpileRole,
@@ -227,6 +227,7 @@ struct SourceObservation {
 #[derive(Default, Clone, Copy)]
 struct MineralBuffers {
     banked_minerals: u32,
+    idle_full_production: bool,
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -663,6 +664,12 @@ fn strategic_intent_system(
                 if operational {
                     let economy = economies.entry(owner).or_default();
                     economy.banked_minerals = economy.banked_minerals.saturating_add(minerals);
+                    economy.idle_full_production |= facility.is_some_and(|facility| {
+                        facility.current_target.is_none()
+                            && facility.finished_at.is_none()
+                            && facility.input_amount >= facility.input_capacity
+                            && facility.input_amount >= tuning.production.cost_per_bot
+                    });
                 }
                 Some(StructureState {
                     id: entity.to_bits(),
@@ -679,6 +686,9 @@ fn strategic_intent_system(
         .collect();
     structure_states.sort_by_key(|structure| structure.id);
     sources.sort_by_key(|source| source.id.to_bits());
+    for (owner, buffers) in &economies {
+        supply.entry(*owner).or_default().idle_full_production = buffers.idle_full_production;
+    }
     let mut swarm_states: Vec<_> = swarms
         .iter()
         .map(|(entity, id, position)| {
@@ -863,9 +873,9 @@ fn strategic_intent_system(
                 }
             }
             if match source_check {
-                SourceCheck::Claim { allow_construction } => {
-                    available_room > 0 || allow_construction && reachable_plan
-                }
+                SourceCheck::Claim {
+                    allow_construction, ..
+                } => available_room > 0 || allow_construction && reachable_plan,
                 _ => free_room.div_ceil(carry_capacity) >= ring_limit,
             } {
                 break;
@@ -874,7 +884,9 @@ fn strategic_intent_system(
         let (mut source_path, check_placement) = match source_check {
             SourceCheck::Existing => (reachable_source, false),
             SourceCheck::Restore => (reachable_source, true),
-            SourceCheck::Claim { allow_construction } => (
+            SourceCheck::Claim {
+                allow_construction, ..
+            } => (
                 available_room > 0 || allow_construction && reachable_plan,
                 allow_construction,
             ),
@@ -933,10 +945,18 @@ fn strategic_intent_system(
                         position,
                         (deposit_region, start),
                         &gather_cells,
+                        matches!(
+                            source_check,
+                            SourceCheck::Claim {
+                                defer_placement: true,
+                                ..
+                            }
+                        ),
                         allow_work,
                     ) {
-                        Ok(accessible) => accessible,
-                        Err(()) => {
+                        Ok(AccessStatus::Accepted) => true,
+                        Ok(AccessStatus::Rejected) => false,
+                        Ok(AccessStatus::Pending) | Err(()) => {
                             complete = false;
                             false
                         }

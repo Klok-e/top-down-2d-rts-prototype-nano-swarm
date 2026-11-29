@@ -12,6 +12,8 @@ A credible attack on an Owned Resource Deposit pauses the Frontline's advance. T
 
 Charger planning forecasts low Charge for every swarm using a shared lead time for construction and mineral delivery. The planner ranks a bounded set of buildable, supplyable sites by how many Defenders can receive a first recharge pulse by depletion, then by how soon minerals can arrive. Sites that can recover a Defender after depletion are also eligible.
 
+Charger planning shares 24,576 work units per review across swarms. Ordinary site probes have 4,096 units for delivery and service forecasts; the preferred site can use the remaining review allowance. Rotate that preference after a completed probe or 2,048 units of work so a partial review still gives another site its turn.
+
 A planned or empty Charger reserves future service only when it can plausibly admit a Defender before lethal empty-Charge damage and deliver the first pulse within the recovery window. Admission pauses empty-Charge damage as described in [ADR 0025](0025-defender-engagement.md). The planner checks viability before applying the cap of currently open swarm rotation slots. Those reservations persist while the Charger has a plausible path to construction and supply within the progress grace window. A stalled commitment can earn one replacement for the same demand when a viable site offers better service. Defenders enter rotation at the configured low-Charge threshold.
 
 When the route work limit leaves Charger service unresolved, defer the dependent decision and apply the progress grace rules to existing reservations. A forecast can return as soon as it establishes the result its caller needs. AI Battle reports service coverage as unavailable when the forecast is incomplete.
