@@ -8,7 +8,7 @@ Review the requested change on two axes:
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.
 
 ## Process
 
@@ -18,16 +18,15 @@ Both axes run as **parallel sub-agents** so they don't pollute each other's cont
 - **Working changes:** Review `git diff HEAD` and inspect relevant untracked files listed by `git ls-files --others --exclude-standard`. Honor any narrower scope the user gives, such as staged changes only.
 - **Committed changes:** Resolve the requested baseline and head, defaulting the head to `HEAD`. For a branch comparison, use `git diff <baseline>...<head>` and list new commits with `git log <baseline>..<head>`.
 
-Pin the reviewed inputs before delegating. Give reviewers the exact diff, relevant untracked contents for a working-tree review, and access to the matching tree or relevant file contents. If a target is ambiguous after inspecting the repository, ask which changes to review. Report an empty scope before spawning reviewers.
+Pin the reviewed inputs before delegating. Give reviewers the exact diff, relevant untracked contents for a working-tree review, and access to the matching tree or relevant file contents. If a target is ambiguous after inspecting the repository, ask which changes to review. If the scope is empty, report that and stop.
 
 ### 2. Identify the spec source
 
-Read any originating requirements in the user’s request first. If it gives none, look for the spec in this order:
+Read any originating requirements in the user’s request and any spec path it supplies. If it gives neither, look for the spec in this order:
 
-1. The spec path the user supplied.
-2. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched using the supplied tracker configuration or the repository’s tracker guidance.
-3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched using the supplied tracker configuration or the repository’s tracker guidance.
+2. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
+3. If nothing is found, ask the user where the spec is. If they say there isn't one, continue without a spec.
 
 ### 3. Identify the standards sources
 
@@ -55,7 +54,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Spawn both sub-agents in parallel
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+Wait for every spawned report before aggregating.
 
 **Standards sub-agent prompt** should include:
 
@@ -73,9 +72,9 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 
 ### 5. Aggregate
 
-Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
+Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned, each keeping its own findings in its own order (see _Why two axes_).
 
-End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any).
 
 ## Why two axes
 
