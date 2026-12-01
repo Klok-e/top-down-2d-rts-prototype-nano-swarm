@@ -13,7 +13,7 @@
 
 ## Replay gameplay, delivery lanes, and Structure Clearing
 
-Each scene gets a fresh configuration directory under its output directory and starts in Standard. The driver creates and removes a private temporary runtime directory for each scene. To choose its parent with `--runtime-dir`, use a real directory you own with mode `0700` and a short path so the control socket path fits the Unix limit. Concurrent runs can share this parent.
+Each scene gets a fresh configuration directory under its output directory and starts in Standard. The driver creates and removes a private temporary runtime directory for each scene. To choose its parent with `--runtime-dir`, use a real directory you own with mode `0700`. Concurrent runs can share this parent.
 
 ```bash
 mkdir -p .tmp &&
@@ -34,7 +34,7 @@ For each scene below, compare the `before`, `passing`, and final captures with t
 
 Check each `arrived` snapshot for receipts at the destination Production Facilities. At `activated`, the footprint is empty and the Source Stockpile is operational.
 
-For manual replay, set `NANO_SWARM_REPLAY_SCENE` to the scene name, `RUST_LOG` to `local_avoidance=info`, and `NANO_SWARM_REPLAY_TUNING` to a private copy of `config/balance.ron`. Launch `cargo run --example local_avoidance` with private configuration and runtime directories. Use the matching client socket to paint Corridor at `-3 -3` to start and at `-2 -3` after the `passing` log. [Client commands](../agents/agent-control.md#client)
+For manual replay, set `NANO_SWARM_REPLAY_SCENE` to the scene name, `RUST_LOG` to `local_avoidance=info`, and `NANO_SWARM_REPLAY_TUNING` to a private copy of `config/balance.ron`. Launch `cargo run --example local_avoidance` with private configuration and runtime directories. Pass the matching control FIFO to the client to paint Corridor at `-3 -3` to start and at `-2 -3` after the `passing` log. [Client commands](../agents/agent-control.md#client)
 
 ## Compare crowded delivery across revisions
 

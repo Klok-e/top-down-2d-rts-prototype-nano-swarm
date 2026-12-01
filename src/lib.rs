@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 
 #[cfg(not(unix))]
-compile_error!("nano-swarm supports only Unix: its agent control socket is always on");
+compile_error!("nano-swarm supports only Unix: its agent control interface is always on");
 
 pub mod agent_control;
 pub mod ai;

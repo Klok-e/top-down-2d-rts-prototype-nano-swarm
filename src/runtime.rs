@@ -111,7 +111,7 @@ Options:\n\
 `--unbounded` requires `--headless` and applies to every scenario.\n\
 `--simulation-only` and `--max-ticks` require `--scenario ai-battle`.\n\
 \n\
-The agent control socket always listens at $XDG_RUNTIME_DIR/nano-swarm/control.sock.\n";
+The agent control interface always reads its control FIFO at $XDG_RUNTIME_DIR/nano-swarm/control.fifo.\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeOptions {
@@ -356,7 +356,7 @@ impl RuntimeOptions {
 }
 
 /// Builds the runtime app. The game binary always passes `control`; code that
-/// must not bind the user's socket, such as tests, passes `None`.
+/// must not take over the user's control FIFO, such as tests, passes `None`.
 pub fn build_runtime_app(
     options: RuntimeOptions,
     control: Option<AgentControlConfig>,

@@ -21,9 +21,9 @@ def main():
     artifacts = args.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=False)
     client = ROOT / "scripts/nano_swarm_control.py"
-    with cargo_launch() as (binary, env), tempfile.TemporaryDirectory(prefix="nsr-", dir="/tmp") as runtime:
+    with cargo_launch() as (binary, env), tempfile.TemporaryDirectory(prefix="nsr-") as runtime:
         env.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=str(artifacts / "config"))
-        socket = Path(runtime) / "nano-swarm/control.sock"
+        control = Path(runtime) / "nano-swarm/control.fifo"
         with (artifacts / "process.log").open("w") as log:
             process = subprocess.Popen([
                 str(binary), "--headless", "--scenario", "standard",
@@ -31,7 +31,7 @@ def main():
             ], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 120
-                while not socket.exists():
+                while not control.exists():
                     if process.poll() is not None:
                         raise RuntimeError("process exited during startup; see process.log")
                     if time.monotonic() >= deadline:
@@ -41,7 +41,7 @@ def main():
 
                 def command(*arguments):
                     result = subprocess.run([
-                        sys.executable, str(client), "--socket", str(socket), "--timeout", "45", *arguments,
+                        sys.executable, str(client), "--control", str(control), "--timeout", "45", *arguments,
                     ], env=env, capture_output=True, text=True, timeout=55)
                     response = json.loads(result.stdout or result.stderr)
                     responses.append(response)
@@ -76,8 +76,8 @@ def main():
                     assert process.poll() is None, "restart must preserve the running process"
                 command("shutdown")
                 assert process.wait(timeout=30) == 0
-                assert not socket.exists(), "shutdown must remove the control socket"
-                with socket.with_name("control.sock.lock").open("rb") as lock:
+                assert not control.exists(), "shutdown must remove the control FIFO"
+                with control.with_name("control.fifo.lock").open("rb") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 assert not (artifacts / "runs").exists(), "AI Battle writes no result files"
                 print(f"Verified four same-process restarts; artifacts: {artifacts}")

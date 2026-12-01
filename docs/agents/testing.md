@@ -36,9 +36,9 @@ cargo test --test screenshots -- --list             # list
 
 During gameplay iteration, run the affected behavior tests, playtests, and named screenshot cases. Use rendered self-play for acceptance that depends on combat or survival in the player runtime.
 
-Design each automated test or unattended verification scenario to finish within five minutes of wall-clock execution. If one takes longer, shorten its setup or scenario while preserving the behavior it checks. This applies to scripts that drive the socket unattended.
+Design each automated test or unattended verification scenario to finish within five minutes of wall-clock execution. If one takes longer, shorten its setup or scenario while preserving the behavior it checks. This applies to scripts that drive the agent control interface unattended.
 
-For checks that need longer observation, [drive the game interactively over the socket](agent-control.md#client). Inspect state, counters, or screenshots between steps. The agent decides when it has enough evidence and sends `shutdown`.
+For checks that need longer observation, [drive the game interactively over the agent control interface](agent-control.md#client). Inspect state, counters, or screenshots between steps. The agent decides when it has enough evidence and sends `shutdown`.
 
 Once focused checks and gameplay review pass, run the following handoff checks on the reviewed gameplay revision:
 
@@ -168,7 +168,7 @@ Script input through Bevy state, not OS automation:
 
 Headless scripted playtests run in normal `cargo test`. GPU-bearing presentation checks carry `#[ignore]`, and GPU-rendered screenshot evidence belongs in the ignored `screenshots/` target; see "Screenshot evidence" below.
 
-For a real-process playtest, launch `cargo run -- --headless` with a private `XDG_RUNTIME_DIR` and pass the matching `--socket` to the client, as in [Agent Control](agent-control.md#launch); the standard socket path belongs to the user's own game. Drive all actions through `scripts/nano_swarm_control.py`, use `frame.wait` for explicit synchronization, capture offscreen screenshots throughout the flow, inspect every required artifact, and finish with `shutdown`. Do not substitute direct ECS mutation, `socat`, or compositor input for the external client during final verification.
+For a real-process playtest, launch `cargo run -- --headless` with a private `XDG_RUNTIME_DIR` and pass the matching `--control` to the client, as in [Agent Control](agent-control.md#launch); the standard control FIFO belongs to the user's own game. Drive all actions through `scripts/nano_swarm_control.py`, use `frame.wait` for explicit synchronization, capture offscreen screenshots throughout the flow, inspect every required artifact, and finish with `shutdown`. Do not substitute direct ECS mutation, `socat`, or compositor input for the external client during final verification.
 
 ### Screenshot evidence
 

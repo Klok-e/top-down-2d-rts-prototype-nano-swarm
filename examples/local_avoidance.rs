@@ -78,7 +78,7 @@ const LOADING_POSITION: Vec2 = Vec2::new(432., 324.);
 const SHIPMENT: u32 = 2;
 
 fn main() {
-    let control = AgentControlConfig::from_environment().expect("agent control socket");
+    let control = AgentControlConfig::from_environment().expect("agent control interface");
     let mut app = build_runtime_app(
         RuntimeOptions {
             headless: true,

@@ -35,9 +35,9 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
             raise RuntimeError(f"Runtime parent must be a real, private directory owned by you: {runtime_parent}")
         runtime_parent = runtime_parent.resolve()
 
-    with tempfile.TemporaryDirectory(prefix="ns-", dir=runtime_parent or "/tmp") as runtime:
+    with tempfile.TemporaryDirectory(prefix="ns-", dir=runtime_parent) as runtime:
         runtime = Path(runtime).resolve()
-        socket = runtime / "nano-swarm/control.sock"
+        control = runtime / "nano-swarm/control.fifo"
         output.mkdir(parents=True, exist_ok=False)
         config = output / "config"
         config.mkdir(mode=0o700)
@@ -57,7 +57,7 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
         with (output / "process.log").open("w") as log:
             process = subprocess.Popen(launch, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
             def call(*args):
-                command = [sys.executable, str(ROOT / "scripts/nano_swarm_control.py"), "--socket", str(socket), *args]
+                command = [sys.executable, str(ROOT / "scripts/nano_swarm_control.py"), "--control", str(control), *args]
                 completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=340)
                 records.append({"command": command, "returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr})
                 (output / "commands.json").write_text(json.dumps(records, indent=2))
@@ -72,7 +72,7 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
 
             try:
                 deadline = time.monotonic() + 60
-                while not socket.exists():
+                while not control.exists():
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError(f"{kind} failed to become ready; see process.log")
                     time.sleep(0.05)
@@ -107,11 +107,11 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
                 call("shutdown")
                 exit_code = process.wait(timeout=30)
                 assert exit_code == 0, exit_code
-                assert not socket.exists(), "socket remains after shutdown"
-                with Path(str(socket) + ".lock").open("r+") as lock:
+                assert not control.exists(), "control FIFO remains after shutdown"
+                with Path(str(control) + ".lock").open("r+") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     fcntl.flock(lock, fcntl.LOCK_UN)
-                (output / "cleanup.json").write_text(json.dumps({"exit_code": exit_code, "socket_removed": True, "lock_released": True, "runtime_mode": oct(runtime.stat().st_mode & 0o777)}, indent=2))
+                (output / "cleanup.json").write_text(json.dumps({"exit_code": exit_code, "control_removed": True, "lock_released": True, "runtime_mode": oct(runtime.stat().st_mode & 0o777)}, indent=2))
             finally:
                 if process.poll() is None:
                     try:
@@ -129,7 +129,7 @@ def main():
     parser.add_argument("--scene", action="append", choices=["normal", "bottleneck", "clearing", "direct", "searched"])
     parser.add_argument(
         "--runtime-dir", type=Path,
-        help="Existing private directory you own with a short path for per-scene temporary subdirectories",
+        help="Existing private directory you own for per-scene temporary subdirectories",
     )
     args = parser.parse_args()
     launches = {}

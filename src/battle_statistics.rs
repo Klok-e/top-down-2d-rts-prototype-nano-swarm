@@ -447,6 +447,15 @@ impl BattleRun {
         }
     }
 
+    /// Why the simulation stopped advancing fixed ticks, if it has: a finished headless battle
+    /// freezes until shutdown.
+    pub(crate) fn halt_reason(&self) -> Option<BattleTerminationReason> {
+        self.summary
+            .headless
+            .then_some(self.summary.termination_reason)
+            .flatten()
+    }
+
     pub(crate) fn record_frame(
         &mut self,
         frame_ns: u64,

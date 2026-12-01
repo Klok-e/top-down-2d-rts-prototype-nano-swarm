@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0051
 ---
 
 # The agent socket is always on, and nano-swarm is Unix-only

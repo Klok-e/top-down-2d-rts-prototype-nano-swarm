@@ -1,6 +1,6 @@
 # Agent Control
 
-The agent control interface drives a real nano-swarm process without OS input automation. Every launch opens it, including a game the user starts themselves, with either the normal window or GPU-backed offscreen presentation. There is no flag to disable it ([ADR-0032](../adr/0032-agent-socket-always-on.md)).
+The agent control interface drives a real nano-swarm process without OS input automation. Every launch opens it, including a game the user starts themselves, with either the normal window or GPU-backed offscreen presentation. There is no flag to disable it ([ADR-0032](../adr/0032-agent-socket-always-on.md)). It communicates through FIFOs rather than sockets or network ports, so it works between separately sandboxed commands ([ADR-0051](../adr/0051-agent-control-over-fifos.md)).
 
 Agents may extend the agent-control interface as they see fit.
 
@@ -12,29 +12,38 @@ cargo run -- --headless
 cargo run -- --headless --width 1280 --height 720
 ```
 
-The socket requires `XDG_RUNTIME_DIR` and listens on:
+The interface requires `XDG_RUNTIME_DIR` and reads connection requests from its control FIFO:
 
 ```txt
-$XDG_RUNTIME_DIR/nano-swarm/control.sock
+$XDG_RUNTIME_DIR/nano-swarm/control.fifo
 ```
 
-Startup fails if the socket cannot be opened, including when another nano-swarm process holds it. Launch your own processes with a private runtime directory so they never contend with the user's game at the standard path:
+Startup fails if the control FIFO cannot be created, including when another nano-swarm process holds it. Launch your own processes with a private runtime directory so they never contend with the user's game at the standard path:
 
 ```bash
-rt=$(mktemp -d /tmp/ns.XXXXXX)
+mkdir -p .tmp && rt=$(mktemp -d "$PWD/.tmp/ns.XXXXXX")
 XDG_RUNTIME_DIR="$rt" cargo run -- --headless
-python scripts/nano_swarm_control.py --socket "$rt/nano-swarm/control.sock" state
+python scripts/nano_swarm_control.py --control "$rt/nano-swarm/control.fifo" state
 ```
 
-The directory lives under `/tmp` because Unix socket paths are limited to about 100 bytes. Remove it after `shutdown`. Without `--socket`, the client connects to the standard path, which is normally the user's own running game.
+The game can run in one command, including a background one, while the client runs in later commands; both may run inside the agent sandbox. Remove the directory after `shutdown`. Without `--control`, the client connects to the standard path, which is normally the user's own running game.
 
 Headless mode disables Winit and creates no desktop window. Rendering, UI layout, fixed simulation, and GPU screenshots remain active. The runner handles `AppExit` and Ctrl-C; its default pacing is 60 application frames per second. `--headless --unbounded` advances one fixed simulation tick per application update without frame sleeping for any scenario. See [AI Battle](../ai-battle.md) for launch options and statistics.
+
+A built executable links the Rust standard library and Bevy dynamically, so launching it without Cargo fails with `libstd-*.so: cannot open shared object file`. Add the toolchain and build directories to the library path:
+
+```bash
+host=$(rustc -vV | sed -n 's/^host: //p')
+export LD_LIBRARY_PATH="$(rustc --print sysroot)/lib/rustlib/$host/lib:$PWD/target/release:$LD_LIBRARY_PATH"
+```
+
+The executable must load the Bevy library from its own build. A later build of the same profile replaces `target/<profile>/libbevy_dylib.so`, and an older executable then fails with an undefined symbol. To compare executables from different revisions, copy each executable together with its `libbevy_dylib.so` into its own directory and put that directory on the library path, or build them in separate target directories.
 
 Headless width and height are each capped at 8,192 pixels, with a total budget of 16,777,216 pixels, so invalid CLI input fails before allocating the render image.
 
 ## Verify scenario restarts and AI Battle statistics
 
-Run the verifiers from the repository root and give each a fresh artifact directory. The verifiers obtain the executable and its runtime library path from the same Cargo build. Set `CARGO_TARGET_DIR` to select a build cache. Each verifier uses a short, private socket directory.
+Run the verifiers from the repository root and give each a fresh artifact directory. The verifiers obtain the executable and its runtime library path from the same Cargo build. Set `CARGO_TARGET_DIR` to select a build cache. Each verifier uses a private runtime directory.
 
 ```bash
 mkdir -p .tmp &&
@@ -43,7 +52,7 @@ mkdir -p .tmp &&
   python3 scripts/verify_ai_battle.py --artifacts "$run_dir/battle"
 ```
 
-The restart check verifies that switching scenarios and restarting Standard both open an in-progress match at the starting zoom within the same process. The battle check verifies that spectator painting is rejected, that `battle.stats` serves an in-progress summary with no winner and at least two samples, and that Ctrl+C exits without writing files. Both check socket cleanup and save screenshots and a process log in their artifact directory.
+The restart check verifies that switching scenarios and restarting Standard both open an in-progress match at the starting zoom within the same process. The battle check verifies that spectator painting is rejected, that `battle.stats` serves an in-progress summary with no winner and at least two samples, and that Ctrl+C exits without writing files. Both check control FIFO cleanup and save screenshots and a process log in their artifact directory.
 
 ## Client
 
@@ -68,11 +77,19 @@ python scripts/nano_swarm_control.py screenshot --name assault
 python scripts/nano_swarm_control.py shutdown
 ```
 
-Use `--socket PATH` to target a non-default socket and `--timeout SECONDS` to override the 320-second client timeout.
+Use `--control PATH` to target a non-default control FIFO and `--timeout SECONDS` to override the 320-second client timeout.
 
 ## Wire Format
 
-The socket accepts one client at a time. Requests are processed sequentially as newline-delimited JSON. One line may contain at most 65,536 bytes, excluding its newline, and must complete within 30 seconds.
+To connect, a client creates two FIFOs it owns and writes one connection request line to the control FIFO:
+
+```json
+{"connect": {"requests": "/tmp/claude/nano-swarm-client-x/requests", "responses": "/tmp/claude/nano-swarm-client-x/responses"}}
+```
+
+The line must fit in 4,096 bytes so concurrent clients' requests cannot interleave. The client then opens its request FIFO for writing and its response FIFO for reading, in that order; the game opens the other ends once it reaches the connection request. Paths that are not FIFOs owned by the game's user are ignored. A client that does not open its response FIFO within five seconds is dropped. Closing the request FIFO after the last request still lets the client receive its responses; closing the response FIFO disconnects it, and so does leaving a response unread for 30 seconds. `scripts/nano_swarm_control.py` implements this handshake.
+
+The game serves one client at a time; later connection requests wait in the control FIFO. Requests are processed sequentially as newline-delimited JSON. One line may contain at most 65,536 bytes, excluding its newline, and must complete within 30 seconds.
 
 ```json
 {"id": 7, "method": "map.apply", "params": {"action": "paint", "intent": "defend", "x": 2, "y": 0}}
@@ -94,9 +111,9 @@ The response ID is `null` only when an invalid or oversized request does not con
 
 ## Synchronization
 
-`frame` is the number of main-world frames completed in `Last`, immediately before render submission. `fixed_tick` is the number of completed 60 Hz simulation ticks. Immediate command responses contain the last completed clocks observed when the command enters `PreUpdate`; the command contributes to the following frame. Use `frame.wait` when a command must complete a subsequent frame before inspection. A subsequent command on the sequential socket enters on a later frame.
+`frame` is the number of main-world frames completed in `Last`, immediately before render submission. `fixed_tick` is the number of completed 60 Hz simulation ticks. Immediate command responses contain the last completed clocks observed when the command enters `PreUpdate`; the command contributes to the following frame. Use `frame.wait` when a command must complete a subsequent frame before inspection. A subsequent command from the same client enters on a later frame.
 
-`frame.wait` accepts `frames`, `fixed_ticks`, or both. It responds only after both requested deltas have completed. Each delta is limited to 18,000, or five minutes at 60 Hz. The server adds ten seconds of response-deadline grace for scheduling overhead. Waiting does not pause rendering or simulation.
+`frame.wait` accepts `frames`, `fixed_ticks`, or both. It responds only after both requested deltas have completed. Each delta is limited to 18,000, or five minutes at 60 Hz. The server adds ten seconds of response-deadline grace for scheduling overhead. Waiting does not pause rendering or simulation. A finished headless or simulation-only AI Battle stops advancing fixed ticks, so a wait that cannot reach its `fixed_ticks` target completes once its `frames` target is met, and its result adds `halted` with the battle's termination reason (`tick_limit` or `swarm_elimination`).
 
 ```json
 {"id": 8, "method": "frame.wait", "params": {"frames": 30, "fixed_ticks": 60}}
@@ -121,7 +138,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `map.apply` | `action`, `intent`, `x`, `y` | Whether intent state changed |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
-| `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks |
+| `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
 | `screenshot.capture` | optional `name` | Absolute path, dimensions, and capture clocks |
 | `process.shutdown` | none | Requests a clean successful `AppExit` |
 
@@ -199,7 +216,7 @@ These are observed component facts, which may coexist, rather than a guessed exc
 
 ## Player Equivalence
 
-Socket map edits call the same semantic path as mouse painting:
+Map edits from the agent control interface call the same semantic path as mouse painting:
 
 - Painting any kind adds the player's own intent, including over enemy paint.
 - Erasing removes only the player's selected kind and preserves all enemy orders.
@@ -219,19 +236,23 @@ Files are written below:
 $XDG_RUNTIME_DIR/nano-swarm/screenshots/
 ```
 
-Generated names are process- and sequence-scoped. An optional name may contain only ASCII letters, digits, `-`, and `_`. The Unix transport processes one request at a time, so external screenshot requests are serialized. The core rejects another capture if one is already pending through a non-serial transport.
+Generated names are process- and sequence-scoped. An optional name may contain only ASCII letters, digits, `-`, and `_`. The FIFO transport processes one request at a time, so external screenshot requests are serialized. The core rejects another capture if one is already pending through a non-serial transport.
 
 ## Security And Cleanup
 
-The server creates `$XDG_RUNTIME_DIR/nano-swarm` with mode `0700` and the socket and lifecycle lock with mode `0600`. A pre-existing socket parent must already be a real directory owned by the current user with no group or world access; the server rejects it unchanged otherwise. It retains an exclusive lifecycle lock, refuses to replace non-socket paths or an active server, and removes a stale socket only after a failed socket probe while holding that lock. All Bevy world access remains on the main thread behind a bounded request queue.
+The server creates `$XDG_RUNTIME_DIR/nano-swarm` with mode `0700` and the control FIFO and lifecycle lock with mode `0600`, so only the current user can connect. A pre-existing parent must already be a real directory owned by the current user with no group or world access; the server rejects it unchanged otherwise. It retains an exclusive lifecycle lock, refuses to replace a path that is not a FIFO or to start beside an active server, and replaces a FIFO left by an ended process while holding that lock. All Bevy world access remains on the main thread behind a bounded request queue.
 
-The socket worker polls a nonblocking listener and performs bounded blocking client I/O with timeouts. It detects fully disconnected clients without rejecting request-write half-closes, cancels pending waits or captures by request instance, and enforces a five-minute response deadline plus ten seconds of grace. `process.shutdown`, Ctrl-C, and normal app teardown stop the worker, join it, and remove only the socket inode created by that process.
+The control worker polls the control FIFO and performs client I/O in bounded polls. It detects clients that closed their response FIFO without rejecting clients that only closed their request FIFO, cancels pending waits or captures by request instance, and enforces a five-minute response deadline plus ten seconds of grace. `process.shutdown`, Ctrl-C, and normal app teardown stop the worker, join it, and remove only the control FIFO created by that process.
 
 ## Troubleshooting
 
 `XDG_RUNTIME_DIR is required`: launch from a desktop/session environment that defines it, or set it to a private runtime directory owned by the current user.
 
 `another nano-swarm control server is active`: the standard path is usually the user's own game. Launch your process with a private `XDG_RUNTIME_DIR` instead of shutting that game down.
+
+`no nano-swarm game is reading`: the control FIFO exists but no process is serving it, usually because the game exited without cleanup. Start the game again; it replaces the leftover FIFO.
+
+`the game did not accept the connection`: the game is busy serving another client for longer than the client `--timeout`. Wait for that client or raise the timeout.
 
 `control response did not complete`: verify the game process is still running and increase the client `--timeout` for long fixed-tick waits or GPU capture.
 

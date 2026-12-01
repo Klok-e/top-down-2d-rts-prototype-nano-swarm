@@ -1,9 +1,12 @@
+import errno
 import json
+import os
 from pathlib import Path
-import socket
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,32 +17,80 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "nano_swarm_control.py"
 class ControlClientTests(unittest.TestCase):
     def exchange(self, *command):
         with tempfile.TemporaryDirectory(prefix="ns-client-") as directory:
-            path = Path(directory) / "control.sock"
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-                listener.bind(str(path))
-                listener.listen(1)
-                listener.settimeout(3)
+            path = Path(directory) / "control.fifo"
+            os.mkfifo(path, 0o600)
+            control = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
 
-                def exchange():
-                    connection, _ = listener.accept()
-                    with connection:
-                        connection.settimeout(3)
-                        with connection.makefile("rb") as incoming:
-                            request = json.loads(incoming.readline())
-                        response = {"id": request["id"], "ok": True, "result": {}}
-                        connection.sendall(json.dumps(response).encode() + b"\n")
-                    return request
+            def exchange():
+                # Serve one connection the way the game does: read a connection request, open
+                # the client's request FIFO for reading, then its response FIFO for writing.
+                with os.fdopen(control, "rb") as incoming:
+                    select.select([incoming], [], [], 3)
+                    connect = json.loads(incoming.readline())["connect"]
+                with open(connect["requests"], "rb") as requests:
+                    while True:
+                        try:
+                            responses = os.open(connect["responses"], os.O_WRONLY | os.O_NONBLOCK)
+                            break
+                        except OSError as error:
+                            if error.errno != errno.ENXIO:
+                                raise
+                            time.sleep(0.01)
+                    request = json.loads(requests.readline())
+                response = {"id": request["id"], "ok": True, "result": {}}
+                os.write(responses, json.dumps(response).encode() + b"\n")
+                os.close(responses)
+                return request
 
-                with ThreadPoolExecutor(max_workers=1) as executor:
-                    received = executor.submit(exchange)
-                    process = subprocess.run(
-                        [sys.executable, str(SCRIPT), "--socket", str(path),
-                         "--timeout", "3", *command],
-                        capture_output=True, text=True, timeout=5,
-                    )
-                    self.assertEqual(process.returncode, 0, process.stderr)
-                    self.assertTrue(json.loads(process.stdout)["ok"])
-                    return received.result(timeout=3)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                received = executor.submit(exchange)
+                process = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--control", str(path),
+                     "--timeout", "3", *command],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertTrue(json.loads(process.stdout)["ok"])
+                return received.result(timeout=3)
+
+    def test_missing_game_is_reported(self):
+        with tempfile.TemporaryDirectory(prefix="ns-client-") as directory:
+            path = Path(directory) / "control.fifo"
+            os.mkfifo(path, 0o600)
+            process = subprocess.run(
+                [sys.executable, str(SCRIPT), "--control", str(path), "--timeout", "3", "hello"],
+                capture_output=True, text=True, timeout=5,
+            )
+        self.assertEqual(process.returncode, 2)
+        self.assertIn("no nano-swarm game is reading", process.stderr)
+
+    def test_client_waits_while_the_control_fifo_is_full(self):
+        with tempfile.TemporaryDirectory(prefix="ns-client-") as directory:
+            path = Path(directory) / "control.fifo"
+            os.mkfifo(path, 0o600)
+            control = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            filler = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                while True:
+                    os.write(filler, b"x" * 4096)
+            except BlockingIOError:
+                pass
+            process = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--control", str(path), "--timeout", "3", "hello"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            time.sleep(0.5)
+            self.assertIsNone(process.poll(), "the client must wait for room in the control FIFO")
+            while True:
+                try:
+                    chunk = os.read(control, 65536)
+                except BlockingIOError:
+                    break
+                if b"{" in chunk:
+                    break
+            os.close(filler)
+            os.close(control)
+            process.wait(timeout=5)
 
     def test_details_flag_reaches_the_state_request(self):
         request = self.exchange("state", "--cell-limit", "1", "--details")

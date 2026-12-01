@@ -22,9 +22,9 @@ def main():
     artifacts = args.artifacts.resolve()
     artifacts.mkdir(parents=True, exist_ok=False)
     client = ROOT / "scripts/nano_swarm_control.py"
-    with cargo_launch() as (binary, env), tempfile.TemporaryDirectory(prefix="nsb-", dir="/tmp") as runtime:
+    with cargo_launch() as (binary, env), tempfile.TemporaryDirectory(prefix="nsb-") as runtime:
         env.update(XDG_RUNTIME_DIR=runtime, XDG_CONFIG_HOME=str(artifacts / "config"))
-        socket = Path(runtime) / "nano-swarm/control.sock"
+        control = Path(runtime) / "nano-swarm/control.fifo"
         with (artifacts / "process.log").open("w") as log:
             process = subprocess.Popen([
                 str(binary), "--headless", "--scenario", "ai-battle",
@@ -33,7 +33,7 @@ def main():
             ], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 120
-                while not socket.exists():
+                while not control.exists():
                     if process.poll() is not None:
                         raise RuntimeError(f"process exited during startup: {process.returncode}; see process.log")
                     if time.monotonic() >= deadline:
@@ -42,7 +42,7 @@ def main():
 
                 def command(name, *arguments, success=True):
                     result = subprocess.run([
-                        sys.executable, str(client), "--socket", str(socket), "--timeout", "320", name, *arguments,
+                        sys.executable, str(client), "--control", str(control), "--timeout", "320", name, *arguments,
                     ], env=env, capture_output=True, text=True, timeout=330)
                     # The client reports protocol errors on stderr with a nonzero status.
                     response = json.loads(result.stdout or result.stderr)
@@ -70,8 +70,8 @@ def main():
                 process.send_signal(signal.SIGINT)
                 assert process.wait(timeout=120) == 130, "Ctrl+C must use its conventional exit status"
                 assert not (artifacts / "runs").exists(), "AI Battle writes no result files"
-                assert not socket.exists(), "graceful exit must remove the control socket"
-                with socket.with_name("control.sock.lock").open("rb") as lock:
+                assert not control.exists(), "graceful exit must remove the control FIFO"
+                with control.with_name("control.fifo.lock").open("rb") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 print(json.dumps({"sample_rows": len(samples), "screenshot": str(artifacts / "ai-battle.png")}, indent=2))
             finally:

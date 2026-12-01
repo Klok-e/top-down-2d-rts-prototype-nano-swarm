@@ -26,6 +26,7 @@ indexmap = "2.14.0"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.dev]
 opt-level = 1

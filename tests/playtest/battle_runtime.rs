@@ -1,5 +1,5 @@
 //! Real-process AI Battle playtests: the process serves its final statistics over the agent
-//! socket after the tick limit, writes no files, and exits only on `shutdown`.
+//! control interface after the tick limit, writes no files, and exits only on `shutdown`.
 
 use std::{
     path::{Path, PathBuf},
@@ -14,7 +14,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 struct BattleProcess {
     child: Child,
     root: PathBuf,
-    socket: PathBuf,
+    control: PathBuf,
 }
 
 impl BattleProcess {
@@ -31,6 +31,7 @@ impl BattleProcess {
         for directory in ["run", "config", "cwd"] {
             std::fs::create_dir_all(root.join(directory)).unwrap();
         }
+        let stderr = std::fs::File::create(root.join("stderr.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_top-down-2d-rts-prototype-nano-swarm"))
             .args(arguments)
             .args(["--scenario", "ai-battle", "--seed", "42"])
@@ -43,21 +44,22 @@ impl BattleProcess {
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .expect("the battle binary starts");
-        let socket = root.join("run/nano-swarm/control.sock");
+        let control = root.join("run/nano-swarm/control.fifo");
         let mut process = Self {
             child,
             root,
-            socket,
+            control,
         };
         let started = Instant::now();
-        while !process.socket.exists() {
-            assert!(
-                process.child.try_wait().unwrap().is_none(),
-                "the process exited during startup"
-            );
+        while !process.control.exists() {
+            if let Some(status) = process.child.try_wait().unwrap() {
+                let stderr =
+                    std::fs::read_to_string(process.root.join("stderr.log")).unwrap_or_default();
+                panic!("the process exited during startup ({status}):\n{stderr}");
+            }
             assert!(started.elapsed() < STARTUP_TIMEOUT, "startup timed out");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -67,8 +69,8 @@ impl BattleProcess {
     fn command(&self, arguments: &[&str]) -> serde_json::Value {
         let output = Command::new("python3")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/nano_swarm_control.py"))
-            .arg("--socket")
-            .arg(&self.socket)
+            .arg("--control")
+            .arg(&self.control)
             .args(["--timeout", "60"])
             .args(arguments)
             .output()
@@ -137,6 +139,15 @@ fn assert_serves_final_statistics_until_shutdown(arguments: &[&str]) {
         );
     }
 
+    let started = Instant::now();
+    let wait = process.command(&["wait", "--fixed-ticks", "18000"]);
+    assert_eq!(wait["halted"], "tick_limit", "{wait}");
+    assert_eq!(wait["waited_fixed_ticks"], 0, "{wait}");
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "a fixed-tick wait on a halted battle returns promptly"
+    );
+
     process.command(&["wait", "--frames", "30"]);
     assert!(
         process.child.try_wait().unwrap().is_none(),
@@ -198,7 +209,7 @@ fn startup_without_a_runtime_directory_is_rejected_without_files() {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&root);
-            panic!("a process that cannot open the agent socket must exit at startup");
+            panic!("a process that cannot open its control FIFO must exit at startup");
         }
         std::thread::sleep(Duration::from_millis(50));
     };

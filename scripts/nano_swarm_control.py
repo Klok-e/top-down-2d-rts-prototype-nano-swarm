@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 
 import argparse
+import errno
 import json
 import math
 import os
 from pathlib import Path
-import socket
+import select
 import sys
+import tempfile
 import time
 
 
@@ -15,32 +17,89 @@ MAX_STATE_CELL_LIMIT = 10_000
 INTENTS = ("gather", "build", "defend", "corridor")
 
 
-def default_socket_path() -> Path:
+def default_control_path() -> Path:
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime_dir:
         raise RuntimeError("XDG_RUNTIME_DIR is not set")
-    return Path(runtime_dir) / "nano-swarm" / "control.sock"
+    return Path(runtime_dir) / "nano-swarm" / "control.fifo"
 
 
-def request(socket_path: Path, timeout: float, method: str, params: dict | None) -> dict:
+def wait_until(fd: int, event: int, deadline: float) -> None:
+    poller = select.poll()
+    poller.register(fd, event)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not poller.poll(remaining * 1000):
+        raise TimeoutError("control response did not complete")
+
+
+def open_request_fifo(path: Path, deadline: float) -> int:
+    # The game opens the reading end once it reaches this client's connection request.
+    while True:
+        try:
+            return os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as error:
+            if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                raise TimeoutError("the game did not accept the connection") from error
+            time.sleep(0.01)
+
+
+def request(control_path: Path, timeout: float, method: str, params: dict | None) -> dict:
+    deadline = time.monotonic() + timeout
     request_id = f"{os.getpid()}-{time.time_ns()}"
     payload = {"id": request_id, "method": method}
     if params:
         payload["params"] = params
+    line = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode() + b"\n"
 
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(timeout)
-        connection.connect(str(socket_path))
-        connection.sendall(json.dumps(payload, separators=(",", ":"), allow_nan=False).encode() + b"\n")
+    with tempfile.TemporaryDirectory(prefix="nano-swarm-client-") as directory:
+        requests = Path(directory) / "requests"
+        responses = Path(directory) / "responses"
+        os.mkfifo(requests, 0o600)
+        os.mkfifo(responses, 0o600)
+        connect = json.dumps({"connect": {"requests": str(requests), "responses": str(responses)}}).encode() + b"\n"
+        if len(connect) > select.PIPE_BUF:
+            raise RuntimeError("client FIFO paths are too long; set TMPDIR to a shorter directory")
+        try:
+            control = os.open(control_path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as error:
+            if error.errno == errno.ENXIO:
+                raise RuntimeError(f"no nano-swarm game is reading {control_path}") from error
+            raise
+        try:
+            # The game drains the control FIFO only between clients, so a burst can fill it.
+            while True:
+                try:
+                    os.write(control, connect)
+                    break
+                except BlockingIOError:
+                    wait_until(control, select.POLLOUT, deadline)
+        finally:
+            os.close(control)
 
-        response = bytearray()
-        while b"\n" not in response:
-            chunk = connection.recv(65536)
-            if not chunk:
-                raise RuntimeError("control socket closed before returning a response")
-            response.extend(chunk)
-            if len(response) > MAX_RESPONSE_BYTES:
-                raise RuntimeError("control response exceeds 16 MiB limit")
+        # Open the request FIFO before the response FIFO: the game relies on this order.
+        request_fd = open_request_fifo(requests, deadline)
+        response_fd = os.open(responses, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            view = memoryview(line)
+            while view:
+                wait_until(request_fd, select.POLLOUT, deadline)
+                view = view[os.write(request_fd, view):]
+            os.close(request_fd)
+            request_fd = -1
+
+            response = bytearray()
+            while b"\n" not in response:
+                wait_until(response_fd, select.POLLIN, deadline)
+                chunk = os.read(response_fd, 65536)
+                if not chunk:
+                    raise RuntimeError("the game closed the connection before returning a response")
+                response.extend(chunk)
+                if len(response) > MAX_RESPONSE_BYTES:
+                    raise RuntimeError("control response exceeds 16 MiB limit")
+        finally:
+            if request_fd >= 0:
+                os.close(request_fd)
+            os.close(response_fd)
 
     line, _, _remainder = response.partition(b"\n")
     decoded = json.loads(line)
@@ -51,7 +110,7 @@ def request(socket_path: Path, timeout: float, method: str, params: dict | None)
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Control a running nano-swarm process")
-    parser.add_argument("--socket", type=Path, help="override the Unix control socket path")
+    parser.add_argument("--control", type=Path, help="override the control FIFO path")
     parser.add_argument("--timeout", type=float, default=320.0, help="response timeout in seconds")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -204,8 +263,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         method, params = command_request(args)
-        socket_path = args.socket or default_socket_path()
-        response = request(socket_path, args.timeout, method, params)
+        control_path = args.control or default_control_path()
+        response = request(control_path, args.timeout, method, params)
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

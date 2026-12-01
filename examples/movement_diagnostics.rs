@@ -32,7 +32,7 @@ struct Observations {
 }
 
 fn main() {
-    let control = AgentControlConfig::from_environment().expect("agent control socket");
+    let control = AgentControlConfig::from_environment().expect("agent control interface");
     let mut app = build_runtime_app(
         RuntimeOptions {
             headless: true,

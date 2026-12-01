@@ -22,7 +22,7 @@ Press **F2** to open the live tuning panel. Expand a group and edit its numeric 
 
 The game loads the complete [balance configuration](config/balance.ron) before creating a scenario. Missing, malformed, or invalid configuration prevents startup. The default path is anchored to the project root; `--tuning-file PATH` selects another file for both loading and saving. Tuning survives scenario restarts and future launches.
 
-Run an accelerated headless AI Battle. It keeps statistics in memory and serves them over the agent socket until you send `shutdown`:
+Run an accelerated headless AI Battle. It keeps statistics in memory and serves them over the agent control interface until you send `shutdown`:
 
 ```bash
 cargo run --release -- --scenario ai-battle --headless --unbounded --seed 42
@@ -36,7 +36,7 @@ Run with GPU-backed offscreen rendering and no desktop window:
 cargo run -- --headless
 ```
 
-Every launch, windowed or headless, opens the agent control socket at `$XDG_RUNTIME_DIR/nano-swarm/control.sock`, so an agent can inspect or control the game you are playing. Startup fails if `XDG_RUNTIME_DIR` is unset or another nano-swarm process holds the socket; give a second instance its own `XDG_RUNTIME_DIR`. nano-swarm supports only Unix. The standard-library client controls a running process:
+Every launch, windowed or headless, opens the agent control interface at `$XDG_RUNTIME_DIR/nano-swarm/control.fifo`, so an agent can inspect or control the game you are playing. Startup fails if `XDG_RUNTIME_DIR` is unset or another nano-swarm process holds that path; give a second instance its own `XDG_RUNTIME_DIR`. nano-swarm supports only Unix. The standard-library client controls a running process:
 
 ```bash
 python scripts/nano_swarm_control.py state
