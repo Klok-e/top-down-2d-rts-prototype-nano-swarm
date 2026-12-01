@@ -1,0 +1,7 @@
+{
+  "sandbox": {
+    // Headless game runs and screenshot tests render through Vulkan; without the GPU render
+    // nodes the sandbox falls back to software rendering.
+    "gpu": true,
+  },
+}
