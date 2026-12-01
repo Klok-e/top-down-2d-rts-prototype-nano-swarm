@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded in part by ADR-0047
 ---
 
 # The Strategic Controller provides an opponent for novice players
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the bounded planning work described here.
 
 Standard needs a maintainable opponent that challenges a novice through the same gameplay rules available to the player. The Strategic Controller observes the game state and changes only its swarm's intent. Each planning review has bounded work, and useful plans persist while Nanobots carry them out.
 

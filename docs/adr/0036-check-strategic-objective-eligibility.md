@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0047
 ---
 
 # Check eligibility before ranking strategic objectives
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces this objective ranking.
 
 The Strategic Controller considers objectives that meet their eligibility conditions in the current game state. It orders eligible objectives by priority and compares scores within a priority. This preserves explicit precedence for urgent objectives and lets the controller pass on plans the swarm cannot support.
 

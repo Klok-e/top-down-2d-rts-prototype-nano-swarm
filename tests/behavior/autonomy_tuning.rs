@@ -9,7 +9,6 @@ use top_down_2d_rts_prototype_nano_swarm::{
         RegionalLease, Swarm, SwarmId, evaluate_lease, reconcile_autonomy_tuning,
     },
     reachability::SwarmReachabilityMap,
-    strategic_controller::PLANNING_WORK_BUDGET,
     strategic_runtime::{
         ControllerTelemetry, StrategicController, StrategicControllerPlugin,
         reconcile_controller_tuning,
@@ -78,7 +77,7 @@ fn live_controller_tuning_reviews_both_swarms_between_regular_reviews() {
     let before = app.world().resource::<ControllerTelemetry>().profiles();
     let old = app.world().resource::<Tuning>().clone();
     let mut new = old.clone();
-    new.autonomy.strategy_home_income_lead = 10.0;
+    new.strategy.build_room_cells += 1;
     reconcile_controller_tuning(app.world_mut(), &old, &new);
     app.insert_resource(new);
     app.update();
@@ -89,8 +88,29 @@ fn live_controller_tuning_reviews_both_swarms_between_regular_reviews() {
             after[&owner.0].reviews, 2,
             "every gameplay controller must receive the edit"
         );
-        assert!(after[&owner.0].work_units <= PLANNING_WORK_BUDGET as u64);
     }
+}
+
+#[test]
+fn strategy_round_trips_and_retired_autonomy_keys_are_ignored() {
+    let mut tuning = Tuning::default();
+    tuning.strategy.review_period_ticks = 17;
+    tuning.strategy.strike_loss_limit = 0.35;
+    let saved = ron::to_string(&tuning).unwrap();
+    assert_eq!(ron::from_str::<Tuning>(&saved).unwrap(), tuning);
+
+    let old_fields = "controller_review_period_ticks:123,strategy_defender_baseline:9,";
+    let mixed = saved.replacen("autonomy:(", &format!("autonomy:({old_fields}"), 1);
+    assert_ne!(mixed, saved);
+    let loaded = ron::from_str::<Tuning>(&mixed).unwrap();
+    assert_eq!(loaded, tuning);
+    assert!(
+        loaded
+            .get("autonomy.controller_review_period_ticks")
+            .is_none()
+    );
+    assert!(loaded.get("autonomy.strategy_defender_baseline").is_none());
+    assert_eq!(ron::to_string(&loaded).unwrap(), saved);
 }
 
 #[test]

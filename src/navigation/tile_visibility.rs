@@ -135,23 +135,6 @@ impl Navigation {
         self.connected_point(home, probes).await
     }
 
-    pub(crate) fn visible_tile_point(
-        &self,
-        origin: Vec2,
-        min: Vec2,
-        max: Vec2,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<Vec2>, ()> {
-        let center = min.midpoint(max);
-        if self.segment_clear_with_budget(origin, center, allow_work)? {
-            return Ok(Some(center));
-        }
-        poll_with_budget(
-            self.visible_region_point(origin, ProbeBounds::tile(min, max)),
-            allow_work,
-        )
-    }
-
     pub(crate) fn connected_interaction_with_budget(
         &self,
         start: Vec2,
@@ -643,40 +626,4 @@ fn disc_tangent_rays(offset: DVec2, radius: f64) -> Option<([DVec2; 2], f64)> {
         ],
         contact,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::intent::IntentGrid;
-
-    #[test]
-    fn blocked_tile_in_dense_geometry_requires_more_sweep_allowance() {
-        let mut obstacles = vec![Obstacle::Rectangle {
-            center: Vec2::new(768.0, 300.0),
-            half: Vec2::new(64.0, 512.0),
-        }];
-        obstacles.extend((0..512).map(|id| Obstacle::Circle {
-            center: Vec2::new(3270.0 + id as f32 / 8.0, 1850.0),
-            radius: 25.0,
-        }));
-        let navigation = Navigation::new(&IntentGrid::new(32, 32), obstacles);
-        let home = Vec2::splat(36.0);
-        let min = Vec2::new(4096.0, 1400.0);
-        let max = Vec2::new(4607.0, 1911.0);
-        assert_eq!(
-            navigation.visible_tile_point(home, min, max, &mut || true),
-            Ok(None),
-        );
-
-        let mut allowance = 16;
-        assert_eq!(
-            navigation.visible_tile_point(home, min, max, &mut || {
-                let allowed = allowance > 0;
-                allowance -= usize::from(allowed);
-                allowed
-            }),
-            Err(()),
-        );
-    }
 }

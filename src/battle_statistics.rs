@@ -413,7 +413,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 12,
+                schema_version: 13,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -547,7 +547,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "frame_max_ms": frame.map(|f| f.max_ms),
                 "controller_reviews": controller.reviews,
                 "controller_intent_edits": controller.intent_edits,
-                "controller_work_units": controller.work_units,
+                "controller_planning_micros": controller.planning_micros,
                 "owned_deposits": s.owned_deposits,
                 "mineral_income": s.mineral_income,
                 "mineral_starved_facility_seconds": s.mineral_starved_facility_seconds,

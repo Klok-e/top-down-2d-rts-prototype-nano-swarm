@@ -161,7 +161,7 @@ pub(super) fn first_pulse_after_arrival(arrival: f32, tuning: &ChargeTuning) -> 
 pub(crate) fn planning_charge_threshold(tuning: &Tuning) -> f32 {
     tuning.charge.low_threshold
         + tuning.charge.drain_per_tick
-            * (tuning.construction.work_ticks + super::CHARGER_DELIVERY_ALLOWANCE_TICKS) as f32
+            * (tuning.construction.work_ticks + tuning.charge.delivery_allowance_ticks) as f32
 }
 
 pub(super) fn charge_window(defender: Charge, tuning: &Tuning) -> (f32, f32) {

@@ -405,8 +405,6 @@ pub fn defender_health_loss_when_empty_system(
     }
 }
 
-pub(crate) const CHARGER_DELIVERY_ALLOWANCE_TICKS: u32 = 13 * crate::SIMULATION_HZ as u32;
-
 /// Whether a Charger can serve its owner from its current physical state.
 pub(crate) fn charger_can_serve_in_owned_zone(
     charger: &Charger,

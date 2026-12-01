@@ -533,7 +533,7 @@ mod route_tests {
                 },
             ],
         );
-        let mut allowance: usize = crate::strategic_controller::PLANNING_WORK_BUDGET;
+        let mut allowance = 100_000_usize;
         let outcome = navigation.route_without_paint(home, RouteGoal::Point(goal), || {
             let granted = allowance > 0;
             allowance = allowance.saturating_sub(1);

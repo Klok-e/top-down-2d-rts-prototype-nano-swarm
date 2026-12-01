@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::work_access::{WorkAccess, WorkReachability};
-use crate::navigation::BODY_RADIUS;
+use crate::{navigation::BODY_RADIUS, resources::Stockpile};
 use bevy::prelude::*;
 
 use crate::nanobot::{
@@ -83,8 +83,9 @@ pub fn gather_worker_slots(deposit_radius: f32) -> u32 {
 
 /// Convert actionable work into bounded nanobot slots. Gathering Workers come
 /// from the swarm's Gather Quota, which balances income against spending;
-/// construction and maintenance add one Worker each. Haulers cover pickup
-/// trips or the swarm's Haul Quota, whichever is larger.
+/// construction and maintenance add one Worker each. Haulers cover the trips
+/// that fill terminal room, or the swarm's Haul Quota, whichever is larger.
+#[allow(clippy::too_many_arguments)]
 pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
     projection: Res<ActionableProjection>,
@@ -93,8 +94,13 @@ pub fn population_demand_system(
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
     haul_quotas: Res<HaulQuotas>,
+    stockpiles: Query<(), With<Stockpile>>,
 ) {
     demand.desired.clear();
+    // Keyed by terminal: its room is counted once however many pickups could
+    // fill it. Stockpile-to-stockpile legs only move stored minerals, so they
+    // justify no Haulers beyond the Haul Quota; counting them turned banked
+    // minerals into Hauler production.
     let mut haul_slots = HashMap::<(SwarmId, Entity), u32>::new();
     let live_swarms = territory.swarms().collect::<HashSet<_>>();
     for (_, opportunities) in projection.iter_regions() {
@@ -117,15 +123,18 @@ pub fn population_demand_system(
                         (NanobotType::Worker, 1)
                     }
                     OpportunityCategory::Haul => {
-                        let OpportunityTarget::Haul { source, .. } = opportunity.target else {
+                        let OpportunityTarget::Haul { sink, .. } = opportunity.target else {
                             continue;
                         };
+                        if stockpiles.contains(sink) {
+                            continue;
+                        }
                         let trips = opportunity
                             .available_work
                             .div_ceil(tuning.logistics.hauler_carry_capacity.max(1))
                             .max(1);
                         haul_slots
-                            .entry((swarm, source))
+                            .entry((swarm, sink))
                             .and_modify(|current| *current = (*current).max(trips))
                             .or_insert(trips);
                         continue;

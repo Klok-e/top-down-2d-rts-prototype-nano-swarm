@@ -748,7 +748,6 @@ pub fn hauler_delivery_system(
     conditions: Query<&SupportCondition>,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    mut ledger: Option<ResMut<ResourceLedger>>,
 ) {
     let mut destination_claims = std::collections::HashMap::<Entity, u32>::new();
     for (_, reservation) in &reservations {
@@ -812,27 +811,23 @@ pub fn hauler_delivery_system(
             .amount
             .min(tuning.logistics.hauler_transfer_per_pulse)
             .min(reservation.map_or(u32::MAX, |reservation| reservation.destination_remaining));
-        let (actual, terminal) =
-            if let Ok((_, mut stockpile, ..)) = stockpiles.get_mut(assignment.sink) {
-                let actual = transfer_limit.min(stockpile.free_space());
-                stockpile.amount += actual;
-                (actual, false)
-            } else if let Ok((_, mut facility, _, _)) = facilities.get_mut(assignment.sink) {
-                let actual = transfer_limit.min(facility.input_free_space());
-                facility.input_amount += actual;
-                (actual, true)
-            } else if let Ok((_, mut charger, _, _)) = chargers.get_mut(assignment.sink) {
-                let actual = transfer_limit.min(charger.free_space());
-                charger.amount += actual;
-                (actual, true)
-            } else {
-                (0, false)
-            };
+        let actual = if let Ok((_, mut stockpile, ..)) = stockpiles.get_mut(assignment.sink) {
+            let actual = transfer_limit.min(stockpile.free_space());
+            stockpile.amount += actual;
+            actual
+        } else if let Ok((_, mut facility, _, _)) = facilities.get_mut(assignment.sink) {
+            let actual = transfer_limit.min(facility.input_free_space());
+            facility.input_amount += actual;
+            actual
+        } else if let Ok((_, mut charger, _, _)) = chargers.get_mut(assignment.sink) {
+            let actual = transfer_limit.min(charger.free_space());
+            charger.amount += actual;
+            actual
+        } else {
+            0
+        };
         if actual == 0 {
             continue;
-        }
-        if terminal && let Some(ledger) = ledger.as_deref_mut() {
-            ledger.record_terminal_delivery(swarm_member.0, load.kind, actual);
         }
         load.amount -= actual;
         if let Some(reservation) = reservation {

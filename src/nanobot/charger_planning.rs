@@ -23,7 +23,7 @@ use super::{
     MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PlannedStructureClaim, ProductionFacility, RemainingTravel, SupportCondition, Swarm, SwarmId,
     SwarmMember, WorkBlocked,
-    charge::{CHARGER_DELIVERY_ALLOWANCE_TICKS, empty_charge_death_tick},
+    charge::empty_charge_death_tick,
     charger_service::{
         ChargerService, ChargerServiceDefender, PendingService, ProspectiveDefender,
         ServiceForecast, charge_window, first_pulse_after_arrival, minimum_travel_ticks, route_to,
@@ -39,7 +39,7 @@ use super::{
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 const PROGRESS_GRACE: Duration = Duration::from_secs(13);
-const PLANNING_WORK: usize = 24_576;
+const PLANNING_WORK: usize = 49_152;
 const SITE_WORK: usize = 4_096;
 const PREFERRED_SITE_REVIEW_WORK: usize = 2_048;
 const DEFENDER_ANCHORS: usize = 4;
@@ -399,7 +399,19 @@ impl SwarmWork {
                 .min(tuning.charge.charger_capacity)
                 .min(logistics.hauler_carry_capacity);
             let load = amount.div_ceil(logistics.hauler_transfer_per_pulse) as f32 * transfer_ticks;
-            for (hauler, free_at) in nearest(source, self.haulers.iter().copied()) {
+            // Probe the Haulers that could reach the pickup soonest: the
+            // nearest ones are often busy with long trips.
+            let soonest = |&(position, free_at): &(Vec2, f32)| {
+                free_at.max(site.build_ready) + minimum_travel_ticks(position, pickup, tuning)
+            };
+            let mut crew = self.haulers.clone();
+            crew.sort_by(|a, b| {
+                soonest(a)
+                    .total_cmp(&soonest(b))
+                    .then_with(|| a.0.x.total_cmp(&b.0.x))
+                    .then_with(|| a.0.y.total_cmp(&b.0.y))
+            });
+            for &(hauler, free_at) in crew.iter().take(CREW_PROBES) {
                 let free_at = free_at.max(site.build_ready);
                 let Some(pickup) = route_to(
                     navigation,
@@ -454,7 +466,7 @@ fn nearest<T>(
 }
 
 fn recovery_ticks(tuning: &Tuning) -> f32 {
-    (tuning.construction.work_ticks + CHARGER_DELIVERY_ALLOWANCE_TICKS) as f32
+    (tuning.construction.work_ticks + tuning.charge.delivery_allowance_ticks) as f32
         + PROGRESS_GRACE.as_secs_f32() * crate::SIMULATION_HZ as f32
 }
 
@@ -1178,10 +1190,15 @@ fn rank_sites(
             *cursor = cursor.wrapping_add(1);
         }
     }
+    // An unfinished estimate defers the choice only when it might serve more
+    // Defenders. Its delivery time is a lower bound that known sites rarely
+    // match, and a review finishes few estimates, so waiting for a faster
+    // delivery alone never settled.
     ranked.retain(|site| {
+        let rank = site.rank();
         possible
             .iter()
-            .all(|&pending| site.rank().priority(pending).is_le())
+            .all(|pending| (pending.timely, pending.covered) <= (rank.timely, rank.covered))
     });
     ranked.sort_by(|a, b| a.rank().priority(b.rank()));
     ranked
@@ -1325,21 +1342,35 @@ pub fn charger_auto_creation_system(
             .iter()
             .map(|defender| defender.state.entity)
             .collect::<Vec<_>>();
+        // The full forecast simulates the whole army's rotations, so its cost
+        // grows with the army; past its share of the budget, an estimate from
+        // straight-line travel and current stock decides instead.
+        let mut forecast_work = PLANNING_WORK / 4;
         let timely = service.timely_defenders_at(
             swarm,
             &grid,
             &targets,
             |_| true,
             ServiceForecast::Planning { open_slots: *slots },
-            &mut allow_work,
+            || {
+                forecast_work = forecast_work.saturating_sub(1);
+                forecast_work > 0 && allow_work()
+            },
         );
-        reserve_covered(candidates, slots, |entity| {
-            timely.supported.contains(&entity)
-        });
-        if !timely.complete {
-            continue;
-        }
+        let supported = if timely.complete {
+            timely.supported
+        } else {
+            service.roughly_timely(swarm, &grid, candidates)
+        };
+        reserve_covered(candidates, slots, |entity| supported.contains(&entity));
+        // One new Charger serves a few Defenders, and only those whose Charge
+        // outlasts its construction and delivery; scoring sites for a whole
+        // army outgrew the budget.
         let mut defenders = candidates.clone();
+        if defenders.len() > 2 * tuning.charge.max_defenders_per_charger as usize {
+            defenders.sort_by(|a, b| b.lethal_tick.total_cmp(&a.lethal_tick));
+            defenders.truncate(2 * tuning.charge.max_defenders_per_charger as usize);
+        }
         let mut open_slots = *slots;
 
         for (entity, transform, _, plan, ..) in &existing {
@@ -1470,18 +1501,12 @@ pub fn charger_auto_creation_system(
             cursor,
             &mut allow_work,
         );
-        let mut chosen = None;
-        for site in ranked {
-            match access.placement_status(layout, &grid, swarm, PlannedKind::Charger, site.position)
-            {
-                AccessStatus::Accepted => {
-                    chosen = Some(site);
-                    break;
-                }
-                AccessStatus::Rejected => {}
-                AccessStatus::Pending => break,
-            }
-        }
+        // A runner-up whose access is already settled beats waiting on a
+        // better site's pending check: Defenders need the Charge now.
+        let chosen = ranked.into_iter().find(|site| {
+            access.placement_status(layout, &grid, swarm, PlannedKind::Charger, site.position)
+                == AccessStatus::Accepted
+        });
         let Some(site) = chosen else {
             continue;
         };

@@ -66,7 +66,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `delivered_rate` | Minerals per second the swarm's Production Facilities and Chargers consumed over that window. |
 | `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
-| `haul_growing` | Whether the growth guard lets Hauler demand exceed the current Hauler count: false for `haul_growth_retry_ticks` after added Haulers failed to raise delivery. |
+| `haul_growing` | Whether the growth guard lets Hauler demand exceed the most Haulers whose addition raised delivery: false while added Haulers fail to raise delivery on average and for `haul_growth_retry_ticks` after. |
 
 Each `mineral_starvation_onsets` entry records the first fixed tick of a continuous stall. Production captures it when an operational facility with unmet Population Demand checks its hopper and cannot fund a cycle, before allocation or delivery on that tick. Recovery followed by another shortage produces a new entry. The per-second `mineral_starved_facility_seconds` field still includes every tick of each stall.
 
@@ -93,6 +93,14 @@ Charge support fields are recorded for each swarm.
 | `timely_charger_service_defenders` | Defenders in that demand count whose first pulse can arrive by their depletion tick using current Charger minerals, navigable travel, and admission across successive rotation waves. `null` indicates that the forecast was unavailable. |
 | `charger_service_work_exhausted` | Whether the forecast needed more than its equal share of the sample's 40,000 work units. A completed forecast with no timely service reports zero. |
 
-The `battle.stats` summary uses schema version 12. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+Strategic Controller fields are recorded for each swarm.
+
+| Field | Measurement |
+| --- | --- |
+| `controller_reviews`, `controller_intent_edits` | Cumulative reviews and the paint and erase edits they applied. |
+| `controller_planning_micros` | Cumulative wall-clock microseconds spent planning reviews. It varies with the machine and its load, so compare it only between runs on the same host. |
+| `controller_last_explanation` | The latest review's summary: its objective and Frontline cell, local and army strength, mines, income, bank, territory, and edits. |
+
+The `battle.stats` summary uses schema version 13. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

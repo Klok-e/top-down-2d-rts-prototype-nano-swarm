@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0047
 ---
 
 # Gate expansion on Mine Saturation
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces these expansion gates.
 
 Normal expansion requires Mine Saturation at each Owned Resource Deposit the Strategic Controller plans to keep and a spare crew for the new site. A spare crew has the Worker and Hauler capacity to build the site's support, extract minerals, and deliver its output while meeting existing commitments. This puts Workers to use at existing sites and gives each new site time to start delivering minerals before the controller commits to another.
 

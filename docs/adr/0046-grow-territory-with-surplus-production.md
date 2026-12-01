@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0047
 ---
 
 # Defend important areas when production has a surplus
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces this growth with Corridor territory that follows the bank.
 
 When a swarm meets the Strategic Controller’s mineral-readiness threshold and an operational Production Facility has had a full hopper and remained idle for half a second, add one new Swarm Tile of Defend paint. Each pair of new tiles raises the territorial floor for Defender Population Demand by one. Defend directs that force toward useful ground. Build remains reserved for construction and structure support.
 

@@ -1,42 +1,58 @@
-//! Pure strategic intent planning.
+//! Strategic intent planning.
 //!
-//! Controllers receive an immutable snapshot of the exact simulation state and
-//! return edits which the runtime applies only for [`Controller::owner`]. The
-//! module never writes ECS state or chooses work for individual nanobots.
+//! A [`Controller`] receives an immutable [`Observation`] of the simulation
+//! and returns paint and erase edits that the runtime applies only for
+//! [`Controller::owner`]. It never writes ECS state or chooses work for
+//! individual nanobots.
+//!
+//! Each review rebuilds the whole Intent Plan from a few spatial fields over
+//! a terrain graph computed once per scenario:
+//! - the economy keeps mines, the base's Build room, and Corridors home;
+//! - the military moves a Frontline of Defend paint toward one objective,
+//!   advancing only with local superiority and Charger support nearby;
+//! - territory grows while minerals bank up, which raises Defender demand.
+//!
+//! Persistent state is limited to commitments that need continuity: claimed
+//! mines, the Frontline, the objective, and chosen Build room and territory.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    sync::Arc,
-};
-
-use crate::tuning::{AutonomyTuning, ChargeTuning, LogisticsTuning};
+use std::collections::{BTreeSet, HashMap};
 
 use bevy::prelude::{IVec2, Vec2};
 
 use crate::{
+    ZONE_BLOCK_SIZE,
     intent::{IntentGrid, IntentKind},
-    nanobot::{HaulEconomy, NanobotType, SwarmEconomy, SwarmId},
-    navigation::{Obstacle, RouteGoal, RouteOutcome},
+    nanobot::{NanobotType, SwarmId},
+    navigation::Obstacle,
     reachability::SwarmReachabilityMap,
+    tuning::{ChargeTuning, StrategyTuning},
 };
 
-/// Maximum accounted planner operations shared by all decisions in one review window.
-pub const PLANNING_WORK_BUDGET: usize = 100_000;
-const WORK_WINDOW_TICKS: u64 = crate::SIMULATION_HZ as u64 / 2;
-pub(crate) const MINE_OBSERVATION_TICKS: u64 = 12 * crate::SIMULATION_HZ as u64;
+mod economy;
+mod forces;
+mod military;
+mod paint;
+mod terrain;
 
-const EDIT_WORK_RESERVE: usize = 4_096;
-const MAX_ACTIVE_CELLS: usize = 256;
-const EXPANSION_PLAN_CELLS: usize = 96;
-const MAX_PLAN_CELLS: usize = EDIT_WORK_RESERVE / 2;
+#[cfg(test)]
+mod tests;
 
+use forces::Forces;
+use terrain::{Field, TerrainGraph};
+
+/// One swarm's home and economy as the controller sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SwarmState {
     pub id: SwarmId,
     pub home: Vec2,
-    /// Minerals currently held in this swarm’s operational structure buffers.
-    pub minerals: u32,
-    pub mineral_income_per_second: f32,
+    /// Minerals per second extracted over the recent window.
+    pub income: f32,
+    /// Minerals held in operational structures.
+    pub banked: u32,
+    /// An operational Production Facility has a full hopper and no demand to fill.
+    pub production_idle: bool,
+    /// Workers the swarm wants gathering.
+    pub gather_quota: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,37 +64,26 @@ pub struct BotState {
     pub health: u32,
     pub max_health: u32,
     pub charge: f32,
-    pub max_charge: f32,
-    pub cargo: u32,
-    pub displacement: Vec2,
-    pub defender_duty: DefenderDuty,
+    /// False while recharging, disengaged, or routing.
+    pub available: bool,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub enum DefenderDuty {
-    #[default]
-    Available,
-    Unavailable,
-    RespondingTo(Vec2),
-    StagingAt(IVec2),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StructureKind {
     Facility,
     Source,
     Sink,
     Charger,
-    Planned,
-    Other,
 }
 
 impl StructureKind {
-    fn counts_for_elimination(self) -> bool {
-        matches!(
-            self,
-            Self::Facility | Self::Source | Self::Sink | Self::Charger
-        )
+    /// The owned intent that must cover the whole Building Footprint.
+    pub fn placement_intent(self) -> IntentKind {
+        match self {
+            Self::Facility | Self::Sink => IntentKind::Build,
+            Self::Source => IntentKind::Gather,
+            Self::Charger => IntentKind::Defend,
+        }
     }
 }
 
@@ -86,172 +91,38 @@ impl StructureKind {
 pub struct StructureState {
     pub id: u64,
     pub owner: SwarmId,
-    pub position: Option<Vec2>,
     pub kind: StructureKind,
-    pub operational: bool,
-    pub health: u32,
-    pub max_health: u32,
-    pub minerals: u32,
-}
-
-/// The physical bounds of an owned structure that still relies on Build intent.
-#[derive(Debug, Clone, Copy)]
-pub struct BuildFootprint {
-    pub owner: SwarmId,
+    /// A Planned Structure that is not yet complete.
+    pub planned: bool,
     pub center: Vec2,
     pub half: Vec2,
+    pub operational: bool,
+    pub minerals: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DepositState {
     pub id: u64,
-    pub owner: Option<SwarmId>,
+    /// Scenario-assigned extraction rights; `None` for neutral deposits.
+    pub exclusive: Option<SwarmId>,
     pub position: Vec2,
-    pub amount: u32,
     pub radius: f32,
+    pub amount: u32,
 }
 
-/// A shared navigation query. Ask for each work unit and return no outcome
-/// if the planner denies further work.
-pub type RouteQuery<'a> =
-    dyn Fn(Vec2, RouteGoal, &mut dyn FnMut() -> bool) -> Option<RouteOutcome> + 'a;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MineObservation {
-    pub worker_capacity: u32,
-    pub active_workers: u32,
-    pub unladen_gatherers: u32,
-    pub delivered_minerals: u64,
-    pub completed_dropoffs: u32,
-    pub observation_ticks: u64,
-    pub ticks_since_dropoff: Option<u64>,
-    /// Physically supported Sources in drop-off range, even during an interruption.
-    pub covered_sources: u32,
-    /// Source viability for the requested service check.
-    /// None means the snapshot did not establish whether service is possible.
-    pub source_path: Option<bool>,
-    pub sustained_dropoffs: bool,
-    pub pressure: MinePressure,
-}
-
-impl MineObservation {
-    pub fn is_saturated(&self) -> bool {
-        self.worker_capacity > 0
-            && self.active_workers >= self.worker_capacity
-            && self.sustained_dropoffs
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MinePressure {
-    /// Resolved damage in the Gather and Build areas, in that order.
-    pub recent_damage: [u64; 2],
-    pub ongoing_damage: u64,
-    pub armed_defenders: u32,
-    pub armed_presence_ticks: u64,
-    pub ticks_since_attack_during_presence: Option<u64>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum SourceCheck {
-    Existing,
-    Restore,
-    Claim {
-        allow_construction: bool,
-        defer_placement: bool,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum MineObservationAt<'a> {
-    Service {
-        gather: IVec2,
-        other_gather: &'a [IVec2],
-        source_check: SourceCheck,
-    },
-    Defense([IVec2; 2]),
-}
-
-/// Recent Worker activity and completed deliveries, with Source or hostile observations.
-pub type MineQuery<'a> = dyn Fn(
-        SwarmId,
-        &DepositState,
-        MineObservationAt<'_>,
-        &mut dyn FnMut() -> bool,
-    ) -> Option<MineObservation>
-    + 'a;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EconomyObservation {
-    pub delivered_per_second: f32,
-    pub gather: SwarmEconomy,
-    pub haul: Option<HaulEconomy>,
-    pub low_reserve_ticks: u64,
-    pub upkeep_workers: u32,
-    pub committed_haulers: u32,
-    /// An operational Production Facility has a full hopper and nothing to produce.
-    pub idle_full_production: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct SupplyState<'a> {
-    pub economies: &'a BTreeMap<SwarmId, EconomyObservation>,
-    pub logistics: &'a LogisticsTuning,
-}
-
-/// Requested fighting Defenders with timely first-pulse service under the review allowance.
-pub type FrontlineServiceQuery<'a> =
-    dyn Fn(SwarmId, &[&BotState], &mut dyn FnMut() -> bool) -> Vec<u64> + 'a;
-
-pub struct ChargerSupport {
-    pub region: crate::nanobot::InteractionRegion,
-    pub id: u64,
-    pub owner: SwarmId,
-    pub center: Vec2,
-    pub half: Vec2,
-    pub stocked: bool,
-    pub planned: bool,
-    pub pending: bool,
-    pub rotating: bool,
-    pub promised: Vec<u64>,
-    /// Defenders whose most recent rotation used this Charger.
-    pub users: Vec<u64>,
-}
-
-/// Count timely first pulses for these Defenders using only the retained Charger IDs.
-pub type HandoffServiceQuery<'a> =
-    dyn Fn(SwarmId, &[u64], &[&BotState], &mut dyn FnMut() -> bool) -> usize + 'a;
-
-/// Check recovery service for the displaced force, including empty Defenders that can still rotate.
-pub type WithdrawalServiceQuery<'a> =
-    dyn Fn(SwarmId, u64, bool, &[&BotState], &mut dyn FnMut() -> bool) -> bool + 'a;
-
-#[derive(Clone, Copy, Default)]
-pub struct FrontlineSupport<'a> {
-    pub chargers: &'a [ChargerSupport],
-    pub handoff_service: Option<&'a HandoffServiceQuery<'a>>,
-    pub withdrawal_service: Option<&'a WithdrawalServiceQuery<'a>>,
-    pub rout_safe: Option<&'a dyn Fn(SwarmId, IVec2) -> bool>,
-}
-
-pub struct GameState<'a> {
-    pub frontline_support: FrontlineSupport<'a>,
-    pub frontline_service: Option<&'a FrontlineServiceQuery<'a>>,
+pub struct Observation<'a> {
+    pub tick: u64,
+    pub finished: bool,
     pub grid: &'a IntentGrid,
+    pub reachability: &'a SwarmReachabilityMap,
+    pub terrain: &'a [Obstacle],
     pub swarms: &'a [SwarmState],
     pub bots: &'a [BotState],
     pub structures: &'a [StructureState],
-    pub build_footprints: &'a [BuildFootprint],
     pub deposits: &'a [DepositState],
-    pub terrain: &'a [Obstacle],
     pub charge: &'a ChargeTuning,
-    /// Present for gameplay controllers; omitted by terrain-agnostic unit fixtures.
-    pub reachability: Option<&'a SwarmReachabilityMap>,
-    pub route_query: Option<&'a RouteQuery<'a>>,
-    pub mine_query: Option<&'a MineQuery<'a>>,
-    pub supply: Option<SupplyState<'a>>,
-    pub tick: u64,
-    pub finished: bool,
+    /// Nanobot travel speed in world units per tick.
+    pub bot_speed: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,204 +138,260 @@ pub struct IntentEdit {
     pub action: IntentEditAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Decision {
     pub edits: Vec<IntentEdit>,
-    pub explanation: String,
-    pub reviewed: bool,
-    pub work_units: usize,
-}
-
-impl Decision {
-    fn idle(explanation: impl Into<String>) -> Self {
-        Self {
-            edits: Vec::new(),
-            explanation: explanation.into(),
-            reviewed: false,
-            work_units: 0,
-        }
-    }
+    /// Present when the controller reviewed its plan.
+    pub explanation: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct Controller {
     owner: SwarmId,
-    state: lifecycle::PlannerState,
+    planner: Planner,
 }
 
-#[derive(Debug, Clone)]
-struct IntentPlan {
-    objective: Objective,
-    owned_deposits: Vec<economy::OwnedDeposit>,
-    mine_recovery: economy::MineRecovery,
-    attack: Option<AttackObligation>,
-    mine_defense: Option<u64>,
-    protected_home: Option<IVec2>,
-    frontline: Option<frontline::Frontline>,
-    key_charger: Option<u64>,
-    /// Cached withdrawal paint is reconciled against current service when selected.
-    supported_chargers: Option<BTreeSet<u64>>,
-    paint_capacity: usize,
-    desired: Arc<HashSet<DesiredIntent>>,
-    withdrawal: Option<WithdrawalPaint>,
-    reachability: Option<SwarmReachabilityMap>,
-    grid_size: IVec2,
-}
-
-#[derive(Debug, Clone)]
-struct WithdrawalPaint {
-    desired: Arc<HashSet<DesiredIntent>>,
-}
-
-#[derive(Debug, Default)]
-struct PlanValidation {
-    unreachable_paint: HashSet<DesiredIntent>,
-    lost_deposit: Option<u64>,
-    invalidation: Option<String>,
-    can_reuse_economic_paint: bool,
-    attack_progressed: bool,
-    covered_attack: bool,
-    covered_attack_movement: bool,
-}
-
-#[derive(Debug, Clone)]
-struct PlanCandidate {
-    objective: Objective,
-    attack: Option<AttackObligation>,
-    anchor: IVec2,
-    attack_target: Option<IVec2>,
-    approach: Option<RouteGoal>,
-    score: f32,
-    protected_home: Option<IVec2>,
-}
-
-impl PlanCandidate {
-    fn hold_home(anchor: IVec2) -> Self {
+impl Controller {
+    pub fn new(owner: SwarmId) -> Self {
         Self {
-            objective: Objective::HoldHome,
-            anchor,
-            attack: None,
-            attack_target: None,
-            approach: None,
-            score: 0.0,
-            protected_home: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttackTargetKind {
-    Structure,
-    Nanobot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AttackObligation {
-    kind: AttackTargetKind,
-    id: u64,
-    cell: IVec2,
-    health: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Objective {
-    HoldHome,
-    ContestDeposit(u64),
-    RaidDeposit { deposit: u64, target: u64 },
-    DenyDeposit(u64),
-    PushHome(SwarmId),
-    AttackStructure(u64),
-    HuntRemnant(u64),
-}
-
-impl Objective {
-    fn needs_ready_force(self) -> bool {
-        matches!(
-            self,
-            Self::RaidDeposit { .. }
-                | Self::DenyDeposit(_)
-                | Self::PushHome(_)
-                | Self::AttackStructure(_)
-                | Self::HuntRemnant(_)
-        )
-    }
-
-    fn priority(self) -> u8 {
-        match self {
-            Self::ContestDeposit(_) => 5,
-            Self::RaidDeposit { .. }
-            | Self::DenyDeposit(_)
-            | Self::PushHome(_)
-            | Self::AttackStructure(_)
-            | Self::HuntRemnant(_) => 3,
-            Self::HoldHome => 0,
+            owner,
+            planner: Planner::default(),
         }
     }
 
-    fn label(self) -> String {
-        match self {
-            Self::HoldHome => "hold the home economy".to_string(),
-            Self::ContestDeposit(id) => format!("contest neutral Resource Deposit {id}"),
-            Self::RaidDeposit { deposit, target } => {
-                format!("raid enemy Resource Deposit {deposit} at target {target}")
-            }
-            Self::DenyDeposit(id) => format!("raid enemy Resource Deposit {id}"),
-            Self::PushHome(swarm) => format!("push enemy home of Swarm {}", swarm.0),
-            Self::AttackStructure(id) => format!("attack remaining structure {id}"),
-            Self::HuntRemnant(id) => format!("hunt remaining Nanobot {id}"),
-        }
-    }
-}
-
-impl IntentPlan {
-    fn append_context(&self, explanation: &mut String) {
-        if let Some(front) = &self.frontline {
-            explanation.push_str(&format!(", Frontline at {}", front.edge));
-        }
-        if let Some(deposit) = self.mine_defense {
-            explanation.push_str(&format!(", temporary Defend at Resource Deposit {deposit}"));
-        }
-        explanation.push_str(&format!(
-            ", owned Resource Deposits {:?}",
-            self.owned_deposits
-                .iter()
-                .map(|mine| mine.id)
-                .collect::<Vec<_>>()
-        ));
+    pub fn owner(&self) -> SwarmId {
+        self.owner
     }
 
-    fn is_coordinated(&self) -> bool {
-        let mut kinds = [false; IntentKind::COUNT];
-        for intent in self.desired.iter() {
-            kinds[intent.kind.index()] = true;
-        }
-        kinds[IntentKind::Build.index()]
-            && kinds[IntentKind::Defend.index()]
-            && kinds[IntentKind::Corridor.index()]
-            && (self.owned_deposits.is_empty() || kinds[IntentKind::Gather.index()])
+    /// Review on the next decision instead of waiting for the review period.
+    pub fn request_review(&mut self) {
+        self.planner.review_requested = true;
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct DesiredIntent {
-    cell: IVec2,
-    kind: IntentKind,
+    /// Mines this controller has committed to, by deposit ID.
+    pub fn claimed_mines(&self) -> impl Iterator<Item = u64> + '_ {
+        self.planner.economy.mines.iter().copied()
+    }
+
+    /// Whether the next decision at `tick` reviews the plan.
+    pub fn due(&self, tuning: &StrategyTuning, tick: u64) -> bool {
+        self.planner.review_requested
+            || self
+                .planner
+                .last_review
+                .is_none_or(|last| tick < last || tick - last >= tuning.review_period_ticks.max(1))
+    }
+
+    pub fn decide(&mut self, tuning: &StrategyTuning, observation: &Observation<'_>) -> Decision {
+        if observation.finished || !self.due(tuning, observation.tick) {
+            return Decision::default();
+        }
+        self.planner.review_requested = false;
+        self.planner.last_review = Some(observation.tick);
+        self.planner.review(self.owner, tuning, observation)
+    }
 }
 
 #[derive(Debug, Default)]
-struct ForceEstimate {
-    friendly_strength: f32,
-    enemy_strength: f32,
+struct Planner {
+    review_requested: bool,
+    last_review: Option<u64>,
+    terrain: Option<(SwarmReachabilityMap, TerrainGraph)>,
+    paintable: HashMap<IVec2, bool>,
+    economy: economy::EconomyState,
+    military: military::MilitaryState,
+    territory: paint::TerritoryState,
 }
 
-mod economy;
-mod frontline;
-mod growth;
-mod lifecycle;
-mod materialize;
-mod raid;
-mod spending;
-mod strategy;
+/// Everything a review derives from one observation.
+struct Context<'a> {
+    owner: SwarmId,
+    tuning: &'a StrategyTuning,
+    observation: &'a Observation<'a>,
+    terrain: &'a TerrainGraph,
+    me: SwarmState,
+    /// Path distance from this swarm's economic anchors.
+    base: Field,
+    /// Path distance from every hostile structure and home.
+    hostile: Field,
+    /// Path distance from hostile homes only.
+    hostile_homes: Field,
+    forces: Forces,
+}
 
-#[cfg(test)]
-mod tests;
+impl Context<'_> {
+    fn own_structures(&self) -> impl Iterator<Item = &StructureState> + '_ {
+        self.observation
+            .structures
+            .iter()
+            .filter(|structure| structure.owner == self.owner)
+    }
+
+    fn hostile_structures(&self) -> impl Iterator<Item = &StructureState> + '_ {
+        self.observation
+            .structures
+            .iter()
+            .filter(|structure| structure.owner != self.owner)
+    }
+
+    fn home_cell(&self) -> IVec2 {
+        world_to_cell(self.me.home)
+    }
+
+    /// Whether this cell lies on this swarm's side of the map.
+    fn on_our_side(&self, cell: IVec2) -> bool {
+        let base = self.base.get(self.terrain, cell);
+        base.is_finite() && base <= self.hostile.get(self.terrain, cell)
+    }
+}
+
+impl Planner {
+    fn review(
+        &mut self,
+        owner: SwarmId,
+        tuning: &StrategyTuning,
+        observation: &Observation<'_>,
+    ) -> Decision {
+        let Some(me) = observation
+            .swarms
+            .iter()
+            .find(|swarm| swarm.id == owner)
+            .copied()
+        else {
+            return Decision {
+                edits: Vec::new(),
+                explanation: Some("the swarm has no home".into()),
+            };
+        };
+        if self
+            .terrain
+            .as_ref()
+            .is_none_or(|(map, _)| !map.same_boundary(observation.reachability))
+        {
+            let anchors = observation
+                .deposits
+                .iter()
+                .map(|deposit| deposit.position)
+                .chain(observation.swarms.iter().map(|swarm| swarm.home));
+            let graph =
+                TerrainGraph::build(me.home, observation.terrain, anchors, observation.grid);
+            self.terrain = Some((observation.reachability.clone(), graph));
+            self.paintable.clear();
+        }
+        let (_, terrain) = self.terrain.as_ref().expect("terrain was just analysed");
+        let base = terrain.field(
+            economy::anchor_cells(owner, observation, &self.economy.mines, me.home)
+                .into_iter()
+                .map(|cell| (cell, 0.0)),
+        );
+        let hostile = terrain.field(
+            observation
+                .structures
+                .iter()
+                .filter(|structure| structure.owner != owner && !structure.planned)
+                .map(|structure| world_to_cell(structure.center))
+                .chain(
+                    observation
+                        .swarms
+                        .iter()
+                        .filter(|swarm| swarm.id != owner)
+                        .map(|swarm| world_to_cell(swarm.home)),
+                )
+                .map(|cell| (cell, 0.0)),
+        );
+        let hostile_homes = terrain.field(
+            observation
+                .swarms
+                .iter()
+                .filter(|swarm| swarm.id != owner)
+                .map(|swarm| (world_to_cell(swarm.home), 0.0)),
+        );
+        let forces = Forces::observe(owner, observation, terrain);
+        let context = Context {
+            owner,
+            tuning,
+            observation,
+            terrain,
+            me,
+            base,
+            hostile,
+            hostile_homes,
+            forces,
+        };
+        let mut desired = paint::Desired::default();
+        let economy = self
+            .economy
+            .plan(&context, self.military.front(), &mut desired);
+        let military = self.military.plan(&context, &economy, &mut desired);
+        let territory = self.territory.plan(&context, &mut desired);
+        let paintable = &mut self.paintable;
+        let mut can_paint = |cell: IVec2| {
+            *paintable.entry(cell).or_insert_with(|| {
+                terrain.is_open(cell)
+                    && observation
+                        .reachability
+                        .contains(owner, cell, observation.grid)
+            })
+        };
+        let edits = desired.edits(owner, observation.grid, tuning, &mut can_paint);
+        Decision {
+            explanation: Some(format!(
+                "{military}; {economy}; {territory}; {} edits",
+                edits.len()
+            )),
+            edits,
+        }
+    }
+}
+
+pub(crate) fn world_to_cell(position: Vec2) -> IVec2 {
+    (position / ZONE_BLOCK_SIZE).floor().as_ivec2()
+}
+
+/// Intent cells covered by a Building Footprint.
+fn footprint_cells(structure: &StructureState) -> impl Iterator<Item = IVec2> {
+    crate::nanobot::footprint_intent_cells(structure.center, structure.half)
+}
+
+fn chebyshev(a: IVec2, b: IVec2) -> i32 {
+    (a - b).abs().max_element()
+}
+
+/// Cells in row-major order, for deterministic iteration.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct CellSet(BTreeSet<(i32, i32)>);
+
+impl CellSet {
+    pub(crate) fn contains(&self, cell: IVec2) -> bool {
+        self.0.contains(&(cell.y, cell.x))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.0.iter().map(|&(y, x)| IVec2::new(x, y))
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(IVec2) -> bool) {
+        self.0.retain(|&(y, x)| keep(IVec2::new(x, y)));
+    }
+}
+
+impl FromIterator<IVec2> for CellSet {
+    fn from_iter<I: IntoIterator<Item = IVec2>>(cells: I) -> Self {
+        Self(cells.into_iter().map(|cell| (cell.y, cell.x)).collect())
+    }
+}
+
+impl Extend<IVec2> for CellSet {
+    fn extend<I: IntoIterator<Item = IVec2>>(&mut self, cells: I) {
+        self.0
+            .extend(cells.into_iter().map(|cell| (cell.y, cell.x)));
+    }
+}

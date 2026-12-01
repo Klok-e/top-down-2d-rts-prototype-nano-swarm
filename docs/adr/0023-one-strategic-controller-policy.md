@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded in part by ADR-0047
 ---
 
 # Use one Strategic Controller policy
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the shared planning budget, and the controller reports planning time instead of work units.
 
 Standard's Opponent Swarm and both sides of AI Battle use one Strategic Controller. Maintaining a policy selector, frozen opponents, and a promotion ladder encouraged optimizing comparative scores. One shared policy lets a failure observed in self-play exercise the same decision logic a player faces. [Novice-opponent objective](0022-strategic-controller-objective.md)
 

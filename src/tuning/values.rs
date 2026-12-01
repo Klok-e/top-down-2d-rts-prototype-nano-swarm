@@ -146,6 +146,7 @@ tuning_schema! {
         empty_health_damage: u32 = 1 => ("Empty health damage", "", 1.0, 1.0, 1.0, 1_000_000.0);
         charger_capacity: u32 = 120 => ("Charger capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         max_defenders_per_charger: u32 = 3 => ("Max defenders per charger", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        delivery_allowance_ticks: u32 = 780 => ("Charger delivery allowance", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
     }
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
@@ -163,44 +164,45 @@ tuning_schema! {
         terminal_fairness_promotion_ticks: u32 = 8 => ("Terminal fairness promotion passes", "passes", 1.0, 1.0, 1.0, 1_000_000_000.0);
         regional_fairness_promotion_ticks: u32 = 8 => ("Regional fairness promotion passes", "passes", 1.0, 1.0, 1.0, 1_000_000_000.0);
         lease_no_progress_ttl_ticks: u64 = 30 => ("Lease stall timeout", "s", 0.1, 0.1, 1.0, 1_000_000_000.0);
-        controller_review_period_ticks: u64 = 30 => ("Controller review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
-        controller_switch_margin: f32 = 1.15 => ("Controller switch margin", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        controller_switch_bias: f32 = 10.0 => ("Controller switch bias", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        strategy_ledger_supply_weight: f32 = 0.1 => ("ledger supply weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_buffer_supply_weight: f32 = 0.05 => ("buffer supply weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_readiness_supply_target: f32 = 80.0 => ("readiness supply target", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_readiness_penalty_weight: f32 = 2.0 => ("readiness penalty weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_expansion_income_weight: f32 = 10.0 => ("Expansion deposit value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_expansion_travel_cost: f32 = 2.0 => ("Expansion travel cost", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_expansion_haul_cost: f32 = 3.0 => ("Expansion hauling cost", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_expansion_exposure_cost: f32 = 10.0 => ("Expansion exposure cost", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_home_income_lead: f32 = 5.0 => ("Income lead for home push", "minerals/s", 1.0, 0.1, 0.0, 1_000_000.0);
-        strategy_mineral_reserve: u32 = 24 => ("Defender mineral reserve", "minerals", 1.0, 1.0, 0.0, 1_000_000.0);
-        strategy_charger_reserve: u32 = 12 => ("Charger mineral reserve", "minerals", 1.0, 1.0, 1.0, 1_000_000.0);
-        strategy_defender_baseline: u32 = 4 => ("Baseline Defender demand", "Defenders", 1.0, 1.0, 1.0, 48.0);
-        strategy_income_spending_weight: f32 = 0.8 => ("Mineral deliveries available for upkeep", "%", 100.0, 5.0, 0.0, 1.0);
-        strategy_bank_spending_seconds: f32 = 45.0 => ("Reserve surplus spending horizon", "s", 1.0, 1.0, 1.0, 1_000.0);
-        strategy_production_room_cells: u32 = 2 => ("Build room per economic site", "cells", 1.0, 1.0, 0.0, 4.0);
-        strategy_raid_charger_value: f32 = 95.0 => ("raid charger value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_stockpile_value: f32 = 80.0 => ("raid stockpile value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_facility_value: f32 = 60.0 => ("raid facility value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_vulnerability_weight: f32 = 0.8 => ("raid vulnerability weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_base: f32 = 220.0 => ("raid base", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_supply_cap: f32 = 120.0 => ("raid supply cap", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_supply_weight: f32 = 0.7 => ("raid supply weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_cargo_weight: f32 = 0.15 => ("raid cargo weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_force_weight: f32 = 0.045 => ("raid force weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_enemy_weight: f32 = 0.04 => ("raid enemy weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_raid_distance_cost: f32 = 3.0 => ("raid distance cost", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_hunt_defender_value: f32 = 60.0 => ("hunt defender value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_hunt_hauler_value: f32 = 25.0 => ("hunt hauler value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_hunt_worker_value: f32 = 15.0 => ("hunt worker value", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_hunt_vulnerability_weight: f32 = 0.5 => ("hunt vulnerability weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_hunt_distance_cost: f32 = 2.0 => ("hunt distance cost", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_force_base_weight: f32 = 0.35 => ("force base weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
-        strategy_force_charge_weight: f32 = 0.65 => ("force charge weight", "", 1.0, 0.05, 0.0, 1_000_000.0);
     }
-    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction]
+    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction, controller_review_period_ticks, controller_switch_margin, controller_switch_bias, strategy_ledger_supply_weight, strategy_buffer_supply_weight, strategy_readiness_supply_target, strategy_readiness_penalty_weight, strategy_expansion_income_weight, strategy_expansion_travel_cost, strategy_expansion_haul_cost, strategy_expansion_exposure_cost, strategy_home_income_lead, strategy_mineral_reserve, strategy_charger_reserve, strategy_defender_baseline, strategy_income_spending_weight, strategy_bank_spending_seconds, strategy_production_room_cells, strategy_raid_charger_value, strategy_raid_stockpile_value, strategy_raid_facility_value, strategy_raid_vulnerability_weight, strategy_raid_base, strategy_raid_supply_cap, strategy_raid_supply_weight, strategy_raid_cargo_weight, strategy_raid_force_weight, strategy_raid_enemy_weight, strategy_raid_distance_cost, strategy_hunt_defender_value, strategy_hunt_hauler_value, strategy_hunt_worker_value, strategy_hunt_vulnerability_weight, strategy_hunt_distance_cost, strategy_force_base_weight, strategy_force_charge_weight]
+    strategy: StrategyTuning {
+        review_period_ticks: u64 = 30 => ("Review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        advance_ratio: f32 = 1.2 => ("Advance strength ratio", "×", 1.0, 0.05, 0.0, 100.0);
+        retreat_ratio: f32 = 1.5 => ("Retreat strength ratio", "×", 1.0, 0.05, 0.0, 100.0);
+        charger_reach_cells: u32 = 8 => ("Charger reach", "cells", 1.0, 1.0, 0.0, 64.0);
+        strike_ratio: f32 = 0.9 => ("Strike beyond supply at army ratio", "×", 1.0, 0.05, 0.0, 100.0);
+        strike_local_ratio: f32 = 1.2 => ("Strike force over the defense it meets", "×", 1.0, 0.05, 0.0, 100.0);
+        strike_loss_limit: f32 = 0.4 => ("Army loss that ends a strike", "%", 100.0, 5.0, 0.0, 1.0);
+        strike_charge: f32 = 0.45 => ("Mean Charge to strike", "%", 100.0, 5.0, 0.0, 1.0);
+        strike_fight_ticks: u64 = 600 => ("Fight time a strike reserves", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
+        depot_cells: u32 = 1 => ("Charger depot distance from stock", "cells", 1.0, 1.0, 1.0, 64.0);
+        objective_distance_cells: f32 = 8.0 => ("Objective distance scale", "cells", 1.0, 1.0, 0.1, 1_000.0);
+        objective_switch_margin: f32 = 1.3 => ("Objective switch margin", "×", 1.0, 0.05, 1.0, 100.0);
+        facility_value: f32 = 8.0 => ("Production Facility target value", "", 1.0, 0.5, 0.0, 1_000.0);
+        charger_value: f32 = 4.0 => ("Charger target value", "", 1.0, 0.5, 0.0, 1_000.0);
+        stockpile_value: f32 = 3.0 => ("Stockpile target value", "", 1.0, 0.5, 0.0, 1_000.0);
+        deposit_value: f32 = 4.0 => ("Neutral deposit value", "", 1.0, 0.5, 0.0, 1_000.0);
+        defense_min_strength: f32 = 3.0 => ("Incursion strength", "Defenders", 1.0, 0.5, 0.0, 1_000.0);
+        defense_trigger: f32 = 0.25 => ("Incursion share of army", "%", 100.0, 5.0, 0.0, 10.0);
+        hunt_ratio: f32 = 0.25 => ("Hunt when opposing army below", "×", 1.0, 0.05, 0.0, 100.0);
+        hunt_min_defenders: u32 = 4 => ("Defenders needed to hunt", "", 1.0, 1.0, 0.0, 1_000.0);
+        hunt_cells: u32 = 6 => ("Structures hunted at once", "", 1.0, 1.0, 0.0, 64.0);
+        claim_cooldown_ticks: u64 = 900 => ("Mine claim interval", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
+        early_expansion_ticks: u64 = 1800 => ("Expansion starts after", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
+        expansion_mines: u32 = 4 => ("Mines claimed before saturation", "", 1.0, 1.0, 0.0, 64.0);
+        expansion_saturation: f32 = 0.7 => ("Mine saturation for expansion", "%", 100.0, 5.0, 0.0, 10.0);
+        build_room_cells: u32 = 3 => ("Build room", "cells", 1.0, 1.0, 0.0, 64.0);
+        build_room_radius_cells: u32 = 2 => ("Build room radius", "cells", 1.0, 1.0, 0.0, 64.0);
+        bank_high: u32 = 120 => ("Bank that grows territory", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
+        bank_low: u32 = 40 => ("Bank that shrinks territory", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
+        initial_territory: u32 = 12 => ("Opening territory beyond essential paint", "tiles", 1.0, 1.0, 0.0, 1_000.0);
+        claim_bank: u32 = 80 => ("Bank needed to claim a mine", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
+        territory_lead: u32 = 4 => ("Defender shortfall that still grows territory", "", 1.0, 1.0, 0.0, 1_000.0);
+        territory_step: u32 = 1 => ("Territory change per review", "tiles", 1.0, 1.0, 0.0, 1_000.0);
+        max_paint_per_review: u32 = 64 => ("Paint per review", "cells", 1.0, 1.0, 1.0, 100_000.0);
+        max_erase_per_review: u32 = 64 => ("Erasures per review", "cells", 1.0, 1.0, 1.0, 100_000.0);
+    }
     presentation: PresentationTuning {
         effects_intensity: f32 = 1.0 => ("Combat effects intensity", "", 1.0, 0.1, 0.0, 4.0);
         bloom_intensity: f32 = 0.3 => ("Bloom intensity", "", 1.0, 0.05, 0.0, 1.2);

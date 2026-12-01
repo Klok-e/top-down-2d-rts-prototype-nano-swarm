@@ -132,13 +132,48 @@ pub struct WindowSample {
     pub haul_rate: f32,
 }
 
-/// Lets Hauler demand exceed the current Hauler count only while the last
-/// added Haulers raised delivery, so a bottleneck elsewhere cannot make the
-/// quota run away.
+/// Each new window weighs at least `1 / AVERAGED_WINDOWS` in an average, so
+/// about this many recent windows decide it; one window's deliveries swing too
+/// much to judge added Haulers on.
+const AVERAGED_WINDOWS: u32 = 3;
+
+/// A running average of [`WindowSample`]s in which each new window weighs at
+/// least `1 / AVERAGED_WINDOWS`, so it follows a changing economy.
+#[derive(Debug, Clone, Copy)]
+struct Averaged {
+    sample: WindowSample,
+    windows: u32,
+}
+
+impl Averaged {
+    fn new(sample: WindowSample) -> Self {
+        Self { sample, windows: 1 }
+    }
+
+    fn add(&mut self, sample: WindowSample) {
+        self.windows = (self.windows + 1).min(AVERAGED_WINDOWS);
+        let weight = 1.0 / self.windows as f32;
+        let average = &mut self.sample;
+        average.mean_haulers += (sample.mean_haulers - average.mean_haulers) * weight;
+        average.delivered_rate += (sample.delivered_rate - average.delivered_rate) * weight;
+        average.haul_rate += (sample.haul_rate - average.haul_rate) * weight;
+    }
+}
+
+/// Lets Hauler demand exceed the Haulers that raised delivery when they were
+/// added only while further additions keep raising it, so a bottleneck
+/// elsewhere cannot make the quota run away. Haulers beyond that count are not
+/// replaced when lost.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GrowthGuard {
-    baseline: Option<WindowSample>,
-    /// When added Haulers last failed to raise delivery; growing while `None`.
+    /// Delivery with the Haulers present before the ones on trial arrived.
+    reference: Option<Averaged>,
+    /// Delivery since Haulers rose above the reference.
+    trial: Option<Averaged>,
+    /// The most Haulers that raised delivery when added.
+    justified: u32,
+    /// When Haulers on trial last failed to raise delivery; growing while
+    /// `None`.
     stopped_at: Option<u64>,
 }
 
@@ -156,28 +191,54 @@ impl GrowthGuard {
         haulers: u32,
         tuning: &LogisticsTuning,
     ) -> u32 {
-        // Half a Hauler more on average is enough evidence to judge; less
-        // keeps the current verdict.
-        if let Some(before) = self.baseline
-            && sample.mean_haulers >= before.mean_haulers + 0.5
-        {
-            // Added Haulers should deliver at the rate Haulers delivered
-            // before they came, not the rate they have already diluted.
-            let expected = before.haul_rate * (sample.mean_haulers - before.mean_haulers);
-            let gained = sample.delivered_rate - before.delivered_rate;
-            self.stopped_at = (gained < tuning.haul_growth_threshold * expected).then_some(tick);
+        match self.reference.as_mut() {
+            None => {
+                self.reference = Some(Averaged::new(sample));
+                self.justified = haulers;
+            }
+            // Half a Hauler more on average is enough evidence to judge.
+            Some(reference) if sample.mean_haulers >= reference.sample.mean_haulers + 0.5 => {
+                let trial = match self.trial.as_mut() {
+                    Some(trial) => {
+                        trial.add(sample);
+                        *trial
+                    }
+                    None => *self.trial.insert(Averaged::new(sample)),
+                };
+                let (before, after) = (reference.sample, trial.sample);
+                // Added Haulers should deliver at the rate Haulers delivered
+                // before they came, not the rate they have already diluted.
+                let expected = before.haul_rate * (after.mean_haulers - before.mean_haulers);
+                let gained = after.delivered_rate - before.delivered_rate;
+                if gained >= tuning.haul_growth_threshold * expected {
+                    *reference = trial;
+                    self.trial = None;
+                    self.justified = self.justified.max(haulers);
+                    self.stopped_at = None;
+                } else {
+                    self.stopped_at = Some(tick);
+                }
+            }
+            Some(reference) => {
+                self.trial = None;
+                if sample.mean_haulers > reference.sample.mean_haulers - 0.5 {
+                    reference.add(sample);
+                } else {
+                    // Lost Haulers: judge later additions from what is left.
+                    *reference = Averaged::new(sample);
+                }
+            }
         }
         if self.stopped_at.is_some_and(|stopped| {
             tick.saturating_sub(stopped) >= u64::from(tuning.haul_growth_retry_ticks)
         }) {
             self.stopped_at = None;
         }
-        self.baseline = Some(sample);
         if self.growing() {
-            let step = ((haulers as f32 * tuning.haul_growth_step).floor() as u32).max(1);
-            haulers.saturating_add(step)
+            let step = ((self.justified as f32 * tuning.haul_growth_step).floor() as u32).max(1);
+            self.justified.saturating_add(step)
         } else {
-            haulers
+            self.justified
         }
     }
 }
@@ -362,24 +423,57 @@ mod tests {
     }
 
     #[test]
-    fn growth_stops_when_added_haulers_do_not_raise_delivery_and_retries_later() {
+    fn growth_holds_at_the_haulers_that_raised_delivery_and_retries_once_extras_are_gone() {
         let tuning = logistics();
         let mut guard = GrowthGuard::default();
-        guard.update(1200, sample(20.0, 4.0, 0.2), 20, &tuning);
+        assert_eq!(guard.update(1200, sample(20.0, 4.0, 0.2), 20, &tuning), 25);
         // Four more Haulers at the earlier 0.2/s should add 0.8/s; 0.3/s is
         // under half.
-        assert_eq!(guard.update(2400, sample(24.0, 4.3, 0.18), 24, &tuning), 24);
+        assert_eq!(guard.update(2400, sample(24.0, 4.3, 0.18), 24, &tuning), 20);
         assert!(!guard.growing());
         assert_eq!(
-            guard.update(3600, sample(24.0, 4.3, 0.18), 24, &tuning),
-            24,
-            "holding"
+            guard.update(2400 + 3600, sample(24.0, 4.3, 0.18), 24, &tuning),
+            20,
+            "no retry while the added Haulers still fail"
         );
         assert_eq!(
-            guard.update(2400 + 3600, sample(24.0, 4.3, 0.18), 24, &tuning),
-            30,
+            guard.update(2400 + 4800, sample(20.0, 4.0, 0.2), 20, &tuning),
+            20,
+            "the delay counts from the last failure"
+        );
+        assert_eq!(
+            guard.update(6000 + 3600, sample(20.0, 4.0, 0.2), 20, &tuning),
+            25,
             "retried after the delay"
         );
+    }
+
+    #[test]
+    fn a_lucky_window_does_not_justify_haulers_that_failed_on_average() {
+        let tuning = logistics();
+        let mut guard = GrowthGuard::default();
+        assert_eq!(guard.update(1200, sample(16.0, 3.2, 0.2), 16, &tuning), 20);
+        // Four more Haulers should add 0.8/s, so they need 0.4/s.
+        assert_eq!(
+            guard.update(2400, sample(20.0, 3.3, 0.165), 20, &tuning),
+            16
+        );
+        assert_eq!(
+            guard.update(3600, sample(20.0, 3.1, 0.155), 20, &tuning),
+            16
+        );
+        assert_eq!(
+            guard.update(4800, sample(20.0, 3.9, 0.195), 20, &tuning),
+            16,
+            "+0.7/s in one window, +0.23/s on average"
+        );
+        for window in 0..20 {
+            assert_eq!(
+                guard.update(6000 + 1200 * window, sample(20.0, 3.2, 0.16), 20, &tuning),
+                16,
+                "unproven Haulers are not replaced and do not ratchet the quota up"
+            );
+        }
     }
 
     #[test]
@@ -397,13 +491,16 @@ mod tests {
     }
 
     #[test]
-    fn growth_resumes_once_added_haulers_raise_delivery_again() {
+    fn growth_resumes_once_added_haulers_raise_delivery_on_average() {
         let tuning = logistics();
         let mut guard = GrowthGuard::default();
         guard.update(1200, sample(20.0, 4.0, 0.2), 20, &tuning);
         guard.update(2400, sample(24.0, 4.0, 0.17), 24, &tuning);
         assert!(!guard.growing());
-        assert_eq!(guard.update(3600, sample(28.0, 5.0, 0.18), 28, &tuning), 35);
+        // Averaged with the failed window: 26 Haulers delivering 4.5/s, short
+        // of the 0.6/s gain six more should bring.
+        assert_eq!(guard.update(3600, sample(28.0, 5.0, 0.18), 28, &tuning), 20);
+        assert_eq!(guard.update(4800, sample(28.0, 5.2, 0.19), 28, &tuning), 35);
         assert!(guard.growing());
     }
 }

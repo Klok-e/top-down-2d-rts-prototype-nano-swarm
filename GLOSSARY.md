@@ -25,7 +25,16 @@ A Strategic Controller's coordinated arrangement of Gather, Build, Defend, and C
 _Avoid_: Build order, squad orders
 
 **Frontline**:
-The Strategic Controller's bounded area of Defend paint that moves with its advance toward a military objective.
+The Strategic Controller's bounded block of Defend paint where its army gathers: at the Supply Edge toward its military objective, or on the target during a Strike.
+_Avoid_: Staging Point, front width
+
+**Supply Edge**:
+The cell nearest a swarm's military objective among those within Charger reach, a tuned path distance, of its operational Chargers; before its first Charger, cells beside a stocked depot count instead. Defenders staged there keep their trips to recharge short.
+_Avoid_: Front line, Charger range
+
+**Strike**:
+A Strategic Controller attack beyond its Supply Edge, sized to the Charge its army carries, that ends when that Charge is spent or the army is beaten.
+_Avoid_: Raid, assault wave
 
 **Nanobot**:
 An individual autonomous agent within the swarm. It may choose tasks from player intent, but is not a persistent command target.
@@ -221,7 +230,7 @@ The per-Nanobot-Type capacity justified by actionable workload: the Gather Quota
 _Avoid_: Population cap, unit quota
 
 **Surplus Growth**:
-The Strategic Controller’s addition of reachable Defend territory around home, owned Production Facilities, and retained Owned Resource Deposits when a well-supplied swarm has an idle Production Facility. It raises Defender Population Demand and excludes protected homes. The Frontline does not block growth within four tiles of any economic anchor (Chebyshev distance). Outside those surroundings, a tile ahead of and within nine tiles of the Frontline edge must be strictly closer to an economic anchor than to the edge, using straight-line distance. This territory contracts when the swarm loses production or mineral support.
+The Strategic Controller's addition of Corridor territory on its own side of the map while minerals bank up and its Defenders keep pace with demand, which raises Defender Population Demand. The territory contracts when the bank runs low while production is busy.
 _Avoid_: Frontline widening, facility expansion
 
 **Spending Capacity**:
@@ -240,7 +249,7 @@ _Avoid_: Gather demand, worker cap
 Gathering done by existing Workers available after the swarm has staffed quota gathering, construction, and Maintenance.
 
 **Haul Quota**:
-The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the current Hauler count only in small steps, and only while the last added Haulers raised delivery. Pickup trips still demand Haulers when they need more than the quota.
+The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the most Haulers whose addition raised delivery only in small steps, and only while further additions keep raising delivery on average. Pickup trips still demand Haulers when they need more than the quota.
 _Avoid_: Hauler cap, haul demand
 
 **Production Pressure**:

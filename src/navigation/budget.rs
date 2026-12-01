@@ -811,7 +811,7 @@ enum SearchKind {
     PhysicalTravelEstimate,
     ChargerRotation,
     ProspectiveDelivery(Obstacle),
-    Construction(Arc<AccessCheck>, Option<crate::nanobot::InteractionRegion>),
+    Construction(Arc<AccessCheck>),
 }
 
 impl SearchKind {
@@ -1264,10 +1264,8 @@ impl Navigation {
                         SearchKind::ProspectiveDelivery(_) => {
                             snapshot.async_delivery_route(start, goal).await
                         }
-                        SearchKind::Construction(check, required_interaction) => {
-                            snapshot
-                                .async_access(&check, &paint, required_interaction)
-                                .await
+                        SearchKind::Construction(check) => {
+                            snapshot.async_access(&check, &paint).await
                         }
                     }
                 }));
@@ -1922,20 +1920,6 @@ pub enum AccessStatus {
     Rejected,
 }
 impl Navigation {
-    pub(crate) fn assess_construction_with_budget(
-        &self,
-        check: &AccessCheck,
-        required_interaction: crate::nanobot::InteractionRegion,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
-        let paint = PaintCosts::default();
-        let outcome = poll_with_budget(
-            self.async_access(check, &paint, Some(required_interaction)),
-            allow_work,
-        )?;
-        Ok(matches!(outcome, RouteOutcome::Found(_)))
-    }
-
     pub(crate) fn cached_access(&self, key: u64, builders: &[Vec2]) -> Option<AccessStatus> {
         let cache_key = (key, self.revision);
         let mut scheduler = self.scheduler.lock().unwrap();
@@ -1945,7 +1929,7 @@ impl Navigation {
                 .requests
                 .get(&id)
                 .and_then(|request| match &request.kind {
-                    SearchKind::Construction(check, _) => Some(check),
+                    SearchKind::Construction(check) => Some(check),
                     _ => None,
                 })
                 .is_some_and(|check| {
@@ -1994,17 +1978,6 @@ impl Navigation {
         build: impl FnOnce() -> AccessCheck,
         priority: RoutePriority,
     ) -> AccessStatus {
-        self.query_access_with_interaction(key, builders, build, priority, None)
-    }
-
-    pub(crate) fn query_access_with_interaction(
-        &self,
-        key: u64,
-        builders: &[Vec2],
-        build: impl FnOnce() -> AccessCheck,
-        priority: RoutePriority,
-        required_interaction: Option<crate::nanobot::InteractionRegion>,
-    ) -> AccessStatus {
         if let Some(status) = self.cached_access(key, builders) {
             return status;
         }
@@ -2016,7 +1989,7 @@ impl Navigation {
             self.revision,
             Vec2::ZERO,
             RouteGoal::Point(Vec2::ZERO),
-            SearchKind::Construction(check, required_interaction),
+            SearchKind::Construction(check),
             priority,
         );
         scheduler.access_cached.insert(cache_key, (id, tick));
@@ -2041,12 +2014,7 @@ impl Navigation {
         }
         false
     }
-    async fn async_access(
-        &self,
-        check: &AccessCheck,
-        paint: &PaintCosts,
-        required_interaction: Option<crate::nanobot::InteractionRegion>,
-    ) -> RouteOutcome {
+    async fn async_access(&self, check: &AccessCheck, paint: &PaintCosts) -> RouteOutcome {
         WorkUnit::new().await;
         let baseline = self.variant(check.baseline.clone());
         let completed = self.variant(check.completed.clone());
@@ -2058,15 +2026,7 @@ impl Navigation {
                     .async_connectivity(builder, RouteGoal::Interaction(check.target))
                     .await,
                 RouteOutcome::Found(_)
-            ) && match required_interaction {
-                Some(region) if !region.contains(builder) => matches!(
-                    completed
-                        .async_connectivity(builder, RouteGoal::Interaction(region))
-                        .await,
-                    RouteOutcome::Found(_)
-                ),
-                _ => true,
-            } {
+            ) {
                 builder_reaches = true;
                 break;
             }
@@ -2074,15 +2034,33 @@ impl Navigation {
         if !builder_reaches {
             return RouteOutcome::Unreachable;
         }
-        for (index, &a) in check.endpoints.iter().enumerate() {
+        // Connectivity is an equivalence, so an endpoint needs checking only
+        // against the first earlier endpoint in its baseline component: if each
+        // stays connected to that representative, every baseline-connected pair
+        // stays connected. This keeps the check linear in endpoints; checking
+        // every pair outlasted the layout of a grown economy.
+        let mut representatives = Vec::new();
+        for &endpoint in &check.endpoints {
             WorkUnit::new().await;
-            for &b in &check.endpoints[index + 1..] {
+            let mut joined = false;
+            for &representative in &representatives {
                 WorkUnit::new().await;
-                if baseline.async_connected(a, b, paint, check.swarm).await
-                    && !completed.async_connected(a, b, paint, check.swarm).await
+                if baseline
+                    .async_connected(representative, endpoint, paint, check.swarm)
+                    .await
                 {
-                    return RouteOutcome::Unreachable;
+                    if !completed
+                        .async_connected(representative, endpoint, paint, check.swarm)
+                        .await
+                    {
+                        return RouteOutcome::Unreachable;
+                    }
+                    joined = true;
+                    break;
                 }
+            }
+            if !joined {
+                representatives.push(endpoint);
             }
         }
         RouteOutcome::Found(Route {
@@ -2281,7 +2259,7 @@ mod tests {
             panic!("the clear straight lane should be available");
         };
         assert_eq!(route.waypoints, [end]);
-        assert!(route.still_clear(&navigation, start));
+        assert!(navigation.movement_clear(start, end));
         assert!(navigation.work().movement_work > 0);
         assert!(navigation.work().work <= 3_000);
     }

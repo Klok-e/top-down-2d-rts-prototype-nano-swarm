@@ -1,4044 +1,532 @@
-static DEFAULT_CHARGE: std::sync::LazyLock<ChargeTuning> =
-    std::sync::LazyLock::new(ChargeTuning::default);
+use std::collections::HashSet;
 
 use super::*;
 
-static DEFAULT_LOGISTICS: std::sync::LazyLock<LogisticsTuning> =
-    std::sync::LazyLock::new(LogisticsTuning::default);
+const OWN: SwarmId = SwarmId(1);
+const ENEMY: SwarmId = SwarmId(2);
 
-fn supply_gap(owner: SwarmId, delivered_rate: f32) -> BTreeMap<SwarmId, EconomyObservation> {
-    BTreeMap::from([(
-        owner,
-        EconomyObservation {
-            gather: SwarmEconomy {
-                spending_capacity: 5.0,
-                reserve_target: 50,
-                gather_rate: 0.3,
-                ..Default::default()
-            },
-            haul: Some(HaulEconomy {
-                spending_capacity: 5.0,
-                delivered_rate,
-                haul_rate: 1.0,
-                ..Default::default()
-            }),
-            low_reserve_ticks: crate::nanobot::HAUL_WINDOW_TICKS,
-            ..Default::default()
-        },
-    )])
+struct Arena {
+    grid: IntentGrid,
+    reachability: SwarmReachabilityMap,
+    terrain: Vec<Obstacle>,
+    swarms: Vec<SwarmState>,
+    bots: Vec<BotState>,
+    structures: Vec<StructureState>,
+    deposits: Vec<DepositState>,
+    charge: ChargeTuning,
 }
 
-fn supply_state(economies: &BTreeMap<SwarmId, EconomyObservation>) -> SupplyState<'_> {
-    SupplyState {
-        economies,
-        logistics: &DEFAULT_LOGISTICS,
-    }
-}
-
-fn ready_defenders(owner: SwarmId, position: Vec2) -> [BotState; 2] {
-    [1_000, 1_001].map(|id| BotState {
-        id,
-        owner,
-        kind: NanobotType::Defender,
-        position,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: DefenderDuty::Available,
-    })
-}
-
-fn one_timely_slot(
-    owner: SwarmId,
-    bots: &[&BotState],
-    spend: &mut dyn FnMut() -> bool,
-) -> Vec<u64> {
-    bots.iter()
-        .find(|bot| bot.owner == owner && spend())
-        .map(|bot| bot.id)
-        .into_iter()
-        .collect()
-}
-
-pub(super) fn world(cell: IVec2) -> Vec2 {
-    (cell.as_vec2() + Vec2::splat(0.5)) * crate::ZONE_BLOCK_SIZE
-}
-
-pub(super) fn apply(grid: &mut IntentGrid, owner: SwarmId, decision: &Decision) {
-    for edit in &decision.edits {
-        if edit.action == IntentEditAction::Paint {
-            grid.paint(edit.cell, edit.kind, owner);
-        } else {
-            grid.erase(edit.cell, edit.kind, owner);
-        }
-    }
-}
-
-pub(super) fn empty_state<'a>(grid: &'a IntentGrid, tick: u64) -> GameState<'a> {
-    GameState {
-        grid,
-        swarms: &[],
-        bots: &[],
-        structures: &[],
-        deposits: &[],
-        terrain: &[],
-        charge: &DEFAULT_CHARGE,
-        reachability: None,
-        route_query: None,
-        mine_query: None,
-        frontline_support: Default::default(),
-        frontline_service: None,
-        supply: None,
-        build_footprints: &[],
-        tick,
-        finished: false,
-    }
-}
-
-fn corridor_paint(decision: &Decision) -> BTreeSet<(i32, i32)> {
-    decision
-        .edits
-        .iter()
-        .filter(|edit| edit.kind == IntentKind::Corridor && edit.action == IntentEditAction::Paint)
-        .map(|edit| (edit.cell.x, edit.cell.y))
-        .collect()
-}
-
-#[test]
-fn corridor_paint_follows_the_supplied_deposit_route() {
-    let owner = SwarmId::PLAYER;
-    let grid = IntentGrid::new(16, 16);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 1_000,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposits = [DepositState {
-        id: 1,
-        owner: Some(owner),
-        position: world(IVec2::new(4, 0)),
-        amount: 72_000,
-        radius: 80.0,
-    }];
-    let route = |_, goal, _: &mut dyn FnMut() -> bool| {
-        Some(match goal {
-            RouteGoal::Interaction(_) => RouteOutcome::Found(crate::navigation::Route {
-                waypoints: [(0, 2), (4, 2), (4, 0)]
-                    .map(|(x, y)| world(IVec2::new(x, y)))
-                    .to_vec(),
-                cost: 8.0 * crate::ZONE_BLOCK_SIZE,
-            }),
-            _ => RouteOutcome::Unreachable,
-        })
-    };
-
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            route_query: Some(&route),
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    assert_eq!(
-        corridor_paint(&decision),
-        BTreeSet::from([
-            (0, 0),
-            (0, 1),
-            (0, 2),
-            (1, 2),
-            (2, 2),
-            (3, 2),
-            (4, 2),
-            (4, 1),
-            (4, 0),
-        ])
-    );
-}
-
-#[test]
-fn corridor_paint_without_routing_follows_a_straight_cell_line() {
-    let owner = SwarmId::PLAYER;
-    let grid = IntentGrid::new(16, 16);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 1_000,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposits = [DepositState {
-        id: 1,
-        owner: Some(owner),
-        position: world(IVec2::new(6, 2)),
-        amount: 72_000,
-        radius: 80.0,
-    }];
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    assert_eq!(
-        corridor_paint(&decision),
-        BTreeSet::from([(0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 2), (6, 2)])
-    );
-}
-
-#[test]
-fn a_neutral_deposit_is_not_claimed_when_no_corridor_reaches_it() {
-    let owner = SwarmId::PLAYER;
-    let grid = IntentGrid::new(16, 16);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 1_000,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposits = [DepositState {
-        id: 1,
-        owner: None,
-        position: world(IVec2::new(4, 0)),
-        amount: 72_000,
-        radius: 80.0,
-    }];
-    let terrain = [Obstacle::Circle {
-        center: world(IVec2::new(2, 0)),
-        radius: 260.0,
-    }];
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &mature_economy_bots(owner, swarms[0].home),
-            deposits: &deposits,
-            terrain: &terrain,
-            charge: &DEFAULT_CHARGE,
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    assert!(!decision.edits.contains(&IntentEdit {
-        cell: IVec2::new(4, 0),
-        kind: IntentKind::Gather,
-        action: IntentEditAction::Paint,
-    }));
-    assert_eq!(corridor_paint(&decision), BTreeSet::from([(0, 0)]));
-}
-
-#[test]
-fn corridor_search_spends_planning_work_and_keeps_existing_paint_on_exhaustion() {
-    let owner = SwarmId::PLAYER;
-    let mut grid = IntentGrid::new(16, 16);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 1_000,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposit = DepositState {
-        id: 1,
-        owner: Some(owner),
-        position: world(IVec2::new(4, 0)),
-        amount: 72_000,
-        radius: 80.0,
-    };
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let first = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &[deposit],
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &first);
-    let next_deposit = DepositState {
-        position: world(IVec2::new(0, 4)),
-        ..deposit
-    };
-    let route = |_, _, allow_work: &mut dyn FnMut() -> bool| {
-        for _ in 0..PLANNING_WORK_BUDGET {
-            if !allow_work() {
-                return None;
-            }
-        }
-        panic!("route search exceeded the entire planning allowance")
-    };
-    let next = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &[next_deposit],
-            route_query: Some(&route),
-            ..empty_state(&grid, tuning.controller_review_period_ticks)
-        },
-    );
-
-    assert!(next.explanation.contains("planning allowance exhausted"));
-    assert!(next.edits.is_empty());
-    assert!(next.work_units > first.work_units);
-    assert!(next.work_units <= PLANNING_WORK_BUDGET);
-}
-
-#[test]
-fn expansion_rejects_a_deposit_whose_corridor_exceeds_paint_capacity() {
-    let owner = SwarmId::PLAYER;
-    let grid = IntentGrid::new(220, 220);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 1_000,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposit_cell = IVec2::new(98, 0);
-    let deposits = [DepositState {
-        id: 1,
-        owner: None,
-        position: world(deposit_cell),
-        amount: 72_000,
-        radius: 80.0,
-    }];
-    let tuning = AutonomyTuning {
-        strategy_expansion_travel_cost: 0.0,
-        strategy_expansion_haul_cost: 0.0,
-        ..Default::default()
-    };
-    let decision = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &mature_economy_bots(owner, swarms[0].home),
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    for (cell, kind) in [
-        (IVec2::ZERO, IntentKind::Build),
-        (IVec2::ZERO, IntentKind::Defend),
-    ] {
-        assert!(decision.edits.contains(&IntentEdit {
-            cell,
-            kind,
-            action: IntentEditAction::Paint,
-        }));
-    }
-    assert!(
-        !decision
-            .edits
+impl Arena {
+    fn new(homes: &[(SwarmId, IVec2)], terrain: Vec<Obstacle>) -> Self {
+        let grid = IntentGrid::new(16, 16);
+        let swarms: Vec<_> = homes
             .iter()
-            .any(|edit| edit.kind == IntentKind::Gather)
-    );
-    assert_eq!(corridor_paint(&decision), BTreeSet::from([(0, 0)]));
-}
-
-#[test]
-fn changed_plan_erases_superseded_paint_beyond_the_cleanup_cursor() {
-    let mut grid = IntentGrid::new(64, 64);
-    let owner = SwarmId::PLAYER;
-    let foreign = SwarmId(9);
-    for y in -32..-16 {
-        for x in -32..32 {
-            grid.paint(IVec2::new(x, y), IntentKind::Corridor, foreign);
-        }
-    }
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 100,
-        mineral_income_per_second: 0.0,
-    }];
-    let target = BotState {
-        id: 42,
-        owner: foreign,
-        kind: NanobotType::Hauler,
-        position: world(IVec2::new(12, 5)),
-        health: 40,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let deposit = DepositState {
-        id: 20,
-        owner: Some(owner),
-        position: world(IVec2::new(0, 8)),
-        amount: 72_000,
-        radius: 80.0,
-    };
-    let [first, second] = ready_defenders(owner, swarms[0].home);
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &[first, second, target],
-            frontline_support: Default::default(),
-            frontline_service: Some(&one_timely_slot),
-            deposits: &[deposit],
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-
-    let empty_grid = IntentGrid::new(64, 64);
-    let home_plan = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            ..empty_state(&empty_grid, 0)
-        },
-    );
-    let superseded = initial
-        .edits
-        .iter()
-        .filter(|intent| !home_plan.edits.contains(intent))
-        .collect::<Vec<_>>();
-    assert!(
-        superseded
-            .iter()
-            .any(|intent| intent.kind == IntentKind::Defend)
-    );
-    assert!(
-        superseded
-            .iter()
-            .any(|intent| intent.kind == IntentKind::Corridor)
-    );
-
-    let changed = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(changed.reviewed);
-    assert!(changed.work_units <= PLANNING_WORK_BUDGET);
-    for intent in superseded {
-        assert!(
-            changed.edits.contains(&IntentEdit {
-                action: IntentEditAction::Erase,
-                ..*intent
-            }),
-            "plan replacement left stale paint: {intent:?}"
-        );
-    }
-}
-
-#[test]
-fn controller_erases_legacy_intent_and_never_paints_across_permanent_terrain() {
-    use crate::{navigation::Obstacle, reachability::SwarmReachabilityMap};
-
-    let mut grid = IntentGrid::new(8, 8);
-    let owner = SwarmId::PLAYER;
-    let blocked = IVec2::new(1, 0);
-    grid.paint(blocked, IntentKind::Defend, owner);
-    let wall = Obstacle::Rectangle {
-        center: Vec2::ZERO,
-        half: Vec2::new(36.0, 8_000.0),
-    };
-    let reachability =
-        SwarmReachabilityMap::new(&grid, [wall], [(owner, Vec2::new(-252.0, 36.0))]).unwrap();
-    let swarms = [SwarmState {
-        id: owner,
-        home: Vec2::new(-252.0, 36.0),
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let terrain = [wall];
-    let state = GameState {
-        swarms: &swarms,
-        terrain: &terrain,
-        reachability: Some(&reachability),
-        ..empty_state(&grid, 0)
-    };
-
-    let decision = Controller::new(owner).decide(&crate::tuning::AutonomyTuning::default(), &state);
-
-    assert!(
-        decision.edits.contains(&IntentEdit {
-            cell: blocked,
-            kind: IntentKind::Defend,
-            action: IntentEditAction::Erase,
-        }),
-        "{decision:?}"
-    );
-    assert!(decision.edits.iter().all(|edit| {
-        edit.action == IntentEditAction::Erase || reachability.contains(owner, edit.cell, &grid)
-    }));
-}
-
-#[test]
-fn controller_stops_hunting_a_target_on_the_isolated_side_of_a_painted_tile() {
-    let owner = SwarmId::PLAYER;
-    let home = Vec2::new(-252.0, 36.0);
-    let mut grid = IntentGrid::new(8, 8);
-    let terrain = [Obstacle::Rectangle {
-        center: Vec2::new(256.0, 0.0),
-        half: Vec2::new(36.0, 8_000.0),
-    }];
-    let reachability = SwarmReachabilityMap::new(&grid, terrain, [(owner, home)]).unwrap();
-    let swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let target = BotState {
-        id: 1,
-        owner: SwarmId(1),
-        kind: NanobotType::Hauler,
-        position: Vec2::new(128.0, 256.0),
-        health: 100,
-        max_health: 100,
-        charge: 0.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let [first, second] = ready_defenders(owner, home);
-    let navigation = crate::navigation::Navigation::new(&grid, terrain.to_vec());
-    let route = |start, goal, allow_work: &mut dyn FnMut() -> bool| {
-        navigation.route_without_paint(start, goal, allow_work)
-    };
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &[first, second, target],
-            terrain: &terrain,
-            charge: &DEFAULT_CHARGE,
-            reachability: Some(&reachability),
-            route_query: Some(&route),
-            frontline_support: Default::default(),
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    let hunt = Objective::HuntRemnant(target.id).label();
-    assert!(initial.explanation.contains(&hunt), "{initial:?}");
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(IVec2::ZERO)
-            .unwrap()
-            .has_owned(IntentKind::Defend, owner)
-    );
-
-    let moved = BotState {
-        position: Vec2::new(416.0, 256.0),
-        ..target
-    };
-    let revised = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &[first, second, moved],
-            terrain: &terrain,
-            charge: &DEFAULT_CHARGE,
-            reachability: Some(&reachability),
-            route_query: Some(&route),
-            frontline_support: Default::default(),
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    assert!(revised.reviewed);
-    assert!(!revised.explanation.contains(&hunt));
-}
-
-fn mature_economy_bots(owner: SwarmId, home: Vec2) -> Vec<BotState> {
-    (0..4)
-        .map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Worker,
-            position: home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .chain((4..8).map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Hauler,
-            position: home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        }))
-        .collect()
-}
-
-fn saturated_mine() -> MineObservation {
-    MineObservation {
-        worker_capacity: 1,
-        active_workers: 1,
-        delivered_minerals: 12,
-        completed_dropoffs: 3,
-        observation_ticks: 12 * crate::SIMULATION_HZ as u64,
-        ticks_since_dropoff: Some(0),
-        sustained_dropoffs: true,
-        ..Default::default()
-    }
-}
-
-fn mine_at(
-    owner: SwarmId,
-    deposit: Vec2,
-    observation: MineObservation,
-) -> impl Fn(
-    SwarmId,
-    &DepositState,
-    MineObservationAt<'_>,
-    &mut dyn FnMut() -> bool,
-) -> Option<MineObservation> {
-    move |swarm, site, at, allow_work| {
-        allow_work().then_some(if owner == swarm && deposit == site.position {
-            observation
-        } else {
-            MineObservation {
-                source_path: matches!(
-                    at,
-                    MineObservationAt::Service {
-                        source_check: SourceCheck::Claim { .. },
-                        ..
-                    }
-                )
-                .then_some(true),
-                ..Default::default()
-            }
-        })
-    }
-}
-
-fn funded_primary_chain(owner: SwarmId, home: Vec2, primary: DepositState) -> [StructureState; 2] {
-    [
-        StructureState {
-            id: 30,
-            owner,
-            position: Some(primary.position + Vec2::new(96.0, 0.0)),
-            kind: StructureKind::Source,
-            operational: true,
-            health: 100,
-            max_health: 100,
-            minerals: 40,
-        },
-        StructureState {
-            id: 31,
-            owner,
-            position: Some(home),
-            kind: StructureKind::Facility,
-            operational: true,
-            health: 100,
-            max_health: 100,
-            minerals: 20,
-        },
-    ]
-}
-
-#[test]
-fn controller_coordinates_economy_support_and_combat_on_first_review() {
-    let grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 40,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(8, 0)),
-            minerals: 20,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = [
-        BotState {
-            id: 1,
-            owner,
-            kind: NanobotType::Worker,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        },
-        BotState {
-            id: 2,
-            owner,
-            kind: NanobotType::Hauler,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        },
-        BotState {
-            id: 3,
-            owner,
-            kind: NanobotType::Defender,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 0.3,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        },
-    ];
-    let structures = [
-        StructureState {
-            id: 10,
-            owner,
-            position: Some(swarms[0].home),
-            kind: StructureKind::Facility,
-            operational: true,
-            health: 100,
-            max_health: 100,
-            minerals: 0,
-        },
-        StructureState {
-            id: 11,
-            owner: enemy,
-            position: Some(world(IVec2::new(7, 0))),
-            kind: StructureKind::Sink,
-            operational: true,
-            health: 100,
-            max_health: 100,
-            minerals: 80,
-        },
-    ];
-    let deposits = [DepositState {
-        id: 20,
-        owner: Some(owner),
-        position: world(IVec2::new(2, 0)),
-        amount: 500,
-        radius: 100.0,
-    }];
-    let state = GameState {
-        swarms: &swarms,
-        bots: &bots,
-        structures: &structures,
-        deposits: &deposits,
-        ..empty_state(&grid, 0)
-    };
-
-    let decision = Controller::new(owner).decide(&AutonomyTuning::default(), &state);
-
-    assert!(decision.reviewed);
-    assert!(decision.work_units <= PLANNING_WORK_BUDGET);
-    assert!(
-        decision
-            .edits
-            .iter()
-            .all(|edit| edit.action == IntentEditAction::Paint)
-    );
-    assert!(decision.edits.iter().all(|edit| grid.in_bounds(edit.cell)));
-    assert!(
-        decision
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Gather && edit.cell == IVec2::new(2, 0) })
-    );
-    for kind in IntentKind::ALL {
-        assert!(
-            decision.edits.iter().any(|edit| edit.kind == kind),
-            "coordinated plan omitted {kind:?}"
-        );
-    }
-    let defend_tiles = decision
-        .edits
-        .iter()
-        .filter(|edit| edit.kind == IntentKind::Defend)
-        .count();
-    assert!(
-        defend_tiles > 0,
-        "coordinated support includes Defend coverage"
-    );
-}
-
-#[test]
-fn profitable_neutral_expansion_preserves_a_viable_raid() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let home = world(IVec2::ZERO);
-    let initial_swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let economy_bots = mature_economy_bots(owner, home);
-    let deposits = [
-        DepositState {
-            id: 20,
-            owner: None,
-            position: world(IVec2::new(-1, 0)),
-            amount: 72_000,
-            radius: 64.0,
-        },
-        DepositState {
-            id: 21,
-            owner: None,
-            position: world(IVec2::new(4, 0)),
-            amount: 72_000,
-            radius: 64.0,
-        },
-        DepositState {
-            id: 22,
-            owner: Some(enemy),
-            position: world(IVec2::new(8, 1)),
-            amount: 72_000,
-            radius: 64.0,
-        },
-    ];
-    let primary_chain = funded_primary_chain(owner, home, deposits[0]);
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &initial_swarms,
-            bots: &economy_bots,
-            structures: &primary_chain,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(IVec2::new(-1, 0))
-            .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-    );
-    assert!(
-        !grid
-            .cell(IVec2::new(4, 0))
-            .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-    );
-
-    let supplied_swarms = [
-        SwarmState {
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-            ..initial_swarms[0]
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(8, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let defenders = (0..8).map(|id| BotState {
-        id: 100 + id,
-        owner,
-        kind: NanobotType::Defender,
-        position: home,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    });
-    let bots = economy_bots
-        .into_iter()
-        .chain(defenders)
-        .collect::<Vec<_>>();
-    let enemy_sink = StructureState {
-        id: 40,
-        owner: enemy,
-        position: Some(world(IVec2::new(8, 1))),
-        kind: StructureKind::Sink,
-        operational: true,
-        health: 20,
-        max_health: 100,
-        minerals: 100,
-    };
-    let depleted_primary_chain = [
-        StructureState {
-            minerals: 0,
-            ..primary_chain[0]
-        },
-        StructureState {
-            minerals: 0,
-            ..primary_chain[1]
-        },
-    ];
-    let empty_source = mine_at(owner, deposits[0].position, saturated_mine());
-    let expansion = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &supplied_swarms,
-            bots: &bots,
-            structures: &[
-                depleted_primary_chain[0],
-                depleted_primary_chain[1],
-                enemy_sink,
-            ],
-            deposits: &deposits,
-            mine_query: Some(&empty_source),
-            frontline_service: Some(&one_timely_slot),
-            supply: Some(supply_state(&supply_gap(owner, 1.0))),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-
-    assert!(expansion.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Gather
-            && edit.cell == IVec2::new(4, 0)
-    }));
-    assert!(
-        expansion.explanation.contains("Frontline at"),
-        "{expansion:?}"
-    );
-    assert!(!expansion.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == IVec2::new(8, 1)
-    }));
-    assert!(!expansion.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Erase
-            && edit.kind == IntentKind::Gather
-            && edit.cell == IVec2::new(-1, 0)
-    }));
-}
-
-#[test]
-fn advantaged_raid_aims_at_enemy_logistics_and_keeps_home_economy() {
-    let grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 1_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(8, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = (0..8)
-        .map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Defender,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .collect::<Vec<_>>();
-    let deposits = [
-        DepositState {
-            id: 20,
-            owner: Some(owner),
-            position: world(IVec2::new(-1, 0)),
-            amount: 500,
-            radius: 100.0,
-        },
-        DepositState {
-            id: 21,
-            owner: Some(enemy),
-            position: world(IVec2::new(7, 1)),
-            amount: 500,
-            radius: 100.0,
-        },
-    ];
-    let structures = [StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(IVec2::new(7, 0))),
-        kind: StructureKind::Sink,
-        operational: true,
-        health: 20,
-        max_health: 100,
-        minerals: 80,
-    }];
-
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &structures,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    assert!(
-        decision
-            .explanation
-            .contains("raid enemy Resource Deposit 21")
-    );
-    assert!(decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Gather
-            && edit.cell == IVec2::new(-1, 0)
-    }));
-    assert!(decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Build
-            && edit.cell == IVec2::ZERO
-    }));
-    assert!(!decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == IVec2::new(7, 0)
-    }));
-}
-
-#[test]
-fn progressing_nanobot_front_is_not_abandoned_for_fresh_targets() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let friendly_defenders = (0..2)
-        .map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Defender,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .collect::<Vec<_>>();
-    let rich_charger = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(IVec2::new(6, 2))),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 1,
-        max_health: 100,
-        minerals: 1_000,
-    };
-    let damage_target = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(IVec2::new(6, -2)),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let mut bots = friendly_defenders.clone();
-    bots.push(damage_target);
-    let mut controller = Controller::new(owner);
-
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-
-    assert!(initial.explanation.contains("Nanobot 50"));
-    assert!(
-        grid.cell(IVec2::X)
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-    let progressing_target = BotState {
-        health: 20,
-        ..damage_target
-    };
-    let fresh_target = BotState {
-        id: 51,
-        position: world(IVec2::new(4, 4)),
-        ..damage_target
-    };
-    bots.truncate(friendly_defenders.len());
-    bots.extend([progressing_target, fresh_target]);
-    let revised = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[rich_charger],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &revised);
-
-    assert!(
-        grid.cell(IVec2::X)
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-    assert!(
-        !grid
-            .cell(IVec2::new(4, 4))
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-    assert!(
-        !grid
-            .cell(IVec2::new(6, 2))
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-    assert!(
-        revised
-            .explanation
-            .contains("retained hunt remaining Nanobot 50")
-    );
-}
-
-#[test]
-fn losing_a_mine_keeps_a_progressing_attack_front() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = (0..8)
-        .map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Defender,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .collect::<Vec<_>>();
-    let friendly_charger = StructureState {
-        id: 20,
-        owner,
-        position: Some(world(IVec2::new(1, 0))),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 100,
-    };
-    let incumbent = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(IVec2::new(12, 0))),
-        kind: StructureKind::Sink,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 0,
-    };
-    let mine_cell = IVec2::new(-4, 0);
-    let mine = DepositState {
-        id: 21,
-        owner: Some(owner),
-        position: world(mine_cell),
-        amount: 72_000,
-        radius: 80.0,
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[friendly_charger, incumbent],
-            deposits: &[mine],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-
-    assert!(
-        grid.cell(mine_cell)
-            .unwrap()
-            .has_owned(IntentKind::Gather, owner)
-    );
-
-    let progressing_incumbent = StructureState {
-        health: 20,
-        ..incumbent
-    };
-    let new_forward_target = StructureState {
-        id: 31,
-        owner: enemy,
-        position: Some(world(IVec2::new(3, 5))),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 1_000,
-    };
-    let revised = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[friendly_charger, progressing_incumbent, new_forward_target],
-            deposits: &[DepositState { amount: 0, ..mine }],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    apply(&mut grid, owner, &revised);
-
-    assert!(
-        revised
-            .explanation
-            .contains("retained attack remaining structure 30"),
-        "{}",
-        revised.explanation
-    );
-    assert!(revised.reviewed);
-    assert!(
-        !grid
-            .cell(mine_cell)
-            .unwrap()
-            .has_owned(IntentKind::Gather, owner)
-    );
-    assert!(
-        grid.cell(IVec2::X)
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-    assert!(
-        !grid
-            .cell(IVec2::new(3, 5))
-            .is_some_and(|intent| { intent.has_owned(IntentKind::Defend, owner) })
-    );
-}
-
-#[test]
-fn viable_plan_is_quiet_between_reviews_and_retained_at_regular_review() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 20,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposits = [DepositState {
-        id: 20,
-        owner: Some(owner),
-        position: world(IVec2::new(2, 0)),
-        amount: 500,
-        radius: 100.0,
-    }];
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &crate::tuning::AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-
-    let between = controller.decide(
-        &crate::tuning::AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, WORK_WINDOW_TICKS - 1)
-        },
-    );
-    assert!(!between.reviewed);
-    assert!(between.edits.is_empty());
-
-    let regular = controller.decide(
-        &crate::tuning::AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(regular.reviewed);
-    assert!(regular.edits.is_empty());
-    assert!(regular.explanation.contains("retained viable"));
-    assert!(regular.work_units <= PLANNING_WORK_BUDGET);
-}
-
-#[test]
-fn expansion_waits_for_every_retained_mine_to_saturate_and_keeps_its_support() {
-    let owner = SwarmId::PLAYER;
-    let mut grid = IntentGrid::new(32, 32);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let cells = [IVec2::new(4, 0), IVec2::new(0, 6), IVec2::new(-8, 0)];
-    let deposits = cells.map(|cell| DepositState {
-        id: cell.x as u64,
-        owner: None,
-        position: world(cell),
-        amount: 72_000,
-        radius: 80.0,
-    });
-    let mut bots = mature_economy_bots(owner, swarms[0].home);
-    bots.push(BotState { id: 100, ..bots[0] });
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    for (review, existing_mines, expected_claims) in [
-        (0, [MineObservation::default(); 2], 1),
-        (1, [saturated_mine(), MineObservation::default()], 2),
-        (
-            2,
-            [
-                saturated_mine(),
-                MineObservation {
-                    worker_capacity: 2,
-                    ..saturated_mine()
-                },
-            ],
-            2,
-        ),
-        (3, [saturated_mine(); 2], 3),
-    ] {
-        let observations = |swarm,
-                            deposit: &DepositState,
-                            at: MineObservationAt<'_>,
-                            allow_work: &mut dyn FnMut() -> bool| {
-            let prospect = matches!(
-                at,
-                MineObservationAt::Service {
-                    source_check: SourceCheck::Claim { .. },
-                    ..
-                }
-            );
-            allow_work().then_some(if prospect {
-                MineObservation {
-                    source_path: Some(true),
-                    ..Default::default()
-                }
-            } else {
-                deposits[..2]
-                    .iter()
-                    .position(|site| swarm == owner && site.id == deposit.id)
-                    .map_or_else(MineObservation::default, |index| existing_mines[index])
+            .map(|&(id, home)| SwarmState {
+                id,
+                home: center(home),
+                income: 0.0,
+                banked: 0,
+                production_idle: false,
+                gather_quota: 0,
             })
-        };
-        let decision = controller.decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                bots: &bots,
-                deposits: &deposits,
-                mine_query: Some(&observations),
-                supply: Some(supply_state(&supply_gap(owner, 2.0))),
-                ..empty_state(&grid, review * WORK_WINDOW_TICKS)
-            },
-        );
-        apply(&mut grid, owner, &decision);
-
-        for (index, cell) in cells.into_iter().enumerate() {
-            let claimed = index < expected_claims;
-            for (target, intent) in [
-                (cell, IntentKind::Gather),
-                (cell, IntentKind::Defend),
-                (cell - cell.signum(), IntentKind::Build),
-                (cell - cell.signum(), IntentKind::Corridor),
-            ] {
-                assert_eq!(
-                    grid.cell(target)
-                        .is_some_and(|entry| entry.has_owned(intent, owner)),
-                    claimed,
-                    "review {review}: {intent:?} at {target} for {cell}, {decision:?}"
-                );
-            }
+            .collect();
+        let reachability = SwarmReachabilityMap::new(
+            &grid,
+            terrain.iter().copied(),
+            swarms.iter().map(|swarm| (swarm.id, swarm.home)),
+        )
+        .unwrap();
+        Self {
+            grid,
+            reachability,
+            terrain,
+            swarms,
+            bots: Vec::new(),
+            structures: Vec::new(),
+            deposits: Vec::new(),
+            charge: ChargeTuning::default(),
         }
     }
-}
 
-#[test]
-fn replacing_a_stalled_mine_keeps_the_source_that_serves_another_mine() {
-    let owner = SwarmId::PLAYER;
-    let home = world(IVec2::ZERO);
-    let swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let bots = mature_economy_bots(owner, home);
-    let cells = [IVec2::new(0, 3), IVec2::new(3, 0), IVec2::new(-3, 0)];
-    let deposits = std::array::from_fn::<_, 3, _>(|index| DepositState {
-        id: index as u64,
-        owner: (index < 2).then_some(owner),
-        position: world(cells[index]),
-        amount: 72_000,
-        radius: 80.0,
-    });
-    let mut grid = IntentGrid::new(16, 16);
-    let mut controller = Controller::new(owner);
-    let tuning = AutonomyTuning::default();
-    for (tick, independent_source) in [
-        (0, false),
-        (MINE_OBSERVATION_TICKS, false),
-        (MINE_OBSERVATION_TICKS + WORK_WINDOW_TICKS, true),
-    ] {
-        let observe =
-            |_, site: &DepositState, at: MineObservationAt<'_>, work: &mut dyn FnMut() -> bool| {
-                let available = match at {
-                    MineObservationAt::Service { other_gather, .. } => {
-                        site.id == 2
-                            || site.id == 0
-                                && (independent_source || other_gather.contains(&cells[1]))
-                    }
-                    MineObservationAt::Defense(_) => false,
-                };
-                work().then_some(if available {
-                    MineObservation {
-                        source_path: Some(true),
-                        ..saturated_mine()
-                    }
-                } else {
-                    MineObservation {
-                        source_path: Some(false),
-                        ..Default::default()
-                    }
-                })
+    fn at_home() -> Self {
+        Self::new(&[(OWN, IVec2::ZERO)], Vec::new())
+    }
+
+    fn observation(&self, tick: u64) -> Observation<'_> {
+        Observation {
+            tick,
+            finished: false,
+            grid: &self.grid,
+            reachability: &self.reachability,
+            terrain: &self.terrain,
+            swarms: &self.swarms,
+            bots: &self.bots,
+            structures: &self.structures,
+            deposits: &self.deposits,
+            charge: &self.charge,
+            bot_speed: ZONE_BLOCK_SIZE / 5.0,
+        }
+    }
+
+    fn review(
+        &mut self,
+        controller: &mut Controller,
+        tuning: &StrategyTuning,
+        tick: u64,
+    ) -> Decision {
+        let decision = controller.decide(tuning, &self.observation(tick));
+        for edit in &decision.edits {
+            match edit.action {
+                IntentEditAction::Paint => {
+                    self.grid.paint(edit.cell, edit.kind, controller.owner())
+                }
+                IntentEditAction::Erase => {
+                    self.grid.erase(edit.cell, edit.kind, controller.owner())
+                }
             };
-        let decision = controller.decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                bots: &bots,
-                deposits: &deposits,
-                mine_query: Some(&observe),
-                ..empty_state(&grid, tick)
-            },
-        );
-        apply(&mut grid, owner, &decision);
-        let gather = cells.map(|cell| {
-            grid.cell(cell)
-                .unwrap()
-                .has_owned(IntentKind::Gather, owner)
-        });
-        assert_eq!(
-            gather,
-            [true, !independent_source, independent_source],
-            "{decision:?}"
-        );
+        }
+        decision
     }
-}
 
-#[test]
-fn depleted_and_unreachable_deposits_are_removed_without_abandoning_the_others() {
-    use crate::{nanobot::InteractionRegion, navigation::Route};
-
-    let owner = SwarmId::PLAYER;
-    let mut grid = IntentGrid::new(32, 32);
-    let home = world(IVec2::ZERO);
-    let swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let cells = [IVec2::new(4, 0), IVec2::new(0, 4), IVec2::new(-4, 0)];
-    let mut deposits = cells.map(|cell| DepositState {
-        id: (cell.x + 4) as u64,
-        owner: None,
-        position: world(cell),
-        amount: 72_000,
-        radius: 80.0,
-    });
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    for cell in cells {
-        grid.paint(cell, IntentKind::Gather, owner);
+    fn has(&self, owner: SwarmId, cell: IVec2, kind: IntentKind) -> bool {
+        self.grid
+            .cell(cell)
+            .is_some_and(|intent| intent.has_owned(kind, owner))
     }
-    let initial = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    for cell in cells {
-        assert!(
-            grid.cell(cell)
-                .unwrap()
-                .has_owned(IntentKind::Gather, owner)
-        );
-    }
-    let blocked = InteractionRegion::deposit(
-        &bevy::prelude::Transform::from_translation(deposits[1].position.extend(0.0)),
-        deposits[1].radius,
-    )
-    .within_cell(cells[1]);
-    let route = |start: Vec2, goal: RouteGoal, _: &mut dyn FnMut() -> bool| {
-        Some(match goal {
-            RouteGoal::Interaction(region) if region != blocked => {
-                let end = region.approach(start);
-                RouteOutcome::Found(Route {
-                    waypoints: vec![end],
-                    cost: start.distance(end),
-                })
-            }
-            _ => RouteOutcome::Unreachable,
-        })
-    };
-    let interrupted = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            route_query: Some(&route),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &interrupted);
-    assert!(
-        grid.cell(cells[1])
-            .unwrap()
-            .has_owned(IntentKind::Gather, owner)
-    );
-    deposits[0].amount = 0;
-    let terrain = [Obstacle::Rectangle {
-        center: world(cells[1]),
-        half: Vec2::splat(crate::ZONE_BLOCK_SIZE / 2.0),
-    }];
-    let reachability = SwarmReachabilityMap::new(&grid, terrain, [(owner, home)]).unwrap();
-    let revised = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            terrain: &terrain,
-            reachability: Some(&reachability),
-            route_query: Some(&route),
-            ..empty_state(&grid, 2 * WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &revised);
-    for cell in [cells[0], cells[1]] {
-        assert!(
-            !grid
-                .cell(cell)
-                .unwrap()
-                .has_owned(IntentKind::Gather, owner),
-            "unavailable deposit at {cell} retained Gather: {revised:?}"
-        );
-    }
-    assert!(
-        grid.cell(cells[2])
-            .unwrap()
-            .has_owned(IntentKind::Gather, owner)
-    );
-}
 
-#[test]
-fn distant_enemies_do_not_block_rerouting_an_owned_mines_long_corridor() {
-    use crate::navigation::Route;
-
-    let owner = SwarmId::PLAYER;
-    let mut grid = IntentGrid::new(32, 1_024);
-    let home = world(IVec2::ZERO);
-    let swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let west = IVec2::new(-4, 0);
-    let east = IVec2::new(4, 0);
-    let mut deposits = [west, east].map(|cell| DepositState {
-        id: (cell.x + 4) as u64,
-        owner: Some(owner),
-        position: world(cell),
-        amount: 72_000,
-        radius: 80.0,
-    });
-    let tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    let owns = |grid: &IntentGrid, cell, kind| grid.cell(cell).unwrap().has_owned(kind, owner);
-    assert!(owns(&grid, west, IntentKind::Gather));
-    assert!(owns(&grid, east, IntentKind::Gather));
-    assert!(owns(&grid, IVec2::new(2, 0), IntentKind::Corridor));
-
-    deposits[0].amount = 0;
-    let detour = |start: Vec2, goal: RouteGoal, _: &mut dyn FnMut() -> bool| {
-        let RouteGoal::Interaction(region) = goal else {
-            return Some(RouteOutcome::Unreachable);
-        };
-        let waypoints = vec![
-            world(IVec2::new(0, 510)),
-            world(IVec2::new(4, 510)),
-            region.approach(start),
-        ];
-        let cost = std::iter::once(&start)
-            .chain(&waypoints)
-            .zip(&waypoints)
-            .map(|(from, to)| from.distance(*to))
-            .sum();
-        Some(RouteOutcome::Found(Route { waypoints, cost }))
-    };
-    let distant_enemies: Vec<_> = (0..160)
-        .map(|id| BotState {
-            id,
-            owner: SwarmId(2),
-            kind: NanobotType::Worker,
-            position: world(IVec2::new(-8, 0)),
+    fn defenders(&mut self, owner: SwarmId, cell: IVec2, count: usize) {
+        let first_id = self.bots.len();
+        self.bots.extend((0..count).map(|index| BotState {
+            id: (first_id + index) as u64,
+            owner,
+            kind: NanobotType::Defender,
+            position: center(cell),
             health: 100,
             max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .collect();
-    let revised = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            route_query: Some(&detour),
-            bots: &distant_enemies,
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &revised);
-    assert!(
-        !owns(&grid, west, IntentKind::Gather),
-        "depleted mine retained stale paint: {revised:?}"
-    );
-    assert!(owns(&grid, east, IntentKind::Gather));
-    assert!(owns(&grid, IVec2::new(0, 500), IntentKind::Corridor));
-    assert!(!owns(&grid, IVec2::new(2, 0), IntentKind::Corridor));
+            charge: self.charge.max_charge,
+            available: true,
+        }));
+    }
 }
 
-#[test]
-fn income_lead_adds_a_home_push_without_abandoning_the_mine() {
-    let mut grid = IntentGrid::new(64, 64);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let initial_swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(24, 24)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = [owner, enemy]
-        .into_iter()
-        .flat_map(|bot_owner| {
-            let count = if bot_owner == owner { 4 } else { 3 };
-            (0..count).map(move |id| BotState {
-                id: bot_owner.0 as u64 * 10 + id,
-                owner: bot_owner,
-                kind: NanobotType::Defender,
-                position: if bot_owner == owner {
-                    initial_swarms[0].home
-                } else {
-                    initial_swarms[1].home
-                },
-                health: 100,
-                max_health: 100,
-                charge: 1.0,
-                max_charge: 1.0,
-                cargo: 0,
-                displacement: Vec2::ZERO,
-                defender_duty: Default::default(),
-            })
-        })
-        .chain(mature_economy_bots(owner, initial_swarms[0].home))
-        .collect::<Vec<_>>();
-    let deposit = [DepositState {
-        id: 20,
-        owner: None,
-        position: world(IVec2::new(-1, -1)),
-        amount: 72_000,
+fn center(cell: IVec2) -> Vec2 {
+    (cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE
+}
+
+fn deposit(id: u64, cell: IVec2, exclusive: Option<SwarmId>) -> DepositState {
+    DepositState {
+        id,
+        exclusive,
+        position: center(cell),
         radius: 64.0,
-    }];
-    let facility = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(initial_swarms[1].home),
-        kind: StructureKind::Facility,
+        amount: 100,
+    }
+}
+
+fn structure(id: u64, cell: IVec2, kind: StructureKind) -> StructureState {
+    StructureState {
+        id,
+        owner: OWN,
+        kind,
+        planned: false,
+        center: center(cell),
+        half: Vec2::splat(40.0),
         operational: true,
-        health: 100,
-        max_health: 100,
         minerals: 0,
-    };
-    let supply = StructureState {
-        id: 31,
-        kind: StructureKind::Source,
-        position: Some(initial_swarms[1].home + Vec2::X * crate::ZONE_BLOCK_SIZE),
-        ..facility
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &initial_swarms,
-            bots: &bots,
-            structures: &[facility, supply],
-            deposits: &deposit,
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(
-        initial
-            .explanation
-            .contains("claimed neutral Resource Deposit 20")
-    );
-    apply(&mut grid, owner, &initial);
-
-    let supplied_swarms = [
-        SwarmState {
-            mineral_income_per_second: 6.0,
-            ..initial_swarms[0]
-        },
-        initial_swarms[1],
-    ];
-    let pressure = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &supplied_swarms,
-            bots: &bots,
-            structures: &[facility, supply],
-            deposits: &deposit,
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-
-    assert!(pressure.explanation.contains("push enemy home"));
-    assert!(!pressure.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == IVec2::new(24, 24)
-    }));
-    assert!(!pressure.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Erase
-            && edit.kind == IntentKind::Gather
-            && edit.cell == IVec2::new(-1, -1)
-    }));
+    }
 }
 
 #[test]
-fn expansion_prefers_income_after_hauling_and_exposure_costs() {
-    use crate::{nanobot::InteractionRegion, navigation::Route};
+fn reviews_reconcile_own_paint_even_where_foreign_paint_overlaps() {
+    let mut arena = Arena::at_home();
+    let shared_stale = IVec2::new(5, 5);
+    let foreign_only = IVec2::new(6, 5);
+    let own_mine = IVec2::X;
+    for (cell, owner) in [
+        (shared_stale, OWN),
+        (shared_stale, ENEMY),
+        (foreign_only, ENEMY),
+        (own_mine, ENEMY),
+    ] {
+        arena.grid.paint(cell, IntentKind::Gather, owner);
+    }
+    arena.deposits.push(deposit(1, own_mine, Some(OWN)));
 
-    let grid = IntentGrid::new(64, 64);
-    let owner = SwarmId::PLAYER;
-    let home = world(IVec2::ZERO);
-    let swarms = [SwarmState {
-        id: owner,
-        home,
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let poor = IVec2::new(0, -2);
-    let best = IVec2::new(0, 5);
-    let exposed = IVec2::new(5, 0);
-    let costly = IVec2::new(0, 8);
-    let deposits = [
-        (poor, 35),
-        (best, 12_000),
-        (exposed, 12_700),
-        (costly, 40_000),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(id, (cell, amount))| DepositState {
-        id: id as u64,
-        owner: None,
-        position: world(cell),
-        amount,
-        radius: 80.0,
-    })
-    .collect::<Vec<_>>();
-    let terrain = [Obstacle::Circle {
-        center: world(IVec2::new(2, 0)),
-        radius: 230.0,
-    }];
-    let exposed_region = InteractionRegion::deposit(
-        &bevy::prelude::Transform::from_translation(world(exposed).extend(0.0)),
-        80.0,
-    )
-    .within_cell(exposed);
-    let route = |start: Vec2, goal: RouteGoal, _: &mut dyn FnMut() -> bool| {
-        Some(match goal {
-            RouteGoal::Interaction(region) => {
-                let end = region.approach(start);
-                let mut waypoints = Vec::new();
-                if region == exposed_region {
-                    waypoints.extend([world(IVec2::new(2, -1)), world(IVec2::new(3, -1))]);
-                }
-                waypoints.push(end);
-                RouteOutcome::Found(Route {
-                    waypoints,
-                    cost: start.distance(end),
-                })
-            }
-            _ => RouteOutcome::Unreachable,
-        })
+    let mut controller = Controller::new(OWN);
+    let decision = arena.review(&mut controller, &StrategyTuning::default(), 1);
+    let erased_gather: Vec<_> = decision
+        .edits
+        .iter()
+        .filter(|edit| edit.kind == IntentKind::Gather && edit.action == IntentEditAction::Erase)
+        .map(|edit| edit.cell)
+        .collect();
+    assert_eq!(erased_gather, [shared_stale]);
+    assert!(!arena.has(OWN, shared_stale, IntentKind::Gather));
+    assert!(arena.has(OWN, own_mine, IntentKind::Gather));
+    for cell in [shared_stale, foreign_only, own_mine] {
+        assert!(arena.has(ENEMY, cell, IntentKind::Gather));
+    }
+}
+
+#[test]
+fn finished_matches_do_not_review_even_when_requested() {
+    let arena = Arena::at_home();
+    let mut controller = Controller::new(OWN);
+    let tuning = StrategyTuning::default();
+    controller.request_review();
+    let observation = Observation {
+        finished: true,
+        ..arena.observation(1)
     };
-    let choose = |tuning: &AutonomyTuning| {
-        let decision = Controller::new(owner).decide(
-            tuning,
-            &GameState {
-                swarms: &swarms,
-                bots: &mature_economy_bots(owner, swarms[0].home),
-                deposits: &deposits,
-                terrain: &terrain,
-                route_query: Some(&route),
-                ..empty_state(&grid, 0)
-            },
-        );
+    assert!(controller.due(&tuning, observation.tick));
+    assert_eq!(
+        controller.decide(&tuning, &observation),
+        Decision::default()
+    );
+}
+
+#[test]
+fn forced_review_restarts_the_regular_review_period() {
+    let arena = Arena::at_home();
+    let mut controller = Controller::new(OWN);
+    let tuning = StrategyTuning {
+        review_period_ticks: 10,
+        ..Default::default()
+    };
+    assert!(controller.due(&tuning, 1));
+    assert!(
+        controller
+            .decide(&tuning, &arena.observation(1))
+            .explanation
+            .is_some()
+    );
+    assert!(!controller.due(&tuning, 10));
+    assert!(controller.due(&tuning, 11));
+    assert_eq!(
+        controller.decide(&tuning, &arena.observation(3)),
+        Decision::default()
+    );
+    controller.request_review();
+    assert!(controller.due(&tuning, 3));
+    assert!(
+        controller
+            .decide(&tuning, &arena.observation(3))
+            .explanation
+            .is_some()
+    );
+    assert!(!controller.due(&tuning, 12));
+    assert!(controller.due(&tuning, 13));
+}
+
+#[test]
+fn home_mine_and_owned_building_footprints_keep_their_support_paint() {
+    let mut arena = Arena::at_home();
+    let mine = IVec2::new(3, -2);
+    let source = mine + IVec2::Y;
+    let facility = IVec2::new(-3, 2);
+    let sink = IVec2::new(-3, -2);
+    let charger = IVec2::new(5, 3);
+    let plan = IVec2::new(5, -3);
+    arena.deposits.push(deposit(11, mine, Some(OWN)));
+    arena
+        .deposits
+        .push(deposit(12, mine + IVec2::X, Some(ENEMY)));
+    arena.structures.extend([
+        StructureState {
+            center: center(facility) + Vec2::X * ZONE_BLOCK_SIZE / 2.0,
+            ..structure(1, facility, StructureKind::Facility)
+        },
+        structure(2, source, StructureKind::Source),
+        structure(3, sink, StructureKind::Sink),
+        structure(4, charger, StructureKind::Charger),
+        StructureState {
+            planned: true,
+            operational: false,
+            center: center(plan) + Vec2::X * ZONE_BLOCK_SIZE / 2.0,
+            ..structure(5, plan, StructureKind::Charger)
+        },
+    ]);
+    let mut controller = Controller::new(OWN);
+    let tuning = StrategyTuning {
+        build_room_cells: 0,
+        ..Default::default()
+    };
+    let required = [
+        (mine, IntentKind::Gather),
+        (source, IntentKind::Gather),
+        (facility, IntentKind::Build),
+        (facility + IVec2::X, IntentKind::Build),
+        (sink, IntentKind::Build),
+        (charger, IntentKind::Defend),
+        (plan, IntentKind::Defend),
+        (plan + IVec2::X, IntentKind::Defend),
+    ];
+    arena.review(&mut controller, &tuning, 1);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [11]);
+    assert!(!arena.has(OWN, mine + IVec2::X, IntentKind::Gather));
+    arena.structures[0].planned = true;
+    arena.structures[0].operational = false;
+    arena.review(&mut controller, &tuning, 1 + tuning.review_period_ticks);
+    for (cell, kind) in required {
+        assert!(arena.has(OWN, cell, kind), "missing {kind:?} at {cell}");
+    }
+}
+
+#[test]
+fn required_paint_does_not_cross_a_wall_separating_the_swarms() {
+    let own_home = IVec2::new(-2, 0);
+    let enemy_home = IVec2::new(2, 0);
+    let mut arena = Arena::new(
+        &[(OWN, own_home), (ENEMY, enemy_home)],
+        vec![Obstacle::Rectangle {
+            center: Vec2::ZERO,
+            half: Vec2::new(48.0, 10.0 * ZONE_BLOCK_SIZE),
+        }],
+    );
+    arena.structures.extend([
+        structure(1, own_home, StructureKind::Charger),
+        structure(2, enemy_home, StructureKind::Charger),
+    ]);
+    assert!(!arena.reachability.contains(OWN, enemy_home, &arena.grid));
+    assert!(arena.reachability.contains(ENEMY, enemy_home, &arena.grid));
+    let decision = arena.review(&mut Controller::new(OWN), &StrategyTuning::default(), 1);
+    assert!(arena.has(OWN, own_home, IntentKind::Defend));
+    assert!(!arena.has(OWN, enemy_home, IntentKind::Defend));
+    assert!(
         decision
             .edits
             .iter()
-            .filter(|edit| edit.kind == IntentKind::Gather)
-            .map(|edit| edit.cell)
-            .collect::<Vec<_>>()
-    };
-
-    assert_eq!(choose(&AutonomyTuning::default()), [best]);
-    assert_eq!(
-        choose(&AutonomyTuning {
-            strategy_expansion_exposure_cost: 0.0,
-            ..Default::default()
-        }),
-        [exposed],
+            .filter(|edit| edit.action == IntentEditAction::Paint)
+            .all(|edit| arena.reachability.contains(OWN, edit.cell, &arena.grid))
     );
 }
 
 #[test]
-fn authored_terrain_leaves_budget_for_a_coordinated_plan() {
-    let grid = IntentGrid::new(64, 64);
-    let owner = SwarmId::PLAYER;
-    let enemy = SwarmId(1);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: crate::scenario::cell_origin(crate::scenario::PLAYER_CELL),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: crate::scenario::cell_origin(crate::scenario::OPPONENT_CELL),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = NanobotType::ALL
-        .into_iter()
-        .flat_map(|kind| {
-            (0..3).map(move |id| BotState {
-                id: kind as u64 * 3 + id,
-                owner,
-                kind,
-                position: swarms[0].home,
-                health: 100,
-                max_health: 100,
-                charge: 1.0,
-                max_charge: 1.0,
-                cargo: 0,
-                displacement: Vec2::ZERO,
-                defender_duty: Default::default(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let deposit_cells = [
-        crate::scenario::PLAYER_DEPOSIT_CELL,
-        crate::scenario::OPPONENT_DEPOSIT_CELL,
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[0],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[1],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[2],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[3],
-    ];
-    let deposits = deposit_cells
-        .into_iter()
-        .enumerate()
-        .map(|(id, cell)| DepositState {
-            id: id as u64,
-            owner: None,
-            position: crate::scenario::cell_origin(cell),
-            amount: crate::scenario::STARTING_DEPOSIT_AMOUNT,
-            radius: crate::scenario::STARTING_WORK_RADIUS,
-        })
-        .collect::<Vec<_>>();
-    let terrain = crate::scenario::default_rock_geometry()
-        .into_iter()
-        .map(|(rock, transform)| rock.obstacle(&transform))
-        .collect::<Vec<_>>();
-
-    let decision = Controller::new(owner).decide(
-        &crate::tuning::AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            deposits: &deposits,
-            terrain: &terrain,
-            ..empty_state(&grid, 0)
-        },
+fn mine_corridor_connects_home_around_a_rock() {
+    let home = IVec2::new(-3, 0);
+    let mine = IVec2::new(3, 0);
+    let mut arena = Arena::new(
+        &[(OWN, home)],
+        vec![Obstacle::Rectangle {
+            center: center(IVec2::ZERO),
+            half: Vec2::new(256.0, 650.0),
+        }],
     );
-
-    assert!(decision.work_units <= PLANNING_WORK_BUDGET);
-    for kind in IntentKind::ALL {
-        assert!(
-            decision
-                .edits
-                .iter()
-                .any(|edit| edit.action == IntentEditAction::Paint && edit.kind == kind),
-            "authored terrain plan omitted {kind:?} at {} work units with {} rocks",
-            decision.work_units,
-            terrain.len()
-        );
-    }
-}
-
-#[test]
-fn authored_terrain_raid_plans_a_reachable_approach_and_preserves_gather() {
-    let mut grid = IntentGrid::new(64, 64);
-    let owner = SwarmId::PLAYER;
-    let enemy = SwarmId(1);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: crate::scenario::cell_origin(crate::scenario::PLAYER_CELL),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: crate::scenario::cell_origin(crate::scenario::OPPONENT_CELL),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let bots = (0..10)
-        .map(|id| BotState {
-            id,
-            owner,
-            kind: NanobotType::Defender,
-            position: swarms[0].home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        })
-        .collect::<Vec<_>>();
-    let deposit_cells = [
-        crate::scenario::PLAYER_DEPOSIT_CELL,
-        crate::scenario::OPPONENT_DEPOSIT_CELL,
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[0],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[1],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[2],
-        crate::scenario::NEUTRAL_DEPOSIT_CELLS[3],
-    ];
-    for cell in crate::scenario::NEUTRAL_DEPOSIT_CELLS {
-        grid.paint(cell, IntentKind::Gather, enemy);
-    }
-    let deposits = deposit_cells
-        .into_iter()
-        .enumerate()
-        .map(|(id, cell)| DepositState {
-            id: 20 + id as u64,
-            owner: match id {
-                0 => Some(owner),
-                1 => Some(enemy),
-                _ => None,
-            },
-            position: crate::scenario::cell_origin(cell),
-            amount: crate::scenario::STARTING_DEPOSIT_AMOUNT,
-            radius: crate::scenario::STARTING_WORK_RADIUS,
-        })
-        .collect::<Vec<_>>();
-    let structures = [StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(crate::scenario::cell_origin(
-            crate::scenario::OPPONENT_DEPOSIT_CELL,
-        )),
-        kind: StructureKind::Source,
-        operational: true,
-        health: 20,
-        max_health: 100,
-        minerals: 100,
-    }];
-    let terrain = crate::scenario::default_rock_geometry()
-        .into_iter()
-        .map(|(rock, transform)| rock.obstacle(&transform))
-        .collect::<Vec<_>>();
-    let navigation = crate::navigation::Navigation::new(&grid, terrain.clone());
-    let route = |start, goal, allow_work: &mut dyn FnMut() -> bool| {
-        navigation.route_without_paint(start, goal, allow_work)
+    arena.deposits.push(deposit(1, mine, Some(OWN)));
+    let tuning = StrategyTuning {
+        initial_territory: 40,
+        ..Default::default()
     };
-
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &structures,
-            deposits: &deposits,
-            terrain: &terrain,
-            route_query: Some(&route),
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-
-    assert!(
-        decision
-            .explanation
-            .contains("raid enemy Resource Deposit 21"),
-        "{decision:?}"
-    );
-    assert!(decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Gather
-            && edit.cell == crate::scenario::PLAYER_DEPOSIT_CELL
-    }));
-    assert!(!decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == crate::scenario::OPPONENT_DEPOSIT_CELL
-    }));
-    assert!(!decision.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint && edit.cell == crate::scenario::OPPONENT_CELL
-    }));
-    assert!(decision.work_units < PLANNING_WORK_BUDGET);
-}
-
-#[test]
-fn progressing_target_within_owned_defend_coverage_keeps_existing_paint() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let target_cell = IVec2::X;
-    let covered_cell = IVec2::ZERO;
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let friendly_defenders = (0..2).map(|id| BotState {
-        id,
-        owner,
-        kind: NanobotType::Defender,
-        position: swarms[0].home,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    });
-    let target = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(target_cell),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let bots = friendly_defenders.chain([target]).collect::<Vec<_>>();
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(covered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner)),
-        "the moved target cell must be covered by actual owned Defend intent"
-    );
-
-    let moved_progressing = BotState {
-        position: world(covered_cell),
-        health: 80,
-        ..target
-    };
-    let mut bots = bots;
-    bots[0].position = world(target_cell);
-    *bots.last_mut().unwrap() = moved_progressing;
-    let immediate = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    assert!(!immediate.reviewed);
-    assert!(immediate.edits.is_empty());
-
-    let regular = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(regular.reviewed);
-    assert!(
-        regular
-            .explanation
-            .contains("retained hunt remaining Nanobot 50"),
-        "{regular:?}"
-    );
-    assert!(
-        regular.explanation.contains("Frontline at [1, 0]"),
-        "{regular:?}"
-    );
-    assert!(
-        regular.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{regular:?}"
-    );
-    assert!(
-        grid.cell(target_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    );
-    assert!(
-        grid.cell(covered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    );
-}
-
-#[test]
-fn covered_movement_without_damage_gets_one_grace_before_reassessment() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let target_cell = IVec2::X;
-    let covered_cell = IVec2::ZERO;
-    let alternative_cell = IVec2::new(8, 4);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let friendly_defenders = (0..2).map(|id| BotState {
-        id,
-        owner,
-        kind: NanobotType::Defender,
-        position: swarms[0].home,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    });
-    let target = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(target_cell),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let mut bots = friendly_defenders.chain([target]).collect::<Vec<_>>();
-    let alternative = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(alternative_cell)),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 1,
-        max_health: 100,
-        minerals: 1_000,
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(covered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    );
-
-    bots[0].position = world(target_cell);
-    *bots.last_mut().unwrap() = BotState {
-        position: world(covered_cell),
-        ..target
-    };
-    let immediate = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    assert!(!immediate.reviewed);
-    assert!(immediate.edits.is_empty());
-    let grace = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(grace.reviewed);
-    assert!(
-        grace.explanation.contains("stall grace review"),
-        "{grace:?}"
-    );
-    assert!(
-        grace.explanation.contains("Frontline at [1, 0]"),
-        "{grace:?}"
-    );
-    assert!(
-        grace.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{grace:?}"
-    );
-    let reassessed = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS * 2)
-        },
-    );
-    assert!(
-        reassessed
-            .explanation
-            .contains("attack remaining structure 30"),
-        "{reassessed:?}"
-    );
-    assert!(!reassessed.edits.contains(&IntentEdit {
-        action: IntentEditAction::Paint,
-        kind: IntentKind::Defend,
-        cell: alternative_cell,
-    }));
-}
-
-#[test]
-fn progressing_target_that_exits_owned_defend_coverage_is_followed() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let target_cell = IVec2::X;
-    let covered_cell = IVec2::ZERO;
-    let uncovered_cell = IVec2::new(10, 0);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let friendly_defenders = (0..2).map(|id| BotState {
-        id,
-        owner,
-        kind: NanobotType::Defender,
-        position: swarms[0].home,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    });
-    let target = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(target_cell),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let mut bots = friendly_defenders.chain([target]).collect::<Vec<_>>();
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(covered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    );
-    assert!(
-        !grid
-            .cell(uncovered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner)),
-        "the exit must begin outside actual owned Defend coverage"
-    );
-
-    bots[0].position = world(target_cell);
-    *bots.last_mut().unwrap() = BotState {
-        position: world(covered_cell),
-        health: 80,
-        ..target
-    };
-    let covered = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    assert!(!covered.reviewed);
-    assert!(covered.edits.is_empty());
-
-    *bots.last_mut().unwrap() = BotState {
-        position: world(uncovered_cell),
-        health: 60,
-        ..target
-    };
-    let competing_charger = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(IVec2::new(2, 7))),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 1,
-        max_health: 100,
-        minerals: 1_000,
-    };
-    let exited = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[competing_charger],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 2)
-        },
-    );
-    assert!(exited.reviewed);
-    assert!(
-        exited
-            .explanation
-            .contains("retained hunt remaining Nanobot 50"),
-        "exiting the block must preserve a progressing hunt: {}",
-        exited.explanation
-    );
-    assert!(exited.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == target_cell + IVec2::X
-    }));
-    apply(&mut grid, owner, &exited);
-    assert!(!owned_defend_cells(&grid, owner).contains(&(uncovered_cell.x, uncovered_cell.y)));
-
-    let disappeared = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            ..empty_state(&grid, 3)
-        },
-    );
-    assert!(disappeared.reviewed);
-    assert!(
-        !disappeared
-            .explanation
-            .contains("hunt remaining Nanobot 50")
-    );
-}
-
-#[test]
-fn renewed_covered_progress_resets_the_stall_grace() {
-    let mut grid = IntentGrid::new(32, 32);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let target_cell = IVec2::X;
-    let covered_cell = IVec2::ZERO;
-    let alternative_cell = IVec2::new(8, 4);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 2_000,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(IVec2::new(12, 0)),
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let friendly_defenders = (0..2).map(|id| BotState {
-        id,
-        owner,
-        kind: NanobotType::Defender,
-        position: swarms[0].home,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    });
-    let target = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(target_cell),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let mut bots = friendly_defenders.chain([target]).collect::<Vec<_>>();
-    let alternative = StructureState {
-        id: 30,
-        owner: enemy,
-        position: Some(world(alternative_cell)),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 1,
-        max_health: 100,
-        minerals: 3_000,
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(covered_cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    );
-
-    bots[0].position = world(target_cell);
-    *bots.last_mut().unwrap() = BotState {
-        position: world(covered_cell),
-        health: 80,
-        ..target
-    };
-    let immediate = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 1)
-        },
-    );
-    assert!(!immediate.reviewed);
-    assert!(immediate.edits.is_empty());
-    let progress_review = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(
-        progress_review
-            .explanation
-            .contains("attack is progressing"),
-        "{progress_review:?}"
-    );
-    assert!(
-        progress_review.explanation.contains("Frontline at [1, 0]"),
-        "{progress_review:?}"
-    );
-    assert!(
-        progress_review.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{progress_review:?}"
-    );
-    let first_grace = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS * 2)
-        },
-    );
-    assert!(
-        first_grace.explanation.contains("stall grace review"),
-        "{first_grace:?}"
-    );
-    assert!(
-        first_grace.explanation.contains("Frontline at [1, 0]"),
-        "{first_grace:?}"
-    );
-    assert!(
-        first_grace.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{first_grace:?}"
-    );
-
-    bots.last_mut().unwrap().health = 60;
-    let renewed_progress = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS * 3)
-        },
-    );
-    assert!(renewed_progress.reviewed);
-    assert!(
-        renewed_progress
-            .explanation
-            .contains("attack is progressing"),
-        "{renewed_progress:?}"
-    );
-    assert!(
-        renewed_progress.explanation.contains("Frontline at [1, 0]"),
-        "{renewed_progress:?}"
-    );
-    assert!(
-        renewed_progress.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{renewed_progress:?}"
-    );
-    let reset_grace = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS * 4)
-        },
-    );
-    assert!(reset_grace.reviewed);
-    assert!(
-        reset_grace.explanation.contains("stall grace review"),
-        "{reset_grace:?}"
-    );
-    assert!(
-        reset_grace.explanation.contains("Frontline at [1, 0]"),
-        "{reset_grace:?}"
-    );
-    assert!(
-        reset_grace.edits.iter().all(|edit| {
-            edit.action != IntentEditAction::Erase
-                || edit.kind != IntentKind::Defend
-                || ![target_cell, covered_cell].contains(&edit.cell)
-        }),
-        "{reset_grace:?}"
-    );
-    let reassessed = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            structures: &[alternative],
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, WORK_WINDOW_TICKS * 5)
-        },
-    );
-    assert!(
-        reassessed
-            .explanation
-            .contains("attack remaining structure 30"),
-        "{reassessed:?}"
-    );
-    assert!(!reassessed.edits.contains(&IntentEdit {
-        action: IntentEditAction::Paint,
-        kind: IntentKind::Defend,
-        cell: alternative_cell,
-    }));
-}
-
-#[test]
-fn controllers_stop_planning_after_the_match_finishes() {
-    let grid = IntentGrid::new(16, 16);
-    let state = GameState {
-        finished: true,
-        ..empty_state(&grid, 0)
-    };
-
-    let decision =
-        Controller::new(SwarmId(4)).decide(&crate::tuning::AutonomyTuning::default(), &state);
-    assert!(!decision.reviewed);
-    assert!(decision.edits.is_empty());
-    assert_eq!(decision.work_units, 0);
-}
-
-#[test]
-fn mature_funded_force_retains_attack_and_mining_after_expansion() {
-    let mut grid = IntentGrid::new(96, 96);
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let home = world(IVec2::ZERO);
-    let enemy_home = world(IVec2::new(32, 0));
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home,
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: enemy_home,
-            minerals: 0,
-            mineral_income_per_second: 0.0,
-        },
-    ];
-    let economy_bots = mature_economy_bots(owner, home);
-    let deposits = [
-        DepositState {
-            id: 20,
-            owner: None,
-            position: world(IVec2::new(-1, 0)),
-            amount: 72_000,
-            radius: 64.0,
-        },
-        DepositState {
-            id: 21,
-            owner: None,
-            position: world(IVec2::new(4, 0)),
-            amount: 72_000,
-            radius: 64.0,
-        },
-    ];
-    let primary_chain = funded_primary_chain(owner, home, deposits[0]);
-    let enemy_facility = StructureState {
-        id: 40,
-        owner: enemy,
-        position: Some(enemy_home),
-        kind: StructureKind::Facility,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 0,
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &economy_bots,
-            structures: &[primary_chain[0], primary_chain[1], enemy_facility],
-            deposits: &deposits,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(IVec2::new(-1, 0))
-            .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-    );
-    assert!(
-        !grid
-            .cell(IVec2::new(4, 0))
-            .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-    );
-
-    let supplied_swarms = [
-        SwarmState {
-            minerals: 2_000,
-            mineral_income_per_second: 10.0,
-            ..swarms[0]
-        },
-        swarms[1],
-    ];
-    let bots = economy_bots
-        .into_iter()
-        .chain((0..10).map(|id| BotState {
-            id: 100 + id,
-            owner,
-            kind: NanobotType::Defender,
-            position: home,
-            health: 100,
-            max_health: 100,
-            charge: 1.0,
-            max_charge: 1.0,
-            cargo: 0,
-            displacement: Vec2::ZERO,
-            defender_duty: Default::default(),
-        }))
-        .collect::<Vec<_>>();
-    let stocked_source = mine_at(owner, deposits[0].position, saturated_mine());
-    let expansion = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            grid: &grid,
-            swarms: &supplied_swarms,
-            bots: &bots,
-            structures: &[primary_chain[0], primary_chain[1], enemy_facility],
-            deposits: &deposits,
-            mine_query: Some(&stocked_source),
-            supply: Some(supply_state(&supply_gap(owner, 1.0))),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &expansion);
-    for review in 2..=120 {
-        let pressure = controller.decide(
-            &AutonomyTuning::default(),
-            &GameState {
-                swarms: &supplied_swarms,
-                bots: &bots,
-                structures: &[primary_chain[0], primary_chain[1], enemy_facility],
-                deposits: &deposits,
-                ..empty_state(&grid, review * WORK_WINDOW_TICKS)
-            },
-        );
-        assert!(pressure.reviewed);
-        assert!(
-            pressure.explanation.contains("Frontline at"),
-            "pressure decision lacked diagnostic coordinates: {}",
-            pressure.explanation
-        );
-        apply(&mut grid, owner, &pressure);
-        assert!(grid.iter_active_cells().any(|(cell, intent)| {
-            cell == IVec2::ZERO && intent.has_owned(IntentKind::Build, owner)
-        }));
-        assert!(
-            grid.cell(IVec2::ZERO)
-                .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner)),
-            "pressure disappeared at review {review}"
-        );
-        assert!(
-            grid.cell(IVec2::new(-1, 0))
-                .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner)),
-            "pressure abandoned the original mine"
-        );
-        assert!(
-            grid.cell(IVec2::new(4, 0))
-                .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner)),
-            "pressure abandoned the expanded mine"
-        );
-    }
-}
-
-#[test]
-fn live_scoring_review_changes_intent_without_refilling_the_planning_allowance() {
-    let owner = SwarmId::PLAYER;
-    let target = IVec2::new(6, 0);
-    let enemy = BotState {
-        id: 9,
-        owner: SwarmId(2),
-        kind: NanobotType::Worker,
-        position: world(target),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 0,
-            mineral_income_per_second: 10.0,
-        },
-        SwarmState {
-            id: enemy.owner,
-            home: world(target),
-            minerals: 0,
-            mineral_income_per_second: 2.0,
-        },
-    ];
-    let [first, second] = ready_defenders(owner, swarms[0].home);
-    let bots = [first, second, enemy];
-    let mut grid = IntentGrid::new(32, 32);
-    let mut tuning = AutonomyTuning {
-        strategy_defender_baseline: 1,
-        strategy_production_room_cells: 0,
-        ..AutonomyTuning::default()
-    };
-    let mut controller = Controller::new(owner);
-    let initial = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            frontline_support: Default::default(),
-            frontline_service: Some(&one_timely_slot),
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(initial.explanation.contains("push enemy home"));
-    apply(&mut grid, owner, &initial);
-    assert!(
-        grid.cell(IVec2::X)
-            .unwrap()
-            .has_owned(IntentKind::Defend, owner)
-    );
-
-    tuning.strategy_home_income_lead = 10.0;
-    controller.request_tuning_review();
-    let revised = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            bots: &bots,
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(revised.reviewed);
-    assert!(revised.explanation.contains("hold the home economy"));
-    assert!(!revised.explanation.contains("Frontline at"), "{revised:?}");
-    apply(&mut grid, owner, &revised);
-
-    let mut work = initial.work_units + revised.work_units;
-    let mut deferred = false;
-    for _ in 0..PLANNING_WORK_BUDGET {
-        controller.request_tuning_review();
-        let decision = controller.decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                bots: &bots,
-                ..empty_state(&grid, 0)
-            },
-        );
-        work += decision.work_units;
-        if decision.explanation.contains("allowance exhausted") {
-            deferred = true;
-            break;
+    arena.review(&mut Controller::new(OWN), &tuning, 1);
+    assert!(arena.has(OWN, home, IntentKind::Corridor));
+    assert!(!arena.has(OWN, IVec2::ZERO, IntentKind::Corridor));
+    let mut seen = HashSet::from([home]);
+    let mut frontier = vec![home];
+    while let Some(cell) = frontier.pop() {
+        for offset in (-1..=1).flat_map(|x| (-1..=1).map(move |y| IVec2::new(x, y))) {
+            let next = cell + offset;
+            if arena.has(OWN, next, IntentKind::Corridor) && seen.insert(next) {
+                frontier.push(next);
+            }
         }
     }
-    assert!(deferred, "repeated edits must eventually defer planning");
+    assert!(arena.has(OWN, mine, IntentKind::Gather));
     assert!(
-        work <= PLANNING_WORK_BUDGET,
-        "tuning reviews share the existing bounded allowance"
+        seen.iter()
+            .any(|cell| (*cell - mine).abs().max_element() == 1),
+        "the mine must touch the connected Corridor: {seen:?}"
     );
 }
 
 #[test]
-fn an_unstaffed_swarm_does_not_select_a_finishing_attack() {
-    let owner = SwarmId::PLAYER;
-    let grid = IntentGrid::new(32, 32);
-    let facility = StructureState {
-        id: 30,
-        owner: SwarmId(2),
-        position: Some(world(IVec2::new(6, 0))),
-        kind: StructureKind::Facility,
-        operational: false,
-        health: 100,
-        max_health: 100,
-        minerals: 0,
+fn banked_expansion_waits_for_saturation_at_the_mine_target() {
+    let mut arena = Arena::at_home();
+    let home = IVec2::NEG_X;
+    let neutral = IVec2::new(5, 0);
+    arena
+        .deposits
+        .extend([deposit(1, home, Some(OWN)), deposit(2, neutral, None)]);
+    let tuning = StrategyTuning {
+        early_expansion_ticks: 0,
+        expansion_mines: 1,
+        ..Default::default()
     };
-    let mut controller = Controller::new(owner);
-    let decision = controller.decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &[SwarmState {
-                id: owner,
-                home: world(IVec2::ZERO),
-                minerals: 0,
-                mineral_income_per_second: 0.0,
-            }],
-            structures: &[facility],
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert_eq!(
-        controller.current_objective(),
-        Some(Objective::HoldHome),
-        "{decision:?}"
-    );
+    arena.swarms[0].banked = tuning.claim_bank;
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1]);
+    assert!(!arena.has(OWN, neutral, IntentKind::Gather));
+
+    arena.swarms[0].gather_quota = crate::nanobot::gather_worker_slots(arena.deposits[0].radius);
+    arena.review(&mut controller, &tuning, 1 + tuning.review_period_ticks);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1, 2]);
+    assert!(arena.has(OWN, neutral, IntentKind::Gather));
 }
 
 #[test]
-fn wounded_target_priority_uses_the_edited_health_maximum() {
-    let owner = SwarmId::PLAYER;
-    let enemy = SwarmId(2);
-    let grid = IntentGrid::new(32, 32);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let [first, second] = ready_defenders(owner, swarms[0].home);
-    let mut structure = StructureState {
-        id: 9,
-        owner: enemy,
-        position: Some(world(IVec2::new(6, 0))),
-        kind: StructureKind::Facility,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 0,
+fn replacing_an_exhausted_mine_reconciles_its_corridor_in_the_same_review() {
+    let mut arena = Arena::at_home();
+    let old = 5 * IVec2::X;
+    let retained = 5 * IVec2::NEG_X;
+    let replacement = 5 * IVec2::NEG_Y;
+    let old_corridor = old - IVec2::X;
+    arena.grid.paint(old_corridor, IntentKind::Corridor, ENEMY);
+    arena.deposits.extend([
+        deposit(1, old, Some(OWN)),
+        deposit(2, retained, Some(OWN)),
+        deposit(3, replacement, None),
+    ]);
+    let tuning = StrategyTuning {
+        early_expansion_ticks: 0,
+        expansion_mines: 2,
+        ..Default::default()
     };
-    let tuning = AutonomyTuning::default();
-    let nearer_structure = StructureState {
-        id: 10,
-        position: Some(world(IVec2::new(5, 0))),
-        ..structure
-    };
-    let decide_structure = |target| {
-        Controller::new(owner).decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                structures: &[target, nearer_structure],
-                bots: &[first, second],
-                ..empty_state(&grid, 0)
-            },
-        )
-    };
-    assert!(
-        decide_structure(structure)
-            .explanation
-            .contains("attack remaining structure 10")
-    );
-    structure.max_health = 200;
-    assert!(
-        decide_structure(structure)
-            .explanation
-            .contains("attack remaining structure 9"),
-        "half-health logistics must receive its wound priority with a larger maximum"
-    );
+    arena.swarms[0].banked = tuning.claim_bank;
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1, 2]);
+    assert!(arena.has(OWN, old_corridor, IntentKind::Corridor));
 
-    let mut bot = BotState {
-        id: 12,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(IVec2::new(6, 0)),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let nearer_bot = BotState {
-        id: 13,
-        position: world(IVec2::new(5, 0)),
-        ..bot
-    };
-    let decide_bot = |target| {
-        Controller::new(owner).decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                bots: &[first, second, target, nearer_bot],
-                ..empty_state(&grid, 0)
-            },
-        )
-    };
-    assert!(
-        decide_bot(bot)
-            .explanation
-            .contains("hunt remaining Nanobot 13")
-    );
-    bot.max_health = 200;
-    assert!(
-        decide_bot(bot)
-            .explanation
-            .contains("hunt remaining Nanobot 12"),
-        "half-health Nanobots must receive their wound priority with a larger maximum"
-    );
-}
-
-fn owned_defend_cells(grid: &IntentGrid, owner: SwarmId) -> BTreeSet<(i32, i32)> {
-    grid.iter_active_cells()
-        .filter(|(_, cell)| cell.has_owned(IntentKind::Defend, owner))
-        .map(|(cell, _)| (cell.x, cell.y))
-        .collect()
+    arena.deposits[0].amount = 0;
+    arena.review(&mut controller, &tuning, 1 + tuning.review_period_ticks);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [2, 3]);
+    assert!(arena.has(OWN, retained, IntentKind::Gather));
+    assert!(arena.has(OWN, replacement, IntentKind::Gather));
+    assert!(!arena.has(OWN, old, IntentKind::Gather));
+    assert!(!arena.has(OWN, old_corridor, IntentKind::Corridor));
+    assert!(arena.has(ENEMY, old_corridor, IntentKind::Corridor));
 }
 
 #[test]
-fn a_contest_keeps_an_established_mine_and_claims_a_different_free_deposit() {
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let established = IVec2::new(-5, 0);
-    let contested = IVec2::new(3, 6);
-    let free = IVec2::new(-4, -5);
-    let mut grid = IntentGrid::new(32, 32);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 0,
-        mineral_income_per_second: 0.0,
-    }];
-    let deposits = [
-        DepositState {
-            id: 10,
-            owner: Some(owner),
-            position: world(established),
-            amount: 70_000,
-            radius: 100.0,
-        },
-        DepositState {
-            id: 20,
-            owner: None,
-            position: world(contested),
-            amount: 70_000,
-            radius: 100.0,
-        },
-        DepositState {
-            id: 30,
-            owner: None,
-            position: world(free),
-            amount: 70_000,
-            radius: 100.0,
-        },
-    ];
-    let mut controller = Controller::new(owner);
-    let tuning = AutonomyTuning::default();
-    let approaching = [BotState {
-        id: 40,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(contested + IVec2::X),
-        health: 100,
-        max_health: 100,
-        charge: 0.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: -Vec2::X,
-        defender_duty: Default::default(),
-    }];
-    let opening = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            bots: &approaching,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &opening);
-    let has = |grid: &IntentGrid, cell, kind| {
-        grid.cell(cell)
-            .is_some_and(|cell| cell.has_owned(kind, owner))
+fn build_room_preserves_the_base_site_as_the_bank_changes() {
+    let mut arena = Arena::at_home();
+    let site = 2 * IVec2::X;
+    arena.grid.paint(site, IntentKind::Build, OWN);
+    arena
+        .structures
+        .push(structure(1, IVec2::ZERO, StructureKind::Facility));
+    let tuning = StrategyTuning {
+        build_room_cells: 1,
+        ..Default::default()
     };
-    assert!(has(&grid, established, IntentKind::Gather));
-    assert!(
-        !has(&grid, free, IntentKind::Gather),
-        "first mine is still starting"
-    );
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert!(arena.has(OWN, site, IntentKind::Build));
 
-    let mine = mine_at(owner, deposits[0].position, saturated_mine());
-    let bots = mature_economy_bots(owner, Vec2::ZERO)
-        .into_iter()
-        .chain(approaching)
-        .collect::<Vec<_>>();
-    let expanded = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            bots: &bots,
-            mine_query: Some(&mine),
-            supply: Some(supply_state(&supply_gap(owner, 1.0))),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    apply(&mut grid, owner, &expanded);
-    assert!(has(&grid, free, IntentKind::Gather), "{expanded:?}");
-    assert!(has(&grid, established, IntentKind::Gather));
-    assert!(
-        expanded
-            .explanation
-            .contains("contest neutral Resource Deposit 20"),
-        "{expanded:?}"
-    );
-    assert!(!has(&grid, contested, IntentKind::Gather));
-}
-
-#[test]
-fn undefended_enemy_deposit_is_denied_after_a_supplied_advance_and_can_be_raided_after_reclaim() {
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let enemy_mine = IVec2::new(2, 0);
-    let enemy_home = IVec2::new(8, -3);
-    let mut grid = IntentGrid::new(32, 32);
-    grid.paint(enemy_mine, IntentKind::Gather, enemy);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 100,
-            mineral_income_per_second: 100.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(enemy_home),
-            minerals: 100,
-            mineral_income_per_second: 1.0,
-        },
-    ];
-    let deposit = DepositState {
-        id: 30,
-        owner: None,
-        position: world(enemy_mine),
-        amount: 70_000,
-        radius: 100.0,
-    };
-    let facility = StructureState {
-        id: 40,
-        owner: enemy,
-        position: Some(world(enemy_home)),
-        kind: StructureKind::Facility,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 40,
-    };
-    let structures = [
-        facility,
-        StructureState {
-            id: 41,
-            kind: StructureKind::Source,
-            position: Some(world(enemy_home + IVec2::X)),
-            ..facility
-        },
-    ];
-    let mut controller = Controller::new(owner);
-    let tuning = AutonomyTuning {
-        controller_switch_margin: 1.0,
-        controller_switch_bias: 0.0,
-        ..AutonomyTuning::default()
-    };
-    let mut review = |grid: &mut IntentGrid, position, review| {
-        let decision = controller.decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                deposits: &[deposit],
-                structures: &structures,
-                bots: &ready_defenders(owner, world(position)),
-                frontline_support: Default::default(),
-                frontline_service: Some(&one_timely_slot),
-                ..empty_state(grid, review * WORK_WINDOW_TICKS)
-            },
-        );
-        apply(grid, owner, &decision);
-        (decision, controller.current_objective())
-    };
-
-    let owns_defend = |grid: &IntentGrid, cell| {
-        grid.cell(cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner))
-    };
-    let raid = Some(Objective::DenyDeposit(deposit.id));
-    let push_home = Some(Objective::PushHome(enemy));
-    for tick in 0..2 {
-        let (decision, objective) = review(&mut grid, IVec2::ZERO, tick);
-        assert_eq!(objective, raid, "{decision:?}");
-        assert!(owns_defend(&grid, IVec2::X), "{decision:?}");
-        assert!(!owns_defend(&grid, enemy_mine), "{decision:?}");
-    }
-
-    let (advanced, objective) = review(&mut grid, IVec2::X, 2);
-    assert_eq!(objective, raid, "{advanced:?}");
-    assert!(owns_defend(&grid, enemy_mine), "{advanced:?}");
-    assert!(
-        grid.cell(enemy_mine)
-            .unwrap()
-            .has_owned(IntentKind::Gather, enemy)
-    );
-
-    let (secured, objective) = review(&mut grid, enemy_mine, 3);
-    assert_eq!(objective, push_home, "{secured:?}");
-    assert!(owns_defend(&grid, enemy_mine + IVec2::X), "{secured:?}");
-    assert!(
-        !grid
-            .cell(enemy_home)
-            .unwrap()
-            .has_owned(IntentKind::Defend, owner)
-    );
-    assert!(
-        grid.cell(enemy_mine)
-            .unwrap()
-            .has_owned(IntentKind::Gather, enemy)
-    );
-
-    grid.erase(enemy_mine, IntentKind::Gather, enemy);
-    let (released, objective) = review(&mut grid, enemy_mine, 4);
-    assert_eq!(objective, push_home, "{released:?}");
-    grid.paint(enemy_mine, IntentKind::Gather, enemy);
-    let (reclaimed, objective) = review(&mut grid, enemy_mine, 5);
-    assert_eq!(objective, raid, "{reclaimed:?}");
-}
-
-#[test]
-fn a_hostile_near_an_unreachable_mine_does_not_preempt_an_income_backed_home_push() {
-    use crate::navigation::Route;
-    let owner = SwarmId::PLAYER;
-    let enemy = SwarmId(9);
-    let grid = IntentGrid::new(8, 8);
-    let home = world(IVec2::new(-3, 0));
-    let enemy_home = world(IVec2::new(-3, 3));
-    let wall = Obstacle::Rectangle {
-        center: Vec2::ZERO,
-        half: Vec2::new(36.0, 8_000.0),
-    };
-    let reachability = SwarmReachabilityMap::new(&grid, [wall], [(owner, home)]).unwrap();
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home,
-            minerals: 100,
-            mineral_income_per_second: 100.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: enemy_home,
-            minerals: 100,
-            mineral_income_per_second: 1.0,
-        },
-    ];
-    let deposit = DepositState {
-        id: 8,
-        owner: Some(enemy),
-        position: Vec2::new(180.0, 256.0),
-        amount: 70_000,
-        radius: 80.0,
-    };
-    let facility = StructureState {
-        id: 9,
-        owner: enemy,
-        position: Some(enemy_home),
-        kind: StructureKind::Facility,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 100,
-    };
-    let hauler = BotState {
-        id: 10,
-        owner: enemy,
-        position: Vec2::new(-100.0, 256.0),
-        kind: NanobotType::Hauler,
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let route = |start, goal, _: &mut dyn FnMut() -> bool| {
-        let end = match goal {
-            RouteGoal::Point(point) | RouteGoal::Range { center: point, .. } => point,
-            RouteGoal::Interaction(_) => return Some(RouteOutcome::Unreachable),
-        };
-        Some(RouteOutcome::Found(Route {
-            waypoints: vec![end],
-            cost: end.distance(start),
-        }))
-    };
-    let [first, second] = ready_defenders(owner, home);
-    let supply = StructureState {
-        id: 11,
-        kind: StructureKind::Source,
-        position: Some(deposit.position),
-        ..facility
-    };
-    let decision = Controller::new(owner).decide(
-        &AutonomyTuning::default(),
-        &GameState {
-            swarms: &swarms,
-            bots: &[first, second, hauler],
-            structures: &[facility, supply],
-            deposits: &[deposit],
-            reachability: Some(&reachability),
-            route_query: Some(&route),
-            terrain: &[wall],
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(
-        decision.explanation.contains("push enemy home"),
-        "{decision:?}"
-    );
-}
-
-#[test]
-fn military_priorities_protect_expansion_before_attacking_home() {
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let mine = IVec2::new(-5, 0);
-    let neutral = IVec2::new(2, 6);
-    let enemy_mine = IVec2::new(8, 4);
-    let enemy_home = IVec2::new(10, -5);
-    let mut grid = IntentGrid::new(32, 32);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 100,
-            mineral_income_per_second: 100.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(enemy_home),
-            minerals: 100,
-            mineral_income_per_second: 1.0,
-        },
-    ];
-    let main_deposit = DepositState {
-        id: 10,
-        owner: Some(owner),
-        position: world(mine),
-        amount: 70_000,
-        radius: 100.0,
-    };
-    let enemy_deposit = DepositState {
-        id: 20,
-        owner: None,
-        position: world(enemy_mine),
-        ..main_deposit
-    };
-    let contested_deposit = DepositState {
-        id: 30,
-        owner: None,
-        position: world(neutral),
-        ..main_deposit
-    };
-    grid.paint(enemy_mine, IntentKind::Gather, enemy);
-    let raid_target = StructureState {
-        id: 21,
-        owner: enemy,
-        position: Some(world(enemy_mine + IVec2::Y)),
-        kind: StructureKind::Source,
-        operational: true,
-        health: 80,
-        max_health: 100,
-        minerals: 40,
-    };
-    let own_source = StructureState {
-        id: 11,
-        owner,
-        position: Some(world(mine)),
-        ..raid_target
-    };
-    let home_facility = StructureState {
-        id: 25,
-        position: Some(world(enemy_home)),
-        kind: StructureKind::Facility,
-        ..raid_target
-    };
-    let intruder = BotState {
-        id: 50,
-        owner: enemy,
-        kind: NanobotType::Defender,
-        position: world(mine + IVec2::X),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let approaching = BotState {
-        id: 51,
-        kind: NanobotType::Worker,
-        position: world(neutral + IVec2::X),
-        displacement: -Vec2::X,
-        ..intruder
-    };
-    let leaving = BotState {
-        displacement: Vec2::X,
-        ..approaching
-    };
-    let tuning = AutonomyTuning {
-        strategy_raid_distance_cost: 1_000.0,
-        ..AutonomyTuning::default()
-    };
-    let attacked_mine = MineObservation {
-        pressure: MinePressure {
-            recent_damage: [0, 10],
-            ..Default::default()
-        },
-        ..saturated_mine()
-    };
-    let decide = |deposits: &[DepositState], structures: &[StructureState], bots: &[BotState]| {
-        let mine = mine_at(
-            owner,
-            main_deposit.position,
-            if bots.contains(&intruder) {
-                attacked_mine
-            } else {
-                saturated_mine()
-            },
-        );
-        Controller::new(owner).decide(
-            &tuning,
-            &GameState {
-                swarms: &swarms,
-                deposits,
-                structures,
-                bots,
-                mine_query: Some(&mine),
-                supply: Some(supply_state(&supply_gap(owner, 1.0))),
-                ..empty_state(&grid, 0)
-            },
-        )
-    };
-    let deposits = [main_deposit, enemy_deposit, contested_deposit];
-    let structures = [own_source, home_facility, raid_target];
-
-    let friendly_bots = (0..256).map(|id| BotState {
-        id: id + 100,
-        owner,
-        position: world(IVec2::ZERO),
-        ..intruder
-    });
-    let ready_force = friendly_bots.clone().take(2).collect::<Vec<_>>();
-    let defense_bots: Vec<_> = friendly_bots
-        .clone()
-        .chain([intruder, approaching])
-        .collect();
-    let defense = decide(&deposits, &structures, &defense_bots);
-    assert!(
-        defense
-            .explanation
-            .contains("defend owned Resource Deposit 10"),
-        "{defense:?}"
-    );
-    assert!(defense.explanation.contains("owned Resource Deposits [10]"));
-    assert!(
-        defense
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Defend && edit.cell == mine + IVec2::X })
-    );
-    assert!(
-        !defense
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Gather && edit.cell == neutral })
-    );
-
-    let mine_approaches = |_, goal, _: &mut dyn FnMut() -> bool| {
-        Some(match goal {
-            RouteGoal::Range { .. } => RouteOutcome::Unreachable,
-            _ => RouteOutcome::Found(crate::navigation::Route {
-                waypoints: vec![world(neutral)],
-                cost: world(neutral).distance(swarms[0].home),
-            }),
-        })
-    };
-    let contest_bots: Vec<_> = friendly_bots.chain([approaching]).collect();
-    let contest = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits,
-            structures: &structures,
-            bots: &contest_bots,
-            route_query: Some(&mine_approaches),
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(
-        contest
-            .explanation
-            .contains("contest neutral Resource Deposit 30"),
-        "{contest:?}"
-    );
-    assert!(
-        !contest
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Defend && edit.cell == neutral })
-    );
-
-    assert!(
-        !contest
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Gather && edit.cell == neutral })
-    );
-
-    let expansion_bots = mature_economy_bots(owner, swarms[0].home)
-        .into_iter()
-        .chain([leaving])
-        .collect::<Vec<_>>();
-    let expansion = decide(&deposits, &structures, &expansion_bots);
-    assert!(
-        expansion
-            .explanation
-            .contains("claimed neutral Resource Deposit 30"),
-        "{expansion:?}"
-    );
-
-    let raid = decide(&deposits[..2], &structures, &ready_force);
-    assert!(
-        raid.explanation.contains("raid enemy Resource Deposit 20"),
-        "{raid:?}"
-    );
-    assert!(
-        !raid
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Defend && edit.cell == enemy_mine + IVec2::Y })
-    );
-
-    let home = decide(&deposits[..1], &structures, &ready_force);
-    assert!(home.explanation.contains("push enemy home"), "{home:?}");
-    assert!(
-        !home
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Defend && edit.cell == enemy_home })
-    );
-
-    let blocked_approach = |start, goal, _: &mut dyn FnMut() -> bool| {
-        let end = match goal {
-            RouteGoal::Range { center, .. } if Some(center) == raid_target.position => {
-                return Some(RouteOutcome::Unreachable);
-            }
-            RouteGoal::Range { center, .. } | RouteGoal::Point(center) => center,
-            RouteGoal::Interaction(region) => region.approach(start),
-        };
-        Some(RouteOutcome::Found(crate::navigation::Route {
-            waypoints: vec![end],
-            cost: end.distance(start),
-        }))
-    };
-    let reachable_home = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits[..2],
-            structures: &structures,
-            bots: &ready_force,
-            route_query: Some(&blocked_approach),
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(
-        reachable_home.explanation.contains("push enemy home"),
-        "{reachable_home:?}"
-    );
-    assert!(
-        !reachable_home
-            .edits
-            .iter()
-            .any(|edit| { edit.kind == IntentKind::Defend && edit.cell == enemy_home })
-    );
-
-    let mut controller = Controller::new(owner);
-    let raid = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits[..2],
-            structures: &structures,
-            bots: &ready_force,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &raid);
-    let damaged_mine = StructureState {
-        health: 20,
-        ..raid_target
-    };
-    let observed_attack = mine_at(owner, main_deposit.position, attacked_mine);
-    let defend = controller.decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            deposits: &deposits[..2],
-            structures: &[own_source, home_facility, damaged_mine],
-            bots: &[intruder],
-            mine_query: Some(&observed_attack),
-            ..empty_state(&grid, WORK_WINDOW_TICKS)
-        },
-    );
-    assert!(
-        defend
-            .explanation
-            .contains("defend owned Resource Deposit 10")
-    );
-    apply(&mut grid, owner, &defend);
-    assert!(
-        grid.cell(mine + IVec2::X)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Defend, owner)),
-        "{defend:?}"
-    );
-}
-
-#[test]
-fn healthy_enemy_home_requires_a_live_tuned_income_lead() {
-    let owner = SwarmId(4);
-    let enemy = SwarmId(9);
-    let enemy_home = IVec2::new(8, 0);
-    let grid = IntentGrid::new(32, 32);
-    let mut tuning = AutonomyTuning::default();
-    let mut controller = Controller::new(owner);
-    let swarms = [
-        SwarmState {
-            id: owner,
-            home: world(IVec2::ZERO),
-            minerals: 10_000,
-            mineral_income_per_second: 15.0,
-        },
-        SwarmState {
-            id: enemy,
-            home: world(enemy_home),
-            minerals: 0,
-            mineral_income_per_second: 10.0,
-        },
-    ];
-    let facility = StructureState {
-        id: 1,
-        owner: enemy,
-        position: Some(world(enemy_home)),
-        kind: StructureKind::Facility,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: 0,
-    };
-    let structures = [
-        facility,
-        StructureState {
-            id: 3,
-            kind: StructureKind::Source,
-            position: Some(facility.position.unwrap() + Vec2::X * crate::ZONE_BLOCK_SIZE),
-            ..facility
-        },
-    ];
-    let [first, second] = ready_defenders(owner, swarms[0].home);
-    tuning.strategy_home_income_lead = 5.0;
-    let state = GameState {
-        swarms: &swarms,
-        structures: &structures,
-        bots: &[first, second],
-        ..empty_state(&grid, 0)
-    };
-
-    let hold = controller.decide(&tuning, &state);
-    assert!(
-        hold.explanation.contains("hold the home economy"),
-        "{hold:?}"
-    );
-    assert!(!hold.edits.iter().any(|edit| edit.cell == enemy_home));
-
-    tuning.strategy_home_income_lead = 4.9;
-    controller.request_tuning_review();
-    let push = controller.decide(
-        &tuning,
-        &GameState {
-            grid: &grid,
-            ..state
-        },
-    );
-    assert!(push.explanation.contains("push enemy home"), "{push:?}");
-    assert!(!push.edits.iter().any(|edit| {
-        edit.action == IntentEditAction::Paint
-            && edit.kind == IntentKind::Defend
-            && edit.cell == enemy_home
-    }));
-
-    let survivor = BotState {
-        id: 2,
-        owner: enemy,
-        kind: NanobotType::Worker,
-        position: world(enemy_home + IVec2::Y * 6),
-        health: 100,
-        max_health: 100,
-        charge: 1.0,
-        max_charge: 1.0,
-        cargo: 0,
-        displacement: Vec2::ZERO,
-        defender_duty: Default::default(),
-    };
-    let cleanup = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &[
-                swarms[0],
-                SwarmState {
-                    mineral_income_per_second: 0.0,
-                    ..swarms[1]
-                },
-            ],
-            bots: &[first, second, survivor],
-            ..empty_state(&grid, 0)
-        },
-    );
-    assert!(
-        cleanup.explanation.contains("hunt remaining Nanobot 2"),
-        "{cleanup:?}"
-    );
-}
-
-#[test]
-fn charger_support_requires_room_for_its_entire_footprint() {
-    use super::{
-        lifecycle::WorkBudget,
-        spending::{DefenderBudget, keep_charger_support},
-    };
-    use crate::nanobot::PlannedKind;
-
-    let owner = SwarmId::PLAYER;
-    let left = IVec2::new(5, 4);
-    let right = left + IVec2::X;
-    let edge = world(left) + Vec2::X * crate::ZONE_BLOCK_SIZE / 2.0;
-    let position = PlannedKind::Charger
-        .footprint_transform(edge.extend(0.0))
-        .translation
-        .truncate();
-    let mut grid = IntentGrid::new(24, 24);
-    assert!(grid.paint(left, IntentKind::Defend, owner));
-    let tuning = AutonomyTuning::default();
-    let charger = StructureState {
-        id: 27,
-        owner,
-        position: Some(position),
-        kind: StructureKind::Charger,
-        operational: false,
-        health: 100,
-        max_health: 100,
-        minerals: tuning.strategy_charger_reserve,
-    };
-    let state = GameState {
-        structures: &[charger],
-        ..empty_state(&grid, 0)
-    };
-    let mut budget = WorkBudget::planning(0);
-    let defense = DefenderBudget::estimate(&tuning, owner, None, &state, &mut budget);
-    let mut desired = HashSet::new();
-    let mut support_with_capacity = |paint_capacity, desired: &mut HashSet<_>| {
-        keep_charger_support(
-            &defense,
-            None,
-            tuning.strategy_charger_reserve,
-            owner,
-            &state,
-            desired,
-            paint_capacity,
-            &mut budget,
-        )
-    };
-
-    assert_eq!(support_with_capacity(1, &mut desired), None);
-    assert!(
-        desired.is_empty(),
-        "an incomplete footprint requests no paint"
-    );
-
-    assert_eq!(support_with_capacity(3, &mut desired), Some(charger.id));
-    assert_eq!(
-        desired,
-        HashSet::from([
-            DesiredIntent {
-                cell: left,
-                kind: IntentKind::Defend
-            },
-            DesiredIntent {
-                cell: right,
-                kind: IntentKind::Defend
-            },
-            DesiredIntent {
-                cell: left,
-                kind: IntentKind::Corridor
-            },
-        ]),
-    );
-}
-
-#[test]
-fn operational_charger_stays_covered_when_mineral_reserves_fall() {
-    let owner = SwarmId::PLAYER;
-    let home = IVec2::ZERO;
-    let charger_cell = IVec2::new(6, 4);
-    let mut grid = IntentGrid::new(24, 24);
-    let mut controller = Controller::new(owner);
-    let tuning = AutonomyTuning::default();
-    let mut swarms = [SwarmState {
-        id: owner,
-        home: world(home),
-        minerals: tuning.strategy_mineral_reserve,
-        mineral_income_per_second: 0.0,
-    }];
-    let primary = StructureState {
-        id: 27,
-        owner,
-        position: Some(world(charger_cell)),
-        kind: StructureKind::Charger,
-        operational: true,
-        health: 100,
-        max_health: 100,
-        minerals: tuning.strategy_charger_reserve,
-    };
-    let chargers = [
-        primary,
-        StructureState {
-            id: primary.id + 1,
-            position: Some(world(charger_cell + IVec2::X)),
-            ..primary
-        },
-    ];
-    let mut review =
-        |grid: &mut IntentGrid, swarms: &[SwarmState], chargers: &[StructureState], tick| {
-            let decision = controller.decide(
-                &tuning,
-                &GameState {
-                    swarms,
-                    structures: chargers,
-                    ..empty_state(grid, tick)
-                },
-            );
-            apply(grid, owner, &decision);
-            assert!(
-                grid.cell(charger_cell)
-                    .is_some_and(|cell| cell.has_owned(IntentKind::Defend, owner)),
-                "the operational Charger remains accessible through the review"
-            );
-        };
-    review(&mut grid, &swarms, &chargers, 0);
-    swarms[0].mineral_income_per_second = 12.0;
-    swarms[0].minerals = tuning.strategy_mineral_reserve - 1;
-    review(&mut grid, &swarms, &chargers, WORK_WINDOW_TICKS);
-}
-
-#[test]
-fn empty_chargers_do_not_create_demand_for_an_unaffordable_army() {
-    let owner = SwarmId::PLAYER;
-    let mut grid = IntentGrid::new(24, 24);
-    let swarms = [SwarmState {
-        id: owner,
-        home: world(IVec2::ZERO),
-        minerals: 4_000,
-        mineral_income_per_second: 30.0,
-    }];
-    let chargers = (-5..=5)
-        .map(|row| StructureState {
-            id: (row + 10) as u64,
-            owner,
-            position: Some(world(IVec2::new(8, row))),
-            kind: StructureKind::Charger,
-            operational: true,
-            health: 100,
-            max_health: 100,
-            minerals: 0,
-        })
-        .collect::<Vec<_>>();
-    let tuning = AutonomyTuning::default();
-    let decision = Controller::new(owner).decide(
-        &tuning,
-        &GameState {
-            swarms: &swarms,
-            structures: &chargers,
-            ..empty_state(&grid, 0)
-        },
-    );
-    apply(&mut grid, owner, &decision);
-    let territory = grid
+    arena.swarms[0].banked = tuning.bank_high;
+    arena.review(&mut controller, &tuning, 1 + tuning.review_period_ticks);
+    let build: HashSet<_> = arena
+        .grid
         .iter_active_cells()
-        .filter(|(_, cell)| {
-            IntentKind::ALL
-                .iter()
-                .any(|&kind| cell.has_owned(kind, owner))
-        })
-        .count();
-    assert!(territory.div_ceil(2) <= tuning.strategy_defender_baseline as usize);
+        .filter_map(|(cell, intent)| intent.has_owned(IntentKind::Build, OWN).then_some(cell))
+        .collect();
+    assert_eq!(build, HashSet::from([IVec2::ZERO, site]));
+}
+
+#[test]
+fn frontline_claims_a_held_deposit_before_economic_expansion_is_allowed() {
+    let mut arena = Arena::new(&[(OWN, IVec2::ZERO), (ENEMY, IVec2::new(6, 0))], Vec::new());
+    let home_mine = IVec2::NEG_X;
+    let neutral = IVec2::new(2, 0);
+    arena.grid.paint(IVec2::ZERO, IntentKind::Defend, OWN);
+    arena
+        .structures
+        .push(structure(5, IVec2::ZERO, StructureKind::Charger));
+    arena
+        .deposits
+        .extend([deposit(1, home_mine, Some(OWN)), deposit(2, neutral, None)]);
+    arena.defenders(ENEMY, neutral, 1);
+    let tuning = StrategyTuning {
+        charger_reach_cells: 1,
+        expansion_mines: 1,
+        review_period_ticks: 1,
+        ..Default::default()
+    };
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1]);
+    arena.defenders(OWN, IVec2::X, 4);
+    arena.review(&mut controller, &tuning, 2);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1]);
+    arena.review(&mut controller, &tuning, 3);
+    assert_eq!(controller.claimed_mines().collect::<Vec<_>>(), [1, 2]);
+    assert!(arena.has(OWN, neutral, IntentKind::Gather));
+}
+
+#[test]
+fn frontline_advances_with_local_superiority_and_falls_back_when_outnumbered() {
+    let target = 5 * IVec2::X;
+    let edge = 3 * IVec2::X;
+    let mut arena = Arena::new(&[(OWN, IVec2::ZERO), (ENEMY, target)], Vec::new());
+    arena.grid.paint(IVec2::ZERO, IntentKind::Defend, OWN);
+    arena.structures.extend([
+        structure(1, IVec2::ZERO, StructureKind::Charger),
+        StructureState {
+            owner: ENEMY,
+            ..structure(2, target, StructureKind::Facility)
+        },
+    ]);
+    arena.defenders(OWN, IVec2::ZERO, 1);
+    arena.defenders(ENEMY, 2 * IVec2::X, 3);
+    let tuning = StrategyTuning {
+        charger_reach_cells: 2,
+        review_period_ticks: 1,
+        ..Default::default()
+    };
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert!(!arena.has(OWN, edge, IntentKind::Defend));
+
+    arena.defenders(OWN, IVec2::ZERO, 4);
+    arena.review(&mut controller, &tuning, 2);
+    assert!(arena.has(OWN, edge, IntentKind::Defend));
+    assert!(!arena.has(OWN, edge + IVec2::X, IntentKind::Defend));
+
+    arena.bots.truncate(4);
+    arena.review(&mut controller, &tuning, 3);
+    assert!(!arena.has(OWN, edge, IntentKind::Defend));
+    assert!(arena.has(OWN, IVec2::ZERO, IntentKind::Defend));
+}
+
+#[test]
+fn frontline_strikes_from_supply_and_withdraws_when_the_charge_window_ends() {
+    let target = IVec2::new(5, 0);
+    let mut arena = Arena::new(&[(OWN, IVec2::ZERO), (ENEMY, target)], Vec::new());
+    arena.charge.max_charge = 100.0;
+    arena.charge.low_threshold = 20.0;
+    arena.charge.drain_per_tick = 1.0;
+    arena.grid.paint(IVec2::ZERO, IntentKind::Defend, OWN);
+    arena.structures.extend([
+        structure(1, IVec2::ZERO, StructureKind::Charger),
+        StructureState {
+            owner: ENEMY,
+            ..structure(2, target, StructureKind::Facility)
+        },
+    ]);
+    arena.defenders(OWN, IVec2::X, 6);
+    arena.defenders(ENEMY, target, 2);
+    let tuning = StrategyTuning {
+        charger_reach_cells: 1,
+        strike_fight_ticks: 10,
+        review_period_ticks: 1,
+        ..Default::default()
+    };
+    let mut controller = Controller::new(OWN);
+    arena.review(&mut controller, &tuning, 1);
+    assert!(arena.has(OWN, IVec2::X, IntentKind::Defend));
+    assert!(!arena.has(OWN, target, IntentKind::Defend));
+
+    let strike = arena.review(&mut controller, &tuning, 2);
+    assert!(
+        strike.explanation.as_deref().unwrap().contains("Striking"),
+        "{strike:?}"
+    );
+    assert!(arena.has(OWN, target, IntentKind::Defend));
+    assert!(arena.has(OWN, IVec2::ZERO, IntentKind::Defend));
+    arena.review(&mut controller, &tuning, 50);
+    assert!(arena.has(OWN, target, IntentKind::Defend));
+
+    arena.review(&mut controller, &tuning, 83);
+    assert!(!arena.has(OWN, target, IntentKind::Defend));
+    assert!(arena.has(OWN, IVec2::X, IntentKind::Defend));
 }

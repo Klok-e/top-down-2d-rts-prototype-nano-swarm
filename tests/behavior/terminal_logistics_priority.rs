@@ -319,7 +319,8 @@ fn startable_production_beats_nearer_ordinary_charger_refill() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
+    let half_capacity = app.world().resource::<Tuning>().charge.charger_capacity / 2;
+    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, half_capacity);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));

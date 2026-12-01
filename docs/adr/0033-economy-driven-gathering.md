@@ -1,5 +1,7 @@
 # Economy-driven gathering and throughput-ranked logistics
 
+[ADR 0048](0048-plan-chargers-for-large-armies.md) adds a refill tier for dry Chargers, and [ADR 0050](0050-keep-hauler-demand-in-step-with-delivery.md) counts Hauler pickup demand once per terminal and stops the Haul Quota from keeping Haulers that did not raise delivery.
+
 Workers gathered whenever Gather work existed, because Gather pressure counts unclaimed deposit minerals (tens of thousands) against single units of construction and maintenance. Swarms banked hundreds of minerals in stockpiles while facilities starved and structures decayed. Gathering is now sized by the economy instead of by deposit contents.
 
 - **Gather Quota.** Each swarm assigns `ceil(needed income / gather rate)` Workers to gathering. Needed income is Spending Capacity plus the gap to the Reserve Target, closed over `reserve_seconds`. Spending Capacity counts facilities that are producing or have unmet Population Demand at their full cycle rate, plus Defender charge upkeep. It measures what the swarm could spend, not what supply allows, so a starved swarm still asks for gatherers. The Reserve Target is `reserve_seconds` (default 10) of Spending Capacity, held in Source and Sink Stockpiles; Charger, hopper and cargo minerals are already committed and do not count.

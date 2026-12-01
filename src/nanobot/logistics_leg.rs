@@ -118,6 +118,11 @@ impl PickupBuffer {
                 if urgency < 4 && uncovered > 0 {
                     amount = amount.min(uncovered);
                     urgency
+                } else if self.buffered.saturating_add(incoming) < self.capacity / 2 {
+                    // A dry Charger cannot admit the Defenders whose need
+                    // would raise its urgency, so it refills like a facility
+                    // restart.
+                    3
                 } else {
                     4
                 }
@@ -180,6 +185,23 @@ mod tests {
             urgency(&facility(0), 10),
             4,
             "a load already on its way funds the cycle"
+        );
+    }
+
+    #[test]
+    fn a_dry_charger_refills_like_a_facility_restart() {
+        let charger = |buffered| PickupBuffer {
+            role: DestinationRole::Charger,
+            buffered,
+            capacity: 10,
+        };
+        assert_eq!(urgency(&charger(0), 0), 3, "an empty Charger admits nobody");
+        assert_eq!(urgency(&charger(4), 0), 3, "below half it is still dry");
+        assert_eq!(urgency(&charger(0), 10), 4, "a load on its way refills it");
+        assert_eq!(
+            urgency(&charger(6), 0),
+            4,
+            "a stocked Charger tops up as usual"
         );
     }
 }

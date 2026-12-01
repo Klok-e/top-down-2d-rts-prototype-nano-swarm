@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded in part by ADR-0047 and ADR-0048
 ---
 
 # Advance a bounded Frontline with Charger support
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the Frontline rules, and the [large-army Charger planning decision](0048-plan-chargers-for-large-armies.md) revises the work allowance and site ranking.
 
 The Strategic Controller adds adjacent reachable Defend paint as charged Defenders reach the leading edge. It advances when enough of that force can fight and recharge to face the local opposition. Ordinary retargeting keeps the existing Frontline and plans the next step from it. Sustained mineral delivery and usable Charger slots set the width with an allowance for existing Swarm Tiles. A slot can support the Frontline when a Defender can reach it, wait for admission, and receive its first recharge pulse within its remaining Charge time.
 

@@ -1,8 +1,10 @@
 ---
-status: superseded in part by ADR-0036 and ADR-0038
+status: superseded by ADR-0047
 ---
 
 # Maintain a persistent economy at owned Resource Deposits
+
+The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces these mining commitments and admission rules.
 
 [Mine Saturation](0038-gate-expansion-on-mine-saturation.md) revises the admission rules for new mines. The [objective eligibility decision](0036-check-strategic-objective-eligibility.md) defines when expansion and military objectives can proceed together.
 

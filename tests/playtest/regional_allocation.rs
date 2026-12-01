@@ -365,7 +365,11 @@ fn spare_gathering_makes_additional_dropoffs_without_raising_worker_demand() {
                 .desired_for(swarm, NanobotType::Hauler)
         };
         assert!(economy(&mine.app).reserve_stock > economy(&quota_only.app).reserve_stock);
-        assert!(hauler_demand(&mine.app) > hauler_demand(&quota_only.app));
+        assert_eq!(
+            hauler_demand(&mine.app),
+            hauler_demand(&quota_only.app),
+            "additional stock does not open new terminal capacity"
+        );
         assert_eq!(mine.source_plans(), 0);
     }
 }
