@@ -127,6 +127,8 @@ Prefer extracting pure functions over mocking Bevy queries, resources, commands,
 
 If test needs `App::new()`, schedules, events/messages flowing between multiple systems, spawned entities with several components, or access through `tests/` and crate public API, make it an integration test.
 
+Do not unit-test UI layout, text, or formatting; verify those with [screenshot evidence](#screenshot-evidence).
+
 Keep unit tests narrow: one behavior, one module, minimal setup, direct assertions. Test private implementation details only when they are invariant under test, such as corruption-prone packed storage layout; otherwise verify behavior through module public methods.
 
 ## Behavior tests
@@ -147,7 +149,7 @@ Headless behavior tests run in normal `cargo test`. Mark only slow, window, rend
 
 ## Scripted playtests
 
-For runtime/player-facing changes, add or update a scripted playtest when the change touches input, UI, camera, startup/plugin wiring, gameplay flow, or rendering-visible behavior. This is mandatory for bug fixes in those areas: reproduce the reported failure in a failing playtest before or alongside the fix, then prove the same playtest passes after the fix. Existing passing playtests are not enough unless one is explicitly updated or identified as covering the exact reported regression.
+For runtime/player-facing changes, add or update a scripted playtest when the change touches input, interactive UI, camera, startup/plugin wiring, gameplay flow, or rendering-visible behavior. A change that only alters what the UI displays, such as HUD text, layout, or colour, needs [screenshot evidence](#screenshot-evidence) instead. This is mandatory for bug fixes in those areas: reproduce the reported failure in a failing playtest before or alongside the fix, then prove the same playtest passes after the fix. Existing passing playtests are not enough unless one is explicitly updated or identified as covering the exact reported regression.
 
 A handoff for runtime/player-facing fixes must state the playtest coverage by file and test name. If no scripted playtest was added or changed, the handoff must explain why the change is not player-facing or why an existing named playtest covers the exact bug. "cargo test passed" alone is not sufficient evidence.
 
