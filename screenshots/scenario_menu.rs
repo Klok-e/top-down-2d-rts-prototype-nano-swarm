@@ -86,3 +86,44 @@ pub fn ai_battle_spectator(ctx: &mut TestContext) -> TestFlow {
     }
     TestFlow::Continue
 }
+
+/// Both spectator blocks with live demand and Production lines 90 seconds in,
+/// then with blocked production.
+pub fn ai_battle_status(ctx: &mut TestContext) -> TestFlow {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Nanobot, NanobotType, OwnerSwarm, ProductionFacility, SwarmId, SwarmMember,
+    };
+    match ctx.frame {
+        0..5400 => TestFlow::Continue,
+        5400 => TestFlow::Screenshot("ai_battle_status".into()),
+        5401 => {
+            let haulers = ctx
+                .world
+                .query_filtered::<(Entity, &NanobotType, &SwarmMember), With<Nanobot>>()
+                .iter(ctx.world)
+                .filter(|(_, kind, member)| **kind == NanobotType::Hauler && member.0 == SwarmId(1))
+                .map(|(entity, ..)| entity)
+                .collect::<Vec<_>>();
+            let facilities = ctx
+                .world
+                .query_filtered::<(Entity, &OwnerSwarm), With<ProductionFacility>>()
+                .iter(ctx.world)
+                .map(|(entity, owner)| (entity, *ctx.world.get::<SwarmId>(owner.0).unwrap()))
+                .collect::<Vec<_>>();
+            for entity in haulers {
+                ctx.world.despawn(entity);
+            }
+            for (entity, swarm) in facilities {
+                if swarm == SwarmId::PLAYER {
+                    ctx.world.despawn(entity);
+                } else {
+                    let mut facility = ctx.world.get_mut::<ProductionFacility>(entity).unwrap();
+                    facility.current_target = None;
+                    facility.input_amount = 0;
+                }
+            }
+            TestFlow::Screenshot("ai_battle_status_blocked".into())
+        }
+        _ => TestFlow::Exit,
+    }
+}
