@@ -36,6 +36,20 @@ cargo run --release -- --simulation-only --scenario ai-battle --layout standard 
 
 For verification, apply the [test duration and interactive control guidance](agents/testing.md#commands). Use rendered self-play to verify outcomes in the player runtime. Runs with the same seed can follow different trajectories across modes.
 
+## Sweep layouts and seeds
+
+Run AI Battles for every combination of layout and seed and summarise their outcomes:
+
+```bash
+mkdir -p .tmp &&
+  run_dir=$(mktemp -d .tmp/sweep.XXXXXX) &&
+  python3 scripts/ai_battle_sweep.py --layouts standard,flanks --seeds 11,42 --max-ticks 7200 --jobs 4 --output "$run_dir/results"
+```
+
+`--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
+
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and per-swarm Swarm Elimination time, Chargers built, Charger pulses, and Charge expiries. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+
 ## Recorded results
 
 Each AI Battle keeps its samples, summary, hitch summaries, and mineral starvation onsets in memory. A crash or killed process loses the recording. Samples use simulated time and include population, births, deaths, resources, structures, damage, controller telemetry, and timing. The summary distinguishes a completed elimination, a tick limit, and an in-progress recording. See [the battle statistics reference](agents/agent-control.md#battle-statistics) and [ADR-0031](adr/0031-in-memory-battle-statistics.md).
