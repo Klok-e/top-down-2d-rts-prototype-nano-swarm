@@ -1,8 +1,17 @@
 """The brush policy network and its action distribution."""
 
+import os
+from pathlib import Path
+
 import torch
 from torch import nn
 import torch.nn.functional as F
+
+# MIOpen keeps its compiled kernels and tuning here; its default directories may be read-only.
+MIOPEN = Path(__file__).parent / ".work/miopen"
+for variable in ("MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR"):
+    os.environ.setdefault(variable, str(MIOPEN))
+MIOPEN.mkdir(parents=True, exist_ok=True)
 
 SIDE = 29
 CELLS = SIDE * SIDE
@@ -67,15 +76,15 @@ class BrushPolicy(nn.Module):
         return F.relu(a), pooled
 
     def forward(self, planes, scalars):
-        """Edit logits by kind and cell, then one stop logit per edit slot."""
-        a, pooled = self.features(planes, scalars)
-        edits = self.edit(a)[:, :, :SIDE, :SIDE].flatten(1)
-        return edits, self.stop(pooled)
-
-    def evaluate(self, planes, scalars):
+        """Edit logits by kind and cell, one stop logit per edit slot, and the expected outcome."""
         a, pooled = self.features(planes, scalars)
         edits = self.edit(a)[:, :, :SIDE, :SIDE].flatten(1)
         return edits, self.stop(pooled), self.value(pooled).squeeze(1)
+
+
+def full_batches(order, size):
+    """Equal batches only: each new batch size costs half a minute of GPU kernel compilation."""
+    return [batch for batch in order.split(size) if len(batch) == size]
 
 
 def split_input(raw, planes):

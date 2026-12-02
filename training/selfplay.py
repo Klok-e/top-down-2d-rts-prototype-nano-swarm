@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 import checkpoint
-from model import STOP, legal_edits, masked, sequence_log_probs, split_input
+from model import STOP, full_batches, legal_edits, masked, sequence_log_probs, split_input
 from play import Brain, MAX_TICKS, choices, score
 from worker import DRIVEN, LAYOUTS, PACED, Match, Pool
 
@@ -88,6 +88,7 @@ class Trainer:
         self.start_model, _ = checkpoint.load(start, "cuda")
         self.start_model.eval()
         self.optimizer = torch.optim.AdamW(self.model.parameters(), settings.lr, weight_decay=0.0, eps=1e-5)
+        self.scaler = torch.amp.GradScaler("cuda", init_scale=2.0**12)
         self.update, self.decisions, self.seconds, self.matches_started = 0, 0, 0.0, 0
         self.past = []
         self.evaluations = deque(maxlen=160)
@@ -97,6 +98,7 @@ class Trainer:
             state = torch.load(state_path, map_location="cpu", weights_only=False)
             self.model.load_state_dict(state["model"])
             self.optimizer.load_state_dict(state["optimizer"])
+            self.scaler.load_state_dict(state["scaler"])
             for name in ("update", "decisions", "seconds", "matches_started", "past"):
                 setattr(self, name, state[name])
             self.evaluations.extend(state["evaluations"])
@@ -104,9 +106,9 @@ class Trainer:
         else:
             self.add_past()
         self.brains = {LATEST: Brain(self.model)}
+        # Seeding from the update keeps a resumed run from repeating earlier draws.
         self.random = random.Random(settings.seed * 1_000_003 + self.update)
         torch.manual_seed(settings.seed * 1_000_003 + self.update)
-        self.started_matches = self.matches_started
         self.log = (run / "log.jsonl").open("a")
         self.match_log = (run / "matches.jsonl").open("a")
         self.stopping = False
@@ -211,14 +213,12 @@ class Trainer:
         self.model.train()
         stopped = False
         for epoch in range(s.epochs):
-            for index in torch.randperm(len(raw)).split(s.minibatch):
-                if len(index) < s.minibatch // 2:
-                    continue
+            for index in full_batches(torch.randperm(len(raw)), s.minibatch):
                 batch = raw[index].cuda(non_blocking=True)
                 act = actions[index].cuda()
                 board, scalars = split_input(batch, self.model.planes)
-                with torch.autocast("cuda", torch.bfloat16):
-                    edits, stops, values = self.model.evaluate(board, scalars)
+                with torch.autocast("cuda", torch.float16):
+                    edits, stops, values = self.model(board, scalars)
                 legal = legal_edits(batch)
                 log_probs, entropy, _ = sequence_log_probs(masked(edits, legal), stops, act)
                 log_ratio = log_probs.sum(1) - old_log[index].cuda()
@@ -231,8 +231,8 @@ class Trainer:
                 if not hold:
                     loss = loss + policy_loss - s.entropy * entropy
                 if pull > 0:
-                    with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
-                        start_edits, start_stops, _ = self.start_model.evaluate(board, scalars)
+                    with torch.no_grad(), torch.autocast("cuda", torch.float16):
+                        start_edits, start_stops, _ = self.start_model(board, scalars)
                     divergence = sequence_divergence(masked(edits, legal), stops, masked(start_edits, legal), start_stops, act)
                     loss = loss + pull * divergence
                     stats["start_kl"].append(divergence.item())
@@ -242,14 +242,16 @@ class Trainer:
                     stopped = True
                     break
                 self.optimizer.zero_grad()
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 0.5)
+                self.scaler.scale(loss).backward()
+                self.scaler.unscale_(self.optimizer)
                 if hold:
                     # Only the value layers move, so the policy stays the starting one.
                     for name, parameter in self.model.named_parameters():
                         if not name.startswith("value"):
                             parameter.grad = None
-                self.optimizer.step()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 0.5)
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
                 stats["kl"].append(kl)
                 stats["clip"].append(((ratio - 1).abs() > s.clip).float().mean().item())
                 stats["policy_loss"].append(policy_loss.item())
@@ -273,6 +275,7 @@ class Trainer:
             dict(
                 model=self.model.state_dict(),
                 optimizer=self.optimizer.state_dict(),
+                scaler=self.scaler.state_dict(),
                 update=self.update,
                 decisions=self.decisions,
                 seconds=self.seconds,
@@ -371,6 +374,19 @@ def sequence_divergence(edits, stops, start_edits, start_stops, actions):
     return total
 
 
+def add_settings_arguments(parser, **defaults):
+    for field in fields(Settings):
+        parser.add_argument(
+            f"--{field.name.replace('_', '-')}",
+            type=type(field.default),
+            default=defaults.get(field.name, field.default),
+        )
+
+
+def settings_from(args):
+    return [(field.name, getattr(args, field.name)) for field in fields(Settings)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, help="run directory; resumes when it has state")
@@ -378,10 +394,9 @@ def main():
     parser.add_argument("--tuning", type=Path, help="pinned balance file")
     parser.add_argument("--max-updates", type=int, default=1_000_000)
     parser.add_argument("--max-hours", type=float, default=96)
-    for field in fields(Settings):
-        parser.add_argument(f"--{field.name.replace('_', '-')}", type=type(field.default), default=field.default)
+    add_settings_arguments(parser)
     args = parser.parse_args()
-    settings = Settings(**{field.name: getattr(args, field.name) for field in fields(Settings)})
+    settings = Settings(**dict(settings_from(args)))
     trainer = Trainer(args.run, settings, args.start, args.tuning)
 
     def stop(*_):

@@ -178,6 +178,9 @@ pub struct ControllerProfile {
     /// Wall-clock time spent planning reviews.
     pub planning_micros: u64,
     pub last_explanation: String,
+    /// The swarm's policy was trained on a different gameplay balance.
+    #[serde(default)]
+    pub stale_policy: bool,
 }
 
 #[derive(Resource, Default)]
@@ -188,6 +191,27 @@ pub struct ControllerTelemetry {
 impl ControllerTelemetry {
     pub fn profiles(&self) -> BTreeMap<u32, ControllerProfile> {
         self.profiles.clone()
+    }
+
+    /// Record and warn when a policy plays a balance it was not trained on.
+    pub(crate) fn check_balance(
+        &mut self,
+        controller: &StrategicController,
+        tuning: &crate::tuning::Tuning,
+    ) {
+        let owner = controller.owner();
+        let stale = controller
+            .policy()
+            .is_some_and(|model| !model.matches_balance(tuning));
+        let profile = self.profiles.entry(owner.0).or_default();
+        if stale && !profile.stale_policy {
+            warn!(
+                "Swarm {}'s policy was trained on a different gameplay balance; \
+                 retrain it to adapt",
+                owner.0
+            );
+        }
+        profile.stale_policy = stale;
     }
 }
 
@@ -564,31 +588,19 @@ fn strategic_intent_system(
     }
 }
 
-/// Warn when a policy plays under a balance it was not trained on.
-pub(crate) fn warn_about_stale_balance(
-    controller: &StrategicController,
-    tuning: &crate::tuning::Tuning,
-) {
-    if controller
-        .policy()
-        .is_some_and(|model| !model.matches_balance(tuning))
-    {
-        warn!(
-            "Swarm {}'s policy was trained on a different gameplay balance; retrain it to adapt",
-            controller.owner().0
-        );
-    }
-}
-
 /// Ask existing controllers to review promptly after a strategy tuning change.
 pub fn reconcile_controller_tuning(
     world: &mut World,
     old: &crate::tuning::Tuning,
     new: &crate::tuning::Tuning,
 ) {
-    for controller in world.query::<&StrategicController>().iter(world) {
-        warn_about_stale_balance(controller, new);
-    }
+    let mut controllers = world.query::<&StrategicController>();
+    world.init_resource::<ControllerTelemetry>();
+    world.resource_scope(|world, mut telemetry: Mut<ControllerTelemetry>| {
+        for controller in controllers.iter(world) {
+            telemetry.check_balance(controller, new);
+        }
+    });
     if old.strategy == new.strategy && old.charge == new.charge {
         return;
     }

@@ -31,8 +31,8 @@ class Brain:
         target = next(n for n in (1, 2, 4, 8, 16, 32, 64, 128) if n >= size)
         batch = torch.from_numpy(np.concatenate([raw, np.repeat(raw[:1], target - size, 0)])).cuda()
         board, scalars = split_input(batch, self.planes)
-        with torch.autocast("cuda", torch.bfloat16):
-            edits, stops, values = self.model.evaluate(board, scalars)
+        with torch.autocast("cuda", torch.float16):
+            edits, stops, values = self.model(board, scalars)
         edits = masked(edits, legal_edits(batch))
         actions = sample(edits, stops.float())
         if not with_values:

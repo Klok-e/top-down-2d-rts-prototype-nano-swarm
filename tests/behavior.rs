@@ -13,6 +13,8 @@ mod gameplay_pacing;
 mod actionable_projection;
 #[path = "behavior/automatic_construction_issue34.rs"]
 mod automatic_construction_issue34;
+#[path = "behavior/brush_policy.rs"]
+mod brush_policy;
 #[path = "behavior/charger.rs"]
 mod charger;
 #[path = "behavior/charger_planned.rs"]

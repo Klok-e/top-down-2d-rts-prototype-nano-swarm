@@ -22,31 +22,28 @@ TOTALS = 8
 
 
 def install_worker():
-    """Build the worker and pin it with its Bevy library so later builds cannot disturb a run."""
-    subprocess.run(["cargo", "build", "--release", "--bin", "policy-worker"], cwd=ROOT, check=True)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
-    files = [target / "policy-worker", target / "libbevy_dylib.so"]
-    digest = hashlib.sha256(b"".join(file.read_bytes() for file in files)).hexdigest()[:16]
-    directory = WORK / "bin" / digest
-    if not directory.exists():
-        partial = directory.with_suffix(".partial")
-        shutil.rmtree(partial, ignore_errors=True)
-        partial.mkdir(parents=True)
-        for file in files:
-            shutil.copy2(file, partial)
-        partial.rename(directory)
-    return directory / "policy-worker"
+    """Build the worker and pin the executable so later builds cannot disturb a run.
 
-
-def worker_env(binary):
-    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], cwd=ROOT, text=True).strip()
-    host = next(
-        line.removeprefix("host: ")
-        for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
-        if line.startswith("host: ")
+    `POLICY_WORKER` names an already pinned executable to use instead.
+    """
+    if pinned := os.environ.get("POLICY_WORKER"):
+        return Path(pinned)
+    target = ROOT / "target/policy-worker"
+    subprocess.run(
+        ["cargo", "build", "--profile", "worker", "--no-default-features", "--bin", "policy-worker", "--target-dir", str(target)],
+        cwd=ROOT,
+        env=dict(os.environ, RUSTFLAGS="-C target-cpu=native"),
+        check=True,
     )
-    paths = [f"{sysroot}/lib/rustlib/{host}/lib", str(Path(binary).parent)]
-    return dict(os.environ, LD_LIBRARY_PATH=":".join(paths))
+    built = target / "worker/policy-worker"
+    digest = hashlib.sha256(built.read_bytes()).hexdigest()[:16]
+    pinned = WORK / "bin" / f"policy-worker-{digest}"
+    if not pinned.exists():
+        pinned.parent.mkdir(parents=True, exist_ok=True)
+        partial = pinned.with_suffix(".partial")
+        shutil.copy2(built, partial)
+        partial.rename(pinned)
+    return pinned
 
 
 @dataclass
@@ -71,11 +68,11 @@ class Seat:
 
 
 class Worker:
-    def __init__(self, binary, env, tuning=None, niceness=10):
+    def __init__(self, binary, tuning=None, niceness=10):
         command = ["nice", "-n", str(niceness), str(binary)]
         if tuning:
             command += ["--tuning-file", str(tuning)]
-        self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         for pipe in (self.process.stdin, self.process.stdout):
             try:
                 fcntl.fcntl(pipe, F_SETPIPE_SZ, 1 << 20)
@@ -146,9 +143,8 @@ class Pool:
 
     def __init__(self, count, tuning=None, binary=None, niceness=10):
         binary = binary or install_worker()
-        env = worker_env(binary)
         self.selector = selectors.DefaultSelector()
-        self.workers = [Worker(binary, env, tuning, niceness) for _ in range(count)]
+        self.workers = [Worker(binary, tuning, niceness) for _ in range(count)]
         for worker in self.workers:
             self.selector.register(worker.process.stdout, selectors.EVENT_READ, worker)
             while worker.hello is None:

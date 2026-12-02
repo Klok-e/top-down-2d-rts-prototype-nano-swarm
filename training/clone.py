@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 
 import checkpoint
-from model import BrushPolicy, STOP, legal_edits, masked, sequence_log_probs, split_input
+from model import BrushPolicy, STOP, full_batches, legal_edits, masked, sequence_log_probs, split_input
 from worker import WORK
 
 GAMMA = 0.9997
@@ -27,13 +27,14 @@ def load_match(path):
             count = int((row >= 0).sum())
             if count < 4:
                 row[count] = STOP
+        inputs = data[f"input_{swarm}"]
         steps = len(edits)
         if result["termination"] == "swarm_elimination":
             outcome = 0.0 if result["draw"] else (1.0 if result["winner"] == swarm else -1.0)
             value = outcome * GAMMA ** np.arange(steps - 1, -1, -1)
         else:
             value = np.full(steps, np.nan)
-        sides.append((data[f"input_{swarm}"], edits, value.astype(np.float32)))
+        sides.append((inputs, edits, value.astype(np.float32)))
     return [np.concatenate(part) for part in zip(*sides)]
 
 
@@ -56,8 +57,8 @@ def chunks(paths, rng, matches, executor):
 
 def losses(model, planes, raw, actions, value):
     board, scalars = split_input(raw, planes)
-    with torch.autocast("cuda", torch.bfloat16):
-        edits, stops, predicted = model.evaluate(board, scalars)
+    with torch.autocast("cuda", torch.float16):
+        edits, stops, predicted = model(board, scalars)
     log_probs, entropy, _ = sequence_log_probs(masked(edits, legal_edits(raw)), stops, actions)
     known = ~value.isnan()
     error = (predicted.float() - value.nan_to_num()).square()
@@ -91,6 +92,7 @@ def main():
     held = [p for layout in ("standard", "flanks") for p in [q for q in paths if q.name.startswith(layout)][-args.holdout :]]
     train = [p for p in paths if p not in held]
     print(len(train), "training matches,", len(held), "held out", flush=True)
+    scaler = torch.amp.GradScaler("cuda")
     optimizer = torch.optim.AdamW(model.parameters(), args.lr, weight_decay=1e-4)
     steps = args.epochs * len(train)
     done = 0
@@ -108,21 +110,23 @@ def main():
                 for param_group in optimizer.param_groups:
                     param_group["lr"] = rate
                 raw, actions, value = (torch.from_numpy(part).cuda() for part in group)
-                for index in torch.randperm(len(raw), device="cuda").split(args.batch):
+                for index in full_batches(torch.randperm(len(raw), device="cuda"), args.batch):
                     policy_loss, value_loss, entropy = losses(model, planes, raw[index], actions[index], value[index])
                     optimizer.zero_grad()
-                    (policy_loss + value_loss).backward()
+                    scaler.scale(policy_loss + value_loss).backward()
+                    scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    optimizer.step()
+                    scaler.step(optimizer)
+                    scaler.update()
                     seen += len(index)
                     total += len(index) * np.array([policy_loss.item(), value_loss.item(), entropy.item()])
             model.eval()
             with torch.no_grad():
                 scores = np.zeros(3)
-                for index in torch.arange(len(test[0])).split(2048):
+                batches = full_batches(torch.arange(len(test[0])), args.batch)
+                for index in batches:
                     part = losses(model, planes, *(t[index].cuda() for t in test))
-                    scores += len(index) * np.array([p.item() for p in part])
-                scores /= len(test[0])
+                    scores += np.array([p.item() for p in part]) / len(batches)
             model.train()
             print(f"epoch {epoch} train nll {total[0]/seen:.4f} value {total[1]/seen:.4f} | held-out nll {scores[0]:.4f} value {scores[1]:.4f} entropy {scores[2]:.4f} | {seen} windows {time.monotonic()-started:.0f}s", flush=True)
             checkpoint.save(args.output, model, hello=hello, stage="clone", args=vars(args), held_out=scores.tolist())

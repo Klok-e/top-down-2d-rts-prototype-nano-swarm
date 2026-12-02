@@ -139,6 +139,8 @@ impl BrushModel {
 fn load_network(path: &Path) -> TractResult<Arc<TypedRunnableModel>> {
     tract_onnx::onnx()
         .model_for_path(path)?
+        // The value output only serves training.
+        .with_outputs_by_name(["edits", "stops"])?
         .with_input_fact(0, f32::fact([1, PLANES.len(), SIDE, SIDE]).into())?
         .with_input_fact(1, f32::fact([1, SCALARS.len()]).into())?
         .into_optimized()?

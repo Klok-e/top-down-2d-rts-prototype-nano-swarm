@@ -20,7 +20,7 @@ use crate::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
     resources::{ResourceDeposit, ResourceKind},
-    strategic_runtime::{ControllerRoster, warn_about_stale_balance},
+    strategic_runtime::{ControllerRoster, ControllerTelemetry},
     structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
@@ -524,6 +524,7 @@ pub(crate) fn configure_controllers(
     seed: Res<crate::session::SimulationSeed>,
     generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
     tuning: Res<crate::tuning::Tuning>,
+    mut telemetry: Option<ResMut<ControllerTelemetry>>,
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
 ) {
     let automatic_player = selection.current.definition().automatic_player;
@@ -534,7 +535,9 @@ pub(crate) fn configure_controllers(
                 .0
                 .wrapping_add(generation.as_ref().map_or(0, |g| g.0) << 8);
             let controller = StrategicController::with_kind(id, kind.unwrap_or_default(), seed);
-            warn_about_stale_balance(&controller, &tuning);
+            if let Some(telemetry) = telemetry.as_deref_mut() {
+                telemetry.check_balance(&controller, &tuning);
+            }
             commands.entity(entity).insert(controller);
         }
     }

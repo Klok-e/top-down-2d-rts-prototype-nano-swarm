@@ -29,7 +29,7 @@ use bevy::{app::App, time::TimeUpdateStrategy};
 
 use super::{
     BrushAction, CELLS, DECISION_PERIOD_TICKS, EDITS_PER_DECISION, INPUT_BYTES, PLANES, SCALARS,
-    SCHEMA_VERSION, SIDE,
+    SCHEMA_VERSION, SIDE, gameplay_balance,
 };
 use crate::{
     Presentation,
@@ -53,6 +53,7 @@ const SWARMS: [SwarmId; 2] = [SwarmId::PLAYER, SwarmId(1)];
 
 /// Serve matches until stdin closes.
 pub fn run(tuning_file: &Path) -> Result<()> {
+    run_systems_on_one_thread();
     let (_, tuning) = TuningStore::load(tuning_file).map_err(anyhow::Error::msg)?;
     write_frame(&serde_json::to_vec(&hello(&tuning))?)?;
     while let Some(frame) = read_frame()? {
@@ -63,6 +64,15 @@ pub fn run(tuning_file: &Path) -> Result<()> {
         write_frame(&frame)?;
     }
     Ok(())
+}
+
+/// Many workers share the machine, so each simulates on its own thread only.
+fn run_systems_on_one_thread() {
+    use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, IoTaskPool, TaskPoolBuilder};
+    let pool = || TaskPoolBuilder::new().num_threads(1).build();
+    ComputeTaskPool::get_or_init(pool);
+    AsyncComputeTaskPool::get_or_init(pool);
+    IoTaskPool::get_or_init(pool);
 }
 
 fn hello(tuning: &Tuning) -> serde_json::Value {
@@ -79,7 +89,7 @@ fn hello(tuning: &Tuning) -> serde_json::Value {
         "totals": TOTALS,
         "code_revision": env!("NANO_SWARM_CODE_REVISION"),
         "dirty_worktree": env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
-        "balance": tuning,
+        "balance": gameplay_balance(tuning),
     })
 }
 

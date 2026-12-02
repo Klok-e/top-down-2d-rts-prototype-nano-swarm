@@ -126,6 +126,7 @@ layout!(
         DefenderDemand,
         GatherQuota,
         ProductionIdle,
+        ActsFirst,
     }
 );
 
@@ -559,6 +560,9 @@ fn encode_scalars(
         ];
         input.scalars_from(first, &values);
     }
+    // Shared systems resolve lower swarm IDs first, which can decide even fights.
+    let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
+    input.scalar(Scalar::ActsFirst, share(f32::from(acts_first)));
     if let Some(me) = observation.swarms.iter().find(|swarm| swarm.id == owner) {
         let demand = me.demand.map(|demand| log(demand as f32, 200.0));
         input.scalars_from(Scalar::WorkerDemand, &demand);
