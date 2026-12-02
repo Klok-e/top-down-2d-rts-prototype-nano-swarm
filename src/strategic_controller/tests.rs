@@ -28,6 +28,7 @@ impl Arena {
                 banked: 0,
                 production_idle: false,
                 gather_quota: 0,
+                demand: [0; NanobotType::COUNT],
             })
             .collect();
         let reachability = SwarmReachabilityMap::new(
@@ -120,6 +121,7 @@ fn deposit(id: u64, cell: IVec2, exclusive: Option<SwarmId>) -> DepositState {
         position: center(cell),
         radius: 64.0,
         amount: 100,
+        capacity: 100,
     }
 }
 
@@ -132,6 +134,7 @@ fn structure(id: u64, cell: IVec2, kind: StructureKind) -> StructureState {
         center: center(cell),
         half: Vec2::splat(40.0),
         operational: true,
+        condition: 1.0,
         minerals: 0,
     }
 }

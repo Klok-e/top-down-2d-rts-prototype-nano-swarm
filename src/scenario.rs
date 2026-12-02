@@ -20,6 +20,7 @@ use crate::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
     resources::{ResourceDeposit, ResourceKind},
+    strategic_runtime::{ControllerRoster, warn_about_stale_balance},
     structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
@@ -257,7 +258,6 @@ fn spawn_opponent_scenario(
         .spawn((
             Swarm {},
             OpponentSwarm {},
-            StrategicController::new(opponent_swarm_id),
             opponent_swarm_id,
             Transform::from_translation(opponent_pos.extend(0.0)),
             GlobalTransform::default(),
@@ -516,18 +516,27 @@ pub fn spawn_selected_scenario(
     Ok(reachability)
 }
 
+/// Give every automatically controlled swarm its controller.
 pub(crate) fn configure_controllers(
     mut commands: Commands,
     selection: Res<crate::scenario_selection::ScenarioSelection>,
-    swarms: Query<(Entity, &SwarmId), With<Swarm>>,
+    roster: Option<Res<ControllerRoster>>,
+    seed: Res<crate::session::SimulationSeed>,
+    generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
+    tuning: Res<crate::tuning::Tuning>,
+    swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
 ) {
-    if !selection.current.definition().automatic_player {
-        return;
-    }
-    for (entity, id) in &swarms {
-        commands
-            .entity(entity)
-            .insert(StrategicController::new(*id));
+    let automatic_player = selection.current.definition().automatic_player;
+    for (entity, &id, opponent) in &swarms {
+        if opponent || automatic_player {
+            let kind = roster.as_ref().map(|roster| roster.kind(id));
+            let seed = seed
+                .0
+                .wrapping_add(generation.as_ref().map_or(0, |g| g.0) << 8);
+            let controller = StrategicController::with_kind(id, kind.unwrap_or_default(), seed);
+            warn_about_stale_balance(&controller, &tuning);
+            commands.entity(entity).insert(controller);
+        }
     }
 }
 

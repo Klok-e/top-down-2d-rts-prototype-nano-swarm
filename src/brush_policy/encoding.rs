@@ -1,0 +1,597 @@
+//! The policy's observation: byte planes over the board plus byte scalars,
+//! always from the acting swarm's perspective.
+
+use std::collections::VecDeque;
+
+use bevy::prelude::{IVec2, Vec2};
+
+use super::{Board, CELLS, SIDE};
+use crate::{
+    ZONE_BLOCK_SIZE,
+    intent::IntentKind,
+    nanobot::{NanobotType, SwarmId, charge_strength_multiplier, footprint_intent_cells},
+    strategic_controller::{
+        BotState, IntentEdit, IntentEditAction, Observation, StructureKind, StructureState,
+    },
+};
+
+/// Defender positions this many decisions ago show where forces are heading.
+const HISTORY_DECISIONS: usize = 10;
+/// Per-decision decay of the marks that own edits leave.
+const EDIT_DECAY: f32 = 0.9;
+/// Terrain samples per cell side.
+const TERRAIN_SAMPLES: i32 = 8;
+/// Full scale of the elapsed-time scalar.
+const LONG_MATCH_TICKS: f32 = 108_000.0;
+
+macro_rules! layout {
+    ($name:ident, $enum:ident { $($variant:ident),* $(,)? }) => {
+        #[derive(Clone, Copy)]
+        #[allow(dead_code)] // Groups are written from their first member.
+        enum $enum { $($variant),* }
+
+        /// Input names in storage order.
+        pub const $name: &[&str] = &[$(stringify!($variant)),*];
+    };
+}
+
+// The first five planes decide which edits are legal.
+layout!(
+    PLANES,
+    Plane {
+        OwnGather,
+        OwnBuild,
+        OwnDefend,
+        OwnCorridor,
+        Reachable,
+        OpenGround,
+        Column,
+        Row,
+        OwnHome,
+        HostileHome,
+        Deposit,
+        OwnDeposit,
+        HostileDeposit,
+        OwnFacility,
+        OwnSource,
+        OwnSink,
+        OwnCharger,
+        OwnPlan,
+        OwnMinerals,
+        OwnCondition,
+        NeedsGather,
+        NeedsBuild,
+        NeedsDefend,
+        HostileFacility,
+        HostileSource,
+        HostileSink,
+        HostileCharger,
+        HostilePlan,
+        HostileMinerals,
+        HostileCondition,
+        OwnWorkers,
+        OwnHaulers,
+        OwnDefenders,
+        OwnAvailable,
+        OwnCharge,
+        HostileWorkers,
+        HostileHaulers,
+        HostileDefenders,
+        HostileCharge,
+        HostileGather,
+        HostileBuild,
+        HostileDefend,
+        HostileCorridor,
+        PastOwnDefenders,
+        PastHostileDefenders,
+        RecentPaint,
+        RecentErase,
+    }
+);
+
+layout!(
+    SCALARS,
+    Scalar {
+        Elapsed,
+        OwnWorkers,
+        OwnHaulers,
+        OwnDefenders,
+        OwnStrength,
+        OwnAvailable,
+        OwnCharge,
+        OwnBanked,
+        OwnIncome,
+        OwnFacilities,
+        OwnSources,
+        OwnSinks,
+        OwnChargers,
+        OwnPlans,
+        OwnTiles,
+        HostileWorkers,
+        HostileHaulers,
+        HostileDefenders,
+        HostileStrength,
+        HostileAvailable,
+        HostileCharge,
+        HostileBanked,
+        HostileIncome,
+        HostileFacilities,
+        HostileSources,
+        HostileSinks,
+        HostileChargers,
+        HostilePlans,
+        HostileTiles,
+        WorkerDemand,
+        HaulerDemand,
+        DefenderDemand,
+        GatherQuota,
+        ProductionIdle,
+    }
+);
+
+/// Bytes in one encoded observation: every plane, then every scalar.
+pub const INPUT_BYTES: usize = PLANES.len() * CELLS + SCALARS.len();
+
+fn share(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Square-root scale that keeps small counts apart and saturates at `full`.
+fn root(value: f32, full: f32) -> u8 {
+    share((value.max(0.0) / full).sqrt())
+}
+
+fn log(value: f32, full: f32) -> u8 {
+    share(value.max(0.0).ln_1p() / full.ln_1p())
+}
+
+/// Per-swarm totals behind the scalars.
+#[derive(Default)]
+struct Totals {
+    bots: [u32; NanobotType::COUNT],
+    strength: f32,
+    available: f32,
+    charge: f32,
+    structures: [u32; 4],
+    plans: u32,
+    tiles: u32,
+}
+
+#[derive(Debug, Clone)]
+struct Forces {
+    own: Vec<f32>,
+    hostile: Vec<f32>,
+}
+
+/// Encodes one swarm's observations over a match, keeping the short history
+/// they include.
+#[derive(Debug, Clone)]
+pub struct Encoder {
+    board: Board,
+    terrain: Vec<u8>,
+    past: VecDeque<Forces>,
+    painted: Vec<f32>,
+    erased: Vec<f32>,
+}
+
+impl Encoder {
+    /// Start a match for `owner`; `None` when it has no home.
+    pub fn new(owner: SwarmId, observation: &Observation<'_>) -> Option<Self> {
+        let home = observation
+            .swarms
+            .iter()
+            .find(|swarm| swarm.id == owner)?
+            .home;
+        let board = Board::for_home(home);
+        let mut terrain = vec![0; 2 * CELLS];
+        for (index, corner) in board.world_cells() {
+            let cell = board.cell(index);
+            terrain[index] = share(f32::from(observation.reachability.contains(
+                owner,
+                cell,
+                observation.grid,
+            )));
+            terrain[CELLS + index] = share(open_ground(corner, observation));
+        }
+        Some(Self {
+            board,
+            terrain,
+            past: VecDeque::with_capacity(HISTORY_DECISIONS + 1),
+            painted: vec![0.0; CELLS],
+            erased: vec![0.0; CELLS],
+        })
+    }
+
+    pub fn board(&self) -> Board {
+        self.board
+    }
+
+    /// Remember accepted edits so later observations show recent activity.
+    pub fn note_edits(&mut self, edits: &[IntentEdit]) {
+        for mark in self.painted.iter_mut().chain(&mut self.erased) {
+            *mark *= EDIT_DECAY;
+        }
+        for edit in edits {
+            let Some(index) = self.board.index(edit.cell) else {
+                continue;
+            };
+            let marks = match edit.action {
+                IntentEditAction::Paint => &mut self.painted,
+                IntentEditAction::Erase => &mut self.erased,
+            };
+            marks[index] = 1.0;
+        }
+    }
+
+    /// Encode the current state for `owner`. Call once per decision.
+    pub fn encode(&mut self, owner: SwarmId, observation: &Observation<'_>) -> Vec<u8> {
+        let mut input = Input(vec![0; INPUT_BYTES]);
+        let mut totals = [Totals::default(), Totals::default()];
+        self.encode_terrain(owner, observation, &mut input);
+        self.encode_intent(owner, observation, &mut input, &mut totals);
+        self.encode_structures(owner, observation, &mut input, &mut totals);
+        let forces = self.encode_bots(owner, observation, &mut input, &mut totals);
+        let past = self.past.front().unwrap_or(&forces);
+        for index in 0..CELLS {
+            input.set(
+                Plane::PastOwnDefenders,
+                index,
+                root(past.own[index], FULL_BOTS),
+            );
+            input.set(
+                Plane::PastHostileDefenders,
+                index,
+                root(past.hostile[index], FULL_BOTS),
+            );
+            input.set(Plane::RecentPaint, index, share(self.painted[index]));
+            input.set(Plane::RecentErase, index, share(self.erased[index]));
+        }
+        self.past.push_back(forces);
+        if self.past.len() > HISTORY_DECISIONS {
+            self.past.pop_front();
+        }
+        encode_scalars(owner, observation, &totals, &mut input);
+        input.0
+    }
+
+    fn encode_terrain(&self, owner: SwarmId, observation: &Observation<'_>, input: &mut Input) {
+        for index in 0..CELLS {
+            input.set(Plane::Reachable, index, self.terrain[index]);
+            input.set(Plane::OpenGround, index, self.terrain[CELLS + index]);
+            input.set(
+                Plane::Column,
+                index,
+                share((index % SIDE) as f32 / (SIDE - 1) as f32),
+            );
+            input.set(
+                Plane::Row,
+                index,
+                share((index / SIDE) as f32 / (SIDE - 1) as f32),
+            );
+        }
+        for swarm in observation.swarms {
+            if let Some(index) = self.index_at(swarm.home) {
+                let plane = if swarm.id == owner {
+                    Plane::OwnHome
+                } else {
+                    Plane::HostileHome
+                };
+                input.set(plane, index, 255);
+            }
+        }
+        for deposit in observation.deposits {
+            let Some(index) = self.index_at(deposit.position) else {
+                continue;
+            };
+            let remaining = deposit.amount as f32 / deposit.capacity.max(1) as f32;
+            input.set(Plane::Deposit, index, root(remaining, 1.0));
+            match deposit.exclusive {
+                Some(swarm) if swarm == owner => input.set(Plane::OwnDeposit, index, 255),
+                Some(_) => input.set(Plane::HostileDeposit, index, 255),
+                None => {}
+            }
+        }
+    }
+
+    fn encode_intent(
+        &self,
+        owner: SwarmId,
+        observation: &Observation<'_>,
+        input: &mut Input,
+        totals: &mut [Totals; 2],
+    ) {
+        const OWN: [Plane; IntentKind::COUNT] = [
+            Plane::OwnGather,
+            Plane::OwnBuild,
+            Plane::OwnDefend,
+            Plane::OwnCorridor,
+        ];
+        const HOSTILE: [Plane; IntentKind::COUNT] = [
+            Plane::HostileGather,
+            Plane::HostileBuild,
+            Plane::HostileDefend,
+            Plane::HostileCorridor,
+        ];
+        for (cell, intent) in observation.grid.iter_active_cells() {
+            let Some(index) = self.board.index(cell) else {
+                continue;
+            };
+            let mut tiles = [false; 2];
+            for kind in IntentKind::ALL {
+                for swarm in intent.owners(kind) {
+                    let (side, planes) = if swarm == owner {
+                        (0, OWN)
+                    } else {
+                        (1, HOSTILE)
+                    };
+                    input.set(planes[kind.index()], index, 255);
+                    tiles[side] = true;
+                }
+            }
+            for side in 0..2 {
+                totals[side].tiles += u32::from(tiles[side]);
+            }
+        }
+    }
+
+    fn encode_structures(
+        &self,
+        owner: SwarmId,
+        observation: &Observation<'_>,
+        input: &mut Input,
+        totals: &mut [Totals; 2],
+    ) {
+        for structure in observation.structures {
+            let own = structure.owner == owner;
+            if own {
+                let plane = match structure.kind.placement_intent() {
+                    IntentKind::Gather => Plane::NeedsGather,
+                    IntentKind::Build => Plane::NeedsBuild,
+                    _ => Plane::NeedsDefend,
+                };
+                for cell in footprint_intent_cells(structure.center, structure.half) {
+                    if let Some(index) = self.board.index(cell) {
+                        input.set(plane, index, 255);
+                    }
+                }
+            }
+            let total = &mut totals[usize::from(!own)];
+            if structure.planned {
+                total.plans += 1;
+            } else {
+                total.structures[structure.kind as usize] += 1;
+            }
+            let Some(index) = self.index_at(structure.center) else {
+                continue;
+            };
+            let (kind, minerals, condition) = structure_planes(structure, own);
+            input.add(kind, index, 64);
+            if !structure.planned {
+                input.add(minerals, index, root(structure.minerals as f32, 400.0));
+                input.lower(condition, index, share(structure.condition));
+            }
+        }
+    }
+
+    fn encode_bots(
+        &self,
+        owner: SwarmId,
+        observation: &Observation<'_>,
+        input: &mut Input,
+        totals: &mut [Totals; 2],
+    ) -> Forces {
+        let mut forces = Forces {
+            own: vec![0.0; CELLS],
+            hostile: vec![0.0; CELLS],
+        };
+        let mut counts = vec![[0.0f32; CELLS]; COUNTED_PLANES.len()];
+        let mut charge = [vec![(0.0f32, 0.0f32); CELLS], vec![(0.0, 0.0); CELLS]];
+        for bot in observation.bots.iter().filter(|bot| bot.health > 0) {
+            let side = usize::from(bot.owner != owner);
+            let total = &mut totals[side];
+            total.bots[bot.kind as usize] += 1;
+            let index = self.index_at(bot.position);
+            let count = |counts: &mut Vec<[f32; CELLS]>, plane: usize, amount: f32| {
+                if let Some(index) = index {
+                    counts[plane][index] += amount;
+                }
+            };
+            match bot.kind {
+                NanobotType::Worker => count(&mut counts, [0, 2][side], 1.0),
+                NanobotType::Hauler => count(&mut counts, [1, 3][side], 1.0),
+                NanobotType::Defender => {
+                    let strength = strength(bot, observation);
+                    let filled = bot.charge / observation.charge.max_charge.max(f32::EPSILON);
+                    total.strength += strength;
+                    total.charge += filled;
+                    if bot.available {
+                        total.available += strength;
+                    }
+                    if let Some(index) = index {
+                        let side_forces = [&mut forces.own, &mut forces.hostile];
+                        side_forces[side][index] += strength;
+                        charge[side][index].0 += filled;
+                        charge[side][index].1 += 1.0;
+                        if side == 0 && bot.available {
+                            counts[4][index] += strength;
+                        }
+                    }
+                }
+            }
+        }
+        for (plane, counts) in COUNTED_PLANES.into_iter().zip(&counts) {
+            for (index, &count) in counts.iter().enumerate() {
+                input.set(plane, index, root(count, FULL_BOTS));
+            }
+        }
+        for index in 0..CELLS {
+            for (plane, value) in [
+                (Plane::OwnDefenders, forces.own[index]),
+                (Plane::HostileDefenders, forces.hostile[index]),
+            ] {
+                input.set(plane, index, root(value, FULL_BOTS));
+            }
+            for (plane, (sum, count)) in [
+                (Plane::OwnCharge, charge[0][index]),
+                (Plane::HostileCharge, charge[1][index]),
+            ] {
+                input.set(plane, index, share(sum / count.max(1.0)));
+            }
+        }
+        for total in totals {
+            total.charge /= total.bots[NanobotType::Defender as usize].max(1) as f32;
+        }
+        forces
+    }
+
+    fn index_at(&self, position: Vec2) -> Option<usize> {
+        self.board.index(crate::nanobot::world_to_cell(position))
+    }
+}
+
+/// Bots in one cell that saturate a plane.
+const FULL_BOTS: f32 = 64.0;
+
+const COUNTED_PLANES: [Plane; 5] = [
+    Plane::OwnWorkers,
+    Plane::OwnHaulers,
+    Plane::HostileWorkers,
+    Plane::HostileHaulers,
+    Plane::OwnAvailable,
+];
+
+fn structure_planes(structure: &StructureState, own: bool) -> (Plane, Plane, Plane) {
+    if own {
+        let kind = match structure.kind {
+            _ if structure.planned => Plane::OwnPlan,
+            StructureKind::Facility => Plane::OwnFacility,
+            StructureKind::Source => Plane::OwnSource,
+            StructureKind::Sink => Plane::OwnSink,
+            StructureKind::Charger => Plane::OwnCharger,
+        };
+        (kind, Plane::OwnMinerals, Plane::OwnCondition)
+    } else {
+        let kind = match structure.kind {
+            _ if structure.planned => Plane::HostilePlan,
+            StructureKind::Facility => Plane::HostileFacility,
+            StructureKind::Source => Plane::HostileSource,
+            StructureKind::Sink => Plane::HostileSink,
+            StructureKind::Charger => Plane::HostileCharger,
+        };
+        (kind, Plane::HostileMinerals, Plane::HostileCondition)
+    }
+}
+
+/// Combat strength of one Defender: its health share scaled by Charge.
+fn strength(bot: &BotState, observation: &Observation<'_>) -> f32 {
+    let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
+    health * charge_strength_multiplier(bot.charge, observation.charge)
+}
+
+fn open_ground(corner: Vec2, observation: &Observation<'_>) -> f32 {
+    let step = ZONE_BLOCK_SIZE / TERRAIN_SAMPLES as f32;
+    let near: Vec<_> = observation
+        .terrain
+        .iter()
+        .filter(|rock| {
+            rock.overlaps_rectangle(
+                corner + Vec2::splat(ZONE_BLOCK_SIZE / 2.0),
+                Vec2::splat(ZONE_BLOCK_SIZE / 2.0),
+                0.0,
+            )
+        })
+        .collect();
+    let mut open = 0;
+    for y in 0..TERRAIN_SAMPLES {
+        for x in 0..TERRAIN_SAMPLES {
+            let point = corner + (IVec2::new(x, y).as_vec2() + Vec2::splat(0.5)) * step;
+            open += u32::from(near.iter().all(|rock| rock.surface_distance(point) > 0.0));
+        }
+    }
+    open as f32 / (TERRAIN_SAMPLES * TERRAIN_SAMPLES) as f32
+}
+
+fn encode_scalars(
+    owner: SwarmId,
+    observation: &Observation<'_>,
+    totals: &[Totals; 2],
+    input: &mut Input,
+) {
+    input.scalar(
+        Scalar::Elapsed,
+        share(observation.tick as f32 / LONG_MATCH_TICKS),
+    );
+    for (total, first) in totals
+        .iter()
+        .zip([Scalar::OwnWorkers, Scalar::HostileWorkers])
+    {
+        let state = observation
+            .swarms
+            .iter()
+            .filter(|swarm| (swarm.id == owner) == (first as usize == Scalar::OwnWorkers as usize));
+        let (banked, income) = state.fold((0, 0.0), |(banked, income), swarm| {
+            (banked + swarm.banked, income + swarm.income)
+        });
+        let values = [
+            log(total.bots[NanobotType::Worker as usize] as f32, 200.0),
+            log(total.bots[NanobotType::Hauler as usize] as f32, 200.0),
+            log(total.bots[NanobotType::Defender as usize] as f32, 200.0),
+            log(total.strength, 200.0),
+            log(total.available, 200.0),
+            share(total.charge),
+            log(banked as f32, 2000.0),
+            log(income, 50.0),
+            log(
+                total.structures[StructureKind::Facility as usize] as f32,
+                32.0,
+            ),
+            log(
+                total.structures[StructureKind::Source as usize] as f32,
+                32.0,
+            ),
+            log(total.structures[StructureKind::Sink as usize] as f32, 32.0),
+            log(
+                total.structures[StructureKind::Charger as usize] as f32,
+                32.0,
+            ),
+            log(total.plans as f32, 32.0),
+            log(total.tiles as f32, CELLS as f32),
+        ];
+        input.scalars_from(first, &values);
+    }
+    if let Some(me) = observation.swarms.iter().find(|swarm| swarm.id == owner) {
+        let demand = me.demand.map(|demand| log(demand as f32, 200.0));
+        input.scalars_from(Scalar::WorkerDemand, &demand);
+        input.scalar(Scalar::GatherQuota, log(me.gather_quota as f32, 200.0));
+        input.scalar(Scalar::ProductionIdle, share(f32::from(me.production_idle)));
+    }
+}
+
+struct Input(Vec<u8>);
+
+impl Input {
+    fn set(&mut self, plane: Plane, index: usize, value: u8) {
+        self.0[plane as usize * CELLS + index] = value;
+    }
+
+    fn add(&mut self, plane: Plane, index: usize, value: u8) {
+        let slot = &mut self.0[plane as usize * CELLS + index];
+        *slot = slot.saturating_add(value);
+    }
+
+    /// Keep the smallest nonzero value, so the weakest of several shows.
+    fn lower(&mut self, plane: Plane, index: usize, value: u8) {
+        let slot = &mut self.0[plane as usize * CELLS + index];
+        let value = value.max(1);
+        *slot = if *slot == 0 { value } else { value.min(*slot) };
+    }
+
+    fn scalar(&mut self, scalar: Scalar, value: u8) {
+        self.scalars_from(scalar, &[value]);
+    }
+
+    fn scalars_from(&mut self, first: Scalar, values: &[u8]) {
+        let start = PLANES.len() * CELLS + first as usize;
+        self.0[start..start + values.len()].copy_from_slice(values);
+    }
+}

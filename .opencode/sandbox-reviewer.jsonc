@@ -3,5 +3,7 @@
     // Headless game runs and screenshot tests render through Vulkan; without the GPU render
     // nodes the sandbox falls back to software rendering.
     "gpu": true,
+    // Policy training runs PyTorch on ROCm, which needs AMD's compute device.
+    "kfd": true,
   },
 }

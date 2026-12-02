@@ -53,6 +53,8 @@ pub struct SwarmState {
     pub production_idle: bool,
     /// Workers the swarm wants gathering.
     pub gather_quota: u32,
+    /// Population Demand in [`NanobotType::index`] order.
+    pub demand: [u32; NanobotType::COUNT],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,6 +99,8 @@ pub struct StructureState {
     pub center: Vec2,
     pub half: Vec2,
     pub operational: bool,
+    /// Remaining share of full health.
+    pub condition: f32,
     pub minerals: u32,
 }
 
@@ -108,6 +112,7 @@ pub struct DepositState {
     pub position: Vec2,
     pub radius: f32,
     pub amount: u32,
+    pub capacity: u32,
 }
 
 pub struct Observation<'a> {

@@ -1,0 +1,238 @@
+//! A trained policy: an ONNX network run on the CPU and its manifest.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rand::{RngExt, rngs::StdRng};
+use serde::{Deserialize, Serialize};
+use tract_onnx::prelude::*;
+
+use super::{
+    BrushAction, CELLS, EDITS_PER_DECISION, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE,
+};
+use crate::{intent::IntentKind, tuning::Tuning};
+
+const PLANE_BYTES: usize = PLANES.len() * CELLS;
+
+/// What a model was trained on, and how it got there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub schema: u32,
+    /// Balance in the form of [`gameplay_balance`].
+    pub balance: serde_json::Value,
+    /// Revision, settings, seeds and outcomes of the training run.
+    #[serde(flatten)]
+    pub training: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The tuning that decides how the game plays, which a policy adapts to.
+/// Presentation and the scripted controller's own tuning are not part of it.
+pub fn gameplay_balance(tuning: &Tuning) -> serde_json::Value {
+    let mut balance = serde_json::to_value(tuning).expect("tuning serializes");
+    if let Some(sections) = balance.as_object_mut() {
+        sections.remove("presentation");
+        sections.remove("strategy");
+    }
+    balance
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("cannot read {path}: {error}", path = path.display())]
+    Read { path: PathBuf, error: io::Error },
+    #[error("invalid manifest {path}: {error}", path = path.display())]
+    Manifest {
+        path: PathBuf,
+        error: serde_json::Error,
+    },
+    #[error("model schema {found} differs from the game's schema {SCHEMA_VERSION}")]
+    Schema { found: u32 },
+    #[error("cannot load {path}: {error:#}", path = path.display())]
+    Network { path: PathBuf, error: TractError },
+}
+
+/// Weights and manifest, immutable once loaded.
+pub struct BrushModel {
+    network: Arc<TypedRunnableModel>,
+    manifest: Manifest,
+}
+
+impl std::fmt::Debug for BrushModel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrushModel")
+            .field("schema", &self.manifest.schema)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BrushModel {
+    /// Load the network at `path` and the manifest beside it, named like the
+    /// network with a `json` extension.
+    pub fn load(path: &Path) -> Result<Self, ModelError> {
+        let manifest_path = path.with_extension("json");
+        let contents = fs::read(&manifest_path).map_err(|error| ModelError::Read {
+            path: manifest_path.clone(),
+            error,
+        })?;
+        let manifest: Manifest =
+            serde_json::from_slice(&contents).map_err(|error| ModelError::Manifest {
+                path: manifest_path,
+                error,
+            })?;
+        if manifest.schema != SCHEMA_VERSION {
+            return Err(ModelError::Schema {
+                found: manifest.schema,
+            });
+        }
+        let network = load_network(path).map_err(|error| ModelError::Network {
+            path: path.to_path_buf(),
+            error,
+        })?;
+        Ok(Self { network, manifest })
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Whether the model was trained under `tuning`'s gameplay balance.
+    pub fn matches_balance(&self, tuning: &Tuning) -> bool {
+        self.manifest.balance == gameplay_balance(tuning)
+    }
+
+    /// Choose up to [`EDITS_PER_DECISION`] distinct legal edits for an encoded
+    /// observation.
+    pub fn choose(&self, input: &[u8], rng: &mut StdRng) -> Vec<BrushAction> {
+        match self.logits(input) {
+            Ok((edits, stops)) => sample(input, &edits, &stops, rng),
+            Err(error) => {
+                log::error!("brush policy inference failed: {error:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn logits(&self, input: &[u8]) -> TractResult<(Vec<f32>, Vec<f32>)> {
+        debug_assert_eq!(input.len(), INPUT_BYTES);
+        let scaled: Vec<f32> = input.iter().map(|&byte| f32::from(byte) / 255.0).collect();
+        let (planes, scalars) = scaled.split_at(PLANE_BYTES);
+        let planes = Tensor::from_shape(&[1, PLANES.len(), SIDE, SIDE], planes)?;
+        let scalars = Tensor::from_shape(&[1, SCALARS.len()], scalars)?;
+        let output = self
+            .network
+            .run(tvec!(planes.into_tvalue(), scalars.into_tvalue()))?;
+        let values = |index: usize| -> TractResult<Vec<f32>> {
+            Ok(output[index]
+                .to_plain_array_view::<f32>()?
+                .iter()
+                .copied()
+                .collect())
+        };
+        Ok((values(0)?, values(1)?))
+    }
+}
+
+fn load_network(path: &Path) -> TractResult<Arc<TypedRunnableModel>> {
+    tract_onnx::onnx()
+        .model_for_path(path)?
+        .with_input_fact(0, f32::fact([1, PLANES.len(), SIDE, SIDE]).into())?
+        .with_input_fact(1, f32::fact([1, SCALARS.len()]).into())?
+        .into_optimized()?
+        .into_runnable()
+}
+
+/// Whether the write rules accept each edit: erasing own paint, or painting
+/// reachable ground.
+fn legal(input: &[u8], action: usize) -> bool {
+    const REACHABLE: usize = IntentKind::COUNT * CELLS;
+    input[action] > 0 || input[REACHABLE + action % CELLS] > 0
+}
+
+/// Draw edits one at a time from the legal edits not yet chosen and the slot's
+/// stop logit, until a stop.
+fn sample(input: &[u8], edits: &[f32], stops: &[f32], rng: &mut StdRng) -> Vec<BrushAction> {
+    let mut open: Vec<usize> = (0..BrushAction::COUNT)
+        .filter(|&action| legal(input, action))
+        .collect();
+    let peak = open
+        .iter()
+        .map(|&action| edits[action])
+        .chain(stops.iter().copied())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let weight = |logit: f32| f64::from(logit - peak).exp();
+    let mut total: f64 = open.iter().map(|&action| weight(edits[action])).sum();
+    let mut chosen = Vec::with_capacity(EDITS_PER_DECISION);
+    for &stop in &stops[..EDITS_PER_DECISION] {
+        let mut draw = rng.random::<f64>() * (total + weight(stop));
+        let Some(position) = open.iter().position(|&action| {
+            draw -= weight(edits[action]);
+            draw < 0.0
+        }) else {
+            break;
+        };
+        let action = open.remove(position);
+        total -= weight(edits[action]);
+        chosen.extend(BrushAction::from_index(action));
+    }
+    chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+
+    fn reachable_input() -> Vec<u8> {
+        let mut input = vec![0; INPUT_BYTES];
+        // Two reachable cells, and own Gather paint outside the reachable map.
+        input[IntentKind::COUNT * CELLS + 3] = 255;
+        input[IntentKind::COUNT * CELLS + 4] = 255;
+        input[7] = 255;
+        input
+    }
+
+    #[test]
+    fn sampling_stays_legal_distinct_capped_and_repeatable() {
+        let input = reachable_input();
+        let edits = vec![0.0; BrushAction::COUNT];
+        let stops = [-30.0; EDITS_PER_DECISION];
+        let draw = |seed| sample(&input, &edits, &stops, &mut StdRng::seed_from_u64(seed));
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..200 {
+            let chosen = draw(seed);
+            assert_eq!(chosen, draw(seed));
+            assert_eq!(chosen.len(), EDITS_PER_DECISION);
+            let distinct: std::collections::BTreeSet<_> = chosen.iter().copied().collect();
+            assert_eq!(distinct.len(), chosen.len());
+            assert!(chosen.iter().all(|action| legal(&input, action.index())));
+            seen.extend(distinct);
+        }
+        assert_eq!(seen.len(), 2 * IntentKind::COUNT + 1);
+        assert_ne!(draw(0), draw(1));
+    }
+
+    #[test]
+    fn a_dominant_stop_waits_and_a_later_stop_ends_early() {
+        let input = reachable_input();
+        let edits = vec![0.0; BrushAction::COUNT];
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(sample(&input, &edits, &[40.0; 4], &mut rng).is_empty());
+        let chosen = sample(&input, &edits, &[-40.0, -40.0, 40.0, -40.0], &mut rng);
+        assert_eq!(chosen.len(), 2);
+    }
+
+    #[test]
+    fn only_gameplay_tuning_makes_a_balance_different() {
+        let tuning = Tuning::default();
+        let mut changed = tuning.clone();
+        changed.presentation.bloom_intensity += 0.1;
+        changed.strategy.bank_low += 1;
+        assert_eq!(gameplay_balance(&tuning), gameplay_balance(&changed));
+        changed.combat.base_attack += 1.0;
+        assert_ne!(gameplay_balance(&tuning), gameplay_balance(&changed));
+    }
+}

@@ -11,3 +11,5 @@ __pycache__/
 /.pi/tasks/tasks-*.json
 /.pi/extensions/afk/node_modules/
 /docs/plans/
+/training/.venv/
+/training/.work/

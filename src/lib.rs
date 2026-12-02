@@ -7,6 +7,7 @@ pub mod agent_control;
 pub mod ai;
 pub mod ai_battle;
 pub mod battle_statistics;
+pub mod brush_policy;
 pub mod building;
 pub mod deposit_presentation;
 pub mod fly_camera;

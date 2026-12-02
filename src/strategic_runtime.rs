@@ -2,19 +2,23 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
 
 use bevy::prelude::*;
+use rand::{SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    battle_statistics::{BattleCounters, BattleTotals},
+    brush_policy::{BrushAction, BrushModel, DECISION_PERIOD_TICKS, EDITS_PER_DECISION, Encoder},
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Charge, Charger, ChargerAssignment, ChargerProgress, DefenderDisengagement, DefenderRout,
         GatherQuotas, Health, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
-        SwarmMember,
+        PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet, Structure,
+        Swarm, SwarmId, SwarmMember,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -29,15 +33,101 @@ use crate::{
 /// Window over which a swarm's extraction rate is measured.
 const INCOME_WINDOW_TICKS: u64 = 20 * crate::SIMULATION_HZ as u64;
 
+/// How a swarm's controller chooses its edits.
+#[derive(Debug, Clone, Default)]
+pub enum ControllerKind {
+    /// The scripted rules, without an edit limit.
+    #[default]
+    Scripted,
+    /// The scripted rules under the policy's cadence and edit limit.
+    PacedScripted,
+    /// A trained policy, which keeps these weights for the match.
+    Policy(Arc<BrushModel>),
+    /// Edits come from the [`BrushDriver`].
+    Driven,
+}
+
+impl ControllerKind {
+    pub fn is_scripted(&self) -> bool {
+        matches!(self, Self::Scripted | Self::PacedScripted)
+    }
+
+    /// The scripted planning limit and cadence apply to everything but the
+    /// unpaced scripted rules.
+    fn is_paced(&self) -> bool {
+        !matches!(self, Self::Scripted)
+    }
+}
+
+/// Controllers that the scenario gives its automatic swarms.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct ControllerRoster {
+    pub default: ControllerKind,
+    pub swarms: BTreeMap<SwarmId, ControllerKind>,
+}
+
+impl ControllerRoster {
+    pub fn kind(&self, swarm: SwarmId) -> ControllerKind {
+        self.swarms.get(&swarm).unwrap_or(&self.default).clone()
+    }
+}
+
+/// One swarm's due decision: its encoded observation, and the edits the
+/// scripted rules made when they control it.
+#[derive(Debug)]
+pub struct BrushDecision {
+    pub owner: SwarmId,
+    pub input: Vec<u8>,
+    pub totals: BattleTotals,
+    pub scripted: Option<Vec<BrushAction>>,
+}
+
+/// Chooses edits for [`ControllerKind::Driven`] swarms and observes every
+/// decision of the match.
+#[derive(Resource)]
+pub struct BrushDriver(Mutex<Box<dyn DriveBrush>>);
+
+impl BrushDriver {
+    pub fn new(driver: impl DriveBrush + 'static) -> Self {
+        Self(Mutex::new(Box::new(driver)))
+    }
+}
+
+pub trait DriveBrush: Send {
+    /// Actions for each decision in order; ignored for scripted swarms.
+    fn decide(&mut self, tick: u64, decisions: Vec<BrushDecision>) -> Vec<Vec<BrushAction>>;
+}
+
 #[derive(Component, Debug)]
 pub struct StrategicController {
     planner: Controller,
+    kind: ControllerKind,
+    encoder: Option<Encoder>,
+    last_decision: Option<u64>,
+    rng: StdRng,
 }
 
 impl StrategicController {
     pub fn new(owner: SwarmId) -> Self {
+        Self::with_kind(owner, ControllerKind::default(), 0)
+    }
+
+    /// `seed` decides a policy's sampling, independently for each owner.
+    pub fn with_kind(owner: SwarmId, kind: ControllerKind, seed: u64) -> Self {
         Self {
             planner: Controller::new(owner),
+            kind,
+            encoder: None,
+            last_decision: None,
+            rng: StdRng::seed_from_u64(seed ^ u64::from(owner.0).rotate_left(32)),
+        }
+    }
+
+    /// The trained policy in control, if any.
+    pub fn policy(&self) -> Option<&Arc<BrushModel>> {
+        match &self.kind {
+            ControllerKind::Policy(model) => Some(model),
+            _ => None,
         }
     }
 
@@ -48,6 +138,15 @@ impl StrategicController {
     /// Resource Deposits this controller has committed to mining.
     pub fn claimed_mines(&self) -> impl Iterator<Item = u64> + '_ {
         self.planner.claimed_mines()
+    }
+
+    fn due(&self, tuning: &crate::tuning::StrategyTuning, tick: u64) -> bool {
+        if self.kind.is_paced() {
+            self.last_decision
+                .is_none_or(|last| tick < last || tick - last >= DECISION_PERIOD_TICKS)
+        } else {
+            self.planner.due(tuning, tick)
+        }
     }
 }
 
@@ -164,10 +263,13 @@ fn strategic_intent_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, outcome): (
+    (ledger, gather_quotas, demand, outcome, counters, driver): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
+        Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
+        Option<Res<BattleCounters>>,
+        Option<Res<BrushDriver>>,
     ),
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
@@ -188,7 +290,7 @@ fn strategic_intent_system(
     if finished
         || !controllers
             .iter()
-            .any(|(_, _, controller)| controller.planner.due(&tuning.strategy, tick))
+            .any(|(_, _, controller)| controller.due(&tuning.strategy, tick))
     {
         return;
     }
@@ -260,6 +362,9 @@ fn strategic_intent_system(
                     center,
                     half,
                     operational,
+                    condition: condition.map_or(1.0, |condition| {
+                        condition.health as f32 / tuning.construction.max_health.max(1) as f32
+                    }),
                     minerals,
                 })
             },
@@ -279,6 +384,11 @@ fn strategic_intent_system(
                 .as_ref()
                 .and_then(|quotas| quotas.economy(*id))
                 .map_or(0, |economy| economy.gather_quota),
+            demand: NanobotType::ALL.map(|kind| {
+                demand
+                    .as_ref()
+                    .map_or(0, |demand| demand.desired_for(*id, kind))
+            }),
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
@@ -296,6 +406,7 @@ fn strategic_intent_system(
                 position: transform.translation.truncate(),
                 radius: deposit.radius,
                 amount: deposit.amount,
+                capacity: deposit.capacity,
             })
         })
         .collect();
@@ -325,27 +436,107 @@ fn strategic_intent_system(
             charge: &tuning.charge,
             bot_speed: tuning.logistics.bot_speed,
         };
+        let mut observed = Vec::new();
         for (owner, entity) in ordered {
             let Ok((_, _, mut controller)) = controllers.get_mut(entity) else {
                 continue;
             };
-            if controller.owner() != owner {
+            if controller.owner() != owner || !controller.due(&tuning.strategy, tick) {
                 continue;
             }
+            controller.last_decision = Some(tick);
+            let controller = &mut *controller;
             let started = Instant::now();
-            let decision = controller.planner.decide(&tuning.strategy, &observation);
-            let elapsed = started.elapsed().as_micros() as u64;
-            if let Some(explanation) = &decision.explanation {
-                let profile = telemetry.profiles.entry(owner.0).or_default();
-                profile.reviews += 1;
-                profile.intent_edits += decision.edits.len() as u64;
-                profile.planning_micros += elapsed;
-                profile.last_explanation.clone_from(explanation);
+            let mut explanation = String::new();
+            let mut edits = Vec::new();
+            if controller.kind.is_scripted() {
+                if controller.kind.is_paced() {
+                    controller.planner.request_review();
+                }
+                let decision = controller.planner.decide(&tuning.strategy, &observation);
+                edits = decision.edits;
+                explanation = decision.explanation.unwrap_or_default();
+                if controller.kind.is_paced() {
+                    edits.truncate(EDITS_PER_DECISION);
+                }
             }
-            decisions.push((owner, decision.edits));
+            let observes = driver.is_some() || !controller.kind.is_scripted();
+            if observes && controller.encoder.is_none() {
+                controller.encoder = Encoder::new(owner, &observation);
+            }
+            if let Some(encoder) = controller.encoder.as_mut().filter(|_| observes) {
+                let board = encoder.board();
+                let input = encoder.encode(owner, &observation);
+                if let ControllerKind::Policy(model) = &controller.kind {
+                    edits = model
+                        .choose(&input, &mut controller.rng)
+                        .into_iter()
+                        .filter_map(|action| action.edit(board, owner, &grid, &reachability))
+                        .collect();
+                }
+                if driver.is_some() && !matches!(controller.kind, ControllerKind::Policy(_)) {
+                    let scripted = controller.kind.is_scripted().then(|| {
+                        edits
+                            .iter()
+                            .filter_map(|&edit| BrushAction::from_edit(board, edit))
+                            .collect()
+                    });
+                    observed.push((
+                        entity,
+                        decisions.len(),
+                        BrushDecision {
+                            owner,
+                            input,
+                            totals: counters
+                                .as_ref()
+                                .map(|counters| counters.totals_for(owner))
+                                .unwrap_or_default(),
+                            scripted,
+                        },
+                    ));
+                } else {
+                    encoder.note_edits(&edits);
+                }
+            }
+            let profile = telemetry.profiles.entry(owner.0).or_default();
+            profile.planning_micros += started.elapsed().as_micros() as u64;
+            profile.last_explanation = explanation;
+            decisions.push((owner, edits));
+        }
+        if let Some(driver) = driver.filter(|_| !observed.is_empty()) {
+            let (seats, requests): (Vec<_>, Vec<_>) = observed
+                .into_iter()
+                .map(|(entity, slot, decision)| ((entity, slot), decision))
+                .unzip();
+            let choices = driver
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .decide(tick, requests);
+            for ((entity, slot), choice) in seats.into_iter().zip(choices) {
+                let Ok((_, _, mut controller)) = controllers.get_mut(entity) else {
+                    continue;
+                };
+                let driven = matches!(controller.kind, ControllerKind::Driven);
+                let Some(encoder) = &mut controller.encoder else {
+                    continue;
+                };
+                let (owner, edits) = &mut decisions[slot];
+                if driven {
+                    let mut chosen = choice;
+                    chosen.truncate(EDITS_PER_DECISION);
+                    edits.extend(chosen.into_iter().filter_map(|action| {
+                        action.edit(encoder.board(), *owner, &grid, &reachability)
+                    }));
+                }
+                encoder.note_edits(edits);
+            }
         }
     }
     for (owner, edits) in decisions {
+        let profile = telemetry.profiles.entry(owner.0).or_default();
+        profile.reviews += 1;
+        profile.intent_edits += edits.len() as u64;
         for edit in edits {
             let action = match edit.action {
                 IntentEditAction::Paint => IntentWriteAction::Paint,
@@ -362,7 +553,7 @@ fn strategic_intent_system(
                 Ok(true)
                     if edit.kind == IntentKind::Defend && action == IntentWriteAction::Erase =>
                 {
-                    telemetry.profiles.entry(owner.0).or_default().defend_erased += 1;
+                    profile.defend_erased += 1;
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -373,12 +564,31 @@ fn strategic_intent_system(
     }
 }
 
+/// Warn when a policy plays under a balance it was not trained on.
+pub(crate) fn warn_about_stale_balance(
+    controller: &StrategicController,
+    tuning: &crate::tuning::Tuning,
+) {
+    if controller
+        .policy()
+        .is_some_and(|model| !model.matches_balance(tuning))
+    {
+        warn!(
+            "Swarm {}'s policy was trained on a different gameplay balance; retrain it to adapt",
+            controller.owner().0
+        );
+    }
+}
+
 /// Ask existing controllers to review promptly after a strategy tuning change.
 pub fn reconcile_controller_tuning(
     world: &mut World,
     old: &crate::tuning::Tuning,
     new: &crate::tuning::Tuning,
 ) {
+    for controller in world.query::<&StrategicController>().iter(world) {
+        warn_about_stale_balance(controller, new);
+    }
     if old.strategy == new.strategy && old.charge == new.charge {
         return;
     }
