@@ -70,13 +70,13 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
 | `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Chargers, and Nanobot cargo. |
 | `empty_charge_defenders` | Defenders at zero Charge at sample time. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus charge upkeep for its Defenders. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus what its Charger pulses consumed over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously stocked Charger was last empty or the swarm last had no operational Charger in its Defend paint. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
 | `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Charger (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
 | `gathering_workers` | Workers travelling to, working at, or returning from a deposit, or holding gathered cargo, at sample time. Includes Spare Gathering. |
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
-| `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most `spending_capacity`. |
+| `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
 | `delivered_rate` | Minerals per second the swarm's Production Facilities and Chargers consumed over that window. |
 | `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |

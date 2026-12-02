@@ -415,14 +415,19 @@ pub(crate) fn charger_can_serve_in_owned_zone(
     charger.has_supply() && charger_operates_in_owned_zone(charger, swarm, condition, grid)
 }
 
+/// Whether a Charger lies in Defend paint its swarm owns.
+pub(super) fn charger_in_owned_zone(charger: &Charger, swarm: SwarmId, grid: &IntentGrid) -> bool {
+    grid.cell(charger.cell)
+        .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
+}
+
 pub(super) fn charger_operates_in_owned_zone(
     charger: &Charger,
     swarm: SwarmId,
     condition: Option<&SupportCondition>,
     grid: &IntentGrid,
 ) -> bool {
-    grid.cell(charger.cell)
-        .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
+    charger_in_owned_zone(charger, swarm, grid)
         && condition.is_some_and(SupportCondition::is_operational)
 }
 
@@ -1017,7 +1022,7 @@ pub fn defender_charger_work_system(
             continue;
         }
         charger.amount -= consumed;
-        ledger.consume_for(member.0, charger.kind, consumed);
+        ledger.consume_for_charge(member.0, charger.kind, consumed);
         if let Some(counters) = counters.as_deref_mut() {
             counters.record(member.0, BattleEvent::Consumed(consumed));
             counters.record(member.0, BattleEvent::ChargerPulse);

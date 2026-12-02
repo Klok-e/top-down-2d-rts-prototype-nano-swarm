@@ -234,7 +234,7 @@ The Strategic Controller's addition of Corridor territory on its own side of the
 _Avoid_: Frontline widening, facility expansion
 
 **Spending Capacity**:
-The mineral rate a swarm would spend if every Production Facility with unmet Population Demand produced continuously and every Defender's charge upkeep were paid. It measures what the swarm could use, not what supply currently allows.
+The mineral rate a swarm would spend if every Production Facility with unmet Population Demand produced continuously and its Defenders kept recharging at their recent rate. Until that rate is known, or when Charger supply limits it, every Defender's full charge upkeep counts instead.
 _Avoid_: Expenditure, consumption rate, burn rate
 
 **Reserve Target**:

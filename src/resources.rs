@@ -179,6 +179,7 @@ pub struct ResourceLedger {
     swarm_totals: HashMap<crate::nanobot::SwarmId, HashMap<ResourceKind, u32>>,
     extracted_minerals: HashMap<crate::nanobot::SwarmId, u64>,
     consumed_minerals: HashMap<crate::nanobot::SwarmId, u64>,
+    charge_minerals: HashMap<crate::nanobot::SwarmId, u64>,
 }
 
 impl ResourceLedger {
@@ -246,6 +247,24 @@ impl ResourceLedger {
         if kind == ResourceKind::Minerals {
             *self.consumed_minerals.entry(swarm).or_default() += u64::from(amount);
         }
+    }
+
+    /// Spend resources on a Charger pulse.
+    pub(crate) fn consume_for_charge(
+        &mut self,
+        swarm: crate::nanobot::SwarmId,
+        kind: ResourceKind,
+        amount: u32,
+    ) {
+        self.consume_for(swarm, kind, amount);
+        if kind == ResourceKind::Minerals {
+            *self.charge_minerals.entry(swarm).or_default() += u64::from(amount);
+        }
+    }
+
+    /// Minerals the swarm's Charger pulses have consumed since the run began.
+    pub(crate) fn charge_minerals_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
+        self.charge_minerals.get(&swarm).copied().unwrap_or(0)
     }
 
     /// Minerals the swarm's terminals have consumed since the run began.
