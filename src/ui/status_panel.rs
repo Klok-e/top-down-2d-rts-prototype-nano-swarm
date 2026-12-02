@@ -16,6 +16,7 @@ use crate::{
 
 use super::ui_setup::FontsResource;
 
+const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
 const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Component)]
@@ -25,11 +26,17 @@ pub(super) enum StatusPanelText {
     Spectator { opponent: bool },
 }
 
+#[derive(Debug, Component)]
+pub(super) enum SpectatorSpan {
+    Details,
+    Production,
+}
+
 #[derive(Component)]
 pub(super) struct CombatAlert;
 
 #[derive(Debug, Clone, Copy, Default)]
-struct PlayerHudState {
+struct SwarmHudState {
     minerals: u32,
     workers: u32,
     haulers: u32,
@@ -38,7 +45,6 @@ struct PlayerHudState {
     hauler_demand: u32,
     defender_demand: u32,
     facilities: u32,
-    deposits_remaining: u32,
     producing_workers: u32,
     producing_haulers: u32,
     producing_defenders: u32,
@@ -61,11 +67,20 @@ pub(super) struct RecentAttack {
     until: Duration,
 }
 
-fn format_status_panel(state: PlayerHudState) -> String {
+impl ProductionStatus {
+    fn color(self) -> Color {
+        match self {
+            Self::DemandMet | Self::Producing => Color::WHITE,
+            Self::WaitingForDelivery | Self::NoHaulers | Self::Unavailable => WARNING_COLOR,
+        }
+    }
+}
+
+fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
         "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\nDefenders: {} / {}\n\nProduction: {}",
         state.minerals,
-        state.deposits_remaining,
+        home_deposit_minerals,
         state.facilities,
         state.workers,
         state.worker_demand,
@@ -77,7 +92,21 @@ fn format_status_panel(state: PlayerHudState) -> String {
     )
 }
 
-fn format_production(state: PlayerHudState) -> String {
+fn format_spectator_details(state: SwarmHudState) -> String {
+    format!(
+        "\nWorkers: {} / {}    Haulers: {} / {}\nDefenders: {} / {}\nMinerals: {}    Facilities: {}",
+        state.workers,
+        state.worker_demand,
+        state.haulers,
+        state.hauler_demand,
+        state.defenders,
+        state.defender_demand,
+        state.minerals,
+        state.facilities,
+    )
+}
+
+fn format_production(state: SwarmHudState) -> String {
     match state.production_status {
         ProductionStatus::DemandMet => "demand met".into(),
         ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
@@ -159,7 +188,7 @@ pub(super) fn setup_status_panel(
             parent.spawn((
                 Text::default(),
                 font.clone(),
-                TextColor(Color::srgb(1.0, 0.68, 0.40)),
+                TextColor(WARNING_COLOR),
                 StatusPanelText::NoNanobots,
             ));
             parent.spawn((
@@ -175,7 +204,16 @@ pub(super) fn setup_status_panel(
                         font.clone(),
                         StatusPanelText::Spectator { opponent },
                     ))
-                    .with_child((TextSpan::default(), font.clone(), TextColor(Color::WHITE)));
+                    .with_children(|text| {
+                        for part in [SpectatorSpan::Details, SpectatorSpan::Production] {
+                            text.spawn((
+                                part,
+                                TextSpan::default(),
+                                font.clone(),
+                                TextColor(Color::WHITE),
+                            ));
+                        }
+                    });
             }
         });
 }
@@ -206,7 +244,10 @@ pub(super) fn update_status_panel_system(
         Without<CombatAlert>,
     >,
     mut alerts: Query<(&mut Node, &mut BackgroundColor, &mut BorderColor), With<CombatAlert>>,
-    mut details: Query<&mut TextSpan>,
+    mut spectator_spans: Query<
+        (&SpectatorSpan, &mut TextSpan, &mut TextColor),
+        Without<StatusPanelText>,
+    >,
 ) {
     let now = time.map_or(Duration::ZERO, |time| time.elapsed());
     let generation = generation.map_or(0, |generation| generation.0);
@@ -229,52 +270,32 @@ pub(super) fn update_status_panel_system(
     let player = swarms
         .iter()
         .find(|(_, id, _)| Some(**id) == rules.player_swarm);
-    let counts = |swarm| {
-        let (mut workers, mut haulers, mut defenders) = (0, 0, 0);
-        for (kind, member) in &nanobots {
-            if member.0 == swarm {
-                match kind {
-                    NanobotType::Worker => workers += 1,
-                    NanobotType::Hauler => haulers += 1,
-                    NanobotType::Defender => defenders += 1,
-                }
-            }
-        }
-        (workers, haulers, defenders)
-    };
-
-    let mut state = PlayerHudState::default();
-    let mut no_nanobots = false;
-    let mut alert_colors = None;
-    if let Some((player, &id, _)) = player {
-        let (workers, haulers, defenders) = counts(id);
+    let swarm_state = |swarm: Entity, id: SwarmId| {
         let demand = |kind| {
             population_demand
                 .as_deref()
                 .map_or(0, |demand| demand.desired_for(id, kind))
         };
-        state = PlayerHudState {
+        let mut state = SwarmHudState {
             minerals: ledger.total_for(id, ResourceKind::Minerals),
-            workers,
-            haulers,
-            defenders,
             worker_demand: demand(NanobotType::Worker),
             hauler_demand: demand(NanobotType::Hauler),
             defender_demand: demand(NanobotType::Defender),
-            deposits_remaining: deposits
-                .iter()
-                .filter(|(deposit, owner)| {
-                    deposit.kind == ResourceKind::Minerals && owner.0 == player
-                })
-                .fold(0u32, |total, (deposit, _)| {
-                    total.saturating_add(deposit.amount)
-                }),
             ..default()
         };
+        for (kind, member) in &nanobots {
+            if member.0 == id {
+                match kind {
+                    NanobotType::Worker => state.workers += 1,
+                    NanobotType::Hauler => state.haulers += 1,
+                    NanobotType::Defender => state.defenders += 1,
+                }
+            }
+        }
 
         let mut operational = false;
         for (facility, owner, condition) in &facilities {
-            if owner.0 != player {
+            if owner.0 != swarm {
                 continue;
             }
             state.facilities += 1;
@@ -291,23 +312,38 @@ pub(super) fn update_status_panel_system(
         }
 
         let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
-        let has_shortage = workers < state.worker_demand
-            || haulers < state.hauler_demand
-            || defenders < state.defender_demand;
+        let has_shortage = state.workers < state.worker_demand
+            || state.haulers < state.hauler_demand
+            || state.defenders < state.defender_demand;
         state.production_status = if active > 0 {
             ProductionStatus::Producing
         } else if !has_shortage {
             ProductionStatus::DemandMet
         } else if !operational {
             ProductionStatus::Unavailable
-        } else if haulers == 0 {
+        } else if state.haulers == 0 {
             ProductionStatus::NoHaulers
         } else {
             ProductionStatus::WaitingForDelivery
         };
+        state
+    };
+
+    let mut state = SwarmHudState::default();
+    let mut home_deposit_minerals = 0;
+    let mut no_nanobots = false;
+    let mut alert_colors = None;
+    if let Some((player, &id, _)) = player {
+        state = swarm_state(player, id);
+        home_deposit_minerals = deposits
+            .iter()
+            .filter(|(deposit, owner)| deposit.kind == ResourceKind::Minerals && owner.0 == player)
+            .fold(0u32, |total, (deposit, _)| {
+                total.saturating_add(deposit.amount)
+            });
 
         if outcome.as_deref().copied().unwrap_or_default() == MatchOutcome::InProgress {
-            no_nanobots = workers + haulers + defenders == 0;
+            no_nanobots = state.workers + state.haulers + state.defenders == 0;
             if !no_nanobots {
                 alert_colors = if now < recent_attack.until {
                     Some((Color::srgb_u8(110, 43, 17), Color::srgb_u8(255, 140, 65)))
@@ -335,32 +371,40 @@ pub(super) fn update_status_panel_system(
 
     for (kind, mut node, mut text, mut color, children) in &mut panel {
         let next = match kind {
-            StatusPanelText::Player if !rules.spectator() => Some(format_status_panel(state)),
+            StatusPanelText::Player if !rules.spectator() => {
+                Some(format_player_panel(state, home_deposit_minerals))
+            }
             StatusPanelText::NoNanobots if no_nanobots => Some("No nanobots remaining".into()),
-            StatusPanelText::Spectator { opponent } if rules.spectator() => {
-                swarms.iter().find(|(_, _, side)| side == opponent).map(|(swarm, id, _)| {
-                    let (workers, haulers, defenders) = counts(*id);
-                    let minerals = ledger.total_for(*id, ResourceKind::Minerals);
-                    let facilities = facilities
-                        .iter()
-                        .filter(|(_, owner, _)| owner.0 == swarm)
-                        .count();
-                    let content = format!(
-                        "\nWorkers: {workers}    Haulers: {haulers}\nDefenders: {defenders}\nMinerals: {minerals}    Facilities: {facilities}",
-                    );
-                    if let Some(child) = children.and_then(|children| children.first())
-                        && let Ok(mut detail) = details.get_mut(*child)
-                        && detail.0 != content
-                    {
-                        detail.0 = content;
+            StatusPanelText::Spectator { opponent } if rules.spectator() => swarms
+                .iter()
+                .find(|(_, _, side)| side == opponent)
+                .map(|(swarm, id, _)| {
+                    let state = swarm_state(swarm, *id);
+                    for child in children.into_iter().flatten() {
+                        let Ok((span, mut text, mut color)) = spectator_spans.get_mut(*child)
+                        else {
+                            continue;
+                        };
+                        let (content, next_color) = match span {
+                            SpectatorSpan::Details => {
+                                (format_spectator_details(state), Color::WHITE)
+                            }
+                            SpectatorSpan::Production => (
+                                format!("\nProduction: {}", format_production(state)),
+                                state.production_status.color(),
+                            ),
+                        };
+                        if text.0 != content {
+                            text.0 = content;
+                        }
+                        color.set_if_neq(TextColor(next_color));
                     }
                     let accent = swarm_presentation_color(*id);
                     if color.0 != accent {
                         color.0 = accent;
                     }
                     format!("Swarm {}", id.0)
-                })
-            }
+                }),
             _ => None,
         };
         let display = if next.is_some() {

@@ -87,6 +87,15 @@ fn main() -> std::process::ExitCode {
             .map_err(Failed::from)
         })
         .with_ignored_flag(true),
+        Trial::test("ai_battle_status", || {
+            harness::run_screenshot_test_for_scenario(
+                scenario_menu::ai_battle_status,
+                top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
+            )
+            .map(|_| ())
+            .map_err(Failed::from)
+        })
+        .with_ignored_flag(true),
         Trial::test("match_victory_banner", || run(match_banner::victory_banner))
             .with_ignored_flag(true),
         Trial::test("match_defeat_banner", || run(match_banner::defeat_banner))
