@@ -17,7 +17,7 @@ use crate::{
 use super::{
     Cargo, Charger, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
     Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
-    SwarmMember, charge_upkeep, interaction::CandidateParts,
+    SwarmMember, charge::charger_in_owned_zone, charge_upkeep, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -285,9 +285,7 @@ impl ExpansionSupply<'_, '_> {
             .filter_map(|(charger, transform, charger_owner, condition)| {
                 (charger_owner.0 == owner
                     && condition.is_none_or(SupportCondition::is_operational)
-                    && grid.cell(charger.cell).is_some_and(|cell| {
-                        cell.has_owned(crate::intent::IntentKind::Defend, swarm)
-                    }))
+                    && charger_in_owned_zone(charger, swarm, grid))
                 .then_some(transform)
             })
             .collect::<Vec<_>>();

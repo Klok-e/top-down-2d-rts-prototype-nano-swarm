@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bevy::prelude::*;
 
+use super::charge::charger_in_owned_zone;
 use super::work_access::{WorkAccess, WorkReachability};
-use crate::intent::{IntentGrid, IntentKind};
+use crate::intent::IntentGrid;
 use crate::nanobot::{
     ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
     GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
@@ -115,32 +116,24 @@ impl GatherRateHistory {
     }
 }
 
-/// Whether a swarm's Chargers can serve its Defenders.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum ChargerSupply {
-    NoCharger,
-    /// A Charger that has held minerals is empty.
-    Dry,
-    Supplied,
-}
-
 /// Minerals a swarm's Charger pulses consumed over a trailing Charge cycle.
 #[derive(Debug, Default)]
 struct ChargeHistory {
     /// `(tick, cumulative pulse minerals)`, from the first pulse on.
     samples: VecDeque<(u64, u64)>,
-    last_dry: Option<u64>,
+    last_limited: Option<u64>,
 }
 
 impl ChargeHistory {
     /// Minerals per second to plan for recharging Defenders: what pulses
     /// consumed over the window, or `upkeep` while that is unknown or Charger
-    /// supply limited it.
+    /// supply limited it: the swarm had no operational Charger in its Defend
+    /// paint, or one that had held minerals was empty.
     fn demand(
         &mut self,
         tick: u64,
         consumed: u64,
-        supply: ChargerSupply,
+        supply_limited: bool,
         window_ticks: u64,
         upkeep: f32,
     ) -> f32 {
@@ -151,8 +144,8 @@ impl ChargeHistory {
         {
             *self = Self::default();
         }
-        if supply == ChargerSupply::Dry {
-            self.last_dry = Some(tick);
+        if supply_limited {
+            self.last_limited = Some(tick);
         }
         if consumed > 0
             && self
@@ -169,8 +162,10 @@ impl ChargeHistory {
             return upkeep;
         };
         let elapsed = tick - start;
-        let dry = self.last_dry.is_some_and(|last| tick - last < window_ticks);
-        if elapsed < window_ticks || dry || supply == ChargerSupply::NoCharger {
+        let limited = self
+            .last_limited
+            .is_some_and(|last| tick - last < window_ticks);
+        if elapsed < window_ticks || limited {
             return upkeep;
         }
         (consumed - consumed_at_start) as f32 * TICKS_PER_SECOND as f32 / elapsed as f32
@@ -368,7 +363,8 @@ pub fn gather_quota_system(
     // Where each swarm spends minerals: its facilities and Chargers.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut producing = BTreeMap::<SwarmId, u32>::new();
-    let mut charger_supply = BTreeMap::<SwarmId, ChargerSupply>::new();
+    // Absent for a swarm with no operational Charger in its Defend paint.
+    let mut any_charger_dry = BTreeMap::<SwarmId, bool>::new();
     quotas
         .stocked_chargers
         .retain(|charger| structures.contains(*charger));
@@ -383,18 +379,15 @@ pub fn gather_quota_system(
         }
         // Chargers outside owned Defend paint serve nobody.
         if let Some(charger) = charger
-            && grid.as_ref().is_some_and(|grid| {
-                grid.cell(charger.cell)
-                    .is_some_and(|cell| cell.has_owned(IntentKind::Defend, swarm))
-            })
+            && grid
+                .as_ref()
+                .is_some_and(|grid| charger_in_owned_zone(charger, swarm, grid))
         {
-            let supply = charger_supply
-                .entry(swarm)
-                .or_insert(ChargerSupply::Supplied);
+            let dry = any_charger_dry.entry(swarm).or_default();
             if charger.has_supply() {
                 quotas.stocked_chargers.insert(entity);
             } else if quotas.stocked_chargers.contains(&entity) {
-                *supply = ChargerSupply::Dry;
+                *dry = true;
             }
         }
     }
@@ -464,10 +457,7 @@ pub fn gather_quota_system(
             ledger
                 .as_ref()
                 .map_or(0, |ledger| ledger.charge_minerals_for(swarm)),
-            charger_supply
-                .get(&swarm)
-                .copied()
-                .unwrap_or(ChargerSupply::NoCharger),
+            any_charger_dry.get(&swarm).copied().unwrap_or(true),
             charge_window,
             charge_upkeep(defenders.get(&swarm).copied().unwrap_or_default(), &tuning),
         );
@@ -556,11 +546,11 @@ mod tests {
     fn pulsing_demand(
         history: &mut ChargeHistory,
         ticks: std::ops::RangeInclusive<u64>,
-        supply: ChargerSupply,
+        supply_limited: bool,
     ) -> f32 {
         let mut demand = UPKEEP;
         for tick in ticks {
-            demand = history.demand(tick, tick / 600 * 2, supply, WINDOW, UPKEEP);
+            demand = history.demand(tick, tick / 600 * 2, supply_limited, WINDOW, UPKEEP);
         }
         demand
     }
@@ -568,31 +558,28 @@ mod tests {
     #[test]
     fn charge_demand_is_upkeep_until_a_full_cycle_after_the_first_pulse() {
         let mut history = ChargeHistory::default();
-        let supplied = ChargerSupply::Supplied;
-        assert_eq!(pulsing_demand(&mut history, 1..=599, supplied), UPKEEP);
-        assert_eq!(pulsing_demand(&mut history, 600..=5_999, supplied), UPKEEP);
-        let measured = pulsing_demand(&mut history, 6_000..=6_000, supplied);
+        assert_eq!(pulsing_demand(&mut history, 1..=599, false), UPKEEP);
+        assert_eq!(pulsing_demand(&mut history, 600..=5_999, false), UPKEEP);
+        let measured = pulsing_demand(&mut history, 6_000..=6_000, false);
         assert!((measured - 0.2).abs() < 1e-4, "measured {measured}");
         // Defenders that stop pulsing stop counting.
         let mut demand = measured;
         for tick in 6_001..=6_000 + WINDOW + TICKS_PER_SECOND {
-            demand = history.demand(tick, 20, supplied, WINDOW, UPKEEP);
+            demand = history.demand(tick, 20, false, WINDOW, UPKEEP);
         }
         assert_eq!(demand, 0.0);
     }
 
     #[test]
-    fn charge_demand_is_upkeep_while_supply_limits_pulses() {
+    fn charge_demand_is_upkeep_for_a_cycle_after_supply_limited_pulses() {
         let mut history = ChargeHistory::default();
-        pulsing_demand(&mut history, 1..=12_000, ChargerSupply::Supplied);
-        let without = pulsing_demand(&mut history, 12_001..=12_001, ChargerSupply::NoCharger);
-        assert_eq!(without, UPKEEP);
-        let dry = pulsing_demand(&mut history, 12_002..=12_002, ChargerSupply::Dry);
-        assert_eq!(dry, UPKEEP);
-        let last = 12_002 + WINDOW;
-        let recent = pulsing_demand(&mut history, 12_003..=last - 1, ChargerSupply::Supplied);
-        assert_eq!(recent, UPKEEP, "a dry Charger counts for the whole window");
-        let after = pulsing_demand(&mut history, last..=last, ChargerSupply::Supplied);
+        pulsing_demand(&mut history, 1..=12_000, false);
+        let limited = pulsing_demand(&mut history, 12_001..=12_001, true);
+        assert_eq!(limited, UPKEEP);
+        let last = 12_001 + WINDOW;
+        let recent = pulsing_demand(&mut history, 12_002..=last - 1, false);
+        assert_eq!(recent, UPKEEP);
+        let after = pulsing_demand(&mut history, last..=last, false);
         assert!((after - 0.2).abs() < 0.03, "measured {after}");
     }
 

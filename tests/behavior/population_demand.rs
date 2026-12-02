@@ -204,7 +204,7 @@ fn gather_quota_app() -> (App, Entity, Entity) {
 }
 
 #[test]
-fn charge_demand_follows_pulses_unless_a_stocked_charger_runs_dry() {
+fn charge_demand_follows_pulses_unless_supply_was_limited() {
     const CYCLE_TICKS: usize = 60;
     let (mut app, swarm, _) = gather_quota_app();
     {
@@ -294,9 +294,13 @@ fn charge_demand_follows_pulses_unless_a_stocked_charger_runs_dry() {
         );
     }
     app.update();
+    assert_eq!(demand(&app), upkeep, "unserved within the cycle");
+    for _ in 0..CYCLE_TICKS {
+        app.update();
+    }
     assert!(
         demand(&app) < upkeep / 2.0,
-        "repainted Chargers serve again"
+        "upkeep expires a cycle after repainting"
     );
 
     app.world_mut().despawn(charger);
