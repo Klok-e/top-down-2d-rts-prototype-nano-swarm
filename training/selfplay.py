@@ -101,6 +101,8 @@ class Trainer:
             self.scaler.load_state_dict(state["scaler"])
             for name in ("update", "decisions", "seconds", "matches_started", "past"):
                 setattr(self, name, state[name])
+            # Matches started after the last save must not repeat.
+            self.matches_started += 1_000
             self.evaluations.extend(state["evaluations"])
             self.self_matches.extend(state["self_matches"])
         else:

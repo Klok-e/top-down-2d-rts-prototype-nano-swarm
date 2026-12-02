@@ -158,6 +158,7 @@ fn populate_session(
         .run_system_cached(crate::scenario::configure_controllers)
         .expect("scenario controllers initialize");
     world.flush();
+    crate::strategic_runtime::warm_policies(world);
     crate::battle_statistics::start_session(world);
     Ok(())
 }

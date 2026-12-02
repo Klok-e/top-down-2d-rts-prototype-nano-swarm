@@ -40,3 +40,39 @@ A match costs 1.5 to 1.7 ms per tick on an idle core and 2.7 to 3.0 ms with more
 | A three-scale convolutional pyramid of 617k parameters replaces the plain 168k-parameter network. | The same `tract` latency, with a map-wide receptive field; the flat network sees 11 cells and its only map-wide input is the scalars. |
 | One network evaluation per decision. The four edits are drawn without replacement from its logits, with a stop logit per edit. | One inference per decision keeps it within a frame. |
 | The observation includes whether the swarm acts first. | Side bias in the baseline. |
+
+## Commands
+
+Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent sandbox when `/dev/kfd` is available. `POLICY_WORKER` selects a pinned worker in `.work/bin/`; without it the scripts build and pin one, which takes about 11 minutes after a source change or commit.
+
+| Step | Command |
+| --- | --- |
+| Record | `record.py --matches 100 --workers 9 --output .work/recordings`; rerun to continue |
+| Clone | `clone.py --output .work/clone.pt --epochs 8 --holdout 6` |
+| Self-play | `selfplay.py .work/ppo --start .work/clone.pt --workers 9 --max-hours <total>`; rerun with a larger total to resume from `.work/ppo/state.pt`, written after every update |
+| Evaluate | `play.py <checkpoint> paced --matches 100 --output .work/eval/<name>.jsonl`; rerun to continue |
+| Export | `export.py <checkpoint> <path>.onnx` |
+| Retrain | `retrain.py .work/retrain`; rerun to continue |
+| Pipeline check | `check_pipeline.py` |
+
+## Pipeline check
+
+`check_pipeline.py` passed: it recorded, cloned, self-played, was killed with SIGKILL after two updates, resumed, exported, reloaded identical weights from ONNX, retrained them without scripted opponents, and the game loaded and played both models. It also checks that a Draw ends an episode with zero return while a cutoff bootstraps from the next value.
+
+## Results
+
+| Candidate | Opponent | Layout | Matches | Score | Wins, losses, cutoffs |
+| --- | --- | --- | ---: | ---: | --- |
+| Pilot clone, 89 recorded matches, 4 epochs, seeds from 700000 | Paced scripted | Standard | 8 | 0.75 | 6, 2, 0 |
+| Pilot clone | Paced scripted | Flanks | 8 | 0.88 | 7, 1, 0 |
+| Pilot clone | Itself | Standard | 8 | 7 finished | |
+| Pilot clone | Itself | Flanks | 8 | 6 finished | |
+
+The final clone trains on 168 matches for 8 epochs (held-out negative log-likelihood 3.32, down from 5.40 for the pilot on a different held-out set). Its first self-play rollout makes 2.6 edits per decision.
+
+The pilot makes about 3.8 edits per decision where its teacher makes 1.5 to 1.8, and once stopped editing almost entirely and lost. The scripted opponent keeps its baseline edit rate and economy in these matches, so it is not weakened by sharing a match with a policy.
+
+## Open findings
+
+- The reachability cache of every board cell took 1.3 s to fill at the first decision, so it is filled while the scenario loads; decisions then take 1 to 2.4 ms. A 190 ms tick remains at the start of a match under load and needs checking against the scripted controller on an idle machine.
+- PPO collects about 125 decisions per second with 9 workers beside other load, and a 24,576-decision update takes 3.4 minutes, of which learning takes 9 s. Simulation is the bottleneck.

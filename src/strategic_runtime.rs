@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     battle_statistics::{BattleCounters, BattleTotals},
-    brush_policy::{BrushAction, BrushModel, DECISION_PERIOD_TICKS, EDITS_PER_DECISION, Encoder},
+    brush_policy::{
+        Board, BrushAction, BrushModel, CELLS, DECISION_PERIOD_TICKS, EDITS_PER_DECISION, Encoder,
+    },
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Charge, Charger, ChargerAssignment, ChargerProgress, DefenderDisengagement, DefenderRout,
@@ -583,6 +585,26 @@ fn strategic_intent_system(
                 Err(error) => {
                     log::error!("Strategic Controller emitted rejected intent edit: {error}")
                 }
+            }
+        }
+    }
+}
+
+/// Resolve the reachability of every board cell that policies will read, so
+/// their first decision does not stall the match.
+pub(crate) fn warm_policies(world: &mut World) {
+    let mut controllers = world.query::<(&StrategicController, &Transform)>();
+    let (Some(reachability), Some(grid)) = (
+        world.get_resource::<SwarmReachabilityMap>(),
+        world.get_resource::<IntentGrid>(),
+    ) else {
+        return;
+    };
+    for (controller, home) in controllers.iter(world) {
+        if controller.policy().is_some() {
+            let board = Board::for_home(home.translation.truncate());
+            for index in 0..CELLS {
+                reachability.contains(controller.owner(), board.cell(index), grid);
             }
         }
     }
