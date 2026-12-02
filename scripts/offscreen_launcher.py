@@ -20,12 +20,12 @@ def cargo_output(*args, env=None):
     return subprocess.check_output(["cargo", *args], cwd=ROOT, env=env, text=True)
 
 
-def native_target_args(host, kind, name):
+def native_target_args(host, kind, name, profile):
     metadata = json.loads(cargo_output("metadata", "--format-version", "1", "--no-deps"))
     target_dir = Path(metadata["target_directory"])
     # Cargo reports the effective target in the artifact layout, including settings loaded
     # from the environment or Cargo config. Check it with a build that cannot run the game.
-    messages = cargo_output("build", f"--{kind}", name, "--message-format=json-render-diagnostics")
+    messages = cargo_output("build", "--profile", profile, f"--{kind}", name, "--message-format=json-render-diagnostics")
     artifacts = [
         Path(message["executable"])
         for line in messages.splitlines()
@@ -34,16 +34,17 @@ def native_target_args(host, kind, name):
         and message["target"]["name"] == name
         and kind in message["target"]["kind"]
     ]
+    profile_dir = "debug" if profile == "dev" else profile
     relative = Path("examples", name) if kind == "example" else Path(name)
-    if artifacts == [target_dir / "debug" / relative]:
+    if artifacts == [target_dir / profile_dir / relative]:
         return []
-    if artifacts == [target_dir / host / "debug" / relative]:
+    if artifacts == [target_dir / host / profile_dir / relative]:
         return ["--target", host]
     raise RuntimeError(f"Offscreen verification needs a single native Cargo target ({host}); built {artifacts}")
 
 
 @contextmanager
-def cargo_launch(*, example=None):
+def cargo_launch(*, example=None, profile="dev"):
     kind, name = ("example", example) if example else ("bin", GAME)
     host = next(
         (line.removeprefix("host: ") for line in cargo_output("-vV").splitlines() if line.startswith("host: ")),
@@ -51,7 +52,7 @@ def cargo_launch(*, example=None):
     )
     if not host:
         raise RuntimeError("Cargo did not report its native host target")
-    target_args = native_target_args(host, kind, name)
+    target_args = native_target_args(host, kind, name, profile)
     runner_key = f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"
     scratch = ROOT / ".tmp"
     scratch.mkdir(exist_ok=True)
@@ -65,7 +66,7 @@ def cargo_launch(*, example=None):
         # Cargo splits runner environment values on whitespace.
         python = "python3" if any(character.isspace() for character in sys.executable) else sys.executable
         cargo_env[runner_key] = f"{python} scripts/offscreen_launcher.py"
-        result = cargo_output("run", f"--{kind}", name, *target_args, "--", "--headless", env=cargo_env)
+        result = cargo_output("run", "--profile", profile, f"--{kind}", name, *target_args, "--", "--headless", env=cargo_env)
         try:
             executable, library_paths = json.loads(result)
         except ValueError as error:
