@@ -26,7 +26,8 @@ pub struct HaulEconomy {
     /// Mean Spending Capacity over the same window as the delivery rate.
     pub spending_capacity: f32,
     /// Minerals per second there are to deliver: income plus stock above the
-    /// Reserve Target spread over `reserve_seconds`, at most Spending Capacity.
+    /// Reserve Target spread over `reserve_seconds`, at most the mean Spending
+    /// Capacity.
     pub target_flow: f32,
     /// Minerals per second the swarm's terminals consumed.
     pub delivered_rate: f32,
@@ -323,18 +324,19 @@ pub fn haul_quota_system(
                 0.0
             },
         };
+        let spending_capacity = window.spending_capacity_ticks / elapsed as f32;
         let target_flow = target_flow(
             income,
             economy.reserve_stock,
             economy.reserve_target,
             tuning.production.reserve_seconds,
-            economy.spending_capacity,
+            spending_capacity,
         );
         let cap = window
             .guard
             .update(tick, sample, haulers, &tuning.logistics);
         window.economy = Some(HaulEconomy {
-            spending_capacity: window.spending_capacity_ticks / elapsed as f32,
+            spending_capacity,
             target_flow,
             delivered_rate: sample.delivered_rate,
             haul_rate: sample.haul_rate,

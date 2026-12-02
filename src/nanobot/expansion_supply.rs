@@ -15,9 +15,9 @@ use crate::{
 };
 
 use super::{
-    Cargo, Charger, HaulerAssignment, HaulerLoading, Health, InteractionRegion, Nanobot,
-    NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId, SwarmMember,
-    interaction::CandidateParts, spending_capacity,
+    Cargo, Charger, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
+    Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
+    SwarmMember, charge_upkeep, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -123,6 +123,7 @@ pub(crate) fn observe_expansion_supply(
 #[allow(clippy::type_complexity)]
 pub struct ExpansionSupply<'w, 's> {
     history: Option<Res<'w, ExpansionHistory>>,
+    gather: Option<Res<'w, GatherQuotas>>,
     navigation: Res<'w, Navigation>,
     paths: Local<'s, DeliveryPaths>,
     crew: Crew<'w, 's>,
@@ -214,7 +215,15 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        let charge = f64::from(spending_capacity(0, defenders, tuning)) * WINDOW_SECONDS as f64;
+        let charge = f64::from(
+            self.gather
+                .as_ref()
+                .and_then(|gather| gather.economy(swarm))
+                .map_or_else(
+                    || charge_upkeep(defenders, tuning),
+                    |economy| economy.charge_demand,
+                ),
+        ) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
         let mut sources = self
@@ -299,7 +308,7 @@ impl ExpansionSupply<'_, '_> {
             if charge == 0.0 {
                 continue;
             }
-            // Until a Charger is available, reserve upkeep where the current economy can use it.
+            // Until a Charger is available, reserve charge demand where the current economy can use it.
             let mut connected = !source.spending.is_empty() && chargers.is_empty();
             let mut pending = !source.pending_spending.is_empty() && chargers.is_empty();
             for terminal in &chargers {

@@ -2,9 +2,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        GatherAssignment, GatherQuotas, NanobotType, OwnerSwarm, PopulationDemand,
-        ProductionFacility, Swarm, SwarmId, SwarmMember, gather_quota, gather_worker_slots,
-        spending_capacity,
+        Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress,
+        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, OwnerSwarm,
+        PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember, charge_upkeep,
+        defender_charger_work_system, gather_quota, gather_worker_slots, spending_capacity,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
@@ -203,12 +204,147 @@ fn gather_quota_app() -> (App, Entity, Entity) {
 }
 
 #[test]
+fn charge_demand_follows_pulses_unless_a_stocked_charger_runs_dry() {
+    const CYCLE_TICKS: usize = 60;
+    let (mut app, swarm, _) = gather_quota_app();
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.charge.max_charge = CYCLE_TICKS as f32;
+        tuning.charge.drain_per_tick = 1.0;
+        tuning.charge.per_pulse = 11.0;
+        tuning.charge.material_per_pulse = 1;
+        tuning.charge.pulse_interval_ticks = 10;
+    }
+    app.add_systems(Update, defender_charger_work_system);
+    let cell = IVec2::new(1, 0);
+    let charger = common::spawn_defended_charger(&mut app, swarm, SwarmId::PLAYER, cell);
+    let new_cell = IVec2::new(2, 0);
+    let new_charger = common::spawn_defended_charger(&mut app, swarm, SwarmId::PLAYER, new_cell);
+    app.world_mut()
+        .get_mut::<Charger>(new_charger)
+        .unwrap()
+        .amount = 0;
+    let defender =
+        common::spawn_defender_at(&mut app, common::cell_world_center(cell) + Vec2::X * 68.0);
+    app.world_mut().entity_mut(defender).insert((
+        ChargerAssignment { charger },
+        ChargerProgress { charger },
+        ChargerPulseProgress::default(),
+        Charge {
+            current: 1.0,
+            max: 10_000.0,
+        },
+    ));
+    // Idle Defenders raise upkeep far above what one Defender pulses.
+    for _ in 0..10 {
+        common::spawn_defender_at(&mut app, Vec2::ZERO);
+    }
+    let upkeep = charge_upkeep(11, app.world().resource::<Tuning>());
+    let demand = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .charge_demand
+    };
+    let set_stock = |app: &mut App, amount| {
+        app.world_mut()
+            .get_mut::<Charger>(new_charger)
+            .unwrap()
+            .amount = amount;
+        app.update();
+    };
+
+    app.update();
+    assert_eq!(demand(&app), upkeep, "no pulses measured yet");
+    for _ in 0..3 * CYCLE_TICKS {
+        app.update();
+    }
+    let measured = demand(&app);
+    assert!(
+        measured > 0.0 && measured < upkeep / 2.0,
+        "a Charger awaiting its first delivery is not dry: {measured} against {upkeep}"
+    );
+
+    set_stock(&mut app, 5);
+    assert!(demand(&app) < upkeep / 2.0);
+    set_stock(&mut app, 0);
+    assert_eq!(demand(&app), upkeep, "a stocked Charger ran dry");
+
+    set_stock(&mut app, 5);
+    for _ in 0..CYCLE_TICKS {
+        app.update();
+    }
+    assert!(demand(&app) < upkeep / 2.0, "supplied for a whole cycle");
+
+    for cell in [cell, new_cell] {
+        app.world_mut().resource_mut::<IntentGrid>().erase(
+            cell,
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
+    }
+    app.update();
+    assert_eq!(demand(&app), upkeep, "no Charger in owned Defend paint");
+    for cell in [cell, new_cell] {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
+    }
+    app.update();
+    assert!(
+        demand(&app) < upkeep / 2.0,
+        "repainted Chargers serve again"
+    );
+
+    app.world_mut().despawn(charger);
+    app.world_mut().despawn(new_charger);
+    app.update();
+    assert_eq!(demand(&app), upkeep, "no operational Charger");
+}
+
+#[test]
+fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    let half_window = HAUL_WINDOW_TICKS / 2;
+    let haul = |app: &App| {
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+    };
+    for _ in 0..half_window {
+        app.update();
+    }
+    for mut facility in app
+        .world_mut()
+        .query::<&mut ProductionFacility>()
+        .iter_mut(app.world_mut())
+    {
+        facility.current_target = None;
+    }
+    for _ in 0..=half_window + 10 {
+        app.update();
+    }
+
+    let economy = haul(&app).expect("the first window ended");
+    let producing = spending_capacity(1, 0.0, &Tuning::default());
+    assert!(
+        (economy.target_flow - producing / 2.0).abs() < 0.1,
+        "target flow {} with {producing}/s for half the window and nothing after",
+        economy.target_flow
+    );
+}
+
+#[test]
 fn spending_capacity_raises_the_gather_quota() {
     let (mut app, _, _) = gather_quota_app();
     app.update();
 
     let tuning = Tuning::default();
-    let spending = spending_capacity(1, 0, &tuning);
+    let spending = spending_capacity(1, 0.0, &tuning);
     let expected = gather_quota(
         spending,
         0,
