@@ -41,6 +41,7 @@ A match costs 1.5 to 1.7 ms per tick on an idle core and 2.7 to 3.0 ms with more
 | One network evaluation per decision. The four edits are drawn without replacement from its logits, with a stop logit per edit. | One inference per decision keeps it within a frame. |
 | The observation includes whether the swarm acts first. | Side bias in the baseline. |
 | The PPO learning rate drops from 1e-4 to 5e-5 at update 137. | From update 65, after the pull toward the clone ended, every update reached the KL limit (0.025) with a clip fraction near 0.3; entropy rose from 6.8 to 12.5 and edits from 2.7 to the cap of 4. |
+| The edit penalty of 2e-5 starts at update 170, ramping over 40 updates. | Held-out matches met the strength bar at update 137. Edits sit at the cap (3.9 per decision) and 13 of 100 self-play matches reach the tick limit. |
 
 ## Commands
 
@@ -68,6 +69,10 @@ Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent san
 | Pilot clone | Paced scripted | Flanks | 8 | 0.88 | 7, 1, 0 |
 | Clone, 168 recorded matches, 8 epochs, seeds from 700000 | Paced scripted | Standard | 100 | 0.645 | 63, 34, 3 |
 | Clone | Paced scripted | Flanks | 100 | 0.690 | 67, 29, 4 |
+| Update 137, 3.4M decisions, held-out seeds from 700000 | Paced scripted | Standard | 100 | 0.940 | 94, 6, 0 |
+| Update 137 | Paced scripted | Flanks | 100 | 0.910 | 90, 8, 2 |
+| Update 137 | Itself | Standard | 50 | 44 finished | |
+| Update 137 | Itself | Flanks | 50 | 43 finished | |
 | Pilot clone | Itself | Standard | 8 | 7 finished | |
 | Pilot clone | Itself | Flanks | 8 | 6 finished | |
 
@@ -90,5 +95,9 @@ The run reached 3.4 million decisions in 5.0 hours. Update 137 is kept as `.work
 
 ## Open findings
 
-- The reachability cache of every board cell took 1.3 s to fill at the first decision, so it is filled while the scenario loads; decisions then take 1 to 2.4 ms. A 190 ms tick remains at the start of a match under load and needs checking against the scripted controller on an idle machine.
+- With update 137 and 12 training workers running, a decision takes 5 to 7 ms per swarm, so an AI Battle tick with two decisions takes about 13 ms of a 16.7 ms frame. Measure hitches in the rendered runtime on an idle machine before release; staggering the two swarms or running inference off the main thread are the remedies.
+- The exported model is 2.5 MB.
+- Candidate selection used seeds 700000 and up. The final candidate and the clone need a comparison on fresh seeds.
+
+- The reachability cache of every board cell took 1.3 s to fill at the first decision, so it is filled while the scenario loads; decisions then take 1 to 2.4 ms. The first tick takes 13 to 17 ms with a trained policy against 9 ms with the scripted controller; an untrained test model takes 110 to 190 ms because its random paint triggers much more simulation work.
 - PPO collects about 125 decisions per second with 9 workers beside other load, and a 24,576-decision update takes 3.4 minutes, of which learning takes 9 s. Simulation is the bottleneck.
