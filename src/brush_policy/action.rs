@@ -1,12 +1,26 @@
 //! The edits a policy can choose, under the player's intent write rules.
 
+use bevy::prelude::IVec2;
+
 use super::{Board, CELLS};
 use crate::{
     intent::{IntentGrid, IntentKind},
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
-    strategic_controller::{IntentEdit, IntentEditAction},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentEditAction {
+    Paint,
+    Erase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntentEdit {
+    pub cell: IVec2,
+    pub kind: IntentKind,
+    pub action: IntentEditAction,
+}
 
 /// One intent kind at one board cell. Choosing it flips the acting swarm's own
 /// paint there: a painted layer is erased and an unpainted one is painted, so
@@ -32,12 +46,6 @@ impl BrushAction {
 
     fn kind(self) -> IntentKind {
         IntentKind::ALL[self.index() / CELLS]
-    }
-
-    pub fn from_edit(board: Board, edit: IntentEdit) -> Option<Self> {
-        board
-            .index(edit.cell)
-            .map(|index| Self::new(edit.kind, index))
     }
 
     /// The edit this action makes now, or `None` when the write rules reject it.

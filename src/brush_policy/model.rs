@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use rand::{RngExt, rngs::StdRng};
@@ -29,12 +29,11 @@ pub struct Manifest {
 }
 
 /// The tuning that decides how the game plays, which a policy adapts to.
-/// Presentation and the scripted controller's own tuning are not part of it.
+/// Presentation is not part of it.
 pub fn gameplay_balance(tuning: &Tuning) -> serde_json::Value {
     let mut balance = serde_json::to_value(tuning).expect("tuning serializes");
     if let Some(sections) = balance.as_object_mut() {
         sections.remove("presentation");
-        sections.remove("strategy");
     }
     balance
 }
@@ -70,17 +69,38 @@ impl std::fmt::Debug for BrushModel {
 }
 
 impl BrushModel {
+    /// The released policy, which the game plays by default.
+    pub fn released() -> Arc<Self> {
+        static RELEASED: OnceLock<Arc<BrushModel>> = OnceLock::new();
+        RELEASED
+            .get_or_init(|| {
+                let model = Self::parse(
+                    include_bytes!("../../assets/policy/brush_policy.onnx"),
+                    include_bytes!("../../assets/policy/brush_policy.json"),
+                    Path::new("assets/policy/brush_policy.onnx"),
+                );
+                Arc::new(model.expect("the released policy loads"))
+            })
+            .clone()
+    }
+
     /// Load the network at `path` and the manifest beside it, named like the
     /// network with a `json` extension.
     pub fn load(path: &Path) -> Result<Self, ModelError> {
-        let manifest_path = path.with_extension("json");
-        let contents = fs::read(&manifest_path).map_err(|error| ModelError::Read {
-            path: manifest_path.clone(),
-            error,
-        })?;
+        let read = |path: &Path| {
+            fs::read(path).map_err(|error| ModelError::Read {
+                path: path.to_path_buf(),
+                error,
+            })
+        };
+        Self::parse(&read(path)?, &read(&path.with_extension("json"))?, path)
+    }
+
+    /// `path` names the network in errors.
+    fn parse(network: &[u8], manifest: &[u8], path: &Path) -> Result<Self, ModelError> {
         let manifest: Manifest =
-            serde_json::from_slice(&contents).map_err(|error| ModelError::Manifest {
-                path: manifest_path,
+            serde_json::from_slice(manifest).map_err(|error| ModelError::Manifest {
+                path: path.with_extension("json"),
                 error,
             })?;
         if manifest.schema != SCHEMA_VERSION {
@@ -88,7 +108,7 @@ impl BrushModel {
                 found: manifest.schema,
             });
         }
-        let network = load_network(path).map_err(|error| ModelError::Network {
+        let network = load_network(network).map_err(|error| ModelError::Network {
             path: path.to_path_buf(),
             error,
         })?;
@@ -136,9 +156,9 @@ impl BrushModel {
     }
 }
 
-fn load_network(path: &Path) -> TractResult<Arc<TypedRunnableModel>> {
+fn load_network(mut contents: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
     tract_onnx::onnx()
-        .model_for_path(path)?
+        .model_for_read(&mut contents)?
         // The value output only serves training.
         .with_outputs_by_name(["edits", "stops"])?
         .with_input_fact(0, f32::fact([1, PLANES.len(), SIDE, SIDE]).into())?
@@ -232,7 +252,6 @@ mod tests {
         let tuning = Tuning::default();
         let mut changed = tuning.clone();
         changed.presentation.bloom_intensity += 0.1;
-        changed.strategy.bank_low += 1;
         assert_eq!(gameplay_balance(&tuning), gameplay_balance(&changed));
         changed.combat.base_attack += 1.0;
         assert_ne!(gameplay_balance(&tuning), gameplay_balance(&changed));

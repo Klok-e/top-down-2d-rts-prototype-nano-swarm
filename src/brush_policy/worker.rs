@@ -5,17 +5,12 @@
 //! describes the schema, then plays one match per start frame:
 //!
 //! ```text
-//! start     layout u8, seat kinds [u8; 2], record u8, seed u64, max ticks u32
+//! start     layout u8, seed u64, max ticks u32
 //! decision  1 u8, tick u32, seats u8, then per seat:
-//!           swarm u8, kind u8, totals [u32; 8], input [u8; INPUT_BYTES],
-//!           edit count u8, edits [u16] (the scripted edits)
-//! reply     per driven seat of the decision: edit count u8, edits [u16]
+//!           swarm u8, input [u8; INPUT_BYTES]
+//! reply     per seat of the decision: edit count u8, edits [u16]
 //! end       2 u8, JSON match result
 //! ```
-//!
-//! Seat kinds are 0 for driven, 1 for paced scripted and 2 for scripted. The
-//! worker expects a reply only to decisions with a driven seat, and includes
-//! scripted seats only when recording.
 
 use std::{
     io::{self, Read, Write},
@@ -41,7 +36,7 @@ use crate::{
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     strategic_runtime::{
-        BrushDecision, BrushDriver, ControllerKind, ControllerRoster, ControllerTelemetry,
+        BrushDecision, BrushDriver, ControllerKind, ControllerTelemetry, DefaultController,
         DriveBrush,
     },
     tuning::{Tuning, TuningStore},
@@ -86,14 +81,13 @@ fn hello(tuning: &Tuning) -> serde_json::Value {
         "input_bytes": INPUT_BYTES,
         "edits_per_decision": EDITS_PER_DECISION,
         "decision_period_ticks": DECISION_PERIOD_TICKS,
-        "totals": TOTALS,
         "code_revision": env!("NANO_SWARM_CODE_REVISION"),
         "dirty_worktree": env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
         "balance": gameplay_balance(tuning),
     })
 }
 
-/// Cumulative per-swarm totals in decision frames, in order.
+/// Cumulative per-swarm totals in match results.
 const TOTALS: [&str; 8] = [
     "minerals_gathered",
     "minerals_consumed",
@@ -120,33 +114,21 @@ fn totals(totals: BattleTotals) -> [u64; TOTALS.len()] {
 
 struct Start {
     layout: AiBattleLayout,
-    seats: [ControllerKind; 2],
-    record: bool,
     seed: u64,
     max_ticks: u32,
 }
 
 impl Start {
     fn parse(frame: &[u8]) -> Result<Self> {
-        ensure!(frame.len() == 16, "start frame holds {} bytes", frame.len());
-        let seat = |kind| {
-            Ok(match kind {
-                0 => ControllerKind::Driven,
-                1 => ControllerKind::PacedScripted,
-                2 => ControllerKind::Scripted,
-                _ => bail!("unknown seat kind {kind}"),
-            })
-        };
+        ensure!(frame.len() == 13, "start frame holds {} bytes", frame.len());
         Ok(Self {
             layout: match frame[0] {
                 0 => AiBattleLayout::Standard,
                 1 => AiBattleLayout::Flanks,
                 layout => bail!("unknown layout {layout}"),
             },
-            seats: [seat(frame[1])?, seat(frame[2])?],
-            record: frame[3] != 0,
-            seed: u64::from_le_bytes(frame[4..12].try_into()?),
-            max_ticks: u32::from_le_bytes(frame[12..16].try_into()?),
+            seed: u64::from_le_bytes(frame[1..9].try_into()?),
+            max_ticks: u32::from_le_bytes(frame[9..13].try_into()?),
         })
     }
 }
@@ -163,18 +145,8 @@ fn build_match(tuning_file: &Path, start: &Start, link: &Arc<Mutex<Link>>) -> Re
         })
         .insert_resource(SimulationSeed(start.seed))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1))
-        .insert_resource(ControllerRoster {
-            swarms: SWARMS.into_iter().zip(start.seats.clone()).collect(),
-            ..Default::default()
-        });
-    let records = start.record || start.seats.iter().any(is_driven);
-    if records {
-        app.insert_resource(BrushDriver::new(FrameDriver {
-            seats: start.seats.clone(),
-            record: start.record,
-            link: link.clone(),
-        }));
-    }
+        .insert_resource(DefaultController(ControllerKind::Driven))
+        .insert_resource(BrushDriver::new(FrameDriver { link: link.clone() }));
     app.finish();
     app.cleanup();
     Ok(app)
@@ -242,13 +214,7 @@ struct Link {
     error: Option<anyhow::Error>,
 }
 
-fn is_driven(kind: &ControllerKind) -> bool {
-    matches!(kind, ControllerKind::Driven)
-}
-
 struct FrameDriver {
-    seats: [ControllerKind; 2],
-    record: bool,
     link: Arc<Mutex<Link>>,
 }
 
@@ -270,43 +236,18 @@ impl FrameDriver {
     ) -> Result<Vec<Vec<BrushAction>>> {
         let mut frame = vec![DECISION];
         frame.extend((tick as u32).to_le_bytes());
-        frame.push(0);
-        let mut driven = 0;
+        frame.push(u8::try_from(decisions.len())?);
         for decision in &decisions {
-            let is_driven = is_driven(&self.seats[decision.owner.0 as usize]);
-            driven += usize::from(is_driven);
-            if !is_driven && !self.record {
-                continue;
-            }
-            frame[5] += 1;
             frame.push(decision.owner.0 as u8);
-            frame.push(u8::from(!is_driven));
-            for total in totals(decision.totals) {
-                frame.extend((total as u32).to_le_bytes());
-            }
             frame.extend(&decision.input);
-            let edits = decision.scripted.as_deref().unwrap_or_default();
-            frame.push(u8::try_from(edits.len())?);
-            for edit in edits {
-                frame.extend((edit.index() as u16).to_le_bytes());
-            }
         }
-        if frame[5] > 0 {
-            write_frame(&frame)?;
-        }
-        if driven == 0 {
-            return Ok(vec![Vec::new(); decisions.len()]);
-        }
+        write_frame(&frame)?;
         let started = Instant::now();
         let reply = read_frame()?.context("the trainer closed a match in progress")?;
         self.link.lock().unwrap().waited += started.elapsed();
         let mut reply = reply.as_slice();
         let mut choices = Vec::with_capacity(decisions.len());
-        for decision in &decisions {
-            if decision.scripted.is_some() {
-                choices.push(Vec::new());
-                continue;
-            }
+        for _ in &decisions {
             let (&edits, rest) = reply.split_first().context("the reply is too short")?;
             let edits = usize::from(edits);
             ensure!(edits <= EDITS_PER_DECISION, "the reply has {edits} edits");
@@ -315,9 +256,11 @@ impl FrameDriver {
             reply = rest;
             choices.push(
                 actions
-                    .chunks_exact(2)
-                    .map(|bytes| {
-                        let index = u16::from_le_bytes([bytes[0], bytes[1]]).into();
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .map(|&bytes| {
+                        let index = u16::from_le_bytes(bytes).into();
                         BrushAction::from_index(index).context("the reply has an unknown action")
                     })
                     .collect::<Result<_>>()?,

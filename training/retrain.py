@@ -16,7 +16,7 @@ import checkpoint
 from export import load_release, release
 from play import summarize
 from selfplay import add_settings_arguments, settings_from
-from worker import LAYOUTS, ROOT, WORK, Pool
+from worker import ROOT, Pool
 
 TRAINING = Path(__file__).parent
 RELEASED = ROOT / "assets/policy/brush_policy.onnx"
@@ -41,7 +41,7 @@ def main():
     parser.add_argument("--released", type=Path, default=RELEASED)
     parser.add_argument("--balance", type=Path, default=ROOT / "config/balance.ron")
     parser.add_argument("--matches", type=int, default=100, help="evaluation matches per layout and opponent")
-    add_settings_arguments(parser, eval_share=0.0)
+    add_settings_arguments(parser)
     args = parser.parse_args()
     directory = args.run.resolve()
     directory.mkdir(parents=True, exist_ok=True)

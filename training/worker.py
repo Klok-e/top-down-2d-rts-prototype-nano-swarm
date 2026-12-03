@@ -16,9 +16,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "training/.work"
 LAYOUTS = ("standard", "flanks")
-DRIVEN, PACED, SCRIPTED = range(3)
 F_SETPIPE_SZ = 1031
-TOTALS = 8
 
 
 def install_worker():
@@ -49,22 +47,17 @@ def install_worker():
 @dataclass
 class Match:
     layout: int
-    seats: tuple
     seed: int
     max_ticks: int
-    record: bool = False
 
     def frame(self):
-        return struct.pack("<BBBBQI", self.layout, *self.seats, self.record, self.seed, self.max_ticks)
+        return struct.pack("<BQI", self.layout, self.seed, self.max_ticks)
 
 
 @dataclass
 class Seat:
     swarm: int
-    scripted: bool
-    totals: np.ndarray
     input: np.ndarray
-    edits: list
 
 
 class Worker:
@@ -93,7 +86,7 @@ class Worker:
         self.send(match.frame())
 
     def reply(self, choices):
-        """Send edits for each driven seat of the last decision, in order."""
+        """Send edits for each seat of the last decision, in order."""
         self.send(b"".join(struct.pack(f"<B{len(c)}H", len(c), *c) for c in choices))
 
     def frames(self):
@@ -123,14 +116,9 @@ class Worker:
         tick, count = struct.unpack_from("<IB", frame, 1)
         offset, seats = 6, []
         for _ in range(count):
-            swarm, scripted = frame[offset], bool(frame[offset + 1])
-            totals = np.frombuffer(frame, "<u4", TOTALS, offset + 2)
-            offset += 2 + 4 * TOTALS
-            input_ = np.frombuffer(frame, np.uint8, input_bytes, offset)
-            offset += input_bytes
-            edits = list(struct.unpack_from(f"<{frame[offset]}H", frame, offset + 1))
-            offset += 1 + 2 * len(edits)
-            seats.append(Seat(swarm, scripted, totals, input_, edits))
+            input_ = np.frombuffer(frame, np.uint8, input_bytes, offset + 1)
+            seats.append(Seat(frame[offset], input_))
+            offset += 1 + input_bytes
         return "decision", tick, seats
 
     def stop(self):

@@ -1,8 +1,10 @@
 ---
-status: superseded in part by ADR-0044
+status: superseded by ADR-0053
 ---
 
 # Advance military fronts through fixed staging points
+
+The [learned policy decision](0053-learned-brush-policy.md) replaces the scripted decision rules described here.
 
 The [Frontline decision](0044-advance-a-bounded-frontline.md) replaces the fixed advance rules. The [Staging Point arrival decision](0039-count-assigned-defenders-at-staging-points.md) records the later arrival and readiness rules for fixed Staging Points.
 

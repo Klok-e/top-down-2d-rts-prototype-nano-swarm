@@ -17,24 +17,8 @@ The full population of nanobots belonging to one side, steered by a player or an
 _Avoid_: Group, squad, unit group
 
 **Strategic Controller**:
-The game's single automatic controller, with full knowledge of the current game state, that adapts its own swarm's Intent Allocation to maintain an economy, attack, and respond to changing conditions. Nanobots execute its intent through the same autonomy and gameplay rules as the player swarm.
-_Avoid_: AI variant, opponent policy, Nanobot autonomy, scripted assault, direct unit control
-
-**Intent Plan**:
-A Strategic Controller's coordinated arrangement of Gather, Build, Defend, and Corridor intent across its Swarm-Reachable Map. It expresses intended economic, support, and combat work without assigning individual Nanobots; paint outside that map is removed at the next review.
-_Avoid_: Build order, squad orders
-
-**Frontline**:
-The Strategic Controller's bounded block of Defend paint where its army gathers: at the Supply Edge toward its military objective, or on the target during a Strike.
-_Avoid_: Staging Point, front width
-
-**Supply Edge**:
-The cell nearest a swarm's military objective among those within Charger reach, a tuned path distance, of its operational Chargers; before its first Charger, cells beside a stocked depot count instead. Defenders staged there keep their trips to recharge short.
-_Avoid_: Front line, Charger range
-
-**Strike**:
-A Strategic Controller attack beyond its Supply Edge, sized to the Charge its army carries, that ends when that Charge is spent or the army is beaten.
-_Avoid_: Raid, assault wave
+The game's single automatic controller: a learned policy with full knowledge of the current game state that chooses paint and erase edits for its own swarm under the player's intent write rules. Nanobots execute its intent through the same autonomy and gameplay rules as the player swarm.
+_Avoid_: AI variant, Nanobot autonomy, scripted assault, direct unit control
 
 **Nanobot**:
 An individual autonomous agent within the swarm. It may choose tasks from player intent, but is not a persistent command target.
@@ -64,14 +48,6 @@ _Avoid_: Mining zone, resource zone
 A physical map object containing extractable resources for gather work, distinct from the resource kind it contains. It blocks Nanobot movement while the object exists, including when depleted; gathering happens from reachable space outside its footprint.
 _Avoid_: Mineral node, mineral patch, resource pile
 
-**Owned Resource Deposit**:
-A Resource Deposit a Strategic Controller commits to mining and supporting across reviews. Ownership describes its swarm’s economic intent, and neutral deposits remain open to any swarm that can reach them.
-_Avoid_: Captured territory, exclusive mining rights
-
-**Mine Saturation**:
-An Owned Resource Deposit is saturated when Workers use all the gathering capacity its Source Stockpiles can sustain, within the number of Workers who fit around the deposit.
-_Avoid_: Full work ring, full Source Stockpile
-
 **Rock Formation**:
 Permanent, impassable terrain that shapes base entrances, travel routes, and mineral pockets. Rock Formations cannot be destroyed or harvested and enclose the default map's playable area.
 _Avoid_: Destructible rock, Resource Deposit
@@ -81,7 +57,7 @@ The connected, traversable area that a swarm can access from its home through pe
 _Avoid_: Available map, grid bounds, map edge
 
 **Unreachable Target**:
-A resource or hostile for which the swarm has no suitable approach on its Swarm-Reachable Map. The Strategic Controller excludes it from objectives, including when another part of its cell is reachable.
+A resource or hostile for which the swarm has no suitable approach on its Swarm-Reachable Map.
 _Avoid_: Deferred target, exterior objective, blocked target
 
 **Build Zone**:
@@ -228,10 +204,6 @@ _Avoid_: Charger rotation, elimination
 **Population Demand**:
 The per-Nanobot-Type capacity justified by actionable workload: the Gather Quota plus construction and maintenance require Workers, physical transport requires Haulers, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves its greatest relative shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
 _Avoid_: Population cap, unit quota
-
-**Surplus Growth**:
-The Strategic Controller's addition of Corridor territory on its own side of the map while minerals bank up and its Defenders keep pace with demand, which raises Defender Population Demand. The territory contracts when the bank runs low while production is busy.
-_Avoid_: Frontline widening, facility expansion
 
 **Spending Capacity**:
 The mineral rate a swarm would spend if every Production Facility with unmet Population Demand produced continuously and its Defenders kept recharging at their recent rate. Until that rate is known, or when Charger supply limits it, every Defender's full charge upkeep counts instead.

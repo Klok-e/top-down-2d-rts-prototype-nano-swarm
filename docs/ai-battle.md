@@ -111,9 +111,8 @@ Strategic Controller fields are recorded for each swarm.
 
 | Field | Measurement |
 | --- | --- |
-| `controller_reviews`, `controller_intent_edits` | Cumulative reviews and the paint and erase edits they applied. |
-| `controller_planning_micros` | Cumulative wall-clock microseconds spent planning reviews. It varies with the machine and its load, so compare it only between runs on the same host. |
-| `controller_last_explanation` | The latest review's summary: its objective and Frontline cell, local and army strength, mines, income, bank, territory, and edits. |
+| `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
+| `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
 The `battle.stats` summary uses schema version 13. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 

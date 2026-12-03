@@ -153,11 +153,3 @@ def sample(edits, stops, generator=None):
         chosen = action.clamp(max=CELL_ACTIONS - 1)
         logits[torch.arange(batch, device=edits.device), chosen] = -torch.inf
     return actions
-
-
-def encode_edits(edits):
-    """A recorded edit list as an action row."""
-    row = list(edits[:EDITS])
-    if len(row) < EDITS:
-        row.append(STOP)
-    return row + [-1] * (EDITS - len(row))

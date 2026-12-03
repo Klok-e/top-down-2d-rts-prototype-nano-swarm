@@ -25,7 +25,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         StrategicControllerPlugin, Swarm, SwarmEliminationPlugin, SwarmId,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
-    scenario::{OPPONENT_DEPOSIT_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin},
+    scenario::{PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
     session_lifecycle::{SessionEntity, SessionGeneration, SessionLifecyclePlugin, StartScenario},
@@ -165,30 +165,22 @@ fn request_start(app: &mut App, scenario: Scenario) {
     app.update();
 }
 
-fn assert_standard_opponent_recovers_owned_intent_within_one_second(app: &mut App) {
+fn assert_standard_opponent_decides_within_one_second(app: &mut App) {
     let opponent = app
         .world_mut()
         .query_filtered::<&SwarmId, (With<Swarm>, With<StrategicController>)>()
         .single(app.world())
         .copied()
         .expect("Standard starts one controlled opponent swarm");
-    let owned = app.world().resource::<IntentGrid>().swarm_tiles(opponent);
-    for cell in owned {
-        for kind in IntentKind::ALL {
-            app.world_mut()
-                .resource_mut::<IntentGrid>()
-                .erase(cell, kind, opponent);
-        }
-    }
-
     let deadline = app.world().resource::<Time<Fixed>>().elapsed() + Duration::from_secs(1);
     while app.world().resource::<Time<Fixed>>().elapsed() < deadline {
         app.update();
         if app
             .world()
-            .resource::<IntentGrid>()
-            .cell(OPPONENT_DEPOSIT_CELL)
-            .is_some_and(|cell| cell.has_owned(IntentKind::Gather, opponent))
+            .resource::<ControllerTelemetry>()
+            .profiles()
+            .get(&opponent.0)
+            .is_some_and(|profile| profile.reviews > 0)
         {
             return;
         }
@@ -197,7 +189,7 @@ fn assert_standard_opponent_recovers_owned_intent_within_one_second(app: &mut Ap
     let generation = app.world().resource::<SessionGeneration>().0;
     let profiles = app.world().resource::<ControllerTelemetry>().profiles();
     panic!(
-        "the normal Standard opponent did not recover its home Gather intent within one simulated second in session {generation}: {:?}",
+        "the normal Standard opponent did not decide within one simulated second in session {generation}: {:?}",
         profiles.get(&opponent.0)
     );
 }
@@ -321,15 +313,15 @@ fn press_intent_button(app: &mut App, button: Entity) {
 }
 
 #[test]
-fn standard_opponent_recovers_owned_intent_after_startup_and_restart() {
+fn standard_opponent_decides_after_startup_and_restart() {
     let output = TemporaryDirectory::new();
     let (mut app, _) = session_app(output.path());
 
-    assert_standard_opponent_recovers_owned_intent_within_one_second(&mut app);
+    assert_standard_opponent_decides_within_one_second(&mut app);
     request_start(&mut app, Scenario::Sandbox);
     assert_scenario_shape(&mut app, Scenario::Sandbox);
     request_start(&mut app, Scenario::Standard);
-    assert_standard_opponent_recovers_owned_intent_within_one_second(&mut app);
+    assert_standard_opponent_decides_within_one_second(&mut app);
 }
 
 #[test]

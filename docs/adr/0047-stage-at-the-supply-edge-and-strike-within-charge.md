@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0053
 ---
 
 # Stage at the Supply Edge and strike within Charge
+
+The [learned policy decision](0053-learned-brush-policy.md) replaces the scripted decision rules described here.
 
 AI Battles under the previous Strategic Controller never ended: its Frontline advanced through budgeted route queries and fixed rules for growth, expansion, and mine defense, its planning stalled under the work budget, and its baseline battles dealt no damage at all. Each review now rebuilds the whole Intent Plan from distance fields over a terrain graph computed once per scenario and reconciles it into capped paint and erase edits for its own swarm. Reviews need no work budget: apart from one exact Swarm-Reachable Map check per newly considered cell, cached for the scenario, they make no route queries, so their cost follows the map's cell count. The controller reports planning time instead of work units. In AI Battles a swarm's first two reviews took 4 to 7 ms together, and later reviews about 0.4 ms each.
 

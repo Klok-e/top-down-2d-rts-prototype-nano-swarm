@@ -1,5 +1,7 @@
 # Learned brush policy run log
 
+The released policy is self-play update 260, in `assets/policy/`. The maintainer accepted it after playing it in Standard, with the 90% finishing bar unmet and the fresh-seed comparison not run. The scripted controller and the recording and cloning tools behind the starting policy are in Git at `717e344`.
+
 Results, recipe changes and commands for training the [learned brush policy](../adr/0053-learned-brush-policy.md). Training files live in `training/`; the ignored `training/.work/` holds recordings, checkpoints, logs and pinned worker executables.
 
 ## Environment
@@ -49,17 +51,15 @@ Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent san
 
 | Step | Command |
 | --- | --- |
-| Record | `record.py --matches 100 --workers 9 --output .work/recordings`; rerun to continue |
-| Clone | `clone.py --output .work/clone.pt --epochs 8 --holdout 6` |
-| Self-play | `selfplay.py .work/ppo --start .work/clone.pt --workers 9 --max-hours <total>`; rerun with a larger total to resume from `.work/ppo/state.pt`, written after every update |
-| Evaluate | `play.py <checkpoint> paced --matches 100 --output .work/eval/<name>.jsonl`; rerun to continue |
+| Self-play | `selfplay.py .work/ppo --start .work/clone.pt --workers 9 --lr 5e-5 --max-hours <total>`; rerun with a larger total to resume from `.work/ppo/state.pt`, written after every update |
+| Evaluate | `play.py <checkpoint> <checkpoint> --matches 100 --output .work/eval/<name>.jsonl`; rerun to continue |
 | Export | `export.py <checkpoint> <path>.onnx` |
 | Retrain | `retrain.py .work/retrain`; rerun to continue |
 | Pipeline check | `check_pipeline.py` |
 
 ## Pipeline check
 
-`check_pipeline.py` passed: it recorded, cloned, self-played, was killed with SIGKILL after two updates, resumed, exported, reloaded identical weights from ONNX, retrained them without scripted opponents, and the game loaded and played both models. It also checks that a Draw ends an episode with zero return while a cutoff bootstraps from the next value.
+`check_pipeline.py` passes: from a small untrained policy it self-plays, is killed with SIGKILL after two updates, resumes, exports, reloads identical weights from ONNX and retrains them, and the game loads and plays both models. It also checks that a Draw ends an episode with zero return while a cutoff bootstraps from the next value.
 
 ## Results
 
@@ -97,25 +97,20 @@ The run reached 3.4 million decisions in 5.0 hours. Update 137 is kept as `.work
 
 The penalty reached its full 2e-5 at update 209. Over the next 51 updates edits stayed at 3.86 to 3.96 per decision and self-play finishing at 78% to 92%, so the penalty had no visible effect. The in-training score against the paced controller was 1.00 on Standard (34 matches) and 0.97 on Flanks (46), on training seeds.
 
-## State and next step
+## State
 
-- Last saved update: 260, with 6,389,338 decisions and 9.27 training hours in `training/.work/ppo/state.pt`. The state loads, its weights are finite and they match `ppo/latest.pt`. Matches in progress at the stop are lost.
-- Snapshots: `.work/clone.pt`, `.work/update137.pt`, `.work/prepenalty.pt` (update 170) and `.work/ppo/past/` every 10 updates.
+- Training stopped at update 260, with 6,389,338 decisions and 9.27 training hours in `training/.work/ppo/state.pt`.
+- Snapshots: `.work/clone.pt`, `.work/update137.pt`, `.work/prepenalty.pt` (update 170), `.work/update260.pt` and `.work/ppo/past/` every 10 updates. `.work/` is ignored by Git, so removing the worktree removes them.
 - `ppo/penalty_from` holds 169, the update from which the penalty ramp counts. A penalty started on a later resume continues from there unless the file is removed.
-- Resume unchanged, from `training/`, raising `--max-hours` as the total allowed training time:
-
-  ```bash
-  POLICY_WORKER=$PWD/.work/bin/policy-worker-bae6b2221d2ce922 .venv/bin/python selfplay.py .work/ppo --start .work/clone.pt --workers 12 --lr 5e-5 --edit-penalty 2e-5 --edit-penalty-ramp 40 --max-hours 13
-  ```
-
-- Next step: diagnose before extending the run unchanged. Find which self-play matches reach the tick limit and why, and whether the penalty is too small against the advantage noise to register, then change the recipe with that evidence.
-- After that: evaluate the candidate and the clone on fresh seeds, 100 matches per layout and opponent, then check hitches in the rendered runtime.
+- Worker executables pinned before update 260's release speak an older frame format. Leave `POLICY_WORKER` unset to build a current one.
+- The `clone_pull` settings recorded with update 260 are the trainer's `start_pull` settings.
+- Diagnose tick-limit matches and the ineffective penalty before extending this run unchanged. After a balance change, use `retrain.py`.
 
 ## Open findings
 
-- With update 137 and 12 training workers running, a decision takes 5 to 7 ms per swarm, so an AI Battle tick with two decisions takes about 13 ms of a 16.7 ms frame. Measure hitches in the rendered runtime on an idle machine before release; staggering the two swarms or running inference off the main thread are the remedies.
+- A decision takes 2.7 to 2.9 ms per swarm in simulation-only AI Battles with the released policy and no training, so two decisions on one tick take about 6 ms of a 16.7 ms frame. The slowest whole tick was 11.8 ms over 7,200 ticks on Standard and 17.6 ms over 3,600 on Flanks, on a machine with other work running. With 12 training workers a decision takes 5 to 7 ms. Frame hitches in the rendered windowed game are unmeasured.
 - The exported model is 2.5 MB.
-- Candidate selection used seeds 700000 and up. The final candidate and the clone need a comparison on fresh seeds.
+- Candidate selection used seeds 700000 and up, so update 137's scores there are not an independent test. Update 260 has no evaluation outside training.
 
 - The reachability cache of every board cell took 1.3 s to fill at the first decision, so it is filled while the scenario loads; decisions then take 1 to 2.4 ms. The first tick takes 13 to 17 ms with a trained policy against 9 ms with the scripted controller; an untrained test model takes 110 to 190 ms because its random paint triggers much more simulation work.
 - PPO collects about 125 decisions per second with 9 workers beside other load, and a 24,576-decision update takes 3.4 minutes, of which learning takes 9 s. Simulation is the bottleneck.

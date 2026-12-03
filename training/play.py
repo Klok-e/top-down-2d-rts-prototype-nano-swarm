@@ -11,7 +11,7 @@ import torch
 
 import checkpoint
 from model import STOP, legal_edits, masked, sample, sequence_log_probs, split_input
-from worker import DRIVEN, LAYOUTS, PACED, SCRIPTED, WORK, Match, Pool
+from worker import LAYOUTS, Match, Pool
 
 MAX_TICKS = 108_000
 
@@ -49,8 +49,8 @@ def choices(row):
     return [int(a) for a in row if 0 <= a < STOP]
 
 
-def play_matches(pool, brains, matches, on_result, with_values=()):
-    """Play `(match, names)` pairs; `names` gives each driven seat's brain."""
+def play_matches(pool, brains, matches, on_result):
+    """Play `(match, names)` pairs; `names` gives each seat's brain."""
     queue = list(reversed(matches))
     remaining = len(queue)
 
@@ -84,14 +84,12 @@ def play_matches(pool, brains, matches, on_result, with_values=()):
 
 
 def pairing_matches(a, b, count, layouts, seed, max_ticks):
-    """Side-swapped matches between two brains or scripted seats."""
-    kinds = {"paced": PACED, "scripted": SCRIPTED}
+    """Side-swapped matches between two brains."""
     out = []
     for layout in layouts:
         for index in range(count):
             names = (a, b) if index % 2 == 0 else (b, a)
-            seats = tuple(kinds.get(name, DRIVEN) for name in names)
-            out.append((Match(layout, seats, seed + index // 2, max_ticks), names))
+            out.append((Match(layout, seed + index // 2, max_ticks), names))
     return out
 
 
@@ -145,9 +143,9 @@ def summarize(rows, a, b):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Evaluate side-swapped matches between checkpoints and scripted play.")
-    parser.add_argument("a", help="checkpoint, or paced or scripted")
-    parser.add_argument("b", help="checkpoint, or paced or scripted")
+    parser = argparse.ArgumentParser(description="Evaluate side-swapped matches between checkpoints.")
+    parser.add_argument("a", help="checkpoint")
+    parser.add_argument("b", help="checkpoint")
     parser.add_argument("--matches", type=int, default=100, help="per layout")
     parser.add_argument("--layouts", default="standard,flanks")
     parser.add_argument("--workers", type=int, default=14)
@@ -158,9 +156,9 @@ def main():
     args = parser.parse_args()
     names, brains = [], {}
     for value in (args.a, args.b):
-        name = value if value in ("paced", "scripted") else Path(value).stem
+        name = Path(value).stem
         names.append(name)
-        if name == value or name in brains:
+        if name in brains:
             continue
         brains[name] = Brain(checkpoint.load(value)[0])
     layouts = [LAYOUTS.index(layout) for layout in args.layouts.split(",")]

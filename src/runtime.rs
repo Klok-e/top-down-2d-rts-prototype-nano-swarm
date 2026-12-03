@@ -18,7 +18,7 @@ use crate::{
     brush_policy::BrushModel,
     build_app_with_logging,
     scenario_selection::{Scenario, ScenarioSelection},
-    strategic_runtime::{ControllerKind, ControllerRoster},
+    strategic_runtime::{ControllerKind, DefaultController},
 };
 
 pub const DEFAULT_HEADLESS_WIDTH: u32 = 1280;
@@ -106,7 +106,7 @@ Options:\n\
     --height <PIXELS>  Set headless height (default: 720, max: 8192)\n\
     --scenario <NAME>  Select standard, sandbox, or ai-battle for this run\n\
     --tuning-file <PATH>  Override the tracked balance file\n\
-    --policy <PATH>    Control automatic swarms with a trained ONNX policy\n\
+    --policy <PATH>    Override the released ONNX policy of automatic swarms\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\
     --unbounded       Run headless simulation without frame pacing (a frozen battle is still throttled)\n\
@@ -395,10 +395,7 @@ pub fn build_runtime_app(
     }
     if let Some(path) = &options.policy {
         let model = Arc::new(BrushModel::load(path)?);
-        app.insert_resource(ControllerRoster {
-            default: ControllerKind::Policy(model),
-            ..default()
-        });
+        app.insert_resource(DefaultController(ControllerKind::Policy(model)));
     }
     app.insert_resource(selection);
     app.insert_resource(HeadlessPacing { unbounded });

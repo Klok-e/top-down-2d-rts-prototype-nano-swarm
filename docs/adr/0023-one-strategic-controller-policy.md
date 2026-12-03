@@ -1,8 +1,10 @@
 ---
-status: superseded in part by ADR-0047
+status: superseded in part by ADR-0053
 ---
 
 # Use one Strategic Controller policy
+
+The [learned policy decision](0053-learned-brush-policy.md) replaces the scripted decision rules described here.
 
 The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the shared planning budget, and the controller reports planning time instead of work units.
 
@@ -12,4 +14,4 @@ The controller takes an immutable game-state snapshot and emits explicit Paint o
 
 AI Battle provides symmetric self-play on Standard and Flanks. Both sides share the balance configuration and the recorder tracks effective damage alongside population, economy, and structures. Review counts, intent edits, work units, and the latest explanation help connect observed behavior to a controller decision. The [AI Battle decision](0021-ai-battle-benchmark.md) defines the recording boundary.
 
-The [verification record](../verification/strategic-controller.md) covers the shipped policy. The [research archive](../verification/strategic-controller-research-history.md) preserves the rationale and negative results from competitive experiments.
+The [run log](../verification/learned-brush-policy.md) covers the released policy. The [research archive](../verification/strategic-controller-research-history.md) preserves the rationale and negative results from competitive experiments.

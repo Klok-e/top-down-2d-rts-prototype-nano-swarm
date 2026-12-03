@@ -26,7 +26,6 @@ pub mod scenario_selection;
 pub mod session;
 pub mod session_lifecycle;
 pub mod spatial;
-pub mod strategic_controller;
 pub mod strategic_runtime;
 pub mod structure_overlay;
 pub mod structure_sprites;

@@ -14,10 +14,10 @@ import torch
 
 import checkpoint
 from model import STOP, full_batches, legal_edits, masked, sequence_log_probs, split_input
-from play import Brain, MAX_TICKS, choices, score
-from worker import DRIVEN, LAYOUTS, PACED, Match, Pool
+from play import Brain, MAX_TICKS, choices
+from worker import Match, Pool
 
-LATEST, TEACHER = "latest", "paced"
+LATEST = "latest"
 
 
 @dataclass
@@ -34,12 +34,11 @@ class Settings:
     entropy: float = 0.0
     max_kl: float = 0.03  # stop an update's epochs early beyond this
     hold_updates: int = 4  # value-only updates before the policy moves
-    clone_pull: float = 0.5  # weight of KL(policy || start), fading to zero
-    clone_pull_updates: int = 60
+    start_pull: float = 0.5  # weight of KL(policy || start), fading to zero
+    start_pull_updates: int = 60
     edit_penalty: float = 0.0  # per accepted edit
     edit_penalty_ramp: int = 40  # updates over which the penalty reaches full size
     latest_share: float = 0.7  # of training matches; the rest face past policies
-    eval_share: float = 0.08  # of matches, against the paced scripted controller
     snapshot_every: int = 10  # updates between additions to the past policies
     max_ticks: int = MAX_TICKS
     seed: int = 1
@@ -91,7 +90,6 @@ class Trainer:
         self.scaler = torch.amp.GradScaler("cuda", init_scale=2.0**12)
         self.update, self.decisions, self.seconds, self.matches_started = 0, 0, 0.0, 0
         self.past = []
-        self.evaluations = deque(maxlen=160)
         self.self_matches = deque(maxlen=60)
         state_path = run / "state.pt"
         if state_path.exists():
@@ -105,7 +103,6 @@ class Trainer:
                 setattr(self, name, state[name])
             # Matches started after the last save must not repeat.
             self.matches_started += 1_000
-            self.evaluations.extend(state["evaluations"])
             self.self_matches.extend(state["self_matches"])
         else:
             self.add_past()
@@ -134,23 +131,17 @@ class Trainer:
         layout = self.matches_started % 2
         seed = s.seed * 10_000_000 + self.matches_started
         self.matches_started += 1
-        draw = self.random.random()
-        if draw < s.eval_share:
-            names = (LATEST, TEACHER)
-        elif self.random.random() < s.latest_share:
+        if self.random.random() < s.latest_share:
             names = (LATEST, LATEST)
         else:
             names = (LATEST, self.random.choice(self.past))
         if self.random.random() < 0.5:
             names = names[::-1]
-        seats = tuple(PACED if name == TEACHER else DRIVEN for name in names)
-        return Match(layout, seats, seed, s.max_ticks), names
+        return Match(layout, seed, s.max_ticks), names
 
     def start(self, worker):
         match, names = self.next_match()
-        learners = {
-            side: Track() for side, name in enumerate(names) if name == LATEST and TEACHER not in names
-        }
+        learners = {side: Track() for side, name in enumerate(names) if name == LATEST}
         worker.start(match, (names, learners, self.update))
 
     def collect(self, pool):
@@ -193,9 +184,7 @@ class Trainer:
             if finished:
                 reward = 0.0 if result["draw"] else (1.0 if result["winner"] == side else -1.0)
             self.done.append(finish(track, self.settings, self.penalty(), reward))
-        if TEACHER in names:
-            self.evaluations.append(result)
-        elif names == (LATEST, LATEST):
+        if names == (LATEST, LATEST):
             self.self_matches.append(result)
 
     def penalty(self):
@@ -212,7 +201,7 @@ class Trainer:
         returns = torch.from_numpy(np.concatenate([part[2] for part in parts]))
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
         hold = self.update < s.hold_updates
-        pull = 0.0 if hold else s.clone_pull * max(0.0, 1 - (self.update - s.hold_updates) / max(1, s.clone_pull_updates))
+        pull = 0.0 if hold else s.start_pull * max(0.0, 1 - (self.update - s.hold_updates) / max(1, s.start_pull_updates))
         stats = defaultdict(list)
         self.model.train()
         stopped = False
@@ -285,7 +274,6 @@ class Trainer:
                 seconds=self.seconds,
                 matches_started=self.matches_started,
                 past=self.past,
-                evaluations=list(self.evaluations),
                 self_matches=list(self.self_matches),
             ),
             partial,
@@ -308,15 +296,9 @@ class Trainer:
             self_median_ticks=float(np.median([m["ticks"] for m in self.self_matches])) if finished else None,
             **losses,
         )
-        for layout in LAYOUTS:
-            rows = [m for m in list(self.evaluations)[-80:] if m["layout"] == layout]
-            if rows:
-                row[f"teacher_{layout}"] = score(rows, LATEST)
         self.log.write(json.dumps(row) + "\n")
         self.log.flush()
-        brief = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items() if not k.startswith("teacher")}
-        teacher = {k[8:]: f"{v['score']:.2f}/{v['matches']}" for k, v in row.items() if k.startswith("teacher")}
-        print(json.dumps(brief), teacher, flush=True)
+        print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items()}), flush=True)
 
     def train(self, max_updates, max_hours):
         (self.run / "settings.json").write_text(
@@ -378,12 +360,12 @@ def sequence_divergence(edits, stops, start_edits, start_stops, actions):
     return total
 
 
-def add_settings_arguments(parser, **defaults):
+def add_settings_arguments(parser):
     for field in fields(Settings):
         parser.add_argument(
             f"--{field.name.replace('_', '-')}",
             type=type(field.default),
-            default=defaults.get(field.name, field.default),
+            default=field.default,
         )
 
 

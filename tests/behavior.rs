@@ -3,9 +3,6 @@
 #[path = "behavior/battle_statistics.rs"]
 mod battle_statistics;
 
-#[path = "behavior/strategic_runtime.rs"]
-mod strategic_runtime;
-
 #[path = "behavior/gameplay_pacing.rs"]
 mod gameplay_pacing;
 

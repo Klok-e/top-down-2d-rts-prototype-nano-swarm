@@ -1,4 +1,4 @@
-"""Small end-to-end run: clone, self-play with a kill and resume, export, game load, retraining.
+"""Small end-to-end run: self-play from a small untrained policy with a kill and resume, export, game load, retraining.
 
 Also checks that a Draw ends an episode while a tick-limit cutoff continues its value.
 """
@@ -16,8 +16,9 @@ import numpy as np
 
 import checkpoint
 from export import load_release, release
+from model import BrushPolicy
 from selfplay import Settings, Track, finish
-from worker import ROOT, WORK, Match, PACED, Pool
+from worker import ROOT, WORK, Match, Pool
 
 TRAINING = Path(__file__).parent
 SMALL = ["--workers", "4", "--rollout", "512", "--minibatch", "128", "--epochs", "1", "--max-ticks", "1500",
@@ -44,13 +45,17 @@ def check_targets():
 def check_termination():
     """The worker reports a cutoff as a tick limit without a winner or a Draw."""
     with Pool(1) as pool:
-        pool.workers[0].start(Match(0, (PACED, PACED), 1, 300))
-        while True:
-            ended = [frame for _, frame in pool.poll() if frame[0] == "end"]
-            if ended:
-                result = ended[0][1]
-                break
+        pool.workers[0].start(Match(0, 1, 300))
+        result = None
+        while result is None:
+            for worker, (kind, *rest) in pool.poll():
+                if kind == "end":
+                    result = rest[0]
+                else:
+                    worker.reply([[] for _ in rest[1]])
+        hello = pool.hello
     assert result["termination"] == "tick_limit" and result["winner"] is None and not result["draw"]
+    return hello
 
 
 def selfplay(directory, start, updates):
@@ -65,23 +70,22 @@ def main():
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     check_targets()
-    check_termination()
+    hello = check_termination()
 
-    run(TRAINING / "record.py", "--matches", 2, "--workers", 2, "--max-ticks", 1500, "--output", directory / "recordings")
-    clone = directory / "clone.pt"
-    run(TRAINING / "clone.py", "--recordings", directory / "recordings", "--output", clone, "--epochs", 1,
-        "--holdout", 1, "--batch", 32, "--widths", "16,24,32", "--blocks", "1,1,1")
+    start = directory / "start.pt"
+    model = BrushPolicy(len(hello["planes"]), len(hello["scalars"]), [16, 24, 32], [1, 1, 1])
+    checkpoint.save(start, model, hello=hello, stage="start")
 
     # Kill without warning after the second update, then resume.
     log = directory / "selfplay/log.jsonl"
-    process = subprocess.Popen([sys.executable, *map(str, selfplay(directory / "selfplay", clone, 50))], cwd=TRAINING)
+    process = subprocess.Popen([sys.executable, *map(str, selfplay(directory / "selfplay", start, 50))], cwd=TRAINING)
     while not log.exists() or len(log.read_text().splitlines()) < 2:
         assert process.poll() is None, "self-play ended early"
         time.sleep(0.5)
     process.send_signal(signal.SIGKILL)
     process.wait()
     done = json.loads(log.read_text().splitlines()[-1])
-    run(*selfplay(directory / "selfplay", clone, done["update"] + 2))
+    run(*selfplay(directory / "selfplay", start, done["update"] + 2))
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     assert rows[-1]["update"] == done["update"] + 2 and rows[-1]["decisions"] > done["decisions"]
     assert [row["update"] for row in rows] == sorted(row["update"] for row in rows)
@@ -100,9 +104,6 @@ def main():
                "--matches", 2, *SMALL]
     run(*retrain)
     assert (directory / "retrain/candidate.onnx").exists()
-    retrained = [json.loads(line) for line in (directory / "retrain/selfplay/matches.jsonl").read_text().splitlines()] \
-        if (directory / "retrain/selfplay/matches.jsonl").exists() else []
-    assert all("paced" not in match["names"] for match in retrained), "retraining never plays the scripted controller"
     run(ROOT / "scripts/verify_policy.py", "--policy", directory / "retrain/candidate.onnx", "--max-ticks", 600)
     print("pipeline check passed")
 

@@ -1,8 +1,10 @@
 ---
-status: superseded in part by ADR-0047
+status: superseded in part by ADR-0053
 ---
 
 # The Strategic Controller provides an opponent for novice players
+
+The [learned policy decision](0053-learned-brush-policy.md) replaces the scripted decision rules described here.
 
 The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the bounded planning work described here.
 

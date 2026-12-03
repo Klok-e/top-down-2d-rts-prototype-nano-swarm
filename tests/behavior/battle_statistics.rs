@@ -997,7 +997,6 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
     assert!(row["swarm"].is_u64());
     assert!(row["simulation_seconds"].is_f64());
     assert!(row["deposit_extraction"].is_array());
-    assert!(row["controller_last_explanation"].is_string());
     assert!(row["elimination_seconds"].is_null());
     assert_eq!(
         row["fixed_tick"],

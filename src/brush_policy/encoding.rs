@@ -5,14 +5,14 @@ use std::collections::VecDeque;
 
 use bevy::prelude::{IVec2, Vec2};
 
-use super::{Board, CELLS, SIDE};
+use super::{
+    Board, BotState, CELLS, IntentEdit, IntentEditAction, Observation, SIDE, StructureKind,
+    StructureState,
+};
 use crate::{
     ZONE_BLOCK_SIZE,
     intent::IntentKind,
     nanobot::{NanobotType, SwarmId, charge_strength_multiplier, footprint_intent_cells},
-    strategic_controller::{
-        BotState, IntentEdit, IntentEditAction, Observation, StructureKind, StructureState,
-    },
 };
 
 /// Defender positions this many decisions ago show where forces are heading.

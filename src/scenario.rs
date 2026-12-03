@@ -20,7 +20,7 @@ use crate::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
     resources::{ResourceDeposit, ResourceKind},
-    strategic_runtime::{ControllerRoster, ControllerTelemetry},
+    strategic_runtime::{ControllerTelemetry, DefaultController},
     structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
@@ -517,10 +517,11 @@ pub fn spawn_selected_scenario(
 }
 
 /// Give every automatically controlled swarm its controller.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn configure_controllers(
     mut commands: Commands,
     selection: Res<crate::scenario_selection::ScenarioSelection>,
-    roster: Option<Res<ControllerRoster>>,
+    default: Option<Res<DefaultController>>,
     seed: Res<crate::session::SimulationSeed>,
     generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
     tuning: Res<crate::tuning::Tuning>,
@@ -530,11 +531,11 @@ pub(crate) fn configure_controllers(
     let automatic_player = selection.current.definition().automatic_player;
     for (entity, &id, opponent) in &swarms {
         if opponent || automatic_player {
-            let kind = roster.as_ref().map(|roster| roster.kind(id));
+            let kind = default.as_ref().map(|default| default.0.clone());
             let seed = seed
                 .0
                 .wrapping_add(generation.as_ref().map_or(0, |g| g.0) << 8);
-            let controller = StrategicController::with_kind(id, kind.unwrap_or_default(), seed);
+            let controller = StrategicController::new(id, kind.unwrap_or_default(), seed);
             if let Some(telemetry) = telemetry.as_deref_mut() {
                 telemetry.check_balance(&controller, &tuning);
             }

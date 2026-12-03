@@ -16,13 +16,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
     brush_policy::{BrushModel, EDITS_PER_DECISION, SCHEMA_VERSION, gameplay_balance},
     build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
-    nanobot::SwarmId,
+    nanobot::{MatchOutcome, SwarmId},
     reachability::SwarmReachabilityMap,
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     session_lifecycle::StartScenario,
     strategic_runtime::{
-        ControllerKind, ControllerRoster, ControllerTelemetry, StrategicController,
+        ControllerKind, ControllerTelemetry, DefaultController, StrategicController,
     },
     tuning::{Tuning, TuningStore},
 };
@@ -59,10 +59,7 @@ fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
         .insert_resource(Tuning::default())
         .insert_resource(SimulationSeed(seed))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1))
-        .insert_resource(ControllerRoster {
-            default: ControllerKind::Policy(model),
-            ..default()
-        });
+        .insert_resource(DefaultController(ControllerKind::Policy(model)));
     // Cleanup without a runner: the test updates the app itself.
     app.finish();
     app.cleanup();
@@ -121,6 +118,12 @@ fn a_policy_edits_only_its_own_intent_within_the_cap_and_on_reachable_ground() {
             .profiles()
             .contains_key(&SwarmId::PLAYER.0)
     );
+
+    app.insert_resource(MatchOutcome::Winner(OPPONENT));
+    for _ in 0..60 {
+        app.update();
+    }
+    assert_eq!(paint(&app, OPPONENT), previous);
 }
 
 #[test]
@@ -142,8 +145,7 @@ fn a_match_keeps_the_weights_it_started_with() {
     let (first, second) = (model(), model());
     let mut app = match_app(Scenario::AiBattle, 1, first.clone());
     app.update();
-    app.world_mut().resource_mut::<ControllerRoster>().default =
-        ControllerKind::Policy(second.clone());
+    app.insert_resource(DefaultController(ControllerKind::Policy(second.clone())));
     for _ in 0..40 {
         app.update();
     }
@@ -185,7 +187,6 @@ fn a_different_gameplay_balance_is_flagged_and_play_continues() {
             .unwrap();
     };
     set(&mut app, "presentation.bloom_intensity", 0.1);
-    set(&mut app, "strategy.bank_low", 41.0);
     assert_eq!(stale(&app), [false, false]);
     set(&mut app, "combat.base_attack", 27.0);
     assert_eq!(stale(&app), [true, true]);
@@ -195,4 +196,31 @@ fn a_different_gameplay_balance_is_flagged_and_play_continues() {
     let profiles = app.world().resource::<ControllerTelemetry>().profiles();
     assert!(profiles.values().all(|profile| profile.reviews >= 3));
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_released_policy_plays_by_default_on_the_shipped_balance() {
+    let model = BrushModel::released();
+    let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
+    assert!(model.matches_balance(&tuning));
+
+    let mut app = build_app_with_presentation(Presentation::SimulationOnly);
+    let mut selection = ScenarioSelection::default();
+    selection.current = Scenario::AiBattle;
+    app.insert_resource(selection)
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    app.finish();
+    app.cleanup();
+    app.update();
+    let world = app.world_mut();
+    let mut controllers = world.query::<&StrategicController>();
+    let released = controllers
+        .iter(world)
+        .map(|controller| {
+            controller
+                .policy()
+                .is_some_and(|it| Arc::ptr_eq(it, &model))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(released, [true, true]);
 }
