@@ -93,6 +93,24 @@ In-training matches, so the paced samples are small and the opponent seeds are n
 
 The run reached 3.4 million decisions in 5.0 hours. Update 137 is kept as `.work/update137.pt`.
 
+### Edit penalty, updates 170 to 260
+
+The penalty reached its full 2e-5 at update 209. Over the next 51 updates edits stayed at 3.86 to 3.96 per decision and self-play finishing at 78% to 92%, so the penalty had no visible effect. The in-training score against the paced controller was 1.00 on Standard (34 matches) and 0.97 on Flanks (46), on training seeds.
+
+## State and next step
+
+- Last saved update: 260, with 6,389,338 decisions and 9.27 training hours in `training/.work/ppo/state.pt`. The state loads, its weights are finite and they match `ppo/latest.pt`. Matches in progress at the stop are lost.
+- Snapshots: `.work/clone.pt`, `.work/update137.pt`, `.work/prepenalty.pt` (update 170) and `.work/ppo/past/` every 10 updates.
+- `ppo/penalty_from` holds 169, the update from which the penalty ramp counts. A penalty started on a later resume continues from there unless the file is removed.
+- Resume unchanged, from `training/`, raising `--max-hours` as the total allowed training time:
+
+  ```bash
+  POLICY_WORKER=$PWD/.work/bin/policy-worker-bae6b2221d2ce922 .venv/bin/python selfplay.py .work/ppo --start .work/clone.pt --workers 12 --lr 5e-5 --edit-penalty 2e-5 --edit-penalty-ramp 40 --max-hours 13
+  ```
+
+- Next step: diagnose before extending the run unchanged. Find which self-play matches reach the tick limit and why, and whether the penalty is too small against the advantage noise to register, then change the recipe with that evidence.
+- After that: evaluate the candidate and the clone on fresh seeds, 100 matches per layout and opponent, then check hitches in the rendered runtime.
+
 ## Open findings
 
 - With update 137 and 12 training workers running, a decision takes 5 to 7 ms per swarm, so an AI Battle tick with two decisions takes about 13 ms of a 16.7 ms frame. Measure hitches in the rendered runtime on an idle machine before release; staggering the two swarms or running inference off the main thread are the remedies.
