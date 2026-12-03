@@ -6,8 +6,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, ProductionFacility,
-        StrategicController, StrategicControllerPlugin, SwarmEliminationPlugin, SwarmId,
-        SwarmMember, nanobot_death_cleanup_system,
+        SwarmEliminationPlugin, SwarmId, SwarmMember, nanobot_death_cleanup_system,
     },
     reachability::SwarmReachabilityMap,
     tuning::Tuning,
@@ -30,27 +29,25 @@ fn install_empty_reachability(app: &mut App) {
 }
 
 #[test]
-fn supported_opening_recharges_before_depletion_through_controller_reviews() {
+fn supported_opening_recharges_before_depletion() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{
             Charge, Charger, ChargerAssignment, HaulerAssignment, MaintenancePlugin, PlannedKind,
             PlannedStructure, PlannedStructureClaim,
         },
-        navigation::Obstacle,
         resources::Stockpile,
     };
 
     let mut app = common::sim_app_with_charge_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((MaintenancePlugin, StrategicControllerPlugin));
+        .add_plugins(MaintenancePlugin);
     let owner = SwarmId::PLAYER;
     let home_cell = IVec2::new(0, -3);
     let home = common::cell_world_center(home_cell);
     let swarm = common::spawn_swarm_at(&mut app, home);
     install_empty_reachability(&mut app);
     let charger_cell = IVec2::X;
-    let surplus = IVec2::new(-5, 5);
     let opening_position = Vec2::new(ZONE_BLOCK_SIZE + 28.0, ZONE_BLOCK_SIZE / 2.0);
     let worker = common::spawn_worker_at(&mut app, opening_position - 90.0 * Vec2::Y);
     let defender = common::spawn_defender_at(&mut app, opening_position);
@@ -74,7 +71,7 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
         current: low_threshold + 100.0,
         ..charge
     };
-    for cell in [IVec2::ZERO, charger_cell, surplus] {
+    for cell in [IVec2::ZERO, charger_cell] {
         app.world_mut()
             .resource_mut::<IntentGrid>()
             .paint(cell, IntentKind::Defend, owner);
@@ -94,24 +91,8 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
             find_plan(&mut app, None)
         })
         .expect("forecast must plan a reachable Charger before the Defender reaches low Charge");
-    let Obstacle::Rectangle { center, half } =
-        Obstacle::structure(app.world().get::<Transform>(plan).unwrap())
-    else {
-        panic!("Charger footprint must be rectangular");
-    };
-    let min = ((center - half) / ZONE_BLOCK_SIZE).floor().as_ivec2();
-    let max = ((center + half) / ZONE_BLOCK_SIZE).ceil().as_ivec2();
-    let paint_is_owned = |app: &App, cell| {
-        app.world()
-            .resource::<IntentGrid>()
-            .cell(cell)
-            .is_some_and(|paint| paint.has_owned(IntentKind::Defend, owner))
-    };
     assert!(app.world().get::<Charge>(defender).unwrap().current > low_threshold);
 
-    app.world_mut()
-        .entity_mut(swarm)
-        .insert(StrategicController::new(owner));
     let mut was_empty_charger = false;
     let mut saw_worker_claim = false;
     let mut delivered = false;
@@ -119,15 +100,6 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     for tick in 0..1800 {
         app.update();
         let world = app.world();
-        for x in min.x..max.x {
-            for y in min.y..max.y {
-                let cell = IVec2::new(x, y);
-                assert!(
-                    paint_is_owned(&app, cell),
-                    "review erased Charger footprint at {cell}"
-                );
-            }
-        }
         let charge = world.get::<Charge>(defender).unwrap();
         assert!(
             !charge.is_empty(),
@@ -166,10 +138,6 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
             "duplicate Charger plan at tick {tick}, buffer {mineral_buffer:?}, Charge {previous_charge} -> {current}, delivered: {delivered}"
         );
         if current > previous_charge {
-            assert!(
-                !paint_is_owned(&app, surplus),
-                "a review must erase surplus Defend paint away from the Frontline"
-            );
             assert!(saw_worker_claim && was_empty_charger && delivered);
             return;
         }
@@ -177,67 +145,6 @@ fn supported_opening_recharges_before_depletion_through_controller_reviews() {
     }
     panic!(
         "no recharge pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
-    );
-}
-
-#[test]
-fn controller_retains_both_cells_under_a_charger_plan() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        ChargerServiceReservation, PlannedKind, PlannedStructure,
-    };
-    let mut app = common::sim_app_with_charge_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(StrategicControllerPlugin);
-    let home = IVec2::new(0, -3);
-    let owner = common::spawn_swarm_at(&mut app, common::cell_world_center(home));
-    install_empty_reachability(&mut app);
-    let boundary = IVec2::X;
-    let surplus = IVec2::new(2, 3);
-    let paint = [IVec2::ZERO, boundary, surplus];
-    for cell in paint {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let plan = app
-        .world_mut()
-        .spawn((
-            PlannedStructure::new(PlannedKind::Charger, boundary),
-            PlannedKind::Charger.footprint_transform(Vec3::new(540.0, 252.0, 0.0)),
-            OwnerSwarm(owner),
-        ))
-        .id();
-    common::spawn_worker_at(&mut app, Vec2::new(540.0, 340.0));
-    common::spawn_charger_supply(&mut app, owner, Vec2::new(740.0, 400.0));
-    common::spawn_low_charge_defender_in_cell(&mut app, boundary);
-    assert!(
-        (0..60).any(|_| {
-            app.update();
-            app.world().get::<ChargerServiceReservation>(plan).is_some()
-        }),
-        "the two-cell site must have a viable construction and supply path"
-    );
-    app.world_mut()
-        .entity_mut(owner)
-        .insert(StrategicController::new(SwarmId::PLAYER));
-    for _ in 0..90 {
-        app.update();
-        let grid = app.world().resource::<IntentGrid>();
-        for cell in [IVec2::ZERO, boundary] {
-            assert!(
-                grid.cell(cell)
-                    .is_some_and(|paint| paint.has_owned(IntentKind::Defend, SwarmId::PLAYER))
-            );
-        }
-        assert!(app.world().get::<PlannedStructure>(plan).is_some());
-    }
-    assert!(
-        !app.world()
-            .resource::<IntentGrid>()
-            .cell(surplus)
-            .is_some_and(|paint| paint.has_owned(IntentKind::Defend, SwarmId::PLAYER))
     );
 }
 
@@ -688,20 +595,12 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
     app.insert_resource(IntentGrid::new(64, 64))
         .insert_resource(Time::<Fixed>::from_duration(cadence))
         .insert_resource(TimeUpdateStrategy::ManualDuration(cadence))
-        .add_plugins((
-            CombatPlugin,
-            ChargePlugin,
-            StrategicControllerPlugin,
-            SwarmEliminationPlugin,
-        ))
+        .add_plugins((CombatPlugin, ChargePlugin, SwarmEliminationPlugin))
         .add_systems(FixedLast, nanobot_death_cleanup_system);
     app.update();
 
     let home = common::cell_world_center(IVec2::ZERO);
     let own = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Defender, 8)]);
-    app.world_mut()
-        .entity_mut(own)
-        .insert(StrategicController::new(SwarmId::PLAYER));
     app.world_mut().resource_mut::<ResourceLedger>().add_for(
         SwarmId::PLAYER,
         ResourceKind::Minerals,
@@ -719,6 +618,11 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
     let target_cell = IVec2::new(6, 0);
     let target = common::cell_world_center(target_cell);
+    app.world_mut().resource_mut::<IntentGrid>().paint(
+        target_cell,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     let facility = app
         .world_mut()
         .spawn((
@@ -746,7 +650,7 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
     assert_eq!(
         *app.world().resource::<MatchOutcome>(),
         MatchOutcome::Winner(SwarmId::PLAYER),
-        "the controller must finish through shared movement and combat within forty simulated seconds; facility health: {:?}",
+        "Defenders must finish through shared movement and combat within forty simulated seconds; facility health: {:?}",
         app.world()
             .get::<Structure>(facility)
             .map(|structure| structure.health)
@@ -756,63 +660,6 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
         enemy_nanobots_remain(&mut app, enemy_id),
         "destroying the last completed facility must resolve the match while the Worker survives"
     );
-}
-
-#[test]
-fn banking_minerals_creates_defender_demand_without_a_charger() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
-    };
-
-    let mut app = common::sim_app();
-    app.insert_resource(IntentGrid::new(20, 20)).add_plugins((
-        StrategicControllerPlugin,
-        PopulationDemandPlugin,
-        ProductionPlugin,
-    ));
-    install_empty_reachability(&mut app);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.production.cost_per_bot = 5;
-        tuning.production.input_capacity = 20;
-        tuning.strategy.review_period_ticks = 5;
-        tuning.strategy.initial_territory = 0;
-        tuning.strategy.bank_high = 20;
-        tuning.strategy.bank_low = 5;
-        tuning.strategy.territory_step = 4;
-    }
-    let owner = SwarmId::PLAYER;
-    let home = common::cell_world_center(IVec2::ZERO);
-    let swarm = common::spawn_swarm_at(&mut app, home);
-    app.world_mut()
-        .entity_mut(swarm)
-        .insert(StrategicController::new(owner));
-    let facility = common::spawn_facility_with_hopper(&mut app, swarm, home, 0);
-    let defender_demand = |app: &App| {
-        app.world()
-            .resource::<PopulationDemand>()
-            .desired_for(owner, NanobotType::Defender)
-    };
-    app.update();
-    let initial_demand = defender_demand(&app);
-    assert!(initial_demand > 0);
-    for _ in 0..initial_demand {
-        common::spawn_stationary_defender_at(&mut app, home + Vec2::X * 60.0, owner);
-    }
-    for _ in 0..10 {
-        app.update();
-        assert_eq!(defender_demand(&app), initial_demand);
-    }
-
-    common::fill_facility_input(&mut app, facility);
-    assert!((0..60).any(|_| {
-        app.update();
-        defender_demand(&app) > initial_demand
-            && app
-                .world()
-                .get::<ProductionFacility>(facility)
-                .is_some_and(|facility| facility.current_target == Some(NanobotType::Defender))
-    }));
 }
 
 #[test]
@@ -1033,92 +880,4 @@ fn f3_shows_and_hides_the_fps_counter() {
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset(KeyCode::F3);
     }
-}
-
-#[test]
-fn strategic_economy_replaces_an_exhausted_home_mine_when_stock_can_fund_expansion() {
-    use top_down_2d_rts_prototype_nano_swarm::resources::{ResourceDeposit, Stockpile};
-
-    let mut app = common::sim_app_with_gather_haul();
-    app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(StrategicControllerPlugin);
-    install_empty_reachability(&mut app);
-
-    let claim_bank = 20;
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.strategy.early_expansion_ticks = 0;
-        tuning.strategy.claim_bank = claim_bank;
-        tuning.strategy.review_period_ticks = 5;
-        tuning.logistics.material_work_ticks = 10;
-    }
-    let owner = SwarmId::PLAYER;
-    let home = common::cell_world_center(IVec2::ZERO);
-    let swarm = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Worker, 4)]);
-    app.world_mut()
-        .entity_mut(swarm)
-        .insert(StrategicController::new(owner));
-
-    let opening = IVec2::new(2, 0);
-    let neutral = IVec2::new(0, 3);
-    let [(mine, source), (replacement, replacement_source)] =
-        [(opening, 4), (neutral, 100)].map(|(cell, amount)| {
-            let position = common::cell_world_center(cell);
-            let deposit = common::spawn_deposit(
-                &mut app,
-                common::DepositFixture {
-                    world_pos: position,
-                    amount,
-                    capacity: amount,
-                    radius: 64.0,
-                },
-            );
-            let source =
-                common::spawn_owned_source(&mut app, swarm, position - Vec2::X * 140.0, 0, 60);
-            (deposit, source)
-        });
-    app.world_mut().entity_mut(mine).insert(OwnerSwarm(swarm));
-    let bank = common::spawn_sink_stockpile(&mut app, home - Vec2::Y * 160.0, 0, 60);
-    app.world_mut().entity_mut(bank).insert(OwnerSwarm(swarm));
-    let gathers = |app: &App, cell| {
-        app.world()
-            .resource::<IntentGrid>()
-            .cell(cell)
-            .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-    };
-    app.update();
-    assert!(gathers(&app, opening));
-    assert!((0..900).any(|_| {
-        app.update();
-        !gathers(&app, opening)
-    }));
-    assert_eq!(app.world().get::<ResourceDeposit>(mine).unwrap().amount, 0);
-    assert!(!gathers(&app, neutral));
-    assert_eq!(
-        app.world()
-            .get::<Stockpile>(replacement_source)
-            .unwrap()
-            .amount,
-        0
-    );
-
-    app.world_mut().get_mut::<Stockpile>(bank).unwrap().amount = claim_bank;
-    assert!((0..900).any(|_| {
-        app.update();
-        app.world()
-            .get::<Stockpile>(replacement_source)
-            .unwrap()
-            .amount
-            > 0
-    }));
-    assert!(gathers(&app, neutral));
-    assert!(!gathers(&app, opening));
-    assert!(
-        app.world()
-            .get::<ResourceDeposit>(replacement)
-            .unwrap()
-            .amount
-            < 100
-    );
-    assert!(app.world().get::<Stockpile>(source).unwrap().amount < claim_bank);
 }

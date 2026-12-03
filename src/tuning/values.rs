@@ -166,43 +166,6 @@ tuning_schema! {
         lease_no_progress_ttl_ticks: u64 = 30 => ("Lease stall timeout", "s", 0.1, 0.1, 1.0, 1_000_000_000.0);
     }
     => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction, controller_review_period_ticks, controller_switch_margin, controller_switch_bias, strategy_ledger_supply_weight, strategy_buffer_supply_weight, strategy_readiness_supply_target, strategy_readiness_penalty_weight, strategy_expansion_income_weight, strategy_expansion_travel_cost, strategy_expansion_haul_cost, strategy_expansion_exposure_cost, strategy_home_income_lead, strategy_mineral_reserve, strategy_charger_reserve, strategy_defender_baseline, strategy_income_spending_weight, strategy_bank_spending_seconds, strategy_production_room_cells, strategy_raid_charger_value, strategy_raid_stockpile_value, strategy_raid_facility_value, strategy_raid_vulnerability_weight, strategy_raid_base, strategy_raid_supply_cap, strategy_raid_supply_weight, strategy_raid_cargo_weight, strategy_raid_force_weight, strategy_raid_enemy_weight, strategy_raid_distance_cost, strategy_hunt_defender_value, strategy_hunt_hauler_value, strategy_hunt_worker_value, strategy_hunt_vulnerability_weight, strategy_hunt_distance_cost, strategy_force_base_weight, strategy_force_charge_weight]
-    strategy: StrategyTuning {
-        review_period_ticks: u64 = 30 => ("Review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
-        advance_ratio: f32 = 1.2 => ("Advance strength ratio", "×", 1.0, 0.05, 0.0, 100.0);
-        retreat_ratio: f32 = 1.5 => ("Retreat strength ratio", "×", 1.0, 0.05, 0.0, 100.0);
-        charger_reach_cells: u32 = 8 => ("Charger reach", "cells", 1.0, 1.0, 0.0, 64.0);
-        strike_ratio: f32 = 0.9 => ("Strike beyond supply at army ratio", "×", 1.0, 0.05, 0.0, 100.0);
-        strike_local_ratio: f32 = 1.2 => ("Strike force over the defense it meets", "×", 1.0, 0.05, 0.0, 100.0);
-        strike_loss_limit: f32 = 0.4 => ("Army loss that ends a strike", "%", 100.0, 5.0, 0.0, 1.0);
-        strike_charge: f32 = 0.45 => ("Mean Charge to strike", "%", 100.0, 5.0, 0.0, 1.0);
-        strike_fight_ticks: u64 = 600 => ("Fight time a strike reserves", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
-        depot_cells: u32 = 1 => ("Charger depot distance from stock", "cells", 1.0, 1.0, 1.0, 64.0);
-        objective_distance_cells: f32 = 8.0 => ("Objective distance scale", "cells", 1.0, 1.0, 0.1, 1_000.0);
-        objective_switch_margin: f32 = 1.3 => ("Objective switch margin", "×", 1.0, 0.05, 1.0, 100.0);
-        facility_value: f32 = 8.0 => ("Production Facility target value", "", 1.0, 0.5, 0.0, 1_000.0);
-        charger_value: f32 = 4.0 => ("Charger target value", "", 1.0, 0.5, 0.0, 1_000.0);
-        stockpile_value: f32 = 3.0 => ("Stockpile target value", "", 1.0, 0.5, 0.0, 1_000.0);
-        deposit_value: f32 = 4.0 => ("Neutral deposit value", "", 1.0, 0.5, 0.0, 1_000.0);
-        defense_min_strength: f32 = 3.0 => ("Incursion strength", "Defenders", 1.0, 0.5, 0.0, 1_000.0);
-        defense_trigger: f32 = 0.25 => ("Incursion share of army", "%", 100.0, 5.0, 0.0, 10.0);
-        hunt_ratio: f32 = 0.25 => ("Hunt when opposing army below", "×", 1.0, 0.05, 0.0, 100.0);
-        hunt_min_defenders: u32 = 4 => ("Defenders needed to hunt", "", 1.0, 1.0, 0.0, 1_000.0);
-        hunt_cells: u32 = 6 => ("Structures hunted at once", "", 1.0, 1.0, 0.0, 64.0);
-        claim_cooldown_ticks: u64 = 900 => ("Mine claim interval", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
-        early_expansion_ticks: u64 = 1800 => ("Expansion starts after", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
-        expansion_mines: u32 = 4 => ("Mines claimed before saturation", "", 1.0, 1.0, 0.0, 64.0);
-        expansion_saturation: f32 = 0.7 => ("Mine saturation for expansion", "%", 100.0, 5.0, 0.0, 10.0);
-        build_room_cells: u32 = 3 => ("Build room", "cells", 1.0, 1.0, 0.0, 64.0);
-        build_room_radius_cells: u32 = 2 => ("Build room radius", "cells", 1.0, 1.0, 0.0, 64.0);
-        bank_high: u32 = 120 => ("Bank that grows territory", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
-        bank_low: u32 = 40 => ("Bank that shrinks territory", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
-        initial_territory: u32 = 12 => ("Opening territory beyond essential paint", "tiles", 1.0, 1.0, 0.0, 1_000.0);
-        claim_bank: u32 = 80 => ("Bank needed to claim a mine", "minerals", 1.0, 5.0, 0.0, 1_000_000.0);
-        territory_lead: u32 = 4 => ("Defender shortfall that still grows territory", "", 1.0, 1.0, 0.0, 1_000.0);
-        territory_step: u32 = 1 => ("Territory change per review", "tiles", 1.0, 1.0, 0.0, 1_000.0);
-        max_paint_per_review: u32 = 64 => ("Paint per review", "cells", 1.0, 1.0, 1.0, 100_000.0);
-        max_erase_per_review: u32 = 64 => ("Erasures per review", "cells", 1.0, 1.0, 1.0, 100_000.0);
-    }
     presentation: PresentationTuning {
         effects_intensity: f32 = 1.0 => ("Combat effects intensity", "", 1.0, 0.1, 0.0, 4.0);
         bloom_intensity: f32 = 0.3 => ("Bloom intensity", "", 1.0, 0.05, 0.0, 1.2);

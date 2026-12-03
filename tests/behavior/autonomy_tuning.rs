@@ -6,12 +6,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::IntentGrid,
     nanobot::{
         AllocationClock, AllocationRegion, LeaseDecision, OpportunityCategory, OpportunityTarget,
-        RegionalLease, Swarm, SwarmId, evaluate_lease, reconcile_autonomy_tuning,
-    },
-    reachability::SwarmReachabilityMap,
-    strategic_runtime::{
-        ControllerTelemetry, StrategicController, StrategicControllerPlugin,
-        reconcile_controller_tuning,
+        RegionalLease, SwarmId, evaluate_lease, reconcile_autonomy_tuning,
     },
     tuning::Tuning,
 };
@@ -53,49 +48,9 @@ fn live_lease_duration_preserves_elapsed_fraction_and_recorded_progress() {
 }
 
 #[test]
-fn live_controller_tuning_reviews_both_swarms_between_regular_reviews() {
-    let mut app = common::minimal_app();
-    app.add_plugins(StrategicControllerPlugin);
-    let owners = [SwarmId::PLAYER, SwarmId(2)];
-    for owner in owners {
-        app.world_mut().spawn((
-            Swarm {},
-            owner,
-            Transform::default(),
-            StrategicController::new(owner),
-        ));
-    }
-    let reachability = SwarmReachabilityMap::new(
-        app.world().resource::<IntentGrid>(),
-        [],
-        owners.into_iter().map(|owner| (owner, Vec2::ZERO)),
-    )
-    .unwrap();
-    app.insert_resource(reachability);
-    app.update();
-    app.update();
-    let before = app.world().resource::<ControllerTelemetry>().profiles();
-    let old = app.world().resource::<Tuning>().clone();
-    let mut new = old.clone();
-    new.strategy.build_room_cells += 1;
-    reconcile_controller_tuning(app.world_mut(), &old, &new);
-    app.insert_resource(new);
-    app.update();
-    let after = app.world().resource::<ControllerTelemetry>().profiles();
-    for owner in owners {
-        assert_eq!(before[&owner.0].reviews, 1);
-        assert_eq!(
-            after[&owner.0].reviews, 2,
-            "every gameplay controller must receive the edit"
-        );
-    }
-}
-
-#[test]
-fn strategy_round_trips_and_retired_autonomy_keys_are_ignored() {
+fn tuning_round_trips_and_retired_autonomy_keys_are_ignored() {
     let mut tuning = Tuning::default();
-    tuning.strategy.review_period_ticks = 17;
-    tuning.strategy.strike_loss_limit = 0.35;
+    tuning.autonomy.gather_weight += 1;
     let saved = ron::to_string(&tuning).unwrap();
     assert_eq!(ron::from_str::<Tuning>(&saved).unwrap(), tuning);
 

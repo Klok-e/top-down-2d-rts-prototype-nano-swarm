@@ -1,0 +1,98 @@
+//! The game state a policy observes.
+
+use bevy::prelude::Vec2;
+
+use crate::{
+    intent::{IntentGrid, IntentKind},
+    nanobot::{NanobotType, SwarmId},
+    navigation::Obstacle,
+    reachability::SwarmReachabilityMap,
+    tuning::ChargeTuning,
+};
+
+/// One swarm's home and economy as a policy sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwarmState {
+    pub id: SwarmId,
+    pub home: Vec2,
+    /// Minerals per second extracted over the recent window.
+    pub income: f32,
+    /// Minerals held in operational structures.
+    pub banked: u32,
+    /// An operational Production Facility has a full hopper and no demand to fill.
+    pub production_idle: bool,
+    /// Workers the swarm wants gathering.
+    pub gather_quota: u32,
+    /// Population Demand in [`NanobotType::index`] order.
+    pub demand: [u32; NanobotType::COUNT],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotState {
+    pub id: u64,
+    pub owner: SwarmId,
+    pub kind: NanobotType,
+    pub position: Vec2,
+    pub health: u32,
+    pub max_health: u32,
+    pub charge: f32,
+    /// False while recharging, disengaged, or routing.
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StructureKind {
+    Facility,
+    Source,
+    Sink,
+    Charger,
+}
+
+impl StructureKind {
+    /// The owned intent that must cover the whole Building Footprint.
+    pub fn placement_intent(self) -> IntentKind {
+        match self {
+            Self::Facility | Self::Sink => IntentKind::Build,
+            Self::Source => IntentKind::Gather,
+            Self::Charger => IntentKind::Defend,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructureState {
+    pub id: u64,
+    pub owner: SwarmId,
+    pub kind: StructureKind,
+    /// A Planned Structure that is not yet complete.
+    pub planned: bool,
+    pub center: Vec2,
+    pub half: Vec2,
+    pub operational: bool,
+    /// Remaining share of full health.
+    pub condition: f32,
+    pub minerals: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepositState {
+    pub id: u64,
+    /// Scenario-assigned extraction rights; `None` for neutral deposits.
+    pub exclusive: Option<SwarmId>,
+    pub position: Vec2,
+    pub radius: f32,
+    pub amount: u32,
+    pub capacity: u32,
+}
+
+pub struct Observation<'a> {
+    pub tick: u64,
+    pub grid: &'a IntentGrid,
+    pub reachability: &'a SwarmReachabilityMap,
+    pub terrain: &'a [Obstacle],
+    pub swarms: &'a [SwarmState],
+    pub bots: &'a [BotState],
+    pub structures: &'a [StructureState],
+    pub deposits: &'a [DepositState],
+    pub charge: &'a ChargeTuning,
+}

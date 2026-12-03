@@ -586,7 +586,6 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "haul_rate": s.haul_rate,
                 "haul_quota": s.haul_quota,
                 "haul_growing": s.haul_growing,
-                "controller_last_explanation": controller.last_explanation,
                 "deposit_extraction": s.deposit_extraction,
             })
         })

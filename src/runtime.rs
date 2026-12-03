@@ -1,5 +1,6 @@
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -14,8 +15,10 @@ use crate::{
     Presentation,
     ai_battle::{AiBattleConfig, AiBattleLayout},
     battle_statistics::{BattleCounters, BattleStatisticsConfig},
+    brush_policy::BrushModel,
     build_app_with_logging,
     scenario_selection::{Scenario, ScenarioSelection},
+    strategic_runtime::{ControllerKind, DefaultController},
 };
 
 pub const DEFAULT_HEADLESS_WIDTH: u32 = 1280;
@@ -103,6 +106,7 @@ Options:\n\
     --height <PIXELS>  Set headless height (default: 720, max: 8192)\n\
     --scenario <NAME>  Select standard, sandbox, or ai-battle for this run\n\
     --tuning-file <PATH>  Override the tracked balance file\n\
+    --policy <PATH>    Override the released ONNX policy of automatic swarms\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\
     --unbounded       Run headless simulation without frame pacing (a frozen battle is still throttled)\n\
@@ -123,6 +127,7 @@ pub struct RuntimeOptions {
     pub height: u32,
     pub scenario: Option<Scenario>,
     pub tuning_file: PathBuf,
+    pub policy: Option<PathBuf>,
     pub seed: u64,
     pub ai_battle: AiBattleConfig,
 }
@@ -138,6 +143,7 @@ impl Default for RuntimeOptions {
             height: DEFAULT_HEADLESS_HEIGHT,
             scenario: None,
             tuning_file: crate::tuning::default_path(),
+            policy: None,
             seed: 0,
             ai_battle: AiBattleConfig::default(),
         }
@@ -186,6 +192,8 @@ pub enum RuntimeBuildError {
     InvalidOptions(#[from] RuntimeOptionsError),
     #[error("cannot load tuning: {0}")]
     Tuning(String),
+    #[error("cannot load policy: {0}")]
+    Policy(#[from] crate::brush_policy::ModelError),
     #[error(transparent)]
     AgentControl(#[from] AgentControlServerError),
 }
@@ -231,7 +239,8 @@ impl RuntimeOptions {
                 "--headless" => options.headless = true,
                 "--simulation-only" => options.simulation_only = true,
                 "--unbounded" => options.unbounded = true,
-                flag @ ("--scenario" | "--seed" | "--layout" | "--tuning-file" | "--max-ticks") => {
+                flag @ ("--scenario" | "--seed" | "--layout" | "--tuning-file" | "--policy"
+                | "--max-ticks") => {
                     let value = args
                         .next()
                         .ok_or_else(|| RuntimeOptionsError::MissingValue(flag.to_string()))?;
@@ -250,6 +259,7 @@ impl RuntimeOptions {
                             })
                         }
                         "--tuning-file" => options.tuning_file = PathBuf::from(value),
+                        "--policy" => options.policy = Some(PathBuf::from(value)),
                         "--seed" => {
                             options.seed = value
                                 .parse()
@@ -382,6 +392,10 @@ pub fn build_runtime_app(
         .map_err(RuntimeBuildError::Tuning)?;
     if headless {
         app.add_plugins((HeadlessRunnerPlugin, TerminalCtrlCHandlerPlugin));
+    }
+    if let Some(path) = &options.policy {
+        let model = Arc::new(BrushModel::load(path)?);
+        app.insert_resource(DefaultController(ControllerKind::Policy(model)));
     }
     app.insert_resource(selection);
     app.insert_resource(HeadlessPacing { unbounded });

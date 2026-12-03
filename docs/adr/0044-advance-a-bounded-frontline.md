@@ -1,8 +1,10 @@
 ---
-status: superseded in part by ADR-0047 and ADR-0048
+status: superseded by ADR-0053
 ---
 
 # Advance a bounded Frontline with Charger support
+
+The [learned policy decision](0053-learned-brush-policy.md) replaces the scripted decision rules described here.
 
 The [Supply Edge decision](0047-stage-at-the-supply-edge-and-strike-within-charge.md) replaces the Frontline rules, and the [large-army Charger planning decision](0048-plan-chargers-for-large-armies.md) revises the work allowance and site ranking.
 
