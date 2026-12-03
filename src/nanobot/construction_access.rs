@@ -385,25 +385,29 @@ impl ConstructionAccess<'_, '_> {
                 .collect(),
         )
     }
-    /// Test known rejections without scheduling checks for unranked sites.
-    pub(crate) fn known_rejection<'a>(
+    /// What is known of sites so far, without scheduling checks for them.
+    pub(crate) fn known_status<'a>(
         &'a self,
         layout: &'a AccessLayout,
         grid: &IntentGrid,
         swarm: SwarmId,
         kind: PlannedKind,
-    ) -> impl Fn(Vec2) -> bool + 'a {
+    ) -> impl Fn(Vec2) -> Option<AccessStatus> + 'a {
         let key = layout.validation_key(grid);
         let builders = layout.builders_for(swarm);
         move |position| {
             let transform = kind.footprint_transform(position.extend(0.0));
-            self.cancelled
+            if self
+                .cancelled
                 .as_ref()
                 .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
-                || self.navigation.cached_access(
-                    AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
-                    &builders,
-                ) == Some(AccessStatus::Rejected)
+            {
+                return Some(AccessStatus::Rejected);
+            }
+            self.navigation.cached_access(
+                AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
+                &builders,
+            )
         }
     }
 
@@ -419,6 +423,22 @@ impl ConstructionAccess<'_, '_> {
         if layout.pending.get() {
             return AccessStatus::Pending;
         }
+        let status = self.site_status(layout, grid, swarm, kind, position);
+        if status == AccessStatus::Pending {
+            layout.pending.set(true);
+        }
+        status
+    }
+
+    /// One site's access, whatever other candidates are waiting for.
+    pub(crate) fn site_status(
+        &self,
+        layout: &AccessLayout,
+        grid: &IntentGrid,
+        swarm: SwarmId,
+        kind: PlannedKind,
+        position: Vec2,
+    ) -> AccessStatus {
         let transform = kind.footprint_transform(position.extend(0.0));
         if self
             .cancelled
@@ -427,11 +447,7 @@ impl ConstructionAccess<'_, '_> {
         {
             return AccessStatus::Rejected;
         }
-        let status = layout.check(&self.navigation, grid, swarm, &transform, None, None);
-        if status == AccessStatus::Pending {
-            layout.pending.set(true);
-        }
-        status
+        layout.check(&self.navigation, grid, swarm, &transform, None, None)
     }
 }
 
@@ -777,6 +793,90 @@ mod tests {
             None,
             None
         ));
+    }
+
+    /// A wall that can be walked around, with friendly structures to keep connected.
+    fn divided_layout(builder: Vec2) -> AccessLayout {
+        let mut objects = vec![structure(
+            1,
+            Vec2::new(36.0, 0.0),
+            Vec2::new(36.0, 360.0),
+            Some(SwarmId(2)),
+            false,
+        )];
+        objects.extend((0..6).map(|index| {
+            structure(
+                index + 2,
+                Vec2::new(
+                    if index % 2 == 0 { -396.0 } else { 468.0 },
+                    (index / 2) as f32 * 288.0 - 288.0,
+                ),
+                Vec2::splat(36.0),
+                Some(SwarmId::PLAYER),
+                false,
+            )
+        }));
+        AccessLayout::new(objects, vec![(SwarmId::PLAYER, builder)])
+    }
+
+    #[test]
+    fn a_check_finishes_while_workers_keep_moving_out_of_sight() {
+        let grid = IntentGrid::new(8, 8);
+        let navigation = Navigation::new(&grid, vec![]);
+        let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
+        let sides = [Vec2::new(-108.0, 0.0), Vec2::new(180.0, 0.0)];
+        // Long enough for a reach search, too short for the passage search.
+        const STAY: usize = 12;
+        for step in 0..10_000 {
+            let layout = divided_layout(sides[step / STAY % 2]);
+            match layout.check(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None) {
+                AccessStatus::Accepted => {
+                    assert!(step > STAY, "the check outlasts the first stay");
+                    return;
+                }
+                AccessStatus::Rejected => panic!("both sides reach the site"),
+                AccessStatus::Pending => navigation.advance(&grid, 128),
+            };
+        }
+        panic!("moving Workers kept discarding the check");
+    }
+
+    #[test]
+    fn a_warm_cache_answers_moved_workers_like_a_cold_one() {
+        let grid = IntentGrid::new(2, 2);
+        let navigation = Navigation::new(&grid, vec![]);
+        let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
+        let mut answers = std::collections::BTreeSet::new();
+        for workers in [
+            &[180.0][..],
+            &[400.0, -108.0],
+            &[-108.0],
+            &[-300.0, -108.0],
+            &[-300.0, 180.0],
+            &[-108.0, -300.0],
+            &[400.0],
+        ] {
+            // The wall spans the map, so only Workers on the right reach the site.
+            let layout = AccessLayout::new(
+                vec![structure(
+                    1,
+                    Vec2::new(36.0, 0.0),
+                    Vec2::new(36.0, 512.0),
+                    Some(SwarmId(2)),
+                    false,
+                )],
+                workers
+                    .iter()
+                    .map(|&x| (SwarmId::PLAYER, Vec2::new(x, 200.0)))
+                    .collect(),
+            );
+            let warm =
+                layout.accepts_on(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None);
+            let cold = layout.accepts(&grid, SwarmId::PLAYER, &candidate, None, None);
+            assert_eq!(warm, cold, "Workers at x {workers:?}");
+            answers.insert(warm);
+        }
+        assert_eq!(answers.len(), 2, "both answers are exercised");
     }
 
     #[test]

@@ -61,6 +61,10 @@ pub struct BattleTotals {
     pub charger_plans_access_cancelled: u64,
     #[serde(default)]
     pub charger_pulses: u64,
+    #[serde(default)]
+    pub charger_site_reviews_decided: u64,
+    #[serde(default)]
+    pub charger_site_reviews_pending: u64,
 }
 
 pub enum BattleEvent {
@@ -72,6 +76,10 @@ pub enum BattleEvent {
     ChargerPlanPaintCancelled,
     ChargerPlanAccessCancelled,
     ChargerPulse,
+    /// A planning review asked for a Charger site's access and got no answer yet.
+    ChargerSitePending,
+    /// A planning review asked for a Charger site's access and got an answer.
+    ChargerSiteDecided,
     Gathered {
         amount: u32,
         deposit: Entity,
@@ -119,6 +127,8 @@ impl BattleCounters {
             BattleEvent::ChargerPlanPaintCancelled => total.charger_plans_paint_cancelled += 1,
             BattleEvent::ChargerPlanAccessCancelled => total.charger_plans_access_cancelled += 1,
             BattleEvent::ChargerPulse => total.charger_pulses += 1,
+            BattleEvent::ChargerSitePending => total.charger_site_reviews_pending += 1,
+            BattleEvent::ChargerSiteDecided => total.charger_site_reviews_decided += 1,
             BattleEvent::Gathered {
                 amount,
                 deposit,
@@ -413,7 +423,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 13,
+                schema_version: 14,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -574,6 +584,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
                 "charger_plans_access_cancelled": c.charger_plans_access_cancelled,
                 "charger_pulses": c.charger_pulses,
+                "charger_site_reviews_decided": c.charger_site_reviews_decided,
+                "charger_site_reviews_pending": c.charger_site_reviews_pending,
                 "defend_erased": controller.defend_erased,
                 "spending_capacity": s.spending_capacity,
                 "reserve_target": s.reserve_target,

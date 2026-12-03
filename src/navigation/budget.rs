@@ -811,7 +811,7 @@ enum SearchKind {
     PhysicalTravelEstimate,
     ChargerRotation,
     ProspectiveDelivery(Obstacle),
-    Construction(Arc<AccessCheck>),
+    Construction(Arc<AccessCheck>, AccessPart),
 }
 
 impl SearchKind {
@@ -837,9 +837,24 @@ pub(super) struct Scheduler {
     paint: Arc<PaintCosts>,
     paint_revision: Option<u64>,
     corridor_cost_multiplier: Option<f32>,
-    access_cached: HashMap<(u64, u64), (RouteRequestId, u64)>,
+    access_cached: HashMap<AccessKey, (RouteRequestId, u64)>,
     connectivity_cached: HashMap<ConnectivityKey, (RouteRequestId, u64)>,
     physical_routes: HashMap<PhysicalRouteKey, (RouteRequestId, u64)>,
+}
+/// The two independent halves of a construction access check.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum AccessPart {
+    /// Friendly passages stay open; does not depend on builders.
+    Passages,
+    /// A builder can reach the site.
+    BuilderReach,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct AccessKey {
+    /// Caller's key for the layout and site.
+    check: u64,
+    part: AccessPart,
+    revision: u64,
 }
 /// A connectivity answer is shared by origins in one exact component, or else by one cell.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -882,7 +897,7 @@ const STALE_TICKS: u64 = 120;
 /// Expiring entries release their requests over several ticks, oldest first.
 const PRUNE_LIMIT: usize = 64;
 enum CacheEntry {
-    Access((u64, u64)),
+    Access(AccessKey),
     Connectivity(ConnectivityKey),
     PhysicalRoute(PhysicalRouteKey),
 }
@@ -1160,9 +1175,7 @@ impl Navigation {
         let mut stale: Vec<_> = scheduler
             .access_cached
             .iter()
-            .filter(|&(&(_, revision), &(_, touched))| {
-                revision != self.revision || stale_age(touched)
-            })
+            .filter(|&(key, &(_, touched))| key.revision != self.revision || stale_age(touched))
             .map(|(&key, &(id, touched))| (touched, id, CacheEntry::Access(key)))
             .collect();
         stale.extend(
@@ -1264,8 +1277,11 @@ impl Navigation {
                         SearchKind::ProspectiveDelivery(_) => {
                             snapshot.async_delivery_route(start, goal).await
                         }
-                        SearchKind::Construction(check) => {
-                            snapshot.async_access(&check, &paint).await
+                        SearchKind::Construction(check, AccessPart::Passages) => {
+                            snapshot.async_passages(&check, &paint).await
+                        }
+                        SearchKind::Construction(check, AccessPart::BuilderReach) => {
+                            snapshot.async_builder_reach(&check).await
                         }
                     }
                 }));
@@ -1921,54 +1937,80 @@ pub enum AccessStatus {
 }
 impl Navigation {
     pub(crate) fn cached_access(&self, key: u64, builders: &[Vec2]) -> Option<AccessStatus> {
-        let cache_key = (key, self.revision);
         let mut scheduler = self.scheduler.lock().unwrap();
-        let tick = scheduler.tick;
-        if let Some(&(id, _)) = scheduler.access_cached.get(&cache_key) {
-            let compatible = scheduler
-                .requests
-                .get(&id)
-                .and_then(|request| match &request.kind {
-                    SearchKind::Construction(check) => Some(check),
-                    _ => None,
-                })
-                .is_some_and(|check| {
-                    let linked = |a: Vec2, b: Vec2| {
-                        a == b
-                            || (a.is_finite()
-                                && b.is_finite()
-                                && a.cmpge(self.min).all()
-                                && a.cmplt(self.max).all()
-                                && b.cmpge(self.min).all()
-                                && b.cmplt(self.max).all()
-                                && super::super::segment_clears_all(&check.completed, a, b))
-                    };
-                    // An identical position links without a geometry test, so look for it first.
-                    let links = |point: Vec2, others: &[Vec2], linked: &dyn Fn(Vec2) -> bool| {
-                        others.contains(&point) || others.iter().any(|&other| linked(other))
-                    };
-                    check.builders.len() == builders.len()
-                        && check
-                            .builders
-                            .iter()
-                            .all(|&old| links(old, builders, &|new| linked(old, new)))
-                        && builders
-                            .iter()
-                            .all(|&new| links(new, &check.builders, &|old| linked(old, new)))
-                });
-            if compatible {
-                scheduler.access_cached.get_mut(&cache_key).unwrap().1 = tick;
-                drop(scheduler);
-                return Some(match self.poll(id) {
-                    RouteStatus::Pending => AccessStatus::Pending,
-                    RouteStatus::Found(_) => AccessStatus::Accepted,
-                    RouteStatus::Unreachable => AccessStatus::Rejected,
-                });
+        let passages = self.cached_access_part(&mut scheduler, key, AccessPart::Passages, builders);
+        let reach =
+            self.cached_access_part(&mut scheduler, key, AccessPart::BuilderReach, builders);
+        match (passages, reach) {
+            (Some(AccessStatus::Rejected), _) | (_, Some(AccessStatus::Rejected)) => {
+                Some(AccessStatus::Rejected)
             }
+            (Some(AccessStatus::Accepted), Some(AccessStatus::Accepted)) => {
+                Some(AccessStatus::Accepted)
+            }
+            (Some(_), Some(_)) => Some(AccessStatus::Pending),
+            _ => None,
+        }
+    }
+
+    /// A cached half of an access check. A running search keeps its answer for
+    /// the builders it started from; once it finishes, that answer holds only
+    /// for builders it is linked to, and is dropped when it says nothing about
+    /// the current ones.
+    fn cached_access_part(
+        &self,
+        scheduler: &mut Scheduler,
+        check: u64,
+        part: AccessPart,
+        builders: &[Vec2],
+    ) -> Option<AccessStatus> {
+        let cache_key = AccessKey {
+            check,
+            part,
+            revision: self.revision,
+        };
+        let &(id, _) = scheduler.access_cached.get(&cache_key)?;
+        let status = scheduler.requests.get(&id).and_then(|request| {
+            let SearchKind::Construction(check, _) = &request.kind else {
+                return None;
+            };
+            let in_bounds = |point: Vec2| {
+                point.is_finite() && point.cmpge(self.min).all() && point.cmplt(self.max).all()
+            };
+            let linked = |a: Vec2, b: Vec2| {
+                a == b
+                    || (in_bounds(a)
+                        && in_bounds(b)
+                        && super::super::segment_clears_all(&check.completed, a, b))
+            };
+            match (&request.result, part) {
+                (RouteStatus::Pending, _) => Some(AccessStatus::Pending),
+                (RouteStatus::Found(_), AccessPart::Passages) => Some(AccessStatus::Accepted),
+                (RouteStatus::Unreachable, AccessPart::Passages) => Some(AccessStatus::Rejected),
+                (RouteStatus::Found(route), AccessPart::BuilderReach) => {
+                    let reached = route.waypoints[0];
+                    // An identical position links without a geometry test.
+                    (builders.contains(&reached)
+                        || builders.iter().any(|&builder| linked(reached, builder)))
+                    .then_some(AccessStatus::Accepted)
+                }
+                (RouteStatus::Unreachable, AccessPart::BuilderReach) => builders
+                    .iter()
+                    .all(|&new| {
+                        check.builders.contains(&new)
+                            || check.builders.iter().any(|&old| linked(old, new))
+                    })
+                    .then_some(AccessStatus::Rejected),
+            }
+        });
+        if status.is_some() {
+            let tick = scheduler.tick;
+            scheduler.access_cached.get_mut(&cache_key).unwrap().1 = tick;
+        } else {
             scheduler.access_cached.remove(&cache_key);
             scheduler.requests.remove(&id);
         }
-        None
+        status
     }
 
     pub fn query_access(
@@ -1981,18 +2023,27 @@ impl Navigation {
         if let Some(status) = self.cached_access(key, builders) {
             return status;
         }
-        let cache_key = (key, self.revision);
         let check = Arc::new(build());
         let mut scheduler = self.scheduler.lock().unwrap();
         let tick = scheduler.tick;
-        let id = scheduler.request(
-            self.revision,
-            Vec2::ZERO,
-            RouteGoal::Point(Vec2::ZERO),
-            SearchKind::Construction(check),
-            priority,
-        );
-        scheduler.access_cached.insert(cache_key, (id, tick));
+        for part in [AccessPart::BuilderReach, AccessPart::Passages] {
+            let cache_key = AccessKey {
+                check: key,
+                part,
+                revision: self.revision,
+            };
+            if scheduler.access_cached.contains_key(&cache_key) {
+                continue;
+            }
+            let id = scheduler.request(
+                self.revision,
+                Vec2::ZERO,
+                RouteGoal::Point(Vec2::ZERO),
+                SearchKind::Construction(check.clone(), part),
+                priority,
+            );
+            scheduler.access_cached.insert(cache_key, (id, tick));
+        }
         AccessStatus::Pending
     }
     async fn async_connected(
@@ -2014,11 +2065,10 @@ impl Navigation {
         }
         false
     }
-    async fn async_access(&self, check: &AccessCheck, paint: &PaintCosts) -> RouteOutcome {
+    /// Found with the first builder that reaches the target as its waypoint.
+    async fn async_builder_reach(&self, check: &AccessCheck) -> RouteOutcome {
         WorkUnit::new().await;
-        let baseline = self.variant(check.baseline.clone());
         let completed = self.variant(check.completed.clone());
-        let mut builder_reaches = false;
         for &builder in &check.builders {
             WorkUnit::new().await;
             if matches!(
@@ -2027,13 +2077,18 @@ impl Navigation {
                     .await,
                 RouteOutcome::Found(_)
             ) {
-                builder_reaches = true;
-                break;
+                return RouteOutcome::Found(Route {
+                    waypoints: vec![builder],
+                    cost: 0.0,
+                });
             }
         }
-        if !builder_reaches {
-            return RouteOutcome::Unreachable;
-        }
+        RouteOutcome::Unreachable
+    }
+    async fn async_passages(&self, check: &AccessCheck, paint: &PaintCosts) -> RouteOutcome {
+        WorkUnit::new().await;
+        let baseline = self.variant(check.baseline.clone());
+        let completed = self.variant(check.completed.clone());
         // Connectivity is an equivalence, so an endpoint needs checking only
         // against the first earlier endpoint in its baseline component: if each
         // stays connected to that representative, every baseline-connected pair
