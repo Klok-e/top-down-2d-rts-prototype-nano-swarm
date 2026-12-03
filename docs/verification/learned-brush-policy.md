@@ -104,6 +104,7 @@ The penalty reached its full 2e-5 at update 209. Over the next 51 updates edits 
 - `ppo/penalty_from` holds 169, the update from which the penalty ramp counts. A penalty started on a later resume continues from there unless the file is removed.
 - Worker executables pinned before update 260's release speak an older frame format. Leave `POLICY_WORKER` unset to build a current one.
 - The `clone_pull` settings recorded with update 260 are the trainer's `start_pull` settings.
+- Self-play and retraining apply the 2e-5 edit penalty by default; `--edit-penalty` changes it. At that size it had no visible effect on this run, so find an effective size at the next retraining.
 - Diagnose tick-limit matches and the ineffective penalty before extending this run unchanged. After a balance change, use `retrain.py`.
 
 ## Open findings

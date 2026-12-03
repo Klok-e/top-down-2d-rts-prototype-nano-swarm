@@ -36,7 +36,7 @@ class Settings:
     hold_updates: int = 4  # value-only updates before the policy moves
     start_pull: float = 0.5  # weight of KL(policy || start), fading to zero
     start_pull_updates: int = 60
-    edit_penalty: float = 0.0  # per accepted edit
+    edit_penalty: float = 2e-5  # per accepted edit
     edit_penalty_ramp: int = 40  # updates over which the penalty reaches full size
     latest_share: float = 0.7  # of training matches; the rest face past policies
     snapshot_every: int = 10  # updates between additions to the past policies
