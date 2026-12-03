@@ -98,6 +98,8 @@ class Trainer:
             state = torch.load(state_path, map_location="cpu", weights_only=False)
             self.model.load_state_dict(state["model"])
             self.optimizer.load_state_dict(state["optimizer"])
+            for group in self.optimizer.param_groups:
+                group["lr"] = settings.lr
             self.scaler.load_state_dict(state["scaler"])
             for name in ("update", "decisions", "seconds", "matches_started", "past"):
                 setattr(self, name, state[name])

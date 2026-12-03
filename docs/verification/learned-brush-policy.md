@@ -40,6 +40,7 @@ A match costs 1.5 to 1.7 ms per tick on an idle core and 2.7 to 3.0 ms with more
 | A three-scale convolutional pyramid of 617k parameters replaces the plain 168k-parameter network. | The same `tract` latency, with a map-wide receptive field; the flat network sees 11 cells and its only map-wide input is the scalars. |
 | One network evaluation per decision. The four edits are drawn without replacement from its logits, with a stop logit per edit. | One inference per decision keeps it within a frame. |
 | The observation includes whether the swarm acts first. | Side bias in the baseline. |
+| The PPO learning rate drops from 1e-4 to 5e-5 at update 137. | From update 65, after the pull toward the clone ended, every update reached the KL limit (0.025) with a clip fraction near 0.3; entropy rose from 6.8 to 12.5 and edits from 2.7 to the cap of 4. |
 
 ## Commands
 
@@ -65,12 +66,27 @@ Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent san
 | --- | --- | --- | ---: | ---: | --- |
 | Pilot clone, 89 recorded matches, 4 epochs, seeds from 700000 | Paced scripted | Standard | 8 | 0.75 | 6, 2, 0 |
 | Pilot clone | Paced scripted | Flanks | 8 | 0.88 | 7, 1, 0 |
+| Clone, 168 recorded matches, 8 epochs, seeds from 700000 | Paced scripted | Standard | 100 | 0.645 | 63, 34, 3 |
+| Clone | Paced scripted | Flanks | 100 | 0.690 | 67, 29, 4 |
 | Pilot clone | Itself | Standard | 8 | 7 finished | |
 | Pilot clone | Itself | Flanks | 8 | 6 finished | |
 
 The final clone trains on 168 matches for 8 epochs (held-out negative log-likelihood 3.32, down from 5.40 for the pilot on a different held-out set). Its first self-play rollout makes 2.6 edits per decision.
 
 The pilot makes about 3.8 edits per decision where its teacher makes 1.5 to 1.8, and once stopped editing almost entirely and lost. The scripted opponent keeps its baseline edit rate and economy in these matches, so it is not weakened by sharing a match with a policy.
+
+### Self-play PPO, `.work/ppo`, from the final clone
+
+In-training matches, so the paced samples are small and the opponent seeds are not held out. "Past" is the score against earlier snapshots.
+
+| Updates | Self-play finished | Paced score (matches) | Past score |
+| --- | ---: | ---: | ---: |
+| 0 to 39 | 75% | 0.78 (25) | 0.45 |
+| 40 to 79 | 79% | 0.84 (19) | 0.49 |
+| 80 to 119 | 91% | 1.00 (17) | 0.53 |
+| 120 to 137 | 87% | 0.90 (10) | 0.69 |
+
+The run reached 3.4 million decisions in 5.0 hours. Update 137 is kept as `.work/update137.pt`.
 
 ## Open findings
 
