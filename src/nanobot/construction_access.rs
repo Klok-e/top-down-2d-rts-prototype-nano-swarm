@@ -385,25 +385,29 @@ impl ConstructionAccess<'_, '_> {
                 .collect(),
         )
     }
-    /// Test known rejections without scheduling checks for unranked sites.
-    pub(crate) fn known_rejection<'a>(
+    /// What is known of sites so far, without scheduling checks for them.
+    pub(crate) fn known_status<'a>(
         &'a self,
         layout: &'a AccessLayout,
         grid: &IntentGrid,
         swarm: SwarmId,
         kind: PlannedKind,
-    ) -> impl Fn(Vec2) -> bool + 'a {
+    ) -> impl Fn(Vec2) -> Option<AccessStatus> + 'a {
         let key = layout.validation_key(grid);
         let builders = layout.builders_for(swarm);
         move |position| {
             let transform = kind.footprint_transform(position.extend(0.0));
-            self.cancelled
+            if self
+                .cancelled
                 .as_ref()
                 .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
-                || self.navigation.cached_access(
-                    AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
-                    &builders,
-                ) == Some(AccessStatus::Rejected)
+            {
+                return Some(AccessStatus::Rejected);
+            }
+            self.navigation.cached_access(
+                AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
+                &builders,
+            )
         }
     }
 
@@ -419,6 +423,22 @@ impl ConstructionAccess<'_, '_> {
         if layout.pending.get() {
             return AccessStatus::Pending;
         }
+        let status = self.site_status(layout, grid, swarm, kind, position);
+        if status == AccessStatus::Pending {
+            layout.pending.set(true);
+        }
+        status
+    }
+
+    /// One site's access, whatever other candidates are waiting for.
+    pub(crate) fn site_status(
+        &self,
+        layout: &AccessLayout,
+        grid: &IntentGrid,
+        swarm: SwarmId,
+        kind: PlannedKind,
+        position: Vec2,
+    ) -> AccessStatus {
         let transform = kind.footprint_transform(position.extend(0.0));
         if self
             .cancelled
@@ -427,11 +447,7 @@ impl ConstructionAccess<'_, '_> {
         {
             return AccessStatus::Rejected;
         }
-        let status = layout.check(&self.navigation, grid, swarm, &transform, None, None);
-        if status == AccessStatus::Pending {
-            layout.pending.set(true);
-        }
-        status
+        layout.check(&self.navigation, grid, swarm, &transform, None, None)
     }
 }
 

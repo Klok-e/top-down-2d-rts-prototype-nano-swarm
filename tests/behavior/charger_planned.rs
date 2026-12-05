@@ -32,6 +32,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
+    battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
         BUILDING_FOOTPRINT_PADDING, BUILDING_FOOTPRINT_RADIUS, Cargo, Charge, ChargePlugin,
@@ -113,6 +114,38 @@ fn unassigned_low_charge_defender_creates_planned_charger() {
         0,
         "no completed Charger must exist before a Worker builds the plan"
     );
+}
+
+#[test]
+fn site_reviews_are_counted_as_pending_until_access_is_decided() {
+    let mut app = planning_app();
+    app.init_resource::<BattleCounters>();
+    common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_defend_owned(&mut app, IVec2::ZERO);
+    let center = common::cell_world_center(IVec2::ZERO);
+    common::spawn_charger_supply(&mut app, swarm, center + 220.0 * Vec2::X);
+    let defender = common::spawn_defender_at(&mut app, center);
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current =
+        Tuning::default().charge.low_threshold;
+
+    let mut pending = 0;
+    for _ in 0..100 {
+        app.update();
+        let totals = app
+            .world()
+            .resource::<BattleCounters>()
+            .totals_for(SwarmId::PLAYER);
+        if planned_charger_count(app.world_mut()) == 1 {
+            assert_eq!(totals.charger_site_reviews_decided, 1);
+            assert!(pending > 0, "the access check takes more than one review");
+            assert_eq!(totals.charger_site_reviews_pending, pending);
+            return;
+        }
+        assert_eq!(totals.charger_site_reviews_decided, 0);
+        pending = totals.charger_site_reviews_pending;
+    }
+    panic!("no Charger was planned");
 }
 
 #[test]
