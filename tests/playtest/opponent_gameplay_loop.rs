@@ -338,12 +338,13 @@ fn hud_shows(app: &mut App, message: &str) -> bool {
 }
 
 #[test]
-fn the_hud_counts_starting_station_minerals_and_subtracts_a_payment_once() {
+fn the_hud_counts_station_minerals_until_a_payment_or_the_station_collapses() {
     use bevy::ecs::system::RunSystemOnce;
     use top_down_2d_rts_prototype_nano_swarm::{
         ai_battle::AiBattleLayout,
         nanobot::{
-            MaintenancePlugin, OpponentSwarmIdAlloc, PowerPlugin, production_facility_work_system,
+            MaintenancePlugin, OpponentSwarmIdAlloc, PowerPlugin, PowerStation, Structure,
+            production_facility_work_system,
         },
         scenario::spawn_selected_scenario,
         scenario_selection::Scenario,
@@ -387,6 +388,24 @@ fn the_hud_counts_starting_station_minerals_and_subtracts_a_payment_once() {
     assert!(hud_shows(&mut app, "Station minerals: 37"));
     app.update();
     assert!(hud_shows(&mut app, "Minerals: 37\n"));
+
+    let world = app.world_mut();
+    let maintenance = world.resource::<Tuning>().maintenance.clone();
+    let mut stations = world.query_filtered::<&mut Structure, With<PowerStation>>();
+    let mut station = stations.single_mut(world).unwrap();
+    station.health = maintenance.degradation_per_step;
+    station.ticks_since_maintained =
+        maintenance.buffer_ticks + maintenance.degradation_interval_ticks - 1;
+    app.update();
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<(), With<PowerStation>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "the station collapsed"
+    );
+    assert!(hud_shows(&mut app, "Minerals: 0\n"));
 }
 
 fn visible_combat_alert(app: &mut App) -> Option<BackgroundColor> {
