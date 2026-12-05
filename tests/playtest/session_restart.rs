@@ -35,8 +35,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::{
         FontsResource,
         intent_layer_panel::{
-            IntentLayerButton, intent_layer_button_click_system, setup_intent_layer_panel,
-            update_intent_layer_panel_highlight,
+            IntentLayerButton, PaintingDisabledNotice, intent_layer_button_click_system,
+            setup_intent_layer_panel, update_intent_layer_panel_highlight,
         },
         scenario_menu::{MenuAction, ScenarioMenu, ScenarioMenuPlugin},
     },
@@ -255,10 +255,7 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         count::<IntentLayerButton>(app.world_mut()),
         IntentKind::COUNT
     );
-    assert!(has_label(
-        app.world_mut(),
-        "Right-click erases the selected layer"
-    ));
+    assert!(!painting_disabled_notice_shown(app.world_mut()));
     let buttons = app
         .world_mut()
         .query::<(Entity, &IntentLayerButton, &RelativeCursorPosition)>()
@@ -291,7 +288,7 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         app.world().resource::<BrushSelection>().kind,
         IntentKind::Defend
     );
-    assert!(has_label(app.world_mut(), "Painting disabled"));
+    assert!(painting_disabled_notice_shown(app.world_mut()));
     assert!(!has_label(app.world_mut(), "3: Defend"));
 
     request_start(&mut app, Scenario::AiBattle);
@@ -306,6 +303,14 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         IntentKind::COUNT
     );
     assert!(has_label(app.world_mut(), "3: Defend"));
+    assert!(!painting_disabled_notice_shown(app.world_mut()));
+}
+
+fn painting_disabled_notice_shown(world: &mut World) -> bool {
+    world
+        .query_filtered::<&Node, With<PaintingDisabledNotice>>()
+        .iter(world)
+        .any(|node| node.display != Display::None)
 }
 
 fn press_intent_button(app: &mut App, button: Entity) {

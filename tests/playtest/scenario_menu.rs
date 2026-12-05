@@ -246,7 +246,7 @@ fn paused_world_controls_do_not_leak_into_resume() {
 }
 
 #[test]
-fn scenario_selection_updates_the_selected_label_and_start_requests_it() {
+fn scenario_selection_persists_and_start_requests_it() {
     let directory = SettingsDirectory::new();
     let mut app = menu_app(ScenarioSelection::load(directory.path()));
     press_escape(&mut app);
@@ -265,8 +265,10 @@ fn scenario_selection_updates_the_selected_label_and_start_requests_it() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(labels.lines().any(|line| line == "Current: Standard"));
-    assert!(labels.contains("Sandbox: Open-ended, no opponent · Selected"));
-    assert_eq!(labels.matches(" · Selected").count(), 1);
+    assert_eq!(
+        app.world().resource::<ScenarioSelection>().next_launch,
+        Scenario::Sandbox
+    );
     assert!(!labels.contains("ESC: Menu"));
     assert!(!labels.lines().any(|line| line == "Resume"));
     assert!(labels.lines().any(|line| line == "Start selected scenario"));

@@ -6,8 +6,8 @@ use bevy::prelude::{
     Text, TextColor, TextFont, Val, With, Without, World, default,
 };
 use bevy::ui::{
-    AlignItems, BorderRadius, FlexDirection, FlexWrap, JustifyContent, RelativeCursorPosition,
-    UiRect,
+    AlignItems, BorderRadius, Display, FlexDirection, FlexWrap, JustifyContent,
+    RelativeCursorPosition, UiRect,
 };
 
 use crate::{
@@ -41,8 +41,9 @@ pub struct IntentLayerButton {
     pub kind: IntentKind,
 }
 
+/// Row below the layer buttons that appears only once the match ends.
 #[derive(Component)]
-pub struct IntentBrushHint;
+pub struct PaintingDisabledNotice;
 
 const ACTIVE_BORDER_THICKNESS: f32 = 3.0;
 const INACTIVE_BORDER_THICKNESS: f32 = 1.0;
@@ -51,8 +52,7 @@ const BORDER_ACTIVE: Color = Color::WHITE;
 const PANEL_BACKGROUND: Color = Color::srgba(0.03, 0.04, 0.05, 0.90);
 const PANEL_GAP: f32 = 6.0;
 const PANEL_FONT_SIZE: f32 = 14.0;
-const ERASE_HINT: &str = "Right-click erases the selected layer";
-const ENDED_HINT: &str = "Painting disabled · Match finished";
+const PAINTING_DISABLED: &str = "Painting disabled · Match finished";
 
 fn layer_button_style(is_active: bool, layer_color: Color) -> (BackgroundColor, BorderColor, f32) {
     if is_active {
@@ -94,7 +94,7 @@ pub fn setup_intent_layer_panel(
             RelativeCursorPosition::default(),
         ))
         .with_children(|parent| {
-            parent.spawn(legend_row()).with_children(|row| {
+            parent.spawn(panel_row(Display::Flex)).with_children(|row| {
                 row.spawn(panel_text(
                     "Swarm Intent",
                     font,
@@ -144,19 +144,24 @@ pub fn setup_intent_layer_panel(
             });
 
             if !rules.spectator() {
-                parent.spawn(legend_row()).with_children(|row| {
-                    row.spawn((
-                        panel_text(ERASE_HINT, font, 13.0, Color::srgb(0.76, 0.80, 0.85)),
-                        IntentBrushHint,
-                    ));
-                });
+                parent
+                    .spawn((panel_row(Display::None), PaintingDisabledNotice))
+                    .with_children(|row| {
+                        row.spawn(panel_text(
+                            PAINTING_DISABLED,
+                            font,
+                            13.0,
+                            Color::srgb(0.76, 0.80, 0.85),
+                        ));
+                    });
             }
         });
 }
 
-fn legend_row() -> impl Bundle {
+fn panel_row(display: Display) -> impl Bundle {
     (
         Node {
+            display,
             flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
@@ -270,7 +275,8 @@ pub fn intent_layer_button_click_system(
 }
 
 /// Update the visual style of every panel-owned layer button to reflect
-/// the active [`BrushSelection`] and remove control cues once the match ends.
+/// the active [`BrushSelection`]. Once the match ends, remove control cues
+/// and show the [`PaintingDisabledNotice`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_intent_layer_panel_highlight(
     brush_selection: Res<BrushSelection>,
@@ -287,8 +293,8 @@ pub fn update_intent_layer_panel_highlight(
         ),
         With<Button>,
     >,
-    mut labels: Query<(&mut Text, &mut TextColor), Without<IntentBrushHint>>,
-    mut hint: Query<&mut Text, With<IntentBrushHint>>,
+    mut labels: Query<(&mut Text, &mut TextColor)>,
+    mut notice: Query<&mut Node, (With<PaintingDisabledNotice>, Without<Button>)>,
     mut was_enabled: Local<Option<bool>>,
 ) {
     let enabled = outcome.is_none_or(|outcome| *outcome == MatchOutcome::InProgress);
@@ -297,8 +303,12 @@ pub fn update_intent_layer_panel_highlight(
         return;
     }
     *was_enabled = Some(enabled);
-    if enabled_changed && let Ok(mut hint) = hint.single_mut() {
-        **hint = if enabled { ERASE_HINT } else { ENDED_HINT }.to_owned();
+    if enabled_changed && let Ok(mut notice) = notice.single_mut() {
+        notice.display = if enabled {
+            Display::None
+        } else {
+            Display::Flex
+        };
     }
     let Ok(panel_root) = panel_root_query.single() else {
         return;
