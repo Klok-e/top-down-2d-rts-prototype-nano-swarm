@@ -4,6 +4,8 @@ status: accepted
 
 # Defender engagement
 
+[ADR 0055](0055-power-network-and-radius-charging.md) replaces this ADR's Charge support and disengagement rules. Defenders no longer travel to Chargers or weaken below base strength at empty Charge.
+
 Every living Defender can fire within attack range, including during Charger travel and service. In range it selects the nearest hostile Defender, then the nearest other living hostile nanobot, then the nearest operational hostile structure. Stable simulation identity breaks distance ties. Nanobots and structures receive these identities independently of entities created for rendering. A response directs pursuit independently of firing. This lets a staged Defender protect nearby workers and lets several Defenders fight along the same front.
 
 The first shot on acquiring an in-range target is delayed by a stable per-Defender offset from zero through one tick short of the attack interval. Each subsequent hit schedules the next at the attack interval plus deterministic jitter. Switching targets while a hostile stays in range preserves cadence. After an empty tick, the next shot waits for both acquisition and any remaining recovery. The default interval is 40 ticks with ±10% jitter. The Defender's identity and the fixed tick of the hit determine the variation.

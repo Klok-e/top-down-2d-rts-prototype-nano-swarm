@@ -11,9 +11,9 @@
 //!   Power Lines all at once;
 //! - when no path exists, it gets a Power Station on the free Build cell beside
 //!   it nearest its center;
-//! - a network whose stations could not pay for a member within the last Charge
-//!   cycle gets another Power Station on the free Build cell beside it nearest
-//!   the swarm's Stockpiles.
+//! - a network that reached station capacity and then could not pay for a
+//!   member within the last Charge cycle gets another Power Station on the
+//!   free Build cell beside it nearest the swarm's Stockpiles.
 //!
 //! A swarm has at most one unfinished Power Station plan.
 
@@ -121,6 +121,7 @@ impl CellMap<'_> {
     fn free(&self, cell: IVec2) -> bool {
         self.painted(cell)
             && !self.occupied.contains(&cell)
+            && !self.own_lines.contains(&cell)
             && self.terrain.iter().all(|obstacle| {
                 !obstacle.overlaps_rectangle(
                     nav_cell_center(cell),
@@ -305,7 +306,8 @@ pub fn power_auto_creation_system(
         .collect::<Vec<_>>();
     let recent_shortfalls = shortfalls
         .as_deref()
-        .map(|shortfalls| shortfalls.recent(now, shortfall_window(&tuning)))
+        .zip(networks.as_deref())
+        .map(|(shortfalls, networks)| shortfalls.recent(networks, now, shortfall_window(&tuning)))
         .unwrap_or_default();
 
     let mut swarms = inputs.swarms.iter().collect::<Vec<_>>();
@@ -343,7 +345,6 @@ pub fn power_auto_creation_system(
         };
         let mut station_planned = station_plans.contains(&swarm);
         let mut served = HashSet::new();
-        let mut new_cells = Vec::new();
         for (node, &component) in nodes.iter().zip(&components) {
             if node.role != NodeRole::Consumer
                 || has_station[component]
@@ -356,7 +357,6 @@ pub fn power_auto_creation_system(
             {
                 for cell in path {
                     if map.own_lines.insert(cell) {
-                        new_cells.push(cell);
                         spawn_line_plan(&mut commands, owner, cell, &tuning);
                     }
                 }
@@ -370,7 +370,6 @@ pub fn power_auto_creation_system(
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
                     station_planned = true;
-                    new_cells.push(cell);
                     spawn_station_plan(&mut commands, &inputs, owner, cell, &tuning, layout, swarm);
                 }
                 // The best site is still being checked; later members wait.
@@ -379,7 +378,7 @@ pub fn power_auto_creation_system(
             }
         }
 
-        // A network that ran out while a member needed power gets another station.
+        // Only a shortfall after reaching capacity calls for another station.
         if let (false, Some(networks)) = (station_planned, networks.as_deref()) {
             let starved = recent_shortfalls.iter().find_map(|member| {
                 networks
@@ -395,7 +394,6 @@ pub fn power_auto_creation_system(
                     .iter()
                     .filter(|node| network.members.contains(&node.entity))
                     .flat_map(|node| node.cells.iter().copied())
-                    .chain(new_cells.iter().copied())
                     .collect::<Vec<_>>();
                 let stockpiles = inputs
                     .stockpiles
@@ -423,9 +421,7 @@ pub fn power_auto_creation_system(
                 {
                     spawn_station_plan(&mut commands, &inputs, owner, cell, &tuning, layout, swarm);
                     if let Some(shortfalls) = shortfalls.as_deref_mut() {
-                        for member in &network.members {
-                            shortfalls.forget(*member);
-                        }
+                        shortfalls.forget_network(network);
                     }
                 }
             }

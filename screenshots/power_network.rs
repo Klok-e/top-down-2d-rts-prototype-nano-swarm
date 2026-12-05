@@ -1,20 +1,19 @@
-//! Offscreen visual evidence for the power network: the player's home
-//! Production Facility and starting Power Station, a powered line run to a
-//! Charger whose radius charges nearby Defenders, and an unpowered line run
-//! to a Charger no station reaches, with a planned line beside it.
+//! Offscreen power network, spectator HUD, and tactical overlay evidence.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActivePowerLines, Charge, Charger, Commitment, Health, Nanobot, NanobotType, OwnerSwarm,
-        PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerLine,
-        PowerNetworks, PowerStation, ProductionFacility, StrategicController, Structure,
-        StructureKind, Swarm, SwarmId, SwarmMember, UNPOWERED_LINE_ALPHA, VelocityComponent,
-        nav_cell_center,
+        ActiveChargerRadii, ActivePowerLines, Charge, Charger, Commitment, Health, IDLE_RING_ALPHA,
+        Nanobot, NanobotType, OPERATIONAL_RING_ALPHA, OwnerSwarm, PLANNED_LINE_ALPHA,
+        POWERED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerLine, PowerNetworks, PowerStation,
+        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
+        SwarmMember, UNPOWERED_LINE_ALPHA, VelocityComponent, nav_cell_center,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
+    tactical_overlay::{TacticalClusterKey, TacticalMarkerKind},
     ui::match_banner::MatchBannerRoot,
 };
 
@@ -26,17 +25,20 @@ const UNPOWERED_CHARGER: IVec2 = IVec2::new(12, 4);
 #[derive(Resource)]
 struct Scene {
     facility: Entity,
+    unpowered_facility: Entity,
     powered: Entity,
     unpowered: Entity,
 }
 
-fn focus_camera(world: &mut World) {
-    let mut camera = world.query_filtered::<(&mut Transform, &mut Projection), With<Camera2d>>();
-    for (mut transform, mut projection) in camera.iter_mut(world) {
-        transform.translation.x = 620.0;
-        transform.translation.y = 230.0;
+fn focus_camera(world: &mut World, scale: f32) {
+    let mut camera = world
+        .query_filtered::<(&mut Transform, &mut Projection, &mut CameraZoom2d), With<Camera2d>>();
+    for (mut transform, mut projection, mut zoom) in camera.iter_mut(world) {
+        transform.translation.x = 520.0;
+        transform.translation.y = 330.0;
+        zoom.zoom = scale;
         if let Projection::Orthographic(orthographic) = &mut *projection {
-            orthographic.scale = 0.75;
+            orthographic.scale = scale;
         }
     }
 }
@@ -87,9 +89,11 @@ fn setup_scene(world: &mut World) {
         .iter(world)
         .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
         .expect("the default scenario has a player swarm");
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::X, IntentKind::Build, SwarmId::PLAYER);
+    for cell in [IVec2::X, IVec2::ONE] {
+        world
+            .resource_mut::<IntentGrid>()
+            .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+    }
 
     // The starting station sits on cell (5, 1) under the home facility.
     for x in 6..=8 {
@@ -132,8 +136,26 @@ fn setup_scene(world: &mut World) {
         .iter(world)
         .find_map(|(entity, facility_owner)| (facility_owner.0 == owner).then_some(entity))
         .expect("the default scenario has a home facility");
+    let kind = PlannedKind::ProductionFacility;
+    let image = world
+        .resource::<StructureSprites>()
+        .handle(kind, StructureVisualState::Completed);
+    let unpowered_facility = world
+        .spawn((
+            ProductionFacility::new(),
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Basic),
+            StructureVisual::completed(kind).components(
+                image,
+                kind.footprint_transform(
+                    nav_cell_center(IVec2::new(12, 7)).extend(GAMEPLAY_SPRITE_Z),
+                ),
+            ),
+        ))
+        .id();
     world.insert_resource(Scene {
         facility,
+        unpowered_facility,
         powered,
         unpowered,
     });
@@ -149,6 +171,7 @@ fn assert_scene(world: &mut World) {
     );
     assert!(networks.is_powered(powered));
     assert!(!networks.is_powered(unpowered));
+    assert!(!networks.is_powered(scene.unpowered_facility));
     assert_eq!(
         networks
             .network_of(powered)
@@ -173,20 +196,52 @@ fn assert_scene(world: &mut World) {
             .iter(world)
             .any(|station| station.amount > 0)
     );
+    let radii = world.resource::<ActiveChargerRadii>();
+    for (cell, expected) in [
+        (POWERED_CHARGER, OPERATIONAL_RING_ALPHA),
+        (UNPOWERED_CHARGER, IDLE_RING_ALPHA),
+    ] {
+        assert!(radii.iter().any(|ring| ring.center == nav_cell_center(cell)
+            && (ring.color.alpha() - expected).abs() < 1e-4));
+    }
+    assert_eq!(
+        world
+            .resource::<ActivePowerLines>()
+            .unpowered_consumers()
+            .len(),
+        2
+    );
 }
 
 pub fn power_network(ctx: &mut TestContext) -> TestFlow {
-    focus_camera(ctx.world);
-    if ctx.frame == 0 {
-        setup_scene(ctx.world);
-        return TestFlow::Continue;
+    match ctx.frame {
+        0 => {
+            setup_scene(ctx.world);
+            focus_camera(ctx.world, 1.0);
+            TestFlow::Continue
+        }
+        1..12 => TestFlow::Continue,
+        12 => {
+            assert_scene(ctx.world);
+            TestFlow::Screenshot("power_network".into())
+        }
+        13 => {
+            focus_camera(ctx.world, 8.0);
+            TestFlow::Continue
+        }
+        14 => {
+            assert!(
+                ctx.world
+                    .query::<(&TacticalClusterKey, &Visibility)>()
+                    .iter(ctx.world)
+                    .any(
+                        |(key, visibility)| key.kind == TacticalMarkerKind::PowerStation
+                            && key.owner == SwarmId::PLAYER
+                            && *visibility != Visibility::Hidden
+                    )
+            );
+            TestFlow::Screenshot("power_network_tactical".into())
+        }
+        _ => TestFlow::Exit,
     }
-    if ctx.frame < 12 {
-        return TestFlow::Continue;
-    }
-    if ctx.frame == 12 {
-        assert_scene(ctx.world);
-        return TestFlow::Screenshot("power_network".to_string());
-    }
-    TestFlow::Exit
 }

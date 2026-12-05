@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    Charger, OpponentSwarm, OwnerSwarm, PlannedStructure, ProductionFacility, Swarm, SwarmId,
-    swarm_presentation_color,
+    Charger, OpponentSwarm, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Swarm,
+    SwarmId, swarm_presentation_color,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::scenario::{clamp_to_map, map_bounds};
@@ -60,18 +60,29 @@ pub enum TacticalMarkerKind {
     Planned,
     /// A charger.
     Charger,
+    PowerStation,
 }
 
 impl TacticalMarkerKind {
-    fn icon_rect(self) -> Rect {
+    fn icon(self) -> (&'static str, Option<Rect>) {
+        if self == Self::PowerStation {
+            return (crate::structure_sprites::POWER_STATION_TEXTURE, None);
+        }
         // The sheet's 64px tiles follow the marker kinds' declaration order.
         let x = self as u8 as f32 * 64.0;
-        Rect::new(x, 0.0, x + 64.0, 64.0)
+        (
+            "tactical_markers.png",
+            Some(Rect::new(x, 0.0, x + 64.0, 64.0)),
+        )
     }
 
     fn color(self, owner: SwarmId) -> Color {
         let color = match self {
-            Self::Facility | Self::Stockpile | Self::Planned | Self::Charger
+            Self::Facility
+            | Self::Stockpile
+            | Self::Planned
+            | Self::Charger
+            | Self::PowerStation
                 if owner != UNOWNED_SWARM_ID =>
             {
                 swarm_presentation_color(owner)
@@ -395,6 +406,10 @@ pub fn tactical_overlay_update_system(
         (With<PlannedStructure>, Without<TacticalMarker>),
     >,
     chargers: Query<(&Transform, Option<&OwnerSwarm>), (With<Charger>, Without<TacticalMarker>)>,
+    stations: Query<
+        (&Transform, Option<&OwnerSwarm>),
+        (With<PowerStation>, Without<TacticalMarker>),
+    >,
     mut existing: Query<
         (
             Entity,
@@ -471,6 +486,13 @@ pub fn tactical_overlay_update_system(
             owner: landmark_owner(owner),
         });
     }
+    for (transform, owner) in &stations {
+        source_cache.push(TacticalSource {
+            position: transform.translation.truncate(),
+            kind: TacticalMarkerKind::PowerStation,
+            owner: landmark_owner(owner),
+        });
+    }
     let mut clusters = cluster_tactical_markers(
         source_cache.as_slice(),
         cluster_radius_for_zoom(zoom, settings),
@@ -518,14 +540,15 @@ pub fn tactical_overlay_update_system(
             }
             matched.insert(entity);
         } else {
+            let (texture, rect) = cluster.kind.icon();
             let body = commands
                 .spawn((
                     Sprite {
                         image: asset_server
                             .as_ref()
-                            .map(|server| server.load("tactical_markers.png"))
+                            .map(|server| server.load(texture))
                             .unwrap_or_default(),
-                        rect: Some(cluster.kind.icon_rect()),
+                        rect,
                         color: cluster.kind.color(cluster.owner),
                         custom_size: Some(Vec2::ONE),
                         ..default()

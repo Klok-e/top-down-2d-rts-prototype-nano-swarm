@@ -20,7 +20,10 @@ from offscreen_launcher import ROOT, cargo_launch
 
 LAYOUTS = ("standard", "flanks")
 SWARMS = (0, 1)
-SWARM_FIELDS = ("elimination_seconds", "chargers_built", "charger_pulses")
+SWARM_FIELDS = (
+    "elimination_seconds", "chargers_built", "power_stations_built", "power_lines_built",
+    "charger_pulses",
+)
 COLUMNS = (
     "layout", "seed", "status", "termination_reason", "outcome",
     *(f"swarm_{swarm}_{field}" for swarm in SWARMS for field in SWARM_FIELDS),

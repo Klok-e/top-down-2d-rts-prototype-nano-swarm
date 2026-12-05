@@ -17,7 +17,7 @@ use crate::nanobot::{
     SupportCondition,
     components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember},
     logistics_leg::{Destination, DestinationRole},
-    power::PowerStation,
+    power::{PowerShortfalls, PowerStation},
 };
 use crate::navigation::{ConnectivityStatus, Navigation, RouteGoal};
 use crate::resources::{
@@ -748,6 +748,7 @@ pub fn hauler_delivery_system(
     conditions: Query<&SupportCondition>,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
+    (time, mut power_shortfalls): (Option<Res<Time<Fixed>>>, Option<ResMut<PowerShortfalls>>),
 ) {
     let mut destination_claims = std::collections::HashMap::<Entity, u32>::new();
     for (_, reservation) in &reservations {
@@ -819,9 +820,14 @@ pub fn hauler_delivery_system(
             let actual = transfer_limit.min(facility.input_free_space());
             facility.input_amount += actual;
             actual
-        } else if let Ok((_, mut station, _, _)) = stations.get_mut(assignment.sink) {
+        } else if let Ok((station_id, mut station, _, _)) = stations.get_mut(assignment.sink) {
             let actual = transfer_limit.min(station.free_space());
             station.amount += actual;
+            if actual > 0
+                && let (Some(time), Some(shortfalls)) = (&time, power_shortfalls.as_deref_mut())
+            {
+                shortfalls.observe_station(station_id, &station, time.elapsed());
+            }
             actual
         } else {
             0

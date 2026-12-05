@@ -6,10 +6,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        StrategicController, Swarm, SwarmId,
+        NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, StrategicController,
+        Swarm, SwarmId,
     },
+    navigation::Obstacle,
     resources::{ResourceKind, Stockpile, StockpileRole},
+    tuning::Tuning,
     zones::ZoneMaterial,
 };
 
@@ -27,13 +29,10 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame < 2 {
         return TestFlow::Continue;
     }
-    for mut charge in ctx.world.query::<&mut Charge>().iter_mut(ctx.world) {
-        charge.current = 0.1;
-    }
     if !ctx.world.resource::<AccessScene>().painted {
         ctx.world.resource_mut::<IntentGrid>().paint(
             IVec2::ZERO,
-            IntentKind::Defend,
+            IntentKind::Build,
             SwarmId::PLAYER,
         );
         ctx.world.resource_mut::<AccessScene>().painted = true;
@@ -49,12 +48,10 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
         }
         found = true;
         assert!(
-            transform
-                .translation
-                .truncate()
-                .distance(Vec2::new(252.0, 252.0))
-                >= 144.0,
-            "Charger must leave the narrow connection clear"
+            Obstacle::structure(transform)
+                .segment_clear(Vec2::new(108.0, 252.0), Vec2::new(396.0, 252.0)),
+            "Charger at {} must leave the narrow connection clear",
+            transform.translation.truncate()
         );
         *plan = plan.with_work_remaining(100_000);
     }
@@ -67,11 +64,11 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
     }
     assert!(
         ctx.frame < 150,
-        "service demand must select a safe alternate site: {:?}",
+        "Charger coverage demand must select a safe alternate site: {:?}",
         ctx.world
-            .query::<(&NanobotType, &Transform, Option<&Charge>)>()
+            .query::<(&NanobotType, &Transform)>()
             .iter(ctx.world)
-            .map(|(k, t, c)| (*k, t.translation, c.map(|c| c.current)))
+            .map(|(kind, transform)| (*kind, transform.translation))
             .collect::<Vec<_>>()
     );
     TestFlow::Continue
@@ -96,6 +93,10 @@ fn prepare(world: &mut World) {
     }
     clear_intent(world);
     world
+        .resource_mut::<Tuning>()
+        .charge
+        .charger_min_uncovered_defenders = 1;
+    world
         .resource_mut::<IntentGrid>()
         .paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
     for (mut transform, mut projection, mut zoom) in world
@@ -115,19 +116,19 @@ fn prepare(world: &mut World) {
     let enemy = world
         .spawn((Swarm {}, SwarmId(2), Transform::default()))
         .id();
+    let wall = Color::srgb(0.65, 0.25, 0.18);
     for (center, half, owner, color) in [
         (
             Vec2::new(252.0, -166.0),
             Vec2::new(36.0, 346.0),
             enemy,
-            Color::srgb(0.65, 0.25, 0.18),
+            wall,
         ),
-        (
-            Vec2::new(252.0, 418.0),
-            Vec2::new(36.0, 94.0),
-            enemy,
-            Color::srgb(0.65, 0.25, 0.18),
-        ),
+        (Vec2::new(252.0, 418.0), Vec2::new(36.0, 94.0), enemy, wall),
+        (Vec2::new(256.0, -36.0), Vec2::new(292.0, 36.0), enemy, wall),
+        (Vec2::new(256.0, 548.0), Vec2::new(292.0, 36.0), enemy, wall),
+        (Vec2::new(-36.0, 256.0), Vec2::new(36.0, 292.0), enemy, wall),
+        (Vec2::new(548.0, 256.0), Vec2::new(36.0, 292.0), enemy, wall),
         (
             Vec2::new(36.0, 252.0),
             Vec2::splat(36.0),
@@ -163,10 +164,6 @@ fn prepare(world: &mut World) {
     world.spawn((
         NanobotBundle {
             nanobot_type: NanobotType::Defender,
-            ..Default::default()
-        },
-        Charge {
-            current: 0.1,
             ..Default::default()
         },
         Transform::from_xyz(252.0, 252.0, GAMEPLAY_SPRITE_Z),

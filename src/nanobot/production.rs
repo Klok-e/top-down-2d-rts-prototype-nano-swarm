@@ -631,7 +631,7 @@ pub fn production_facility_work_system(
                     ledger.consume_for(swarm, ResourceKind::Minerals, paid);
                 }
                 if let Some(counters) = counters.as_deref_mut() {
-                    counters.record(swarm, BattleEvent::Consumed(paid));
+                    counters.record(swarm, BattleEvent::PowerSpentOnProduction(paid));
                 }
             }
         }

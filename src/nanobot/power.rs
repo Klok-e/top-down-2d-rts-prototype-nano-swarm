@@ -129,12 +129,6 @@ impl PowerNetworks {
         self.network_of(member)
             .is_some_and(|network| network.powered)
     }
-
-    /// Whether `member` belongs to a network that has a station, stocked or not.
-    pub fn has_station(&self, member: Entity) -> bool {
-        self.network_of(member)
-            .is_some_and(|network| !network.stations.is_empty())
-    }
 }
 
 /// Whether `member` is powered. Without power simulation, as in focused tests
@@ -303,36 +297,80 @@ pub fn pay_for_member(
     Some((station, paid))
 }
 
-/// Members that needed power their network could not pay for, with when it
-/// last happened. Power planning adds a station beside such networks.
+#[derive(Debug)]
+struct CapacityShortfall {
+    station: Entity,
+    full_at: Duration,
+    short_at: Duration,
+}
+
+/// Shortfalls after a station hit capacity can justify expanding the network.
 #[derive(Resource, Debug, Default)]
 pub struct PowerShortfalls {
-    last: HashMap<Entity, Duration>,
+    last_full: HashMap<Entity, Duration>,
+    last: HashMap<Entity, CapacityShortfall>,
 }
 
 impl PowerShortfalls {
-    pub fn record(&mut self, member: Entity, now: Duration) {
-        self.last.insert(member, now);
+    pub(crate) fn observe_station(
+        &mut self,
+        entity: Entity,
+        station: &PowerStation,
+        now: Duration,
+    ) {
+        if station.has_supply() && station.free_space() == 0 {
+            self.last_full.insert(entity, now);
+        }
     }
 
-    /// Members whose shortfall happened within `window` of `now`, in stable order.
-    pub fn recent(&self, now: Duration, window: Duration) -> Vec<Entity> {
+    fn record(&mut self, network: &PowerNetwork, member: Entity, now: Duration) {
+        if let Some((station, full_at)) = network
+            .stations
+            .iter()
+            .filter_map(|station| Some((*station, *self.last_full.get(station)?)))
+            .max_by_key(|&(_, full_at)| full_at)
+        {
+            self.last.insert(
+                member,
+                CapacityShortfall {
+                    station,
+                    full_at,
+                    short_at: now,
+                },
+            );
+        }
+    }
+
+    pub fn recent(&self, networks: &PowerNetworks, now: Duration, window: Duration) -> Vec<Entity> {
+        let cutoff = now.saturating_sub(window);
         let mut recent = self
             .last
             .iter()
-            .filter(|(_, at)| now.saturating_sub(**at) <= window)
+            .filter(|(member, evidence)| {
+                evidence.full_at >= cutoff
+                    && evidence.short_at >= cutoff
+                    && networks
+                        .network_of(**member)
+                        .is_some_and(|network| network.stations.contains(&evidence.station))
+            })
             .map(|(member, _)| *member)
             .collect::<Vec<_>>();
         recent.sort_unstable_by_key(|member| member.to_bits());
         recent
     }
 
-    pub fn forget(&mut self, member: Entity) {
-        self.last.remove(&member);
+    pub fn forget_network(&mut self, network: &PowerNetwork) {
+        for station in &network.stations {
+            self.last_full.remove(station);
+        }
+        for member in &network.members {
+            self.last.remove(member);
+        }
     }
 
     fn forget_before(&mut self, cutoff: Duration) {
-        self.last.retain(|_, at| *at >= cutoff);
+        self.last_full.retain(|_, at| *at >= cutoff);
+        self.last.retain(|_, evidence| evidence.full_at >= cutoff);
     }
 }
 
@@ -347,27 +385,38 @@ pub fn shortfall_window(tuning: &Tuning) -> Duration {
     Duration::from_secs_f64(ticks / crate::SIMULATION_HZ)
 }
 
-fn forget_old_shortfalls(
+fn observe_station_capacity(
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
+    networks: Res<PowerNetworks>,
+    stations: Query<&PowerStation>,
     mut shortfalls: ResMut<PowerShortfalls>,
 ) {
-    let cutoff = time.elapsed().saturating_sub(shortfall_window(&tuning) * 2);
+    let now = time.elapsed();
+    let cutoff = now.saturating_sub(shortfall_window(&tuning) * 2);
     shortfalls.forget_before(cutoff);
+    for station in networks
+        .networks()
+        .iter()
+        .flat_map(|network| &network.stations)
+    {
+        if let Ok(buffer) = stations.get(*station) {
+            shortfalls.observe_station(*station, buffer, now);
+        }
+    }
 }
 
-/// Record a shortfall for `member` when its network has a station that cannot
-/// pay, so power planning can add another one.
+/// Record a shortfall when the network could not pay after hitting capacity.
 pub(crate) fn note_shortfall(
     networks: Option<&PowerNetworks>,
     shortfalls: Option<&mut PowerShortfalls>,
     member: Entity,
     now: Duration,
 ) {
-    if let (Some(networks), Some(shortfalls)) = (networks, shortfalls)
-        && networks.has_station(member)
+    if let Some(shortfalls) = shortfalls
+        && let Some(network) = networks.and_then(|networks| networks.network_of(member))
     {
-        shortfalls.record(member, now);
+        shortfalls.record(network, member, now);
     }
 }
 
@@ -441,7 +490,8 @@ impl Plugin for PowerPlugin {
             .init_resource::<PowerShortfalls>()
             .add_systems(
                 FixedUpdate,
-                (power_network_system, forget_old_shortfalls)
+                (power_network_system, observe_station_capacity)
+                    .chain()
                     .in_set(PowerNetworkSet)
                     .after(super::NanobotSimulationSet::Movement)
                     .after(super::structure_lifecycle::StructurePaintSet)

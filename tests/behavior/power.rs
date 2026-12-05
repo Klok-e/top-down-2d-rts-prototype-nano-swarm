@@ -6,6 +6,7 @@
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
+    battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
         ActionableProjection, AllocationRegion, Charge, Charger, MaintenancePlugin, Nanobot,
@@ -216,6 +217,7 @@ fn erasing_build_paint_under_a_line_breaks_the_network() {
 #[test]
 fn production_pays_power_per_bot_from_the_richest_station_and_carries_credit() {
     let mut app = production_app();
+    app.init_resource::<BattleCounters>();
     app.world_mut().resource_mut::<Tuning>().power.power_per_bot = 0.5;
     let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -245,11 +247,18 @@ fn production_pays_power_per_bot_from_the_richest_station_and_carries_credit() {
     assert_eq!(rich_state.amount, 6, "the carried half pays the next bot");
     assert!(rich_state.mineral_credit.abs() < 1e-6);
     assert_eq!(app.world().get::<PowerStation>(poor).unwrap().amount, 3);
+    let totals = app
+        .world()
+        .resource::<BattleCounters>()
+        .totals_for(SwarmId::PLAYER);
+    assert_eq!(totals.power_minerals_spent_on_production, 1);
+    assert_eq!(totals.minerals_consumed, 1);
 }
 
 #[test]
 fn a_charge_pulse_pays_the_richest_station_in_its_network() {
     let mut app = power_app();
+    app.init_resource::<BattleCounters>();
     app.world_mut()
         .resource_mut::<Tuning>()
         .charge
@@ -275,6 +284,15 @@ fn a_charge_pulse_pays_the_richest_station_in_its_network() {
         9 - minerals_per_charge
     );
     assert_eq!(app.world().get::<PowerStation>(poor).unwrap().amount, 4);
+    let totals = app
+        .world()
+        .resource::<BattleCounters>()
+        .totals_for(SwarmId::PLAYER);
+    assert_eq!(
+        totals.power_minerals_spent_on_charge,
+        u64::from(minerals_per_charge)
+    );
+    assert_eq!(totals.minerals_consumed, u64::from(minerals_per_charge));
 }
 
 #[test]
@@ -467,14 +485,45 @@ fn a_network_that_ran_out_while_charging_gets_another_station() {
     for _ in 0..60 {
         app.update();
     }
+    assert!(
+        plans(&mut app, PlannedKind::PowerStation).is_empty(),
+        "delivery limited the supply while the existing station stayed empty"
+    );
+
+    let mut existing = app.world_mut().get_mut::<PowerStation>(empty).unwrap();
+    existing.amount = existing.capacity;
+    app.update();
+    assert!(plans(&mut app, PlannedKind::PowerStation).is_empty());
+    app.world_mut()
+        .get_mut::<PowerStation>(empty)
+        .unwrap()
+        .amount = 0;
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.0;
+    for _ in 0..60 {
+        app.update();
+    }
 
     let stations = plans(&mut app, PlannedKind::PowerStation);
-    assert_eq!(stations.len(), 1);
+    assert_eq!(
+        stations.len(),
+        1,
+        "the network emptied after hitting capacity"
+    );
     assert!(app.world().get::<PowerStation>(empty).is_some());
     assert_eq!(
         stations[0].1,
         IVec2::new(3, 4),
         "the free cell beside the network nearest the Stockpile"
+    );
+
+    app.world_mut().despawn(stations[0].0);
+    station(&mut app, swarm, stations[0].1, 0);
+    for _ in 0..60 {
+        app.update();
+    }
+    assert!(
+        plans(&mut app, PlannedKind::PowerStation).is_empty(),
+        "adding capacity consumes the evidence for the previous plan"
     );
 }
 

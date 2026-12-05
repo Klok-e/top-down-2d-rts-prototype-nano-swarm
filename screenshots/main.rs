@@ -121,7 +121,15 @@ fn main() -> std::process::ExitCode {
         })
         .with_ignored_flag(true),
         Trial::test("default_map", || run(default_map::default_map)).with_ignored_flag(true),
-        Trial::test("power_network", || run(power_network::power_network)).with_ignored_flag(true),
+        Trial::test("power_network", || {
+            harness::run_screenshot_test_for_scenario(
+                power_network::power_network,
+                top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
+            )
+            .map(|_| ())
+            .map_err(Failed::from)
+        })
+        .with_ignored_flag(true),
         Trial::test("startup_formations", || {
             harness::run_screenshot_test_before_simulation(local_avoidance::startup_formations)
                 .map(|_| ())

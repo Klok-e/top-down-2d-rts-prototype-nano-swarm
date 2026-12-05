@@ -7,7 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, DirectMovementComponent, Health, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        ProductionFacility, StrategicController, Swarm, SwarmId, SwarmMember, VelocityComponent,
+        PowerLine, PowerNetworks, PowerStation, ProductionFacility, StrategicController, Swarm,
+        SwarmId, SwarmMember, VelocityComponent,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
@@ -58,6 +59,10 @@ pub fn production_exit(ctx: &mut TestContext) -> TestFlow {
         );
     }
     let production = ctx.world.get::<ProductionFacility>(facility).unwrap();
+    assert!(
+        ctx.world.resource::<PowerNetworks>().is_powered(facility),
+        "the exit fixture must isolate traffic from power loss"
+    );
     if phase <= 1 {
         assert_eq!(bots.len(), 8, "blocked facility must retain its output");
         assert_eq!(production.current_target, Some(NanobotType::Hauler));
@@ -193,6 +198,24 @@ fn prepare(world: &mut World) {
                 .with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))
         .id();
+    let line_kind = PlannedKind::PowerLine;
+    world.spawn((
+        PowerLine,
+        OwnerSwarm(owner),
+        line_kind.footprint_transform(Vec3::new(324., 252., GAMEPLAY_SPRITE_Z)),
+    ));
+    let station_kind = PlannedKind::PowerStation;
+    let image = world
+        .resource::<StructureSprites>()
+        .handle(station_kind, StructureVisualState::Completed);
+    world.spawn((
+        PowerStation::full(world.resource::<Tuning>()),
+        OwnerSwarm(owner),
+        StructureVisual::completed(station_kind).components(
+            image,
+            station_kind.footprint_transform(Vec3::new(396., 252., GAMEPLAY_SPRITE_Z)),
+        ),
+    ));
     let mut blocker = None;
     for y in -1..=1 {
         for x in -1..=1 {

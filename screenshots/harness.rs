@@ -18,7 +18,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Nanobot, NanobotVisual, OwnerSwarm, ProductionFacility, Structure, SwarmId,
+        Nanobot, NanobotVisual, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
         footprint_intent_cells,
     },
     navigation::Obstacle,
@@ -112,7 +112,9 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let swarm = *world
         .get::<SwarmId>(owner.0)
         .expect("fixture owner's swarm ID");
-    let intent = if world.get::<ProductionFacility>(entity).is_some() {
+    let intent = if world.get::<ProductionFacility>(entity).is_some()
+        || world.get::<PowerStation>(entity).is_some()
+    {
         IntentKind::Build
     } else {
         assert_eq!(

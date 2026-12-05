@@ -30,11 +30,12 @@ The game can run in one command, including a background one, while the client ru
 
 Headless mode disables Winit and creates no desktop window. Rendering, UI layout, fixed simulation, and GPU screenshots remain active. The runner handles `AppExit` and Ctrl-C; its default pacing is 60 application frames per second. `--headless --unbounded` advances one fixed simulation tick per application update without frame sleeping for any scenario. See [AI Battle](../ai-battle.md) for launch options and statistics.
 
-A built executable links the Rust standard library and Bevy dynamically, so launching it without Cargo fails with `libstd-*.so: cannot open shared object file`. Add the toolchain and build directories to the library path:
+A built executable links the Rust standard library and Bevy dynamically. When launching without Cargo, add their directories to the library path and tell Bevy where to find the checkout's `assets/`:
 
 ```bash
 host=$(rustc -vV | sed -n 's/^host: //p')
 export LD_LIBRARY_PATH="$(rustc --print sysroot)/lib/rustlib/$host/lib:$PWD/target/release:$LD_LIBRARY_PATH"
+export BEVY_ASSET_ROOT="$PWD"
 ```
 
 The executable must load the Bevy library from its own build. A later build of the same profile replaces `target/<profile>/libbevy_dylib.so`, and an older executable then fails with an undefined symbol. To compare executables from different revisions, copy each executable together with its `libbevy_dylib.so` into its own directory and put that directory on the library path, or build them in separate target directories.

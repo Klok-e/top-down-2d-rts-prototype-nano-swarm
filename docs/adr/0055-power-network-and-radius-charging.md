@@ -14,7 +14,7 @@ An uncharged Defender fights at base strength, and empty Charge never damages it
 
 ### Chargers charge everything within their radius
 
-Every `pulse_interval_ticks`, an operational Charger restores a full Charge to each friendly Defender within `charging_radius` of its center. A Defender within several radii is charged once. Defenders never travel to Chargers: Defend paint and Threats decide where they go, and they charge when that happens to be within a radius. Admission, the slots per Charger, the rotation cap, and the service forecast are removed.
+Every `pulse_interval_ticks`, an operational Charger restores full Charge to friendly Defenders within `charging_radius` of its center, most depleted first, stopping when the network cannot pay for the next one. A Defender within several radii is charged once. Defenders never travel to Chargers: Defend paint and Threats decide where they go. Admission, slots, rotation, and the service forecast are removed.
 
 Defenders within the radius of an operational friendly Charger also have the Charger defense bonus, `charger_defense_bonus` (+50%) over base defense. Bonuses add up: a charged Defender beside a Charger defends at twice base defense.
 
@@ -27,7 +27,7 @@ A **Power Station** is a terminal consumer that Haulers stock with minerals. A *
 - Chargers and Production Facilities operate only while powered. Stockpiles need no power.
 - Charge costs `minerals_per_full_charge` (2) for a full Charge, in proportion to the Charge restored. A Production Facility spends `power_per_bot` (1) for each Nanobot it produces, on top of its own hauled input. A network pays from its station holding the most minerals, and fractions of a mineral carry over on the station.
 - Chargers hold no minerals. Haulers deliver to Power Stations instead, which refill at the urgency of a production restart below half their `power_station_capacity`.
-- Power Lines cost `power_line_materials` to build, never block movement, and never age without Maintenance. Hostile Defenders can destroy them, which unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
+- Power Lines take `power_line_materials × material_work_ticks` of construction work and spend no minerals. They never block movement or age. Hostile Defenders can destroy them, which unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
 - Like other structures, a network member operates only while its swarm's Build paint covers its Building Footprint.
 - Each swarm starts with a stocked Power Station beside its home Production Facility.
 
@@ -35,9 +35,9 @@ A **Power Station** is a terminal consumer that Haulers stock with minerals. A *
 
 Structures still come from demand:
 
-- **Charger:** planned on Build paint where its radius would cover at least `charger_min_uncovered_defenders` of the swarm's Defenders that no friendly radius, built or planned, covers. A swarm has one Charger plan at a time, and the site covering the most uncovered Defenders wins.
-- **Power Line:** planned along the cheapest path of free Build-painted cells that connects an unpowered Charger, Production Facility, or Power Station, built or planned, to a network with a station. Existing lines cost nothing to reuse.
-- **Power Station:** planned on Build paint beside an unpowered member that no such path can connect, or beside a network whose stations ran out while members needed power during the last Charge cycle. A swarm has one Power Station plan at a time.
+- **Charger:** planned on Build paint where its radius would cover at least `charger_min_uncovered_defenders` of the swarm's Defenders that no friendly radius covers. Built Chargers count even while unpowered, and planned Chargers count as well. A swarm has one Charger plan at a time. The site covering the most uncovered Defenders wins among sites with accepted construction access; a pending higher-ranked site does not block it.
+- **Power Line:** planned along the cheapest path of free Build-painted cells that connects a Charger or Production Facility without a station to a network with one. Built and planned members count for these connections. Existing lines cost nothing to reuse.
+- **Power Station:** planned on Build paint beside a Charger or Production Facility that no such path can connect. A connected network gets another station only if it could not pay for a consumer after one of its stations had been full, with both events in the last Charge cycle. A station that has never filled points to a delivery limit rather than a capacity limit. A swarm has one unfinished station plan at a time.
 
 ## Considered Options
 
@@ -50,6 +50,6 @@ Structures still come from demand:
 
 ## Consequences
 
-The learned brush policy was trained on the old balance and its observation has no power structures, so the game warns about the balance mismatch until #156 retrains it.
+Policies trained on the earlier balance may place Build paint too far from Defenders for a Charger plan. The runtime warns when a learned policy's training balance differs from the current balance.
 
 This supersedes the Charge and support, and disengagement, rules of [ADR 0025](0025-defender-engagement.md), [ADR 0048](0048-plan-chargers-for-large-armies.md), and Charger placement on Defend paint in [ADR 0035](0035-structure-footprints-require-owned-intent.md). It revises [ADR 0049](0049-ninety-second-charge.md), whose ninety-second Charge remains but no longer ends in death, the charge demand of [ADR 0052](0052-measure-charge-demand.md), which now measures Power Station spending on Charge, and the refill tier of [ADR 0048](0048-plan-chargers-for-large-armies.md), which moves from Chargers to Power Stations. Swarm Elimination in [ADR 0045](0045-structure-only-swarm-elimination.md) now counts Power Stations.

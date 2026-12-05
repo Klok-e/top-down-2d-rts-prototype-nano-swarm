@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -594,7 +594,7 @@ fn battle_samples_distinguish_painted_deposits_that_yield_minerals() {
 }
 
 #[test]
-fn battle_samples_measure_unfunded_demand_and_empty_charge_per_swarm() {
+fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         Charge, OwnerSwarm, PopulationDemand, ProductionFacility, SwarmMember,
         production_facility_pick_target_system,
@@ -649,11 +649,11 @@ fn battle_samples_measure_unfunded_demand_and_empty_charge_per_swarm() {
             .current_target,
         Some(NanobotType::Defender),
     );
-    let fields = ["mineral_starved_facility_seconds", "empty_charge_defenders"];
+    let fields = ["mineral_starved_facility_seconds", "charged_defenders"];
     let player_sample = latest_stat_columns(&mut app, 0, &fields);
     assert!((player_sample[0] - 1.0).abs() < 1e-6, "{player_sample:?}");
-    assert_eq!(player_sample[1], 0.0);
-    assert_eq!(latest_stat_columns(&mut app, 1, &fields), [0.0, 1.0]);
+    assert_eq!(player_sample[1], 1.0);
+    assert_eq!(latest_stat_columns(&mut app, 1, &fields), [0.0, 0.0]);
 }
 
 #[test]
@@ -1006,7 +1006,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
 }
 
 #[test]
@@ -1233,8 +1233,11 @@ fn battle_samples_record_the_gather_quota_inputs() {
 }
 
 #[test]
-fn charger_samples_count_operational_powered_chargers_per_owner() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{OwnerSwarm, PowerPlugin, Structure};
+fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, ProductionFacility, Structure,
+        StructureKind, nav_cell_center,
+    };
 
     let mut app = common::minimal_app();
     app.add_plugins(PowerPlugin);
@@ -1256,7 +1259,8 @@ fn charger_samples_count_operational_powered_chargers_per_owner() {
     };
     charger(&mut app, IVec2::ZERO, Some(5), player);
     charger(&mut app, IVec2::X, Some(100), player);
-    charger(&mut app, IVec2::new(0, 2), Some(0), player);
+    let disconnected = IVec2::new(0, 2);
+    charger(&mut app, disconnected, Some(0), player);
     charger(&mut app, IVec2::new(2, 2), None, player);
     let suspended = charger(&mut app, IVec2::new(4, 0), Some(100), player);
     app.world_mut()
@@ -1265,14 +1269,37 @@ fn charger_samples_count_operational_powered_chargers_per_owner() {
         .paint_suspended = true;
     charger(&mut app, IVec2::new(6, 6), Some(1), opponent);
 
-    for _ in 0..61 {
-        app.update();
-    }
-    assert_eq!(latest_row(&mut app, 0)["chargers_supplied"], 2);
-    assert_eq!(
-        latest_row(&mut app, u64::from(enemy.0))["chargers_supplied"],
-        1
-    );
+    common::spawn_defender_at(&mut app, common::cell_world_center(disconnected));
+    common::spawn_defender_at(&mut app, Vec2::splat(4000.0));
+    let facility = nav_cell_center(IVec2::new(3, 30));
+    app.world_mut().spawn((
+        ProductionFacility::new(),
+        OwnerSwarm(player),
+        Structure::new(StructureKind::Basic),
+        PlannedKind::ProductionFacility.footprint_transform(facility.extend(0.0)),
+    ));
+    let station = common::spawn_power_station(&mut app, player, facility + Vec2::X * 144.0, 0);
+    advance(&mut app, 120);
+
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["powered_chargers"], 2);
+    assert_eq!(row["unpowered_chargers"], 3);
+    assert_eq!(row["defenders_within_charger_radius"], 1);
+    assert_eq!(row["unpowered_production_facilities"], 1);
+    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+    let other = latest_row(&mut app, u64::from(enemy.0));
+    assert_eq!(other["powered_chargers"], 1);
+    assert_eq!(other["unpowered_facility_seconds"].as_f64(), Some(0.0));
+
+    app.world_mut()
+        .get_mut::<PowerStation>(station)
+        .unwrap()
+        .amount = 5;
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["powered_production_facilities"], 1);
+    assert_eq!(row["unpowered_production_facilities"], 0);
+    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1287,17 +1314,17 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let ready_charger = |app: &mut App, cell, swarm, owner| {
+    let ready_plan = |app: &mut App, kind: PlannedKind, cell, swarm, owner| {
         let center = common::cell_world_center(cell);
-        let site = PlannedKind::Charger.footprint_transform(center.extend(0.));
+        let site = kind.footprint_transform(center.extend(0.));
         let builder = site.translation.truncate() - Vec2::X * 72.;
         app.world_mut()
             .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, swarm);
+            .paint(cell, IntentKind::Build, swarm);
         let plan = app
             .world_mut()
             .spawn((
-                PlannedStructure::new(PlannedKind::Charger, cell).with_work_remaining(0),
+                PlannedStructure::new(kind, cell).with_work_remaining(0),
                 StructureClearing::awaiting_validation(builder),
                 OwnerSwarm(owner),
                 site,
@@ -1305,10 +1332,35 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
             .id();
         (plan, builder)
     };
-    let (cancelled, blocked_builder) =
-        ready_charger(&mut app, IVec2::ZERO, SwarmId::PLAYER, player);
+    let (cancelled, blocked_builder) = ready_plan(
+        &mut app,
+        PlannedKind::Charger,
+        IVec2::ZERO,
+        SwarmId::PLAYER,
+        player,
+    );
     common::spawn_structure_at(&mut app, blocked_builder);
-    let (completed, _) = ready_charger(&mut app, IVec2::new(0, 2), enemy, opponent);
+    let (completed, _) = ready_plan(
+        &mut app,
+        PlannedKind::Charger,
+        IVec2::new(0, 2),
+        enemy,
+        opponent,
+    );
+    ready_plan(
+        &mut app,
+        PlannedKind::PowerLine,
+        IVec2::new(1, 2),
+        enemy,
+        opponent,
+    );
+    ready_plan(
+        &mut app,
+        PlannedKind::PowerStation,
+        IVec2::new(2, 2),
+        enemy,
+        opponent,
+    );
 
     for _ in 0..240 {
         app.update();
@@ -1319,6 +1371,8 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     assert_eq!(row["charger_plans_access_cancelled"], 1);
     assert_eq!(row["charger_plans_paint_cancelled"], 0);
     assert_eq!(row["chargers_built"], 0);
+    assert_eq!(row["power_stations_built"], 0);
+    assert_eq!(row["power_lines_built"], 0);
     let row = latest_row(&mut app, u64::from(enemy.0));
     assert!(
         app.world().get::<Charger>(completed).is_some(),
@@ -1327,5 +1381,7 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     );
     assert_eq!(row["charger_plans_access_cancelled"], 0);
     assert_eq!(row["chargers_built"], 1);
-    assert_eq!(row["structures_built"], 1);
+    assert_eq!(row["power_stations_built"], 1);
+    assert_eq!(row["power_lines_built"], 1);
+    assert_eq!(row["structures_built"], 3);
 }

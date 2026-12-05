@@ -1,6 +1,6 @@
 //! Power Lines drawn as short segments toward each edge-adjacent member of
 //! their swarm's power network: bright while powered, dim while unpowered,
-//! and translucent while planned.
+//! and dashed while planned. Also collects the unpowered consumer markers.
 
 use std::collections::HashMap;
 
@@ -20,9 +20,9 @@ use super::UpdateNanobotPresentation;
 /// Segment opacity of a powered Power Line.
 pub const POWERED_LINE_ALPHA: f32 = 0.9;
 /// Segment opacity of a Power Line its network cannot power.
-pub const UNPOWERED_LINE_ALPHA: f32 = 0.3;
+pub const UNPOWERED_LINE_ALPHA: f32 = 0.45;
 /// Segment opacity of a planned Power Line.
-pub const PLANNED_LINE_ALPHA: f32 = 0.2;
+pub const PLANNED_LINE_ALPHA: f32 = 0.72;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PowerLineSegment {
@@ -33,11 +33,18 @@ pub struct PowerLineSegment {
 }
 
 #[derive(Debug, Default, Resource)]
-pub struct ActivePowerLines(Vec<PowerLineSegment>);
+pub struct ActivePowerLines {
+    segments: Vec<PowerLineSegment>,
+    unpowered_consumers: Vec<Vec2>,
+}
 
 impl ActivePowerLines {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &PowerLineSegment> {
-        self.0.iter()
+        self.segments.iter()
+    }
+
+    pub fn unpowered_consumers(&self) -> &[Vec2] {
+        &self.unpowered_consumers
     }
 }
 
@@ -61,6 +68,7 @@ fn collect_power_lines(
             &OwnerSwarm,
             Option<&PlannedStructure>,
             Has<PowerLine>,
+            Has<PowerStation>,
         ),
         Or<(
             With<PowerLine>,
@@ -74,10 +82,11 @@ fn collect_power_lines(
     networks: Option<Res<PowerNetworks>>,
     mut lines: ResMut<ActivePowerLines>,
 ) {
-    lines.0.clear();
+    lines.segments.clear();
+    lines.unpowered_consumers.clear();
     let mut occupant = HashMap::<(SwarmId, IVec2), Entity>::new();
     let mut found = Vec::new();
-    for (entity, transform, owner, plan, line) in &members {
+    for (entity, transform, owner, plan, line, station) in &members {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
@@ -98,6 +107,13 @@ fn collect_power_lines(
         let planned_line = plan.is_some_and(|plan| plan.kind == PlannedKind::PowerLine);
         if line || planned_line {
             found.push((entity, swarm, transform, plan.is_some()));
+        } else if plan.is_none() && !station && !is_powered(networks.as_deref(), entity) {
+            let corner = footprint_cells(transform)
+                .last()
+                .expect("nonempty footprint");
+            lines
+                .unpowered_consumers
+                .push(nav_cell_center(corner) + Vec2::splat(CELL_WIDTH * 0.25));
         }
     }
     for (entity, swarm, transform, planned) in found {
@@ -109,7 +125,7 @@ fn collect_power_lines(
             UNPOWERED_LINE_ALPHA
         };
         let color = swarm_presentation_color(swarm).with_alpha(alpha);
-        let before = lines.0.len();
+        let before = lines.segments.len();
         for cell in footprint_cells(transform) {
             let center = nav_cell_center(cell);
             for step in EDGE_NEIGHBOURS {
@@ -117,7 +133,7 @@ fn collect_power_lines(
                     .get(&(swarm, cell + step))
                     .is_some_and(|other| *other != entity)
                 {
-                    lines.0.push(PowerLineSegment {
+                    lines.segments.push(PowerLineSegment {
                         from: center,
                         to: center + step.as_vec2() * CELL_WIDTH / 2.0,
                         color,
@@ -127,10 +143,10 @@ fn collect_power_lines(
             }
         }
         // A line touching nothing still shows as a short stub.
-        if lines.0.len() == before {
+        if lines.segments.len() == before {
             let center = transform.translation.truncate();
             let half = Vec2::X * CELL_WIDTH / 6.0;
-            lines.0.push(PowerLineSegment {
+            lines.segments.push(PowerLineSegment {
                 from: center - half,
                 to: center + half,
                 color,

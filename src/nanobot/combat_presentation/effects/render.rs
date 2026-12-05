@@ -120,6 +120,7 @@ fn extract_effect_sprites(
         && rings.iter().next().is_none()
         && charger_radii.iter().len() == 0
         && power_lines.iter().len() == 0
+        && power_lines.unpowered_consumers().is_empty()
     {
         return;
     }
@@ -199,7 +200,14 @@ fn extract_effect_sprites(
             };
             batch.sized(
                 (segment.from + segment.to) / 2.0,
-                Vec2::new(along.length() + thickness / 2.0, thickness),
+                Vec2::new(
+                    if segment.planned {
+                        along.length() * 0.52
+                    } else {
+                        along.length() + thickness / 2.0
+                    },
+                    thickness,
+                ),
                 along.to_angle(),
                 segment.color,
                 Art::RingSegment,
@@ -225,6 +233,27 @@ fn extract_effect_sprites(
             batch.sized(decal.position, size, 0.0, color, art);
         }
         batch.begin_layer(EFFECT_Z);
+
+        if view.tier != CombatZoomTier::Far {
+            for &position in power_lines.unpowered_consumers() {
+                batch.sized(position, Vec2::splat(31.0), 0.0, Color::BLACK, Art::Disc);
+                let color = Color::srgb(1.0, 0.68, 0.40);
+                batch.sized(
+                    position + Vec2::Y * 3.0,
+                    Vec2::new(4.0, 11.0),
+                    0.0,
+                    color,
+                    Art::RingSegment,
+                );
+                batch.sized(
+                    position - Vec2::Y * 6.0,
+                    Vec2::splat(4.0),
+                    0.0,
+                    color,
+                    Art::Disc,
+                );
+            }
+        }
 
         for bolt in bolts.iter() {
             if intensity == 0.0 || !view.contains_with_margin(bolt.position, 36.0) {

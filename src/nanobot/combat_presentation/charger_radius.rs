@@ -13,9 +13,9 @@ use crate::{
 use super::UpdateNanobotPresentation;
 
 /// Ring opacity while the Charger charges Defenders.
-pub const OPERATIONAL_RING_ALPHA: f32 = 0.3;
+pub const OPERATIONAL_RING_ALPHA: f32 = 0.40;
 /// Ring opacity while the Charger cannot charge.
-pub const IDLE_RING_ALPHA: f32 = 0.1;
+pub const IDLE_RING_ALPHA: f32 = 0.12;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChargerRadiusRing {

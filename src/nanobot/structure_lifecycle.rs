@@ -305,6 +305,9 @@ pub fn clear_finished_structures_system(
         if !plan.kind.blocks_movement() {
             if let Some(counters) = counters.as_deref_mut() {
                 counters.record(swarm, BattleEvent::StructureBuilt);
+                if plan.kind == PlannedKind::PowerLine {
+                    counters.record(swarm, BattleEvent::PowerLineBuilt);
+                }
             }
             promote_planned_to_completion(
                 &mut commands,
@@ -443,8 +446,12 @@ pub fn clear_finished_structures_system(
         if !occupied_now {
             if let Some(counters) = counters.as_deref_mut() {
                 counters.record(swarm, BattleEvent::StructureBuilt);
-                if plan.kind == PlannedKind::Charger {
-                    counters.record(swarm, BattleEvent::ChargerBuilt);
+                match plan.kind {
+                    PlannedKind::Charger => counters.record(swarm, BattleEvent::ChargerBuilt),
+                    PlannedKind::PowerStation => {
+                        counters.record(swarm, BattleEvent::PowerStationBuilt);
+                    }
+                    _ => {}
                 }
             }
             promote_planned_to_completion(

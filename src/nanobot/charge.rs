@@ -298,7 +298,7 @@ pub fn charger_pulse_system(
         }
         if let Some(counters) = counters.as_deref_mut() {
             if spent > 0 {
-                counters.record(swarm, BattleEvent::Consumed(spent));
+                counters.record(swarm, BattleEvent::PowerSpentOnCharge(spent));
             }
             if restored {
                 counters.record(swarm, BattleEvent::ChargerPulse);

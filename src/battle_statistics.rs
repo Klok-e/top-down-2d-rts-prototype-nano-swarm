@@ -8,7 +8,7 @@ use crate::{
         Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot,
         NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation, ProductionFacility,
         Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        charger_is_operational, world_to_cell,
+        world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -50,6 +50,12 @@ pub struct BattleTotals {
     pub charger_plans_started: u64,
     #[serde(default)]
     pub chargers_built: u64,
+    pub power_stations_built: u64,
+    pub power_lines_built: u64,
+    pub power_minerals_spent_on_charge: u64,
+    pub power_minerals_spent_on_production: u64,
+    #[serde(skip)]
+    unpowered_facility_ticks: u64,
     #[serde(default)]
     pub charger_plans_paint_cancelled: u64,
     #[serde(default)]
@@ -63,6 +69,11 @@ pub enum BattleEvent {
     Death,
     ChargerPlanStarted,
     ChargerBuilt,
+    PowerStationBuilt,
+    PowerLineBuilt,
+    PowerSpentOnCharge(u32),
+    PowerSpentOnProduction(u32),
+    UnpoweredFacilityTick,
     ChargerPlanPaintCancelled,
     ChargerPlanAccessCancelled,
     /// A Charger pulse restored Charge to at least one Defender.
@@ -110,6 +121,17 @@ impl BattleCounters {
             BattleEvent::Death => total.deaths += 1,
             BattleEvent::ChargerPlanStarted => total.charger_plans_started += 1,
             BattleEvent::ChargerBuilt => total.chargers_built += 1,
+            BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
+            BattleEvent::PowerLineBuilt => total.power_lines_built += 1,
+            BattleEvent::PowerSpentOnCharge(amount) => {
+                total.power_minerals_spent_on_charge += u64::from(amount);
+                total.minerals_consumed += u64::from(amount);
+            }
+            BattleEvent::PowerSpentOnProduction(amount) => {
+                total.power_minerals_spent_on_production += u64::from(amount);
+                total.minerals_consumed += u64::from(amount);
+            }
+            BattleEvent::UnpoweredFacilityTick => total.unpowered_facility_ticks += 1,
             BattleEvent::ChargerPlanPaintCancelled => total.charger_plans_paint_cancelled += 1,
             BattleEvent::ChargerPlanAccessCancelled => total.charger_plans_access_cancelled += 1,
             BattleEvent::ChargerPulse => total.charger_pulses += 1,
@@ -180,7 +202,8 @@ impl Plugin for BattleStatisticsPlugin {
             )
             .add_systems(
                 FixedLast,
-                collect_tick
+                (record_unpowered_facility_ticks, collect_tick)
+                    .chain()
                     .after(SwarmEliminationSet)
                     .run_if(resource_exists::<BattleRun>),
             );
@@ -235,9 +258,13 @@ pub struct SwarmSample {
     pub mineral_income: u64,
     pub mineral_starved_facility_seconds: f64,
     pub unspent_minerals: u32,
-    pub empty_charge_defenders: u64,
-    #[serde(default)]
-    pub chargers_supplied: u64,
+    pub charged_defenders: u64,
+    pub defenders_within_charger_radius: u64,
+    pub powered_chargers: u64,
+    pub unpowered_chargers: u64,
+    pub powered_production_facilities: u64,
+    pub unpowered_production_facilities: u64,
+    pub unpowered_facility_seconds: f64,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -395,7 +422,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 15,
+                schema_version: 16,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -542,10 +569,19 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "mineral_income": s.mineral_income,
                 "mineral_starved_facility_seconds": s.mineral_starved_facility_seconds,
                 "unspent_minerals": s.unspent_minerals,
-                "empty_charge_defenders": s.empty_charge_defenders,
-                "chargers_supplied": s.chargers_supplied,
+                "charged_defenders": s.charged_defenders,
+                "defenders_within_charger_radius": s.defenders_within_charger_radius,
+                "powered_chargers": s.powered_chargers,
+                "unpowered_chargers": s.unpowered_chargers,
+                "powered_production_facilities": s.powered_production_facilities,
+                "unpowered_production_facilities": s.unpowered_production_facilities,
+                "unpowered_facility_seconds": s.unpowered_facility_seconds,
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
+                "power_stations_built": c.power_stations_built,
+                "power_lines_built": c.power_lines_built,
+                "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
+                "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
                 "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
                 "charger_plans_access_cancelled": c.charger_plans_access_cancelled,
                 "charger_pulses": c.charger_pulses,
@@ -592,37 +628,10 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
     for id in owners.iter(world) {
         swarms.insert(id.0, SwarmSample::default());
     }
-    for (owner, kind, charge, cargo, health) in world
-        .query_filtered::<(
-            &SwarmMember,
-            &NanobotType,
-            Option<&Charge>,
-            Option<&Cargo>,
-            Option<&Health>,
-        ), With<Nanobot>>()
-        .iter(world)
-    {
-        let s = swarms.entry(owner.0.0).or_default();
-        if let Some(cargo) = cargo
-            && cargo.kind == ResourceKind::Minerals
-            && health.is_none_or(|health| health.current > 0)
-        {
-            s.unspent_minerals = s.unspent_minerals.saturating_add(cargo.amount);
-        }
-        s.population += 1;
-        match kind {
-            NanobotType::Worker => s.workers += 1,
-            NanobotType::Hauler => s.haulers += 1,
-            NanobotType::Defender => {
-                s.defenders += 1;
-                s.empty_charge_defenders +=
-                    u64::from(charge.is_some_and(|charge| !charge.is_charged()));
-            }
-        }
-    }
     let mut structures = world.query_filtered::<(
         Entity,
         &OwnerSwarm,
+        Option<&Transform>,
         Option<&Structure>,
         Option<&ProductionFacility>,
         Option<&Stockpile>,
@@ -637,29 +646,78 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             With<Charger>,
         )>,
     )>();
-    let found = structures
-        .iter(world)
-        .map(
-            |(entity, owner, condition, facility, stockpile, station, charger)| {
-                (
-                    entity,
-                    owner.0,
-                    condition.copied(),
-                    buffered_minerals(facility, stockpile, station),
-                    charger,
-                )
-            },
-        )
-        .collect::<Vec<_>>();
     let networks = world.get_resource::<PowerNetworks>();
-    for (entity, owner, condition, minerals, charger) in found {
+    let mut charger_centers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
+    for (entity, owner, transform, condition, facility, stockpile, station, charger) in
+        structures.iter(world)
+    {
         if condition.is_none_or(|condition| !condition.is_collapsed())
-            && let Ok(id) = owners.get(world, owner)
+            && let Ok(id) = owners.get(world, owner.0)
         {
             let swarm = swarms.entry(id.0).or_default();
+            let minerals = buffered_minerals(facility, stockpile, station);
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
-            if charger && charger_is_operational(entity, condition.as_ref(), networks) {
-                swarm.chargers_supplied += 1;
+            let powered = networks.is_some_and(|networks| networks.is_powered(entity));
+            if charger {
+                if powered {
+                    swarm.powered_chargers += 1;
+                } else {
+                    swarm.unpowered_chargers += 1;
+                }
+                if let Some(transform) = transform {
+                    charger_centers
+                        .entry(*id)
+                        .or_default()
+                        .push(transform.translation.truncate());
+                }
+            }
+            if facility.is_some() {
+                if powered {
+                    swarm.powered_production_facilities += 1;
+                } else {
+                    swarm.unpowered_production_facilities += 1;
+                }
+            }
+        }
+    }
+    let radius_squared = world.resource::<Tuning>().charge.charging_radius.powi(2);
+    for (owner, kind, transform, charge, cargo, health) in world
+        .query_filtered::<(
+            &SwarmMember,
+            &NanobotType,
+            Option<&Transform>,
+            Option<&Charge>,
+            Option<&Cargo>,
+            Option<&Health>,
+        ), With<Nanobot>>()
+        .iter(world)
+    {
+        let s = swarms.entry(owner.0.0).or_default();
+        let living = health.is_none_or(|health| health.current > 0);
+        if let Some(cargo) = cargo
+            && cargo.kind == ResourceKind::Minerals
+            && living
+        {
+            s.unspent_minerals = s.unspent_minerals.saturating_add(cargo.amount);
+        }
+        s.population += 1;
+        match kind {
+            NanobotType::Worker => s.workers += 1,
+            NanobotType::Hauler => s.haulers += 1,
+            NanobotType::Defender => {
+                s.defenders += 1;
+                if !living {
+                    continue;
+                }
+                s.charged_defenders += u64::from(charge.is_some_and(Charge::is_charged));
+                if let Some(transform) = transform
+                    && let Some(centers) = charger_centers.get(&owner.0)
+                    && centers.iter().any(|center| {
+                        center.distance_squared(transform.translation.truncate()) <= radius_squared
+                    })
+                {
+                    s.defenders_within_charger_radius += 1;
+                }
             }
         }
     }
@@ -702,6 +760,8 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
         swarm.totals = counters.totals_for(SwarmId(*id));
+        swarm.unpowered_facility_seconds =
+            swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
         swarm.deposit_extraction = deposits
             .iter()
             .map(|&(cell, owner, deposit)| DepositExtraction {
@@ -749,6 +809,28 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         frame_timing,
         controllers,
         swarms,
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn record_unpowered_facility_ticks(
+    networks: Option<Res<PowerNetworks>>,
+    facilities: Query<
+        (Entity, &OwnerSwarm, Option<&Structure>),
+        (With<ProductionFacility>, Without<PlannedStructure>),
+    >,
+    owners: Query<&SwarmId, With<Swarm>>,
+    mut counters: ResMut<BattleCounters>,
+) {
+    for (entity, owner, structure) in &facilities {
+        if structure.is_none_or(|structure| !structure.is_collapsed())
+            && !networks
+                .as_ref()
+                .is_some_and(|networks| networks.is_powered(entity))
+            && let Ok(&swarm) = owners.get(owner.0)
+        {
+            counters.record(swarm, BattleEvent::UnpoweredFacilityTick);
+        }
     }
 }
 
