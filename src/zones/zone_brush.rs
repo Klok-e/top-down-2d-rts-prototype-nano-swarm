@@ -1,6 +1,6 @@
 use bevy::{
     asset::Asset,
-    math::{ivec2, vec2},
+    math::vec2,
     prelude::{Assets, Color, Handle, IVec2, Query, Res, ResMut, Vec2, Vec4},
     reflect::TypePath,
     render::{render_resource::AsBindGroup, storage::ShaderStorageBuffer},
@@ -27,12 +27,12 @@ pub fn zone_color(kind: IntentKind) -> Color {
     }
 }
 
-/// Per-cell presence and ownership bits uploaded to the zone shader.
+/// The intent overlay of the whole map as the session's viewer sees it.
 #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]
 pub struct ZoneMaterial {
     #[storage(2, read_only)]
-    pub zone_map: Handle<ShaderStorageBuffer>,
-    pub zone_data: Vec<ZonePointData>,
+    zone_map: Handle<ShaderStorageBuffer>,
+    zone_data: Vec<ZonePointData>,
     #[uniform(3)]
     pub width: u32,
     #[uniform(4)]
@@ -40,15 +40,17 @@ pub struct ZoneMaterial {
     #[uniform(5)]
     palette: [Vec4; IntentKind::COUNT],
     #[uniform(6)]
-    pub spectator: u32,
+    spectator: u32,
+    /// The session's player swarm, or `None` when a spectator views every swarm.
+    viewer: Option<SwarmId>,
 }
 
 impl ZoneMaterial {
     pub fn new(width: u32, height: u32, buffers: &mut Assets<ShaderStorageBuffer>) -> ZoneMaterial {
-        let zone_data = vec![ZonePointData::new(); (width * height) as usize];
+        let cells = (width * height) as usize;
         ZoneMaterial {
-            zone_map: buffers.add(ShaderStorageBuffer::from(vec![0u32; zone_data.len()])),
-            zone_data,
+            zone_map: buffers.add(ShaderStorageBuffer::from(vec![0u32; cells])),
+            zone_data: vec![ZonePointData::default(); cells],
             width,
             height,
             palette: IntentKind::ALL.map(|kind| {
@@ -56,101 +58,84 @@ impl ZoneMaterial {
                 Vec4::new(color.red, color.green, color.blue, color.alpha)
             }),
             spectator: 0,
+            viewer: Some(SwarmId::PLAYER),
         }
     }
 
-    pub fn at_zone_mut(&mut self, x: u32, y: u32) -> Option<&mut ZonePointData> {
-        if x >= self.width || y >= self.height {
-            None
-        } else {
-            Some(&mut self.zone_data[(y * self.width + x) as usize])
+    /// What the overlay shows at intent-grid `point`, or `None` off the map.
+    pub fn shown_at(&self, point: IVec2) -> Option<ZonePointData> {
+        self.index(point).map(|index| self.zone_data[index])
+    }
+
+    /// Show every cell of `grid` to `viewer`, a player swarm or a spectator (`None`).
+    pub fn rebuild(&mut self, grid: &IntentGrid, viewer: Option<SwarmId>) {
+        self.viewer = viewer;
+        self.spectator = u32::from(viewer.is_none());
+        self.zone_data.fill(ZonePointData::default());
+        for (point, cell) in grid.iter_active_cells() {
+            self.show(point, cell);
         }
+    }
+
+    /// Copy the overlay into the shader's storage buffer.
+    pub fn upload(&self, buffers: &mut Assets<ShaderStorageBuffer>) {
+        let packed = self
+            .zone_data
+            .iter()
+            .map(|point| point.packed())
+            .collect::<Vec<_>>();
+        buffers
+            .get_mut(&self.zone_map)
+            .expect("zone storage buffer handle must remain valid")
+            .set_data(packed);
+    }
+
+    fn show(&mut self, point: IVec2, cell: &IntentCell) {
+        if let Some(index) = self.index(point) {
+            self.zone_data[index] = ZonePointData::visible(cell, self.viewer);
+        }
+    }
+
+    /// Storage index of intent-grid `point`. Storage rows run from the top of the map.
+    fn index(&self, point: IVec2) -> Option<usize> {
+        let (width, height) = (self.width as i32, self.height as i32);
+        let x = point.x + width / 2;
+        let y = height - 1 - (point.y + height / 2);
+        ((0..width).contains(&x) && (0..height).contains(&y)).then(|| (y * width + x) as usize)
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ZonePointData {
-    /// Packed presence and ownership bits in [`IntentKind::index`] order.
-    pub active: u32,
-}
-
+/// Intent kinds the overlay draws in one cell, as [`IntentKind::bit`] masks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u32)]
-pub enum ZoneOwnership {
-    #[default]
-    Absent = 0,
-    Player = 1,
-    Opponent = 2,
-    Overlap = 3,
-}
-
-impl Default for ZonePointData {
-    fn default() -> Self {
-        Self::new()
-    }
+pub struct ZonePointData {
+    /// Orders of the viewing player's swarm, or of [`SwarmId::PLAYER`] for a spectator.
+    pub first: u8,
+    /// Orders of every other swarm, which only a spectator sees.
+    pub second: u8,
 }
 
 impl ZonePointData {
-    pub fn new() -> Self {
-        Self { active: 0 }
-    }
-
-    /// Set one intent-kind presence bit.
-    pub fn set_present(&mut self, kind_index: u32, present: bool) {
-        assert!(
-            kind_index < IntentKind::COUNT as u32,
-            "kind_index out of range"
-        );
-        let bit = 1 << kind_index;
-        if present {
-            self.active |= bit;
-        } else {
-            self.active &= !bit;
+    /// The orders at `cell` that `viewer` sees: a player swarm sees only its own,
+    /// while a spectator (`None`) sees every swarm's.
+    fn visible(cell: &IntentCell, viewer: Option<SwarmId>) -> Self {
+        let Some(player) = viewer else {
+            return Self {
+                first: cell.owned_mask(SwarmId::PLAYER),
+                second: IntentKind::ALL
+                    .into_iter()
+                    .filter(|&kind| cell.owners(kind).any(|owner| owner != SwarmId::PLAYER))
+                    .fold(0, |mask, kind| mask | kind.bit()),
+            };
+        };
+        Self {
+            first: cell.owned_mask(player),
+            second: 0,
         }
     }
 
-    /// Read one intent-kind presence bit.
-    pub fn present(&self, kind_index: u32) -> bool {
-        assert!(
-            kind_index < IntentKind::COUNT as u32,
-            "kind_index out of range"
-        );
-        (self.active & (1 << kind_index)) != 0
-    }
-
-    pub fn set_ownership(&mut self, kind_index: u32, ownership: ZoneOwnership) {
-        assert!(
-            kind_index < IntentKind::COUNT as u32,
-            "kind_index out of range"
-        );
-        let shift = IntentKind::COUNT as u32 + kind_index * 2;
-        self.active = (self.active & !(0b11 << shift)) | ((ownership as u32) << shift);
-    }
-
-    pub fn ownership(&self, kind_index: u32) -> ZoneOwnership {
-        assert!(
-            kind_index < IntentKind::COUNT as u32,
-            "kind_index out of range"
-        );
-        let shift = IntentKind::COUNT as u32 + kind_index * 2;
-        match (self.active >> shift) & 0b11 {
-            0 => ZoneOwnership::Absent,
-            1 => ZoneOwnership::Player,
-            2 => ZoneOwnership::Opponent,
-            3 => ZoneOwnership::Overlap,
-            _ => unreachable!(),
-        }
-    }
-}
-
-fn zone_ownership(cell: &IntentCell, kind: IntentKind) -> ZoneOwnership {
-    let player = cell.has_owned(kind, SwarmId::PLAYER);
-    let opponent = cell.owners(kind).any(|swarm| swarm != SwarmId::PLAYER);
-    match (player, opponent) {
-        (false, false) => ZoneOwnership::Absent,
-        (true, false) => ZoneOwnership::Player,
-        (false, true) => ZoneOwnership::Opponent,
-        (true, true) => ZoneOwnership::Overlap,
+    /// Shader layout: `first` in bits 0..=3 and `second` in bits 4..=7.
+    fn packed(self) -> u32 {
+        u32::from(self.first) | u32::from(self.second) << IntentKind::COUNT
     }
 }
 
@@ -219,72 +204,42 @@ pub fn apply_player_intent(
     })
 }
 
-/// Drains render-dirty cells from [`IntentGrid`] and mirrors them into the
-/// [`ZoneMaterial`] GPU buffer. Projection dirty state remains available to
+/// Drains render-dirty cells from [`IntentGrid`] and mirrors what the session's
+/// viewer sees of them into the [`ZoneMaterial`] GPU buffer, rebuilding every
+/// cell when the viewer changes. Projection dirty state remains available to
 /// simulation consumers.
 pub fn mirror_intent_to_zone_material_system(
     mut zone_mats: ResMut<Assets<ZoneMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
     zone_handle: Query<&ZoneMaterialHandleComponent>,
     mut intent_grid: ResMut<IntentGrid>,
-    rules: Option<Res<SessionRules>>,
+    rules: Res<SessionRules>,
 ) {
     let Ok(handle) = zone_handle.single() else {
         return;
     };
     let dirty = intent_grid.drain_render_dirty();
-    let spectator = u32::from(rules.is_some_and(|rules| rules.spectator()));
-    if dirty.is_empty()
-        && zone_mats
-            .get(&handle.handle)
-            .is_none_or(|material| material.spectator == spectator)
-    {
+    let viewer = rules.player_swarm;
+    let viewer_changed = zone_mats
+        .get(&handle.handle)
+        .is_some_and(|material| material.viewer != viewer);
+    if dirty.is_empty() && !viewer_changed {
         return;
     }
-    let mat = zone_mats
+    let material = zone_mats
         .get_mut(&handle.handle)
         .expect("Zone material handle must be valid");
-    mat.spectator = spectator;
-    if dirty.is_empty() {
-        return;
-    }
-
-    for point in dirty {
-        let Some(idx) =
-            zone_buffer_index_from_grid_point(point, intent_grid.width(), intent_grid.height())
-        else {
-            continue;
-        };
-
-        let cell = intent_grid
-            .cell(point)
-            .expect("dirty point must be in-bounds");
-
-        if let Some(zone_data) = mat.at_zone_mut(idx.x as u32, idx.y as u32) {
-            for kind in IntentKind::ALL {
-                zone_data.set_present(kind.index() as u32, cell.has(kind));
-                zone_data.set_ownership(kind.index() as u32, zone_ownership(cell, kind));
-            }
+    if viewer_changed {
+        material.rebuild(&intent_grid, viewer);
+    } else {
+        for point in dirty {
+            let cell = intent_grid
+                .cell(point)
+                .expect("dirty point must be in-bounds");
+            material.show(point, cell);
         }
     }
-
-    let zone_map = mat.zone_map.clone();
-    let packed_zone_data = mat
-        .zone_data
-        .iter()
-        .map(|cell| cell.active)
-        .collect::<Vec<_>>();
-    buffers
-        .get_mut(&zone_map)
-        .expect("zone storage buffer handle must remain valid")
-        .set_data(packed_zone_data);
-}
-
-fn zone_buffer_index_from_grid_point(point: IVec2, width: i32, height: i32) -> Option<IVec2> {
-    let half = ivec2(width / 2, height / 2);
-    let mut idx = point + half;
-    idx.y = height - idx.y - 1;
-    (idx.x >= 0 && idx.x < width && idx.y >= 0 && idx.y < height).then_some(idx)
+    material.upload(&mut buffers);
 }
 
 pub fn get_zone_pos_from_world(world_pos: Vec2) -> IVec2 {
@@ -304,70 +259,81 @@ mod tests {
         SwarmReachabilityMap::new(grid, [], [(SwarmId::PLAYER, Vec2::ZERO)]).unwrap()
     }
 
-    #[test]
-    fn presence_bits_do_not_corrupt_each_other() {
-        let mut point = ZonePointData::new();
-        point.set_present(0, true);
-        point.set_present(2, true);
+    const ENEMY: SwarmId = SwarmId(9);
+    const SHARED: IVec2 = IVec2::new(1, -1);
+    const ENEMY_ONLY: IVec2 = IVec2::new(-2, 1);
 
-        assert!(point.present(0));
-        assert!(!point.present(1));
-        assert!(point.present(2));
-        assert!(!point.present(3));
-
-        point.set_present(0, false);
-        assert!(!point.present(0));
-        assert!(point.present(2));
-    }
-
-    #[test]
-    fn ownership_bits_do_not_corrupt_presence_or_other_layers() {
-        let mut point = ZonePointData::new();
-        point.set_present(IntentKind::Gather.index() as u32, true);
-        point.set_present(IntentKind::Defend.index() as u32, true);
-        point.set_ownership(IntentKind::Gather.index() as u32, ZoneOwnership::Player);
-        point.set_ownership(IntentKind::Defend.index() as u32, ZoneOwnership::Overlap);
-
-        assert!(point.present(IntentKind::Gather.index() as u32));
-        assert!(point.present(IntentKind::Defend.index() as u32));
-        assert_eq!(
-            point.ownership(IntentKind::Gather.index() as u32),
-            ZoneOwnership::Player
-        );
-        assert_eq!(
-            point.ownership(IntentKind::Defend.index() as u32),
-            ZoneOwnership::Overlap
-        );
-        assert_eq!(
-            point.ownership(IntentKind::Build.index() as u32),
-            ZoneOwnership::Absent
-        );
-    }
-
-    #[test]
-    fn render_ownership_distinguishes_player_opponent_absent_and_overlap() {
+    /// Both swarms paint Defend in `SHARED`, where the player also paints Gather
+    /// and the enemy Build; only the enemy paints Corridor in `ENEMY_ONLY`.
+    fn contested_grid() -> IntentGrid {
         let mut grid = IntentGrid::new(5, 5);
-        let cell = ivec2(1, -1);
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Build, SwarmId(9));
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, SwarmId(9));
-        let cell = grid.cell(cell).unwrap();
+        grid.paint(SHARED, IntentKind::Gather, SwarmId::PLAYER);
+        grid.paint(SHARED, IntentKind::Defend, SwarmId::PLAYER);
+        grid.paint(SHARED, IntentKind::Build, ENEMY);
+        grid.paint(SHARED, IntentKind::Defend, ENEMY);
+        grid.paint(ENEMY_ONLY, IntentKind::Corridor, ENEMY);
+        grid
+    }
+
+    fn rows(first: &[IntentKind], second: &[IntentKind]) -> ZonePointData {
+        let mask = |kinds: &[IntentKind]| kinds.iter().fold(0, |mask, kind| mask | kind.bit());
+        ZonePointData {
+            first: mask(first),
+            second: mask(second),
+        }
+    }
+
+    #[test]
+    fn players_see_only_their_own_orders_while_spectators_see_every_swarm() {
+        let grid = contested_grid();
+        let shared = grid.cell(SHARED).unwrap();
+        let enemy_only = grid.cell(ENEMY_ONLY).unwrap();
+
         assert_eq!(
-            zone_ownership(cell, IntentKind::Gather),
-            ZoneOwnership::Player
+            ZonePointData::visible(shared, Some(SwarmId::PLAYER)),
+            rows(&[IntentKind::Gather, IntentKind::Defend], &[])
         );
         assert_eq!(
-            zone_ownership(cell, IntentKind::Build),
-            ZoneOwnership::Opponent
+            ZonePointData::visible(enemy_only, Some(SwarmId::PLAYER)),
+            ZonePointData::default()
         );
         assert_eq!(
-            zone_ownership(cell, IntentKind::Defend),
-            ZoneOwnership::Overlap
+            ZonePointData::visible(shared, Some(ENEMY)),
+            rows(&[IntentKind::Build, IntentKind::Defend], &[])
         );
         assert_eq!(
-            zone_ownership(cell, IntentKind::Corridor),
-            ZoneOwnership::Absent
+            ZonePointData::visible(shared, None),
+            rows(
+                &[IntentKind::Gather, IntentKind::Defend],
+                &[IntentKind::Build, IntentKind::Defend]
+            )
+        );
+        assert_eq!(
+            ZonePointData::visible(enemy_only, None),
+            rows(&[], &[IntentKind::Corridor])
+        );
+    }
+
+    #[test]
+    fn rebuilding_for_a_new_viewer_replaces_every_cell() {
+        let grid = contested_grid();
+        let mut buffers = Assets::<ShaderStorageBuffer>::default();
+        let mut material = ZoneMaterial::new(5, 5, &mut buffers);
+
+        material.rebuild(&grid, None);
+        assert_eq!(
+            material.shown_at(ENEMY_ONLY),
+            Some(rows(&[], &[IntentKind::Corridor]))
+        );
+
+        material.rebuild(&grid, Some(SwarmId::PLAYER));
+        assert_eq!(
+            material.shown_at(SHARED),
+            Some(rows(&[IntentKind::Gather, IntentKind::Defend], &[]))
+        );
+        assert_eq!(
+            material.shown_at(ENEMY_ONLY),
+            Some(ZonePointData::default())
         );
     }
 
@@ -376,7 +342,7 @@ mod tests {
         for kind in IntentKind::ALL {
             let mut grid = IntentGrid::new(5, 5);
             let reachability = reachability(&grid);
-            let cell = ivec2(1, -1);
+            let cell = IVec2::new(1, -1);
             let opponent = SwarmId(9);
             grid.paint(cell, kind, opponent);
             assert_eq!(
@@ -463,14 +429,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_point_reports_every_kind_absent() {
-        let point = ZonePointData::new();
-        for kind_index in 0..IntentKind::COUNT as u32 {
-            assert!(!point.present(kind_index));
-        }
-    }
-
-    #[test]
     fn zone_material_uses_alpha_blending_so_empty_pixels_show_background() {
         let mut buffers = Assets::<ShaderStorageBuffer>::default();
         let material = ZoneMaterial::new(2, 2, &mut buffers);
@@ -480,19 +438,11 @@ mod tests {
 
     #[test]
     fn centered_intent_points_map_to_gpu_buffer_indices() {
-        let grid = IntentGrid::new(crate::MAP_WIDTH as i32, crate::MAP_HEIGHT as i32);
+        let mut buffers = Assets::<ShaderStorageBuffer>::default();
+        let material = ZoneMaterial::new(crate::MAP_WIDTH, crate::MAP_HEIGHT, &mut buffers);
 
-        assert_eq!(
-            zone_buffer_index_from_grid_point(IVec2::new(-500, -500), grid.width(), grid.height()),
-            Some(IVec2::new(0, 999))
-        );
-        assert_eq!(
-            zone_buffer_index_from_grid_point(IVec2::new(499, 499), grid.width(), grid.height()),
-            Some(IVec2::new(999, 0))
-        );
-        assert_eq!(
-            zone_buffer_index_from_grid_point(IVec2::new(500, 0), grid.width(), grid.height()),
-            None
-        );
+        assert_eq!(material.index(IVec2::new(-500, -500)), Some(999 * 1000));
+        assert_eq!(material.index(IVec2::new(499, 499)), Some(999));
+        assert_eq!(material.index(IVec2::new(500, 0)), None);
     }
 }

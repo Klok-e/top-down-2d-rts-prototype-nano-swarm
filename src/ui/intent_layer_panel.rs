@@ -12,7 +12,7 @@ use bevy::ui::{
 
 use crate::{
     intent::{BrushSelection, IntentKind},
-    nanobot::{MatchOutcome, SwarmId, swarm_presentation_color},
+    nanobot::MatchOutcome,
     session::SessionRules,
     ui::ui_setup::FontsResource,
     zones::zone_color,
@@ -145,13 +145,6 @@ pub fn setup_intent_layer_panel(
 
             if !rules.spectator() {
                 parent.spawn(legend_row()).with_children(|row| {
-                    for (label, color) in [
-                        ("Solid · Your swarm", swarm_presentation_color(SwarmId(0))),
-                        ("/ hatch · Opponent", swarm_presentation_color(SwarmId(1))),
-                        ("Two rows · Both swarms", Color::WHITE),
-                    ] {
-                        row.spawn(panel_text(label, font, 13.0, color));
-                    }
                     row.spawn((
                         panel_text(ERASE_HINT, font, 13.0, Color::srgb(0.76, 0.80, 0.85)),
                         IntentBrushHint,

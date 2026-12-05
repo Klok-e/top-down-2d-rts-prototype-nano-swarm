@@ -21,8 +21,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     session::SessionRules,
     ui::{UiHandling, check_ui_interaction},
     zones::{
-        BrushFeedback, BrushHover, ZoneMaterial, ZoneMaterialHandleComponent, ZoneOwnership,
-        ZonePointData, mirror_intent_to_zone_material_system, zone_brush_system,
+        BrushFeedback, BrushHover, ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData,
+        mirror_intent_to_zone_material_system, zone_brush_system,
     },
 };
 
@@ -155,16 +155,6 @@ fn clear_mouse(app: &mut App) {
     app.insert_resource(ButtonInput::<MouseButton>::default());
 }
 
-/// Map a centered grid cell to its linear index inside the GPU
-/// buffer. The mirror system applies the same `y = height - y - 1`
-/// flip the production code uses.
-fn cell_buffer_index(cell: IVec2) -> usize {
-    let half = IVec2::new(MAP_WIDTH as i32 / 2, MAP_HEIGHT as i32 / 2);
-    let mut idx = cell + half;
-    idx.y = MAP_HEIGHT as i32 - idx.y - 1;
-    (idx.y as usize) * (MAP_WIDTH as usize) + (idx.x as usize)
-}
-
 /// Read the [`ZonePointData`] the mirror pass wrote for `cell`.
 fn zone_cell(app: &App, material_entity: Entity, cell: IVec2) -> ZonePointData {
     let zone_handle = app
@@ -178,7 +168,17 @@ fn zone_cell(app: &App, material_entity: Entity, cell: IVec2) -> ZonePointData {
     let zone_mat = zone_mats
         .get(&zone_handle)
         .expect("zone material must still be alive after the mirror pass");
-    zone_mat.zone_data[cell_buffer_index(cell)]
+    zone_mat
+        .shown_at(cell)
+        .expect("the cell must be on the overlay")
+}
+
+/// The overlay of one cell where the player sees only their own `kinds`.
+fn own_orders(kinds: &[IntentKind]) -> ZonePointData {
+    ZonePointData {
+        first: kinds.iter().fold(0, |mask, kind| mask | kind.bit()),
+        second: 0,
+    }
 }
 
 #[test]
@@ -226,20 +226,11 @@ fn scripted_mouse_paint_writes_visible_zone_overlay_at_cursor() {
         }
     }
 
-    let cell = zone_cell(&app, material_entity, cursor_cell);
-    assert!(
-        cell.present(IntentKind::Gather.index() as u32),
-        "ZoneMaterial must mirror Gather presence after paint"
+    assert_eq!(
+        zone_cell(&app, material_entity, cursor_cell),
+        own_orders(&[IntentKind::Gather]),
+        "ZoneMaterial must mirror only the painted Gather layer"
     );
-    for kind in IntentKind::ALL {
-        if kind == IntentKind::Gather {
-            continue;
-        }
-        assert!(
-            !cell.present(kind.index() as u32),
-            "non-painted layer {kind:?} must remain absent"
-        );
-    }
 }
 
 #[test]
@@ -261,10 +252,10 @@ fn scripted_mouse_paint_off_world_does_not_touch_zone_overlay() {
     let grid = app.world().resource::<IntentGrid>();
     assert_eq!(grid.render_dirty_count(), 0);
 
-    let cell = zone_cell(&app, material_entity, IVec2::new(0, 0));
-    for kind in IntentKind::ALL {
-        assert!(!cell.present(kind.index() as u32));
-    }
+    assert_eq!(
+        zone_cell(&app, material_entity, IVec2::new(0, 0)),
+        ZonePointData::default()
+    );
 }
 
 #[test]
@@ -467,11 +458,10 @@ fn scripted_layer_switch_then_paint_writes_second_layer_at_same_cell() {
     assert!(cell.has(IntentKind::Gather));
     assert!(cell.has(IntentKind::Defend));
 
-    let cell = zone_cell(&app, material_entity, IVec2::new(0, 0));
-    assert!(cell.present(IntentKind::Gather.index() as u32));
-    assert!(cell.present(IntentKind::Defend.index() as u32));
-    assert!(!cell.present(IntentKind::Build.index() as u32));
-    assert!(!cell.present(IntentKind::Corridor.index() as u32));
+    assert_eq!(
+        zone_cell(&app, material_entity, IVec2::new(0, 0)),
+        own_orders(&[IntentKind::Gather, IntentKind::Defend])
+    );
 }
 
 #[test]
@@ -503,11 +493,10 @@ fn scripted_right_mouse_erase_clears_visible_bit_at_cursor() {
         "Gather must be removed from the cell after a one-frame right-click"
     );
 
-    let cell = zone_cell(&app, material_entity, IVec2::new(0, 0));
-    assert!(!cell.present(IntentKind::Gather.index() as u32));
-    for kind in IntentKind::ALL {
-        assert!(!cell.present(kind.index() as u32));
-    }
+    assert_eq!(
+        zone_cell(&app, material_entity, IVec2::new(0, 0)),
+        ZonePointData::default()
+    );
 }
 
 #[test]
@@ -617,9 +606,10 @@ fn scripted_player_erase_preserves_enemy_paint_at_cursor() {
         vec![enemy],
         "player erase must preserve enemy-owned Gather paint"
     );
-    assert!(
-        zone_cell(&app, material_entity, cell).present(IntentKind::Gather.index() as u32),
-        "enemy paint must remain visible after player erase",
+    assert_eq!(
+        zone_cell(&app, material_entity, cell),
+        ZonePointData::default(),
+        "enemy paint must stay hidden from the player"
     );
 }
 
@@ -656,9 +646,9 @@ fn scripted_player_paints_and_erases_independent_overlap_for_every_kind() {
         );
         assert!(painted.has_owned(kind, enemy), "enemy {kind:?} must remain");
         assert_eq!(
-            zone_cell(&app, material_entity, cursor_cell).ownership(kind.index() as u32),
-            ZoneOwnership::Overlap,
-            "overlay must show both swarms for {kind:?}"
+            zone_cell(&app, material_entity, cursor_cell),
+            own_orders(&[kind]),
+            "overlay must show only the player's {kind:?}"
         );
 
         press_mouse(&mut app, MouseButton::Right);
@@ -679,11 +669,44 @@ fn scripted_player_paints_and_erases_independent_overlap_for_every_kind() {
             "erase must preserve enemy {kind:?}"
         );
         assert_eq!(
-            zone_cell(&app, material_entity, cursor_cell).ownership(kind.index() as u32),
-            ZoneOwnership::Opponent,
-            "overlay must retain enemy {kind:?}"
+            zone_cell(&app, material_entity, cursor_cell),
+            ZonePointData::default(),
+            "overlay must hide the remaining enemy {kind:?}"
         );
     }
+}
+
+#[test]
+fn overlay_follows_a_viewer_change_without_new_paint() {
+    let mut app = build_app();
+    let material_entity = spawn_zone_material(&mut app);
+    let cell = IVec2::ZERO;
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(cell, IntentKind::Defend, SwarmId(11));
+    app.update();
+    assert_eq!(
+        zone_cell(&app, material_entity, cell),
+        ZonePointData::default()
+    );
+
+    app.world_mut().resource_mut::<SessionRules>().player_swarm = None;
+    app.update();
+    assert_eq!(
+        zone_cell(&app, material_entity, cell),
+        ZonePointData {
+            first: 0,
+            second: IntentKind::Defend.bit(),
+        },
+        "a spectator sees enemy paint that was hidden from the player"
+    );
+
+    app.world_mut().resource_mut::<SessionRules>().player_swarm = Some(SwarmId::PLAYER);
+    app.update();
+    assert_eq!(
+        zone_cell(&app, material_entity, cell),
+        ZonePointData::default()
+    );
 }
 
 #[test]
@@ -724,8 +747,10 @@ fn scripted_paint_at_world_corner_lands_in_corner_cell() {
     press_mouse(&mut app, MouseButton::Left);
     app.update();
 
-    let cell = zone_cell(&app, material_entity, corner_cell);
-    assert!(cell.present(IntentKind::Gather.index() as u32));
+    assert_eq!(
+        zone_cell(&app, material_entity, corner_cell),
+        own_orders(&[IntentKind::Gather])
+    );
 
     let grid = app.world().resource::<IntentGrid>();
     let cell = grid

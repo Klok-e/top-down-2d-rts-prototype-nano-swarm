@@ -1,4 +1,4 @@
-use crate::harness::{TestContext, TestFlow};
+use crate::harness::{TestContext, TestFlow, rendered_zone};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::MatchOutcome,
@@ -65,26 +65,58 @@ pub fn scenario_menu(ctx: &mut TestContext) -> TestFlow {
     TestFlow::Exit
 }
 
+/// Swarm 0's home as the session frames it, then Swarm 1's home, whose orders
+/// a spectator also sees.
 pub fn ai_battle_spectator(ctx: &mut TestContext) -> TestFlow {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{StrategicController, SwarmId};
-    if ctx.frame == 2 {
-        assert_eq!(
-            ctx.world.resource::<ScenarioSelection>().current,
-            Scenario::AiBattle
-        );
-        assert_eq!(
-            ctx.world
-                .query::<(&SwarmId, &StrategicController)>()
-                .iter(ctx.world)
-                .count(),
-            2
-        );
-        return TestFlow::Screenshot("ai_battle_spectator".into());
+    use top_down_2d_rts_prototype_nano_swarm::{
+        MainCamera,
+        intent::IntentGrid,
+        nanobot::{StrategicController, SwarmId},
+        scenario::{OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, cell_origin},
+    };
+    match ctx.frame {
+        2 => {
+            assert_eq!(
+                ctx.world.resource::<ScenarioSelection>().current,
+                Scenario::AiBattle
+            );
+            assert_eq!(
+                ctx.world
+                    .query::<(&SwarmId, &StrategicController)>()
+                    .iter(ctx.world)
+                    .count(),
+                2
+            );
+            TestFlow::Screenshot("ai_battle_spectator".into())
+        }
+        3 => {
+            let center = (cell_origin(OPPONENT_CELL) + cell_origin(OPPONENT_DEPOSIT_CELL)) / 2.0;
+            let mut camera = ctx
+                .world
+                .query_filtered::<&mut Transform, With<MainCamera>>()
+                .single_mut(ctx.world)
+                .expect("one main camera");
+            camera.translation = center.extend(camera.translation.z);
+            TestFlow::Continue
+        }
+        5 => {
+            let painted = ctx
+                .world
+                .resource::<IntentGrid>()
+                .iter_active_cells()
+                .map(|(cell, _)| cell)
+                .collect::<Vec<_>>();
+            assert!(
+                painted
+                    .into_iter()
+                    .any(|cell| rendered_zone(ctx.world, cell).second != 0),
+                "a spectator must see Swarm 1's orders"
+            );
+            TestFlow::Screenshot("ai_battle_spectator_swarm_1".into())
+        }
+        6.. => TestFlow::Exit,
+        _ => TestFlow::Continue,
     }
-    if ctx.frame > 2 {
-        return TestFlow::Exit;
-    }
-    TestFlow::Continue
 }
 
 /// Both spectator blocks with live demand and Production lines 90 seconds in,

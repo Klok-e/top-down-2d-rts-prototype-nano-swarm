@@ -11,16 +11,6 @@ var<uniform> palette: array<vec4<f32>, 4>;
 @group(2) @binding(6)
 var<uniform> spectator: u32;
 
-fn owned_layers(value: u32, side: u32) -> u32 {
-    // Collapse one bit from each two-bit owner field into a kind mask.
-    let owners = value >> (4u + side);
-    let layers = (owners & 1u)
-        | ((owners >> 1u) & 2u)
-        | ((owners >> 2u) & 4u)
-        | ((owners >> 3u) & 8u);
-    return layers & value;
-}
-
 fn intent_color(layers: u32, local_x: f32) -> vec3<f32> {
     let count = countOneBits(layers);
     var remaining = min(u32(local_x * f32(count)), count - 1u);
@@ -59,11 +49,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let x = min(u32(grid.x), width - 1u);
     let y = min(u32(grid.y), height - 1u);
     let value = zone_map[y * width + x];
-    let first = owned_layers(value, 0u);
-    let second = owned_layers(value, 1u);
-    if (first | second) == 0u {
+    if value == 0u {
         return vec4<f32>(0.0);
     }
+    // Kind masks: the first swarm's in bits 0..=3 and, for spectators, every
+    // other swarm's in bits 4..=7.
+    let first = value & 15u;
+    let second = value >> 4u;
 
     // Each swarm gets its own row when both paint the cell. Divide each row
     // into equal swatches of its active kinds, in palette order.
@@ -72,8 +64,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let use_second = first == 0u || (overlap && local.y >= 0.5);
     let color = intent_color(select(first, second, use_second), local.x);
 
+    // A player sees only their own orders, as solid fill. Spectators see both
+    // swarms hatched in opposite directions.
     var fill = 0.11;
-    if use_second || spectator != 0u {
+    if spectator != 0u {
         let direction = select(-1.0, 1.0, use_second);
         let stripe = abs(fract((local.x + local.y * direction) * 4.0) - 0.5);
         let softness = clamp((pixel.x + pixel.y) * 2.0, 0.01, 0.15);

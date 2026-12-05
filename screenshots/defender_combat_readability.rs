@@ -13,10 +13,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     terrain::RockFormation,
     ui::match_banner::MatchBannerRoot,
-    zones::ZoneOwnership,
+    zones::ZonePointData,
 };
 
-use crate::harness::{TestContext, TestFlow, assert_rendered_zone_ownership, clear_intent};
+use crate::harness::{TestContext, TestFlow, assert_rendered_zone, clear_intent};
 
 const CENTER_CELL: IVec2 = IVec2::new(0, 5);
 const OPPONENT_CHARGER_CELL: IVec2 = IVec2::new(1, 5);
@@ -179,6 +179,19 @@ fn setup_scene(world: &mut World) {
     ));
 }
 
+/// Standard shows the player only their own Defend paint, never the opponent's.
+fn assert_only_player_paint_rendered(world: &mut World) {
+    assert_rendered_zone(
+        world,
+        CENTER_CELL,
+        ZonePointData {
+            first: IntentKind::Defend.bit(),
+            second: 0,
+        },
+    );
+    assert_rendered_zone(world, OPPONENT_CHARGER_CELL, ZonePointData::default());
+}
+
 fn assert_front_state(world: &mut World, require_rotation: bool) {
     let mut player_responders = 0;
     let mut opponent_responders = 0;
@@ -272,12 +285,7 @@ pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
                 .count()
                 == 2
         );
-        assert_rendered_zone_ownership(
-            ctx.world,
-            CENTER_CELL,
-            IntentKind::Defend,
-            ZoneOwnership::Overlap,
-        );
+        assert_only_player_paint_rendered(ctx.world);
         assert_front_state(ctx.world, true);
         return TestFlow::Screenshot("defender_combat_early".to_string());
     }
@@ -286,12 +294,7 @@ pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
     }
     if ctx.frame == 125 {
         focus_camera(ctx.world);
-        assert_rendered_zone_ownership(
-            ctx.world,
-            CENTER_CELL,
-            IntentKind::Defend,
-            ZoneOwnership::Overlap,
-        );
+        assert_only_player_paint_rendered(ctx.world);
         assert_front_state(ctx.world, true);
         return TestFlow::Screenshot("defender_combat_rotation".to_string());
     }
