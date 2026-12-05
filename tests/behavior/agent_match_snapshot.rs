@@ -137,8 +137,13 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
 #[test]
 fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() {
     use bevy::prelude::*;
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::PowerLine, tuning::Tuning};
 
     let mut app = App::new();
+    let tuning = Tuning::default()
+        .with_value("power.power_line_health", 23.0)
+        .unwrap();
+    app.insert_resource(tuning.clone());
     let dead_target = app.world_mut().spawn_empty().id();
     assert!(app.world_mut().despawn(dead_target));
     let deposit = app
@@ -223,6 +228,15 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
                 .with_work_remaining(11),
             OwnerSwarm(opponent_swarm),
             Transform::from_xyz(60.0, -30.0, 0.0),
+        ))
+        .id();
+    let line = app
+        .world_mut()
+        .spawn((
+            PowerLine,
+            Structure::with_tuning(StructureKind::PowerLine, &tuning),
+            OwnerSwarm(player_swarm),
+            Transform::default(),
         ))
         .id();
     let worker = app
@@ -397,6 +411,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     assert_eq!(by_id(build_site)["build_site"]["required_materials"], 20);
     assert_eq!(by_id(planned)["planned_structure"]["completed_work"], 29);
     assert_eq!(by_id(planned)["planned_structure"]["total_work"], 40);
+    assert!(by_id(planned)["powered"].is_null());
+    assert_eq!(
+        by_id(line)["health"],
+        serde_json::json!({"current": 23, "max": 23})
+    );
 
     assert_eq!(execution["deposits"]["items"][0]["id"], deposit.to_bits());
     assert_eq!(

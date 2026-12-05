@@ -286,7 +286,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                 "kind": kind,
                 "health": structure.map(|structure| serde_json::json!({
                     "current": structure.health,
-                    "max": world.resource::<crate::tuning::Tuning>().construction.max_health,
+                    "max": structure.kind.max_health(world.resource::<crate::tuning::Tuning>()),
                 })),
                 "maintenance_age_ticks": structure.map(|structure| structure.ticks_since_maintained),
                 "charger": charger.map(|charger| serde_json::json!({
@@ -304,8 +304,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                     || line
                     || facility.is_some())
                 .then(|| {
-                    planned.is_none()
-                        && crate::nanobot::is_powered(
+                    crate::nanobot::is_powered(
                             world.get_resource::<crate::nanobot::PowerNetworks>(),
                             entity,
                         )

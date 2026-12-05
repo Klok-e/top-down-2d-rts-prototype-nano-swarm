@@ -420,7 +420,9 @@ pub(crate) fn planned_visual_components(
     world_pos: Vec2,
 ) -> (Sprite, Transform, StructureVisual) {
     StructureVisual::planned(kind).components(
-        structure_sprites.handle(kind, StructureVisualState::Planned),
+        structure_sprites
+            .handle(kind, StructureVisualState::Planned)
+            .expect("plan has sprite art"),
         kind.footprint_transform(world_pos.extend(GAMEPLAY_SPRITE_Z)),
     )
 }

@@ -37,6 +37,7 @@ use super::{
     PowerStation, ProductionFacility, Structure, SupportCondition, Swarm, SwarmId,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
+    placement::footprint_covered_by,
     planned_visual_components,
     power::{EDGE_NEIGHBOURS, connect, footprint_cells, nav_cell_center, shortfall_window},
 };
@@ -112,9 +113,15 @@ struct CellMap<'a> {
 
 impl CellMap<'_> {
     fn painted(&self, cell: IVec2) -> bool {
-        self.grid
-            .cell(world_to_cell(nav_cell_center(cell)))
-            .is_some_and(|paint| paint.has_owned(IntentKind::Build, self.swarm))
+        footprint_covered_by(
+            nav_cell_center(cell),
+            Vec2::splat(CELL_WIDTH / 2.0),
+            |zone| {
+                self.grid
+                    .cell(zone)
+                    .is_some_and(|paint| paint.has_owned(IntentKind::Build, self.swarm))
+            },
+        )
     }
 
     /// Open ground in the swarm's Build paint that no structure or plan holds.
@@ -322,15 +329,15 @@ pub fn power_auto_creation_system(
             .map(|node| (swarm, node.cells.clone()))
             .collect::<Vec<_>>();
         let (components, count) = connect(&shapes);
-        let mut has_station = vec![false; count];
+        let mut groups = vec![Vec::new(); count];
         for (node, &component) in nodes.iter().zip(&components) {
-            has_station[component] |= node.role == NodeRole::Station;
+            groups[component].push(node);
         }
-        let station_cells = nodes
+        let station_cells = groups
             .iter()
-            .zip(&components)
-            .filter(|(_, component)| has_station[**component])
-            .flat_map(|(node, _)| node.cells.iter().copied())
+            .filter(|group| group.iter().any(|node| node.role == NodeRole::Station))
+            .flatten()
+            .flat_map(|node| node.cells.iter().copied())
             .collect::<HashSet<_>>();
         let mut map = CellMap {
             grid: &grid,
@@ -344,16 +351,19 @@ pub fn power_auto_creation_system(
             terrain: &terrain,
         };
         let mut station_planned = station_plans.contains(&swarm);
-        let mut served = HashSet::new();
-        for (node, &component) in nodes.iter().zip(&components) {
-            if node.role != NodeRole::Consumer
-                || has_station[component]
-                || !served.insert(component)
-            {
+        for group in groups {
+            let Some(consumer) = group.iter().find(|node| node.role == NodeRole::Consumer) else {
+                continue;
+            };
+            if group.iter().any(|node| node.role == NodeRole::Station) {
                 continue;
             }
+            let cells = group
+                .iter()
+                .flat_map(|node| node.cells.iter().copied())
+                .collect::<Vec<_>>();
             if !station_cells.is_empty()
-                && let Some(path) = line_path(&map, &node.cells, &station_cells)
+                && let Some(path) = line_path(&map, &cells, &station_cells)
             {
                 for cell in path {
                     if map.own_lines.insert(cell) {
@@ -365,7 +375,7 @@ pub fn power_auto_creation_system(
             if station_planned {
                 continue;
             }
-            let sites = station_sites(&map, &node.cells, node.center);
+            let sites = station_sites(&map, &cells, consumer.center);
             let layout = layout.get_or_insert_with(|| access.snapshot());
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
@@ -380,12 +390,20 @@ pub fn power_auto_creation_system(
 
         // Only a shortfall after reaching capacity calls for another station.
         if let (false, Some(networks)) = (station_planned, networks.as_deref()) {
-            let starved = recent_shortfalls.iter().find_map(|member| {
-                networks
-                    .network_of(*member)
-                    .filter(|network| network.swarm == swarm)
-            });
-            if let Some(network) = starved {
+            let mut tried = HashSet::new();
+            let stockpiles = inputs
+                .stockpiles
+                .iter()
+                .filter(|(_, stockpile_owner)| stockpile_owner.0 == owner)
+                .map(|(transform, _)| transform.translation.truncate())
+                .collect::<Vec<_>>();
+            for network in recent_shortfalls
+                .iter()
+                .filter_map(|member| networks.network_of(*member))
+            {
+                if network.swarm != swarm || !tried.insert(network.members[0]) {
+                    continue;
+                }
                 let fallback = nodes
                     .iter()
                     .find(|node| network.members.contains(&node.entity))
@@ -394,12 +412,6 @@ pub fn power_auto_creation_system(
                     .iter()
                     .filter(|node| network.members.contains(&node.entity))
                     .flat_map(|node| node.cells.iter().copied())
-                    .collect::<Vec<_>>();
-                let stockpiles = inputs
-                    .stockpiles
-                    .iter()
-                    .filter(|(_, stockpile_owner)| stockpile_owner.0 == owner)
-                    .map(|(transform, _)| transform.translation.truncate())
                     .collect::<Vec<_>>();
                 let mut sites = station_sites(&map, &cells, fallback);
                 if !stockpiles.is_empty() {
@@ -416,13 +428,24 @@ pub fn power_auto_creation_system(
                     });
                 }
                 let layout = layout.get_or_insert_with(|| access.snapshot());
-                if let SiteChoice::Accepted(cell) =
-                    first_accepted(&access, layout, &grid, swarm, &sites)
-                {
-                    spawn_station_plan(&mut commands, &inputs, owner, cell, &tuning, layout, swarm);
-                    if let Some(shortfalls) = shortfalls.as_deref_mut() {
-                        shortfalls.forget_network(network);
+                match first_accepted(&access, layout, &grid, swarm, &sites) {
+                    SiteChoice::Accepted(cell) => {
+                        spawn_station_plan(
+                            &mut commands,
+                            &inputs,
+                            owner,
+                            cell,
+                            &tuning,
+                            layout,
+                            swarm,
+                        );
+                        if let Some(shortfalls) = shortfalls.as_deref_mut() {
+                            shortfalls.forget_network(network);
+                        }
+                        break;
                     }
+                    SiteChoice::Pending => break,
+                    SiteChoice::None => {}
                 }
             }
         }
@@ -568,5 +591,16 @@ mod tests {
         assert_eq!(sites[0], IVec2::new(1, 2));
         assert!(!sites.contains(&IVec2::new(2, 1)));
         assert_eq!(sites.len(), 3);
+    }
+
+    #[test]
+    fn a_line_cell_straddling_zones_requires_build_paint_on_both_sides() {
+        let cell = IVec2::new(7, 2);
+        let mut grid = IntentGrid::new(4, 4);
+        let occupied = HashSet::new();
+        assert!(grid.paint(IVec2::X, IntentKind::Build, SwarmId::PLAYER));
+        assert_eq!(map_with(&grid, &occupied, &[]).step_cost(cell), None);
+        assert!(grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER));
+        assert_eq!(map_with(&grid, &occupied, &[]).step_cost(cell), Some(1));
     }
 }

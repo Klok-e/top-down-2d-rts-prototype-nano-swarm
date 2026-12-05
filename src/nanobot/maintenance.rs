@@ -117,10 +117,21 @@ fn initialize_power_station_condition(
 fn initialize_power_line_condition(
     added: On<Add, PowerLine>,
     mut commands: Commands,
-    conditions: Query<(), With<Structure>>,
+    mut conditions: Query<&mut Structure>,
     tuning: Res<Tuning>,
 ) {
-    attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
+    let kind = StructureKind::PowerLine;
+    if let Ok(mut condition) = conditions.get_mut(added.entity) {
+        if condition.kind != kind {
+            condition.health = condition.health.min(kind.max_health(&tuning));
+            condition.ticks_since_maintained = 0;
+            condition.kind = kind;
+        }
+    } else {
+        commands
+            .entity(added.entity)
+            .insert(Structure::with_tuning(kind, &tuning));
+    }
 }
 
 impl Structure {
@@ -131,8 +142,9 @@ impl Structure {
     /// assignment system uses this to filter the world query.
     pub fn needs_maintenance(&self, tuning: &Tuning) -> bool {
         self.is_operational()
-            && (self.ticks_since_maintained >= tuning.maintenance.needs_threshold
-                || self.health < tuning.construction.max_health)
+            && (!self.is_full_health(tuning)
+                || self.kind != StructureKind::PowerLine
+                    && self.ticks_since_maintained >= tuning.maintenance.needs_threshold)
     }
 
     /// Whether this structure can currently perform its gameplay function.
@@ -441,7 +453,7 @@ pub fn worker_maintenance_work_system(
         structure.health = structure
             .health
             .saturating_add(tuning.maintenance.health_per_tick)
-            .min(tuning.construction.max_health);
+            .min(structure.kind.max_health(&tuning));
 
         progress.ticks_worked += 1;
         if let Some(mut lease) = lease {
@@ -472,21 +484,19 @@ pub(super) fn release_maintenance_worker(commands: &mut Commands, entity: Entity
 pub(crate) fn reconcile_maintenance_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
     let mut structures = world.query::<&mut Structure>();
     for mut structure in structures.iter_mut(world) {
-        if old.construction.max_health != new.construction.max_health {
+        let old_max = structure.kind.max_health(old);
+        let new_max = structure.kind.max_health(new);
+        if old_max != new_max {
             structure.health = if structure.health == 0 {
                 0
             } else {
-                crate::tuning::rescale_ticks(
-                    structure.health,
-                    old.construction.max_health,
-                    new.construction.max_health,
-                )
-                .clamp(1, new.construction.max_health)
+                crate::tuning::rescale_ticks(structure.health, old_max, new_max).clamp(1, new_max)
             };
         }
-        if old.maintenance.buffer_ticks != new.maintenance.buffer_ticks
-            || old.maintenance.degradation_interval_ticks
-                != new.maintenance.degradation_interval_ticks
+        if structure.kind != StructureKind::PowerLine
+            && (old.maintenance.buffer_ticks != new.maintenance.buffer_ticks
+                || old.maintenance.degradation_interval_ticks
+                    != new.maintenance.degradation_interval_ticks)
         {
             let age = structure.ticks_since_maintained;
             structure.ticks_since_maintained = if age <= old.maintenance.buffer_ticks {

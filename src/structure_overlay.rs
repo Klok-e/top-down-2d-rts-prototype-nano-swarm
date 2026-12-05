@@ -6,14 +6,15 @@
 //! health, while active maintenance Workers show shift progress. Every segment
 //! reads live ECS state each update.
 
-use bevy::{ecs::query::QueryFilter, prelude::*};
+use bevy::prelude::*;
 
 use crate::GAMEPLAY_SPRITE_Z;
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    BOT_RADIUS, Cargo, ExtractProgress, HaulerLoading, LogisticsReservation, MaintenanceProgress,
-    Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedStructure, PowerStation,
-    PresentedNanobot, ProductionFacility, Structure, UpdateNanobotPresentation,
+    BOT_RADIUS, Cargo, Charger, ExtractProgress, HaulerLoading, LogisticsReservation,
+    MaintenanceProgress, Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedKind,
+    PlannedStructure, PowerStation, PresentedNanobot, ProductionFacility, Structure, StructureKind,
+    UpdateNanobotPresentation,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::tuning::{PresentationTuning, Tuning};
@@ -158,10 +159,6 @@ pub fn maintenance_fill_fraction(ticks_since_maintained: u32, tuning: &Tuning) -
     1.0 - fill_fraction(ticks_since_maintained, tuning.maintenance.buffer_ticks)
 }
 
-pub fn health_fill_fraction(health: u32, tuning: &Tuning) -> f32 {
-    fill_fraction(health, tuning.construction.max_health)
-}
-
 pub fn condition_fill_color(kind: ConditionOverlayKind, value: u32, tuning: &Tuning) -> Color {
     match kind {
         ConditionOverlayKind::Maintenance if value >= tuning.maintenance.needs_threshold => {
@@ -272,7 +269,7 @@ pub fn structure_overlay_spawn_system(
     deposits: Query<Entity, With<ResourceDeposit>>,
     stockpiles: Query<Entity, With<Stockpile>>,
     facilities: Query<Entity, With<ProductionFacility>>,
-    planned: Query<Entity, With<PlannedStructure>>,
+    planned: Query<(Entity, &PlannedStructure)>,
     stations: Query<Entity, With<PowerStation>>,
     cargo_bots: Query<
         (
@@ -307,35 +304,37 @@ pub fn structure_overlay_spawn_system(
     spawn_missing(
         &mut commands,
         &covered,
-        &deposits,
+        deposits.iter(),
         StructureOverlayKind::Deposit,
         settings,
     );
     spawn_missing(
         &mut commands,
         &covered,
-        &stockpiles,
+        stockpiles.iter(),
         StructureOverlayKind::Stockpile,
         settings,
     );
     spawn_missing(
         &mut commands,
         &covered,
-        &facilities,
+        facilities.iter(),
         StructureOverlayKind::Facility,
         settings,
     );
     spawn_missing(
         &mut commands,
         &covered,
-        &planned,
+        planned
+            .iter()
+            .filter_map(|(entity, plan)| (plan.kind != PlannedKind::PowerLine).then_some(entity)),
         StructureOverlayKind::Planned,
         settings,
     );
     spawn_missing(
         &mut commands,
         &covered,
-        &stations,
+        stations.iter(),
         StructureOverlayKind::PowerStation,
         settings,
     );
@@ -364,7 +363,7 @@ fn actual_overlay_kind(
     deposits: &Query<Entity, With<ResourceDeposit>>,
     stockpiles: &Query<Entity, With<Stockpile>>,
     facilities: &Query<Entity, With<ProductionFacility>>,
-    planned: &Query<Entity, With<PlannedStructure>>,
+    planned: &Query<(Entity, &PlannedStructure)>,
     stations: &Query<Entity, With<PowerStation>>,
     cargo_bots: &Query<
         (
@@ -383,7 +382,10 @@ fn actual_overlay_kind(
         Some(StructureOverlayKind::Stockpile)
     } else if facilities.get(target).is_ok() {
         Some(StructureOverlayKind::Facility)
-    } else if planned.get(target).is_ok() {
+    } else if planned
+        .get(target)
+        .is_ok_and(|(_, plan)| plan.kind != PlannedKind::PowerLine)
+    {
         Some(StructureOverlayKind::Planned)
     } else if stations.get(target).is_ok() {
         Some(StructureOverlayKind::PowerStation)
@@ -405,7 +407,7 @@ fn actual_overlay_kind(
 fn spawn_missing(
     commands: &mut Commands,
     covered: &std::collections::HashSet<Entity>,
-    targets: &Query<Entity, impl QueryFilter>,
+    targets: impl Iterator<Item = Entity>,
     kind: StructureOverlayKind,
     settings: &PresentationTuning,
 ) {
@@ -475,15 +477,14 @@ pub fn condition_overlay_spawn_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     support_targets: Query<
-        Entity,
-        (
-            With<Structure>,
-            Or<(
-                With<Stockpile>,
-                With<ProductionFacility>,
-                With<PowerStation>,
-            )>,
-        ),
+        (Entity, &Structure),
+        Or<(
+            With<Stockpile>,
+            With<ProductionFacility>,
+            With<Charger>,
+            With<PowerStation>,
+            With<crate::nanobot::PowerLine>,
+        )>,
     >,
     maintenance_workers: Query<
         Entity,
@@ -499,11 +500,8 @@ pub fn condition_overlay_spawn_system(
         .iter()
         .map(|overlay| (overlay.target, overlay.kind))
         .collect();
-    for target in &support_targets {
-        for kind in [
-            ConditionOverlayKind::Maintenance,
-            ConditionOverlayKind::Health,
-        ] {
+    for (target, condition) in &support_targets {
+        for &kind in condition_bars(condition, &tuning) {
             if !covered.contains(&(target, kind)) {
                 spawn_condition_overlay(&mut commands, target, kind, &tuning);
             }
@@ -514,6 +512,17 @@ pub fn condition_overlay_spawn_system(
         if !covered.contains(&(target, kind)) {
             spawn_condition_overlay(&mut commands, target, kind, &tuning);
         }
+    }
+}
+
+fn condition_bars(condition: &Structure, tuning: &Tuning) -> &'static [ConditionOverlayKind] {
+    use ConditionOverlayKind::{Health, Maintenance};
+    if condition.kind != StructureKind::PowerLine {
+        &[Maintenance, Health]
+    } else if condition.is_full_health(tuning) {
+        &[]
+    } else {
+        &[Health]
     }
 }
 
@@ -632,7 +641,7 @@ pub fn condition_overlay_update_system(
                 .get(overlay.target)
                 .map(|condition| {
                     (
-                        health_fill_fraction(condition.health, &tuning),
+                        fill_fraction(condition.health, condition.kind.max_health(&tuning)),
                         condition.health,
                     )
                 })
@@ -918,26 +927,26 @@ pub fn structure_overlay_cleanup_system(
 
 #[allow(clippy::type_complexity)]
 pub fn condition_overlay_cleanup_system(
+    tuning: Res<Tuning>,
     mut commands: Commands,
     overlays: Query<(Entity, &ConditionOverlay)>,
     support_targets: Query<
-        (),
-        (
-            With<Structure>,
-            Or<(
-                With<Stockpile>,
-                With<ProductionFacility>,
-                With<PowerStation>,
-            )>,
-        ),
+        &Structure,
+        Or<(
+            With<Stockpile>,
+            With<ProductionFacility>,
+            With<Charger>,
+            With<PowerStation>,
+            With<crate::nanobot::PowerLine>,
+        )>,
     >,
     maintenance_workers: Query<(), (With<Nanobot>, With<MaintenanceProgress>)>,
 ) {
     for (entity, overlay) in &overlays {
         let valid = match overlay.kind {
-            ConditionOverlayKind::Maintenance | ConditionOverlayKind::Health => {
-                support_targets.get(overlay.target).is_ok()
-            }
+            ConditionOverlayKind::Maintenance | ConditionOverlayKind::Health => support_targets
+                .get(overlay.target)
+                .is_ok_and(|condition| condition_bars(condition, &tuning).contains(&overlay.kind)),
             ConditionOverlayKind::WorkerProgress => maintenance_workers.get(overlay.target).is_ok(),
         };
         if !valid {

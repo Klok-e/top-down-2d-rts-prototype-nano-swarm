@@ -19,7 +19,7 @@ use crate::{
     reachability::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
-    resources::{ResourceDeposit, ResourceKind},
+    resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     strategic_runtime::{ControllerTelemetry, DefaultController},
     structure_sprites::{POWER_STATION_TEXTURE, PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
@@ -370,12 +370,19 @@ fn spawn_home_power(
         (facility.translation.truncate() + Vec2::Y * vertical * station_offset)
             .extend(GAMEPLAY_SPRITE_Z),
     );
+    let buffer = crate::nanobot::PowerStation::full(tuning);
     commands.spawn((
-        crate::nanobot::PowerStation::full(tuning),
+        buffer,
         OwnerSwarm(owner),
         StructureVisual::completed(PlannedKind::PowerStation)
             .components(textures.power_station.clone(), station),
     ));
+    commands.queue(move |world: &mut World| {
+        let swarm = *world.get::<SwarmId>(owner).expect("home station owner");
+        if let Some(mut ledger) = world.get_resource_mut::<ResourceLedger>() {
+            ledger.add_for(swarm, buffer.kind, buffer.amount);
+        }
+    });
 }
 
 fn spawn_production_facility(

@@ -8,7 +8,7 @@ use crate::{
         Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot,
         NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation, ProductionFacility,
         Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        world_to_cell,
+        WithinChargerRadius, is_powered, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -52,6 +52,7 @@ pub struct BattleTotals {
     pub chargers_built: u64,
     pub power_stations_built: u64,
     pub power_lines_built: u64,
+    pub power_lines_lost: u64,
     pub power_minerals_spent_on_charge: u64,
     pub power_minerals_spent_on_production: u64,
     #[serde(skip)]
@@ -71,6 +72,7 @@ pub enum BattleEvent {
     ChargerBuilt,
     PowerStationBuilt,
     PowerLineBuilt,
+    PowerLineLost,
     PowerSpentOnCharge(u32),
     PowerSpentOnProduction(u32),
     UnpoweredFacilityTick,
@@ -123,6 +125,7 @@ impl BattleCounters {
             BattleEvent::ChargerBuilt => total.chargers_built += 1,
             BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
             BattleEvent::PowerLineBuilt => total.power_lines_built += 1,
+            BattleEvent::PowerLineLost => total.power_lines_lost += 1,
             BattleEvent::PowerSpentOnCharge(amount) => {
                 total.power_minerals_spent_on_charge += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
@@ -422,7 +425,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 16,
+                schema_version: 17,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -580,6 +583,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
                 "power_lines_built": c.power_lines_built,
+                "power_lines_lost": c.power_lines_lost,
                 "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
                 "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
                 "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
@@ -631,7 +635,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
     let mut structures = world.query_filtered::<(
         Entity,
         &OwnerSwarm,
-        Option<&Transform>,
         Option<&Structure>,
         Option<&ProductionFacility>,
         Option<&Stockpile>,
@@ -647,9 +650,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         )>,
     )>();
     let networks = world.get_resource::<PowerNetworks>();
-    let mut charger_centers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
-    for (entity, owner, transform, condition, facility, stockpile, station, charger) in
-        structures.iter(world)
+    for (entity, owner, condition, facility, stockpile, station, charger) in structures.iter(world)
     {
         if condition.is_none_or(|condition| !condition.is_collapsed())
             && let Ok(id) = owners.get(world, owner.0)
@@ -657,18 +658,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             let swarm = swarms.entry(id.0).or_default();
             let minerals = buffered_minerals(facility, stockpile, station);
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
-            let powered = networks.is_some_and(|networks| networks.is_powered(entity));
+            let powered = is_powered(networks, entity);
             if charger {
                 if powered {
                     swarm.powered_chargers += 1;
                 } else {
                     swarm.unpowered_chargers += 1;
-                }
-                if let Some(transform) = transform {
-                    charger_centers
-                        .entry(*id)
-                        .or_default()
-                        .push(transform.translation.truncate());
                 }
             }
             if facility.is_some() {
@@ -680,15 +675,14 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             }
         }
     }
-    let radius_squared = world.resource::<Tuning>().charge.charging_radius.powi(2);
-    for (owner, kind, transform, charge, cargo, health) in world
+    for (owner, kind, charge, cargo, health, in_radius) in world
         .query_filtered::<(
             &SwarmMember,
             &NanobotType,
-            Option<&Transform>,
             Option<&Charge>,
             Option<&Cargo>,
             Option<&Health>,
+            Has<WithinChargerRadius>,
         ), With<Nanobot>>()
         .iter(world)
     {
@@ -710,14 +704,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                     continue;
                 }
                 s.charged_defenders += u64::from(charge.is_some_and(Charge::is_charged));
-                if let Some(transform) = transform
-                    && let Some(centers) = charger_centers.get(&owner.0)
-                    && centers.iter().any(|center| {
-                        center.distance_squared(transform.translation.truncate()) <= radius_squared
-                    })
-                {
-                    s.defenders_within_charger_radius += 1;
-                }
+                s.defenders_within_charger_radius += u64::from(in_radius);
             }
         }
     }
@@ -824,9 +811,7 @@ fn record_unpowered_facility_ticks(
 ) {
     for (entity, owner, structure) in &facilities {
         if structure.is_none_or(|structure| !structure.is_collapsed())
-            && !networks
-                .as_ref()
-                .is_some_and(|networks| networks.is_powered(entity))
+            && !is_powered(networks.as_deref(), entity)
             && let Ok(&swarm) = owners.get(owner.0)
         {
             counters.record(swarm, BattleEvent::UnpoweredFacilityTick);

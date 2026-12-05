@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
-    nanobot::{OpponentSwarm, PlannedKind, Swarm, SwarmId},
+    nanobot::{OpponentSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId},
     tactical_overlay::{
         TACTICAL_MARKER_ALPHA, TacticalClusterKey, TacticalMarker, TacticalMarkerKind,
     },
@@ -15,6 +15,22 @@ mod common;
 
 fn build_app() -> App {
     common::sim_app_with_tactical()
+}
+
+#[test]
+fn a_line_plan_has_no_tactical_planned_marker() {
+    let mut app = build_app();
+    set_zoom(&mut app, 10.0);
+    app.world_mut().spawn((
+        PlannedStructure::new(PlannedKind::PowerLine, IVec2::ZERO),
+        Transform::default(),
+    ));
+    app.update();
+    assert!(
+        !marker_keys(&mut app)
+            .iter()
+            .any(|key| key.kind == TacticalMarkerKind::Planned)
+    );
 }
 
 fn set_zoom(app: &mut App, zoom: f32) {

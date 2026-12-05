@@ -334,7 +334,7 @@ fn strategic_intent_system(
                     half,
                     operational,
                     condition: condition.map_or(1.0, |condition| {
-                        condition.health as f32 / tuning.construction.max_health.max(1) as f32
+                        condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
                     }),
                     minerals,
                 })

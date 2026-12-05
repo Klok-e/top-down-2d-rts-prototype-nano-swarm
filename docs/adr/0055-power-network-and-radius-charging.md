@@ -22,12 +22,12 @@ Chargers stand on Build paint instead of Defend paint, and their radius is drawn
 
 ### Power network
 
-A **Power Station** is a terminal consumer that Haulers stock with minerals. A **Power Line** is a one-cell structure that connects network members. Power Stations, Power Lines, Chargers, and Production Facilities belong to their swarm's power network, and two members connect when their Building Footprints share an edge. A Charger or Production Facility is powered while it connects to an operational Power Station holding minerals.
+A **Power Station** is a terminal consumer that Haulers stock with minerals. A **Power Line** is a one-cell structure that connects network members. Power Stations, Power Lines, Chargers, and Production Facilities belong to their swarm's power network, and two members connect when their Building Footprints share an edge. A Charger or Production Facility is powered while it connects to an operational Power Station holding at least one whole mineral.
 
 - Chargers and Production Facilities operate only while powered. Stockpiles need no power.
 - Charge costs `minerals_per_full_charge` (2) for a full Charge, in proportion to the Charge restored. A Production Facility spends `power_per_bot` (1) for each Nanobot it produces, on top of its own hauled input. A network pays from its station holding the most minerals, and fractions of a mineral carry over on the station.
 - Chargers hold no minerals. Haulers deliver to Power Stations instead, which refill at the urgency of a production restart below half their `power_station_capacity`.
-- Power Lines take `power_line_materials × material_work_ticks` of construction work and spend no minerals. They never block movement or age. Hostile Defenders can destroy them, which unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
+- Power Lines take `power_line_materials × material_work_ticks` of construction work and spend no minerals. They never block movement or age, but can take combat damage and receive Maintenance. Their health is set by `power_line_health`. Destroying a line unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
 - Like other structures, a network member operates only while its swarm's Build paint covers its Building Footprint.
 - Each swarm starts with a stocked Power Station beside its home Production Facility.
 
@@ -36,7 +36,7 @@ A **Power Station** is a terminal consumer that Haulers stock with minerals. A *
 Structures still come from demand:
 
 - **Charger:** planned on Build paint where its radius would cover at least `charger_min_uncovered_defenders` of the swarm's Defenders that no friendly radius covers. Built Chargers count even while unpowered, and planned Chargers count as well. A swarm has one Charger plan at a time. The site covering the most uncovered Defenders wins among sites with accepted construction access; a pending higher-ranked site does not block it.
-- **Power Line:** planned along the cheapest path of free Build-painted cells that connects a Charger or Production Facility without a station to a network with one. Built and planned members count for these connections. Existing lines cost nothing to reuse.
+- **Power Line:** planned along the cheapest path of free Build-painted cells between a network without a station and one with a station, using every member of both networks as potential connection points. Built and planned members count. Existing lines cost nothing to reuse, and Build paint must cover each new line's entire footprint.
 - **Power Station:** planned on Build paint beside a Charger or Production Facility that no such path can connect. A connected network gets another station only if it could not pay for a consumer after one of its stations had been full, with both events in the last Charge cycle. A station that has never filled points to a delivery limit rather than a capacity limit. A swarm has one unfinished station plan at a time.
 
 ## Considered Options

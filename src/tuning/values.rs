@@ -9,12 +9,12 @@ use super::TuningField;
 const MAX_CHARGE_AMOUNT: f64 = 3_600.0;
 
 macro_rules! tuning_schema {
-    ($( $(#[$section_meta:meta])* $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),+] $(=> added [$($added:ident),+])?)? )*) => {
+    ($( $(#[$section_meta:meta])* $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),*] $(=> added [$($added:ident),+])?)? )*) => {
         #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
         #[serde(deny_unknown_fields)]
         pub struct Tuning { $($(#[$section_meta])* pub $section: $section_type,)* }
         $(
-            tuning_schema!(@section $section_type { $($field: $ty,)* } $(ignore [$($retired),+] added [$($($added),+)?])?);
+            tuning_schema!(@section $section_type { $($field: $ty,)* } $(ignore [$($retired),*] added [$($($added),+)?])?);
             impl Default for $section_type {
                 fn default() -> Self { Self { $($field: $default,)* } }
             }
@@ -68,7 +68,7 @@ macro_rules! tuning_schema {
         #[serde(deny_unknown_fields)]
         pub struct $section_type { $(pub $field: $ty,)* }
     };
-    (@section $section_type:ident { $($field:ident: $ty:ty,)* } ignore [$($retired:ident),+] added [$($added:ident),*]) => {
+    (@section $section_type:ident { $($field:ident: $ty:ty,)* } ignore [$($retired:ident),*] added [$($added:ident),*]) => {
         #[derive(Debug, Clone, PartialEq, Serialize)]
         pub struct $section_type { $(pub $field: $ty,)* }
 
@@ -79,10 +79,10 @@ macro_rules! tuning_schema {
                 #[serde(deny_unknown_fields)]
                 struct $section_type {
                     $(#[serde(default)] $field: Supplied<$ty>,)*
-                    $(#[serde(default)] $retired: IgnoredAny,)+
+                     $(#[serde(default)] $retired: IgnoredAny,)*
                 }
 
-                let $section_type { $($field,)* $($retired: IgnoredAny,)+ } =
+                 let $section_type { $($field,)* $($retired: IgnoredAny,)* } =
                     $section_type::deserialize(deserializer)?;
                 $(let $added = Supplied($added.0.or_else(|| Some(<Self as Default>::default().$added)));)*
                 Ok(Self {
@@ -173,7 +173,9 @@ tuning_schema! {
         power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
         power_line_materials: u32 = 5 => ("Power Line materials", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        power_line_health: u32 = 100 => ("Power Line health", "", 1.0, 1.0, 1.0, 1_000_000.0);
     }
+    => ignore [] => added [power_line_health]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

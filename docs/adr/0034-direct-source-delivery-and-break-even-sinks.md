@@ -4,6 +4,8 @@ status: accepted
 
 # Direct Source delivery and break-even Sinks
 
+[ADR 0055](0055-power-network-and-radius-charging.md) moves direct mineral deliveries from Chargers to Power Stations.
+
 Amends [ADR-0005](0005-tiered-logistics-flow.md), under which terminals received minerals only from Sink Stockpiles, and [ADR-0033](0033-economy-driven-gathering.md), under which a terminal drew only from Sinks near its nearest stocked Sink and every delivered mineral passed through a Sink.
 
 A Hauler moves one mineral per 24 ticks at each end of a leg, so loading or unloading a 10-mineral load takes 4 s, as long as 1,200 units of travel. Routing through a Sink adds an unload and a load and never shortens the path, so it always costs more Hauler time than delivering from the Source. In AI Battles Haulers spent about half their time on Source-to-Sink legs while Sources sat full and facilities starved, and Sinks landed 228-664 units from their facilities, often nearer the Source.

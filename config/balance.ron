@@ -59,6 +59,7 @@
         power_station_capacity: 40,
         power_per_bot: 1.0,
         power_line_materials: 5,
+        power_line_health: 100,
     ),
     maintenance: (
         buffer_ticks: 3600,

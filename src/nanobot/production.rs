@@ -116,6 +116,12 @@ impl RestartCycles {
 
 const STARTS_REQUIRED_FOR_EXPANSION: u8 = 4;
 
+impl FundedProduction {
+    pub fn is_sustained(&self) -> bool {
+        self.0 >= STARTS_REQUIRED_FOR_EXPANSION
+    }
+}
+
 /// An automatic production facility. Spawned by
 /// `production_facility_auto_creation_system` near a swarm that
 /// has unmet production demand. The facility's own state is
@@ -130,6 +136,8 @@ pub struct ProductionFacility {
     pub progress: u32,
     /// Simulation tick when output finished; retained until a free exterior exit exists.
     pub finished_at: Option<u64>,
+    /// Keeps completed but unpaid cycles in completion order across retries.
+    waiting_for_power_since: Option<u64>,
     /// Type currently being produced, or `None` if the facility
     /// is idle and waiting to pick its next target.
     pub current_target: Option<NanobotType>,
@@ -178,6 +186,7 @@ impl ProductionFacility {
         Self {
             progress: 0,
             finished_at: None,
+            waiting_for_power_since: None,
             current_target: None,
             input_kind: ResourceKind::Minerals,
             input_amount: 0,
@@ -330,7 +339,7 @@ pub fn production_facility_auto_creation_system(
                 if let Some(kind) = facility.current_target {
                     *counts.entry(kind).or_default() += 1;
                 }
-                sustained &= streak.0 >= STARTS_REQUIRED_FOR_EXPANSION;
+                sustained &= streak.is_sustained();
             }
         }
 
@@ -524,6 +533,9 @@ pub fn production_facility_pick_target_system(
         };
         // An unpowered facility starts nothing; power planning reconnects it.
         if !power.is_powered(entity) {
+            if streak.0 > 0 {
+                streak.0 = 0;
+            }
             power.short(entity);
             continue;
         }
@@ -597,19 +609,24 @@ pub fn production_facility_work_system(
     let mut occupied: Vec<_> = nanobots.iter().map(|t| t.translation.truncate()).collect();
     let geometry = physical.snapshot();
     let mut ready = Vec::new();
-    for (entity, mut facility, _, owner, condition, identity, mut streak) in &mut facilities {
+    for (entity, mut facility, _, _, condition, identity, mut streak) in &mut facilities {
         if condition.is_some_and(|c| !c.is_operational()) {
             if streak.0 > 0 {
                 streak.0 = 0;
             }
             continue;
         }
-        if facility.current_target.is_none() {
-            continue;
-        }
         // Production runs only while powered.
         if !power.is_powered(entity) {
-            power.short(entity);
+            if streak.0 > 0 {
+                streak.0 = 0;
+            }
+            if facility.current_target.is_some() {
+                power.short(entity);
+            }
+            continue;
+        }
+        if facility.current_target.is_none() {
             continue;
         }
         facility.progress = facility
@@ -619,27 +636,13 @@ pub fn production_facility_work_system(
         if facility.progress < tuning.production.ticks_per_bot {
             continue;
         }
-        // A finished cycle pays its power once, waiting until the network can.
-        if facility.finished_at.is_none() {
-            let Some(paid) = power.pay(entity, tuning.power.power_per_bot) else {
-                continue;
-            };
-            if paid > 0
-                && let Ok(swarm) = swarms.get(owner.0).copied()
-            {
-                if let Some(ledger) = ledger.as_deref_mut() {
-                    ledger.consume_for(swarm, ResourceKind::Minerals, paid);
-                }
-                if let Some(counters) = counters.as_deref_mut() {
-                    counters.record(swarm, BattleEvent::PowerSpentOnProduction(paid));
-                }
-            }
-        }
-        let finished = *facility.finished_at.get_or_insert(*tick);
+        let finished = facility
+            .finished_at
+            .unwrap_or_else(|| *facility.waiting_for_power_since.get_or_insert(*tick));
         ready.push((finished, combat_key(entity, identity), entity));
     }
     ready.sort_unstable_by_key(|(finished, key, entity)| (*finished, *key, entity.to_bits()));
-    for (_, _, entity) in ready {
+    for (finished, _, entity) in ready {
         let Ok((_, mut facility, transform, owner, _, _, mut streak)) = facilities.get_mut(entity)
         else {
             continue;
@@ -647,6 +650,24 @@ pub fn production_facility_work_system(
         let Ok(swarm_id) = swarms.get(owner.0).copied() else {
             continue;
         };
+        if facility.finished_at.is_none() {
+            let Some(paid) = power.pay(entity, tuning.power.power_per_bot) else {
+                if streak.0 > 0 {
+                    streak.0 = 0;
+                }
+                continue;
+            };
+            facility.waiting_for_power_since = None;
+            facility.finished_at = Some(finished);
+            if paid > 0 {
+                if let Some(ledger) = ledger.as_deref_mut() {
+                    ledger.consume_for(swarm_id, ResourceKind::Minerals, paid);
+                }
+                if let Some(counters) = counters.as_deref_mut() {
+                    counters.record(swarm_id, BattleEvent::PowerSpentOnProduction(paid));
+                }
+            }
+        }
         let shape = Obstacle::structure(transform);
         let Obstacle::Rectangle { center, half } = shape else {
             unreachable!()
@@ -709,6 +730,7 @@ pub(crate) fn reconcile_production_tuning(world: &mut World, old: &Tuning, new: 
         }
         if old.production.ticks_per_bot != new.production.ticks_per_bot {
             facility.progress = if facility.finished_at.is_some()
+                || facility.waiting_for_power_since.is_some()
                 || facility.progress >= old.production.ticks_per_bot
             {
                 new.production.ticks_per_bot

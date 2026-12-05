@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    Charger, OpponentSwarm, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Swarm,
-    SwarmId, swarm_presentation_color,
+    Charger, OpponentSwarm, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation,
+    ProductionFacility, Swarm, SwarmId, swarm_presentation_color,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::scenario::{clamp_to_map, map_bounds};
@@ -401,10 +401,7 @@ pub fn tactical_overlay_update_system(
         (&Transform, Option<&OwnerSwarm>),
         (With<Stockpile>, Without<TacticalMarker>),
     >,
-    planned: Query<
-        (&Transform, Option<&OwnerSwarm>),
-        (With<PlannedStructure>, Without<TacticalMarker>),
-    >,
+    planned: Query<(&Transform, Option<&OwnerSwarm>, &PlannedStructure), Without<TacticalMarker>>,
     chargers: Query<(&Transform, Option<&OwnerSwarm>), (With<Charger>, Without<TacticalMarker>)>,
     stations: Query<
         (&Transform, Option<&OwnerSwarm>),
@@ -472,7 +469,10 @@ pub fn tactical_overlay_update_system(
             owner: landmark_owner(owner),
         });
     }
-    for (transform, owner) in &planned {
+    for (transform, owner, plan) in &planned {
+        if plan.kind == PlannedKind::PowerLine {
+            continue;
+        }
         source_cache.push(TacticalSource {
             position: transform.translation.truncate(),
             kind: TacticalMarkerKind::Planned,

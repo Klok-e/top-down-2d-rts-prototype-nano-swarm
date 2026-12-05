@@ -337,6 +337,58 @@ fn hud_shows(app: &mut App, message: &str) -> bool {
         .any(|(text, node)| node.display != Display::None && text.0.contains(message))
 }
 
+#[test]
+fn the_hud_counts_starting_station_minerals_and_subtracts_a_payment_once() {
+    use bevy::ecs::system::RunSystemOnce;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        ai_battle::AiBattleLayout,
+        nanobot::{
+            MaintenancePlugin, OpponentSwarmIdAlloc, PowerPlugin, production_facility_work_system,
+        },
+        scenario::spawn_selected_scenario,
+        scenario_selection::Scenario,
+    };
+    let mut app = app_with_hud();
+    app.init_resource::<OpponentSwarmIdAlloc>()
+        .add_plugins((MaintenancePlugin, PowerPlugin))
+        .add_systems(FixedUpdate, production_facility_work_system);
+    app.world_mut().resource_mut::<Tuning>().power.power_per_bot = 3.0;
+    app.world_mut()
+        .run_system_once(
+            |mut commands: Commands,
+             mut grid: ResMut<IntentGrid>,
+             ids: ResMut<OpponentSwarmIdAlloc>,
+             tuning: Res<Tuning>| {
+                spawn_selected_scenario(
+                    Scenario::Sandbox,
+                    &mut commands,
+                    None,
+                    &mut grid,
+                    ids,
+                    AiBattleLayout::Standard,
+                    &tuning,
+                )
+                .unwrap();
+            },
+        )
+        .unwrap();
+    app.update();
+    assert!(hud_shows(&mut app, "Minerals: 40\n"));
+    assert!(hud_shows(&mut app, "Station minerals: 40"));
+
+    let world = app.world_mut();
+    let ticks = world.resource::<Tuning>().production.ticks_per_bot;
+    let mut query = world.query::<&mut ProductionFacility>();
+    let mut facility = query.single_mut(world).unwrap();
+    facility.current_target = Some(NanobotType::Worker);
+    facility.progress = ticks - 1;
+    app.update();
+    assert!(hud_shows(&mut app, "Minerals: 37\n"));
+    assert!(hud_shows(&mut app, "Station minerals: 37"));
+    app.update();
+    assert!(hud_shows(&mut app, "Minerals: 37\n"));
+}
+
 fn visible_combat_alert(app: &mut App) -> Option<BackgroundColor> {
     app.world_mut()
         .query::<(&Name, &Node, &BackgroundColor, Option<&Interaction>)>()

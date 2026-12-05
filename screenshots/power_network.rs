@@ -44,10 +44,14 @@ fn focus_camera(world: &mut World, scale: f32) {
 }
 
 fn spawn_line(world: &mut World, owner: Entity, cell: IVec2) {
+    let mut condition = Structure::new(StructureKind::PowerLine);
+    if cell == IVec2::new(11, 4) {
+        condition.health /= 2;
+    }
     world.spawn((
         PowerLine,
         OwnerSwarm(owner),
-        Structure::new(StructureKind::Basic),
+        condition,
         PlannedKind::PowerLine.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z)),
         Visibility::default(),
     ));
@@ -58,7 +62,8 @@ fn spawn_charger(world: &mut World, owner: Entity, cell: IVec2) -> Entity {
         PlannedKind::Charger.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
     let image = world
         .resource::<StructureSprites>()
-        .handle(PlannedKind::Charger, StructureVisualState::Completed);
+        .handle(PlannedKind::Charger, StructureVisualState::Completed)
+        .unwrap();
     world
         .spawn((
             Charger::new(IVec2::ZERO),
@@ -139,7 +144,8 @@ fn setup_scene(world: &mut World) {
     let kind = PlannedKind::ProductionFacility;
     let image = world
         .resource::<StructureSprites>()
-        .handle(kind, StructureVisualState::Completed);
+        .handle(kind, StructureVisualState::Completed)
+        .unwrap();
     let unpowered_facility = world
         .spawn((
             ProductionFacility::new(),
@@ -211,6 +217,27 @@ fn assert_scene(world: &mut World) {
             .len(),
         2
     );
+    let entries = world
+        .query::<(&TextSpan, &TextColor)>()
+        .iter(world)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|(span, _)| span.0.contains("Station minerals: 40"))
+            .count(),
+        2
+    );
+    for (label, warning) in [
+        ("1 Charger / 1 Facility", true),
+        ("0 Charger / 0 Facility", false),
+    ] {
+        let (_, color) = entries
+            .iter()
+            .find(|(span, _)| span.0.contains(label))
+            .expect("both unpowered counts appear in the HUD");
+        assert_eq!(color.0 != Color::WHITE, warning);
+    }
 }
 
 pub fn power_network(ctx: &mut TestContext) -> TestFlow {

@@ -849,6 +849,16 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         structure_sprites::{StructureVisual, StructureVisualState},
     };
     let center = cell_world_center(cell);
+    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::PowerLine {
+        return app
+            .world_mut()
+            .spawn((
+                PlannedStructure::new(kind, cell),
+                kind.footprint_transform(center.extend(0.0)),
+                Visibility::default(),
+            ))
+            .id();
+    }
     let structure_sprites = app.world().resource::<StructureSprites>().clone();
     let mut sprite = structure_sprites.sprite(kind, StructureVisualState::Planned);
     sprite.color = planned_visual_color();
@@ -1117,7 +1127,7 @@ pub fn spawn_power_line(app: &mut App, owner: Entity, position: Vec2) -> Entity 
         .spawn((
             PowerLine,
             OwnerSwarm(owner),
-            Structure::new(StructureKind::Basic),
+            Structure::new(StructureKind::PowerLine),
             PlannedKind::PowerLine.footprint_transform(position.extend(0.0)),
         ))
         .id()

@@ -207,7 +207,8 @@ fn prepare(world: &mut World) {
     let station_kind = PlannedKind::PowerStation;
     let image = world
         .resource::<StructureSprites>()
-        .handle(station_kind, StructureVisualState::Completed);
+        .handle(station_kind, StructureVisualState::Completed)
+        .unwrap();
     world.spawn((
         PowerStation::full(world.resource::<Tuning>()),
         OwnerSwarm(owner),

@@ -8,7 +8,7 @@ use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, Opport
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    Charger, OwnerSwarm, PlannedStructure, PowerLine, PowerStation, ProductionFacility, Structure,
+    Charger, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Structure,
     SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
@@ -88,13 +88,7 @@ pub fn project_actionable_opportunities_system(
     )>,
     mut removed_deposit_owners: RemovedComponents<OwnerSwarm>,
     planned: Query<(Entity, Ref<PlannedStructure>, Option<&OwnerSwarm>)>,
-    structures: Query<(
-        Entity,
-        Ref<Structure>,
-        Ref<Transform>,
-        Option<&OwnerSwarm>,
-        Has<PowerLine>,
-    )>,
+    structures: Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
     stockpiles: Query<(
         Entity,
         Ref<Stockpile>,
@@ -428,13 +422,7 @@ fn project_intent_work(
 fn project_maintenance_work(
     tuning: &crate::tuning::Tuning,
     region: AllocationRegion,
-    structures: &Query<(
-        Entity,
-        Ref<Structure>,
-        Ref<Transform>,
-        Option<&OwnerSwarm>,
-        Has<PowerLine>,
-    )>,
+    structures: &Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
     facilities: &Query<(
         Entity,
         Ref<ProductionFacility>,
@@ -460,9 +448,8 @@ fn project_maintenance_work(
     facility_swarms: &Query<&SwarmId, With<Swarm>>,
     out: &mut Vec<ActionableOpportunity>,
 ) {
-    for (entity, structure, transform, owner, line) in structures.iter() {
-        // Power Lines never ask for Maintenance.
-        if line || !structure.needs_maintenance(tuning) {
+    for (entity, structure, transform, owner) in structures.iter() {
+        if !structure.needs_maintenance(tuning) {
             continue;
         }
         // A Sink that repays its Maintenance for no facility is left to decay.

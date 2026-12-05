@@ -9,11 +9,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActionableProjection, AllocationRegion, Charge, Charger, MaintenancePlugin, Nanobot,
-        NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure,
-        PopulationDemandPlugin, PowerLine, PowerNetworks, PowerPlugin, PowerStation,
-        ProductionFacility, ProductionPlugin, Structure, StructureKind, SwarmEliminationState,
-        SwarmId, configure_structure_paint, nav_cell_center,
+        ActionableProjection, AllocationRegion, Charge, Charger, FundedProduction,
+        MaintenancePlugin, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind,
+        PlannedStructure, PopulationDemandPlugin, PowerLine, PowerNetworks, PowerPlugin,
+        PowerStation, ProductionFacility, ProductionPlugin, Structure, StructureClearing,
+        StructureKind, SwarmEliminationState, SwarmId, configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
     tuning::Tuning,
@@ -163,7 +163,7 @@ fn chargers_and_facilities_are_powered_only_while_a_station_holds_minerals() {
         .unwrap()
         .mineral_credit = 0.25;
     app.update();
-    assert!(powered(&app, charger), "carried credit still pays");
+    assert!(!powered(&app, charger), "credit is not a power supply");
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn production_waits_while_its_network_cannot_pay_for_the_finished_bot() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO]);
     let facility = facility(&mut app, swarm, IVec2::new(2, 2));
-    // Powered by carried credit that cannot pay a whole bot.
+    // Credit does not power the facility without a stocked mineral.
     let station = station(&mut app, swarm, IVec2::new(4, 2), 0);
     app.world_mut()
         .get_mut::<PowerStation>(station)
@@ -331,7 +331,9 @@ fn production_waits_while_its_network_cannot_pay_for_the_finished_bot() {
     assert_eq!(workers(&mut app), 0, "the bot waits for power");
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Worker));
+    assert_eq!(state.progress, ticks_per_bot - 1);
     assert!(state.finished_at.is_none());
+    assert!(!powered(&app, facility));
 
     app.world_mut()
         .get_mut::<PowerStation>(station)
@@ -344,6 +346,107 @@ fn production_waits_while_its_network_cannot_pay_for_the_finished_bot() {
     let state = app.world().get::<PowerStation>(station).unwrap();
     assert_eq!(state.amount, 0);
     assert!((state.mineral_credit - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn the_older_finished_facility_gets_the_last_available_power() {
+    let mut app = production_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, [IVec2::ZERO, IVec2::X]);
+    let newer = facility(&mut app, swarm, IVec2::new(2, 2));
+    let older = facility(&mut app, swarm, IVec2::new(6, 2));
+    let station = station(&mut app, swarm, IVec2::new(4, 2), 1);
+    app.world_mut().resource_mut::<Tuning>().power.power_per_bot = 2.0;
+    let finish = |app: &mut App, entity, kind| {
+        let ticks = app.world().resource::<Tuning>().production.ticks_per_bot;
+        let mut facility = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(entity)
+            .unwrap();
+        facility.current_target = Some(kind);
+        facility.progress = ticks - 1;
+    };
+    finish(&mut app, older, NanobotType::Worker);
+    app.update();
+    assert!(
+        app.world()
+            .get::<ProductionFacility>(older)
+            .unwrap()
+            .finished_at
+            .is_none()
+    );
+
+    finish(&mut app, newer, NanobotType::Hauler);
+    app.world_mut()
+        .get_mut::<PowerStation>(station)
+        .unwrap()
+        .amount = 2;
+    app.update();
+    assert!(
+        app.world()
+            .get::<ProductionFacility>(older)
+            .unwrap()
+            .current_target
+            .is_none()
+    );
+    assert_eq!(
+        app.world()
+            .get::<ProductionFacility>(newer)
+            .unwrap()
+            .current_target,
+        Some(NanobotType::Hauler)
+    );
+}
+
+#[test]
+fn power_loss_and_failed_payment_break_sustained_production() {
+    for remaining in [0, 1] {
+        let mut app = production_app();
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        paint_build(&mut app, [IVec2::ZERO]);
+        for x in 0..12 {
+            app.world_mut().resource_mut::<IntentGrid>().paint(
+                IVec2::new(x, 1),
+                IntentKind::Defend,
+                SwarmId::PLAYER,
+            );
+        }
+        let facility = facility(&mut app, swarm, IVec2::new(2, 2));
+        let station = station(&mut app, swarm, IVec2::new(4, 2), 30);
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.production.ticks_per_bot = 8;
+        tuning.power.power_per_bot = 2.0;
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .input_amount = 1000;
+        let sustained = |app: &App| {
+            app.world()
+                .get::<FundedProduction>(facility)
+                .unwrap()
+                .is_sustained()
+        };
+        for _ in 0..100 {
+            app.update();
+            if sustained(&app) {
+                break;
+            }
+        }
+        assert!(
+            sustained(&app),
+            "four consecutive starts establish sustained production"
+        );
+        app.world_mut()
+            .get_mut::<PowerStation>(station)
+            .unwrap()
+            .amount = remaining;
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .progress = 7;
+        app.update();
+        assert!(!sustained(&app), "power stock: {remaining}");
+    }
 }
 
 #[test]
@@ -437,6 +540,86 @@ fn an_unpowered_charger_plans_a_line_path_along_build_paint_reusing_own_lines() 
     assert!(!powered(&app, fed), "plans power nothing until built");
 }
 
+fn block(app: &mut App, cell: IVec2) {
+    app.world_mut().spawn((
+        Structure::new(StructureKind::Basic),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
+    ));
+}
+
+#[test]
+fn power_plans_do_not_churn_at_the_edge_of_a_painted_zone() {
+    let mut app = power_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, [IVec2::X]);
+    charger(&mut app, swarm, IVec2::new(8, 2));
+    station(&mut app, swarm, IVec2::new(8, 4), 10);
+    for cell in [IVec2::new(8, 1), IVec2::new(9, 2), IVec2::new(8, 3)] {
+        block(&mut app, cell);
+    }
+    for _ in 0..120 {
+        app.update();
+        assert!(plans(&mut app, PlannedKind::PowerLine).is_empty());
+    }
+
+    paint_build(&mut app, [IVec2::ZERO]);
+    for _ in 0..20 {
+        app.update();
+    }
+    assert!(
+        plans(&mut app, PlannedKind::PowerLine)
+            .iter()
+            .any(|(_, cell)| *cell == IVec2::new(7, 2)),
+        "painting both sides makes the crossing legal"
+    );
+}
+
+#[test]
+fn a_line_at_the_far_end_of_a_component_seeds_both_kinds_of_power_plan() {
+    for has_remote_station in [false, true] {
+        let mut app = power_app();
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        paint_build(&mut app, [IVec2::ZERO]);
+        common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(5, 4)));
+        let mut consumers = [
+            charger(&mut app, swarm, IVec2::new(2, 2)),
+            charger(&mut app, swarm, IVec2::new(3, 2)),
+        ];
+        consumers.sort_by_key(|entity| entity.to_bits());
+        for (entity, x) in consumers.into_iter().zip(2..=3) {
+            app.world_mut()
+                .get_mut::<Transform>(entity)
+                .unwrap()
+                .translation = nav_cell_center(IVec2::new(x, 2)).extend(0.0);
+        }
+        line(&mut app, swarm, IVec2::new(4, 2));
+        for cell in [
+            IVec2::new(1, 2),
+            IVec2::new(2, 1),
+            IVec2::new(2, 3),
+            IVec2::new(3, 1),
+            IVec2::new(3, 3),
+        ] {
+            block(&mut app, cell);
+        }
+        let kind = if has_remote_station {
+            station(&mut app, swarm, IVec2::new(6, 2), 10);
+            PlannedKind::PowerLine
+        } else {
+            PlannedKind::PowerStation
+        };
+        for _ in 0..35 {
+            app.update();
+        }
+        assert!(
+            plans(&mut app, kind)
+                .iter()
+                .any(|(_, cell)| (*cell - IVec2::new(4, 2)).abs().element_sum() == 1),
+            "{kind:?} should be reachable beside the line"
+        );
+    }
+}
+
 #[test]
 fn a_member_no_line_can_reach_gets_a_station_beside_it_one_plan_at_a_time() {
     let mut app = power_app();
@@ -525,6 +708,105 @@ fn a_network_that_ran_out_while_charging_gets_another_station() {
         plans(&mut app, PlannedKind::PowerStation).is_empty(),
         "adding capacity consumes the evidence for the previous plan"
     );
+}
+
+#[test]
+fn a_starved_network_without_space_does_not_hide_another_starved_network() {
+    let mut app = power_app();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .pulse_interval_ticks = 1;
+    let capacity = app
+        .world()
+        .resource::<Tuning>()
+        .power
+        .power_station_capacity;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
+    let mut networks = [IVec2::new(3, 3), IVec2::new(17, 3)].map(|cell| {
+        let charger = charger(&mut app, swarm, cell);
+        let station = station(&mut app, swarm, cell - IVec2::Y, capacity);
+        let defender = common::spawn_defender_at(&mut app, nav_cell_center(cell - IVec2::X * 2));
+        (charger, station, defender, cell)
+    });
+    networks.sort_by_key(|(charger, ..)| charger.to_bits());
+    let blocked = networks[0].3;
+    for offset in [
+        IVec2::NEG_X,
+        IVec2::X,
+        IVec2::Y,
+        IVec2::new(-1, -1),
+        IVec2::new(1, -1),
+        IVec2::new(0, -2),
+    ] {
+        block(&mut app, blocked + offset);
+    }
+    let open = networks[1].3;
+    common::spawn_worker_at(&mut app, nav_cell_center(open + IVec2::Y * 3));
+    app.update();
+    for (_, station, defender, _) in networks {
+        app.world_mut()
+            .get_mut::<PowerStation>(station)
+            .unwrap()
+            .amount = 0;
+        app.world_mut()
+            .get_mut::<PowerStation>(station)
+            .unwrap()
+            .mineral_credit = 0.0;
+        app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.0;
+    }
+    for _ in 0..60 {
+        app.update();
+    }
+    let stations = plans(&mut app, PlannedKind::PowerStation);
+    assert_eq!(stations.len(), 1);
+    assert!(
+        [open, open - IVec2::Y]
+            .iter()
+            .any(|member| (stations[0].1 - *member).abs().element_sum() == 1)
+    );
+}
+
+#[test]
+fn a_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::reconcile_economy_tuning;
+
+    let mut app = power_app();
+    let mut tuning = app.world_mut().resource_mut::<Tuning>();
+    tuning.power.power_line_health = 24;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, [IVec2::ZERO]);
+    let kind = PlannedKind::PowerLine;
+    let center = nav_cell_center(IVec2::new(2, 2));
+    let line = app
+        .world_mut()
+        .spawn((
+            OwnerSwarm(swarm),
+            PlannedStructure::new(kind, IVec2::ZERO).with_work_remaining(0),
+            StructureClearing::awaiting_validation(center + Vec2::X * 72.0),
+            kind.footprint_transform(center.extend(0.0)),
+        ))
+        .id();
+    app.update();
+    assert_eq!(app.world().get::<Structure>(line).unwrap().health, 24);
+
+    app.world_mut().get_mut::<Structure>(line).unwrap().health = 12;
+    let old = app.world().resource::<Tuning>().clone();
+    let new = old.with_value("power.power_line_health", 16.0).unwrap();
+    reconcile_economy_tuning(app.world_mut(), &old, &new);
+    app.insert_resource(new);
+    assert_eq!(app.world().get::<Structure>(line).unwrap().health, 8);
+    common::spawn_worker_at(&mut app, center + Vec2::X * 72.0);
+    for _ in 0..120 {
+        app.update();
+    }
+    let state = app.world().get::<Structure>(line).unwrap();
+    assert_eq!(
+        state.health, 16,
+        "Maintenance repairs the line, capped at its own health"
+    );
+    assert_eq!(state.ticks_since_maintained, 0);
 }
 
 #[test]

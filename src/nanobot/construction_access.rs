@@ -34,7 +34,7 @@ struct AccessObject {
 pub struct AccessLayout {
     objects: Vec<AccessObject>,
     builders: Vec<(SwarmId, Vec2)>,
-    pending: std::cell::Cell<bool>,
+    pending: std::cell::RefCell<std::collections::HashSet<SwarmId>>,
     /// Object-derived parts of `validation_key` and the cancelled-site signature.
     /// Every candidate check needs them, so they are built once per object set.
     derived: std::cell::OnceCell<DerivedKeys>,
@@ -203,7 +203,7 @@ impl AccessLayout {
         Self {
             objects,
             builders,
-            pending: std::cell::Cell::new(false),
+            pending: Default::default(),
             derived: std::cell::OnceCell::new(),
         }
     }
@@ -427,12 +427,12 @@ impl ConstructionAccess<'_, '_> {
         kind: PlannedKind,
         position: Vec2,
     ) -> AccessStatus {
-        if layout.pending.get() {
+        if layout.pending.borrow().contains(&swarm) {
             return AccessStatus::Pending;
         }
         let status = self.site_status(layout, grid, swarm, kind, position);
         if status == AccessStatus::Pending {
-            layout.pending.set(true);
+            layout.pending.borrow_mut().insert(swarm);
         }
         status
     }

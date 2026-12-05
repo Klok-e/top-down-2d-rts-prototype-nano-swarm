@@ -349,10 +349,7 @@ impl Navigation {
             let Some(probe) = probes.next() else {
                 break;
             };
-            let endpoint =
-                poll_with_budget(self.resolve_interaction_probe(start, probe), &mut || true)
-                    .expect("unlimited interaction probe");
-            let Some(endpoint) = endpoint else {
+            let Some(endpoint) = self.resolve_interaction_probe(start, probe).await else {
                 continue;
             };
             if let RouteOutcome::Found(route) =
@@ -394,7 +391,10 @@ impl Navigation {
             return RouteOutcome::Unreachable;
         }
         match goal {
-            RouteGoal::Point(end) => self.first_connected_endpoint(start, [Some(end)]).await,
+            RouteGoal::Point(end) => {
+                self.first_connected_endpoint(start, [std::future::ready(Some(end))])
+                    .await
+            }
             RouteGoal::Interaction(region) => {
                 if region.contains(start) {
                     return RouteOutcome::Found(Route {
@@ -405,10 +405,7 @@ impl Navigation {
                 let probes = self
                     .interaction_probes(start, region, true, false)
                     .await
-                    .map(|probe| {
-                        let task = self.resolve_interaction_probe(start, probe);
-                        poll_with_budget(task, &mut || true).expect("unlimited interaction probe")
-                    });
+                    .map(|probe| self.resolve_interaction_probe(start, probe));
                 self.first_connected_endpoint(start, probes).await
             }
             RouteGoal::Range { center, radius } => {
@@ -437,8 +434,13 @@ impl Navigation {
                     a.distance_squared(start)
                         .total_cmp(&b.distance_squared(start))
                 });
-                self.first_connected_endpoint(start, points.into_iter().map(Some))
-                    .await
+                self.first_connected_endpoint(
+                    start,
+                    points
+                        .into_iter()
+                        .map(|point| std::future::ready(Some(point))),
+                )
+                .await
             }
         }
     }
@@ -446,7 +448,7 @@ impl Navigation {
     async fn first_connected_endpoint(
         &self,
         start: Vec2,
-        probes: impl IntoIterator<Item = Option<Vec2>>,
+        probes: impl IntoIterator<Item = impl Future<Output = Option<Vec2>>>,
     ) -> RouteOutcome {
         let paint = PaintCosts::default();
         let mut probes = probes.into_iter();
@@ -455,7 +457,7 @@ impl Navigation {
             let Some(probe) = probes.next() else {
                 break;
             };
-            let Some(endpoint) = probe else {
+            let Some(endpoint) = probe.await else {
                 continue;
             };
             if let result @ RouteOutcome::Found(_) = self
@@ -1442,6 +1444,47 @@ impl Navigation {
 }
 
 impl Navigation {
+    /// Permanent-terrain point membership. The attachment to the graph depends
+    /// on the exact point; connectivity beyond that attachment depends only on
+    /// the local region, which is safe to memoize for a fixed home and map.
+    pub(crate) fn point_reaches_home(
+        &self,
+        home: Vec2,
+        point: Vec2,
+        known_regions: &mut HashMap<IVec2, bool>,
+    ) -> bool {
+        poll_with_budget(
+            async {
+                if self.async_segment_clear(home, point).await {
+                    return true;
+                }
+                for connector in self.async_connectors(point).await {
+                    let Some(region) = self.async_region(connector).await else {
+                        continue;
+                    };
+                    if let Some(&connected) = known_regions.get(&region) {
+                        if connected {
+                            return true;
+                        }
+                        continue;
+                    }
+                    let connected = matches!(
+                        self.async_connectivity(home, RouteGoal::Point(Self::center(region)))
+                            .await,
+                        RouteOutcome::Found(_)
+                    );
+                    known_regions.insert(region, connected);
+                    if connected {
+                        return true;
+                    }
+                }
+                false
+            },
+            &mut || true,
+        )
+        .expect("unlimited permanent-terrain connectivity check")
+    }
+
     pub(crate) fn connected_point_with_budget(
         &self,
         start: Vec2,
@@ -2301,6 +2344,27 @@ mod tests {
             apply(&mut navigation, &grid, rock, footprint);
             assert_eq!(navigation.clearance_identity() != before, changes, "{step}");
         }
+    }
+
+    #[test]
+    fn moving_points_in_one_isolated_region_reuse_the_connectivity_answer() {
+        let grid = IntentGrid::new(8, 8);
+        let navigation = Navigation::new(
+            &grid,
+            vec![Obstacle::Rectangle {
+                center: Vec2::new(0.0, 0.0),
+                half: Vec2::new(36.0, 8_000.0),
+            }],
+        );
+        let home = Vec2::new(-252.0, 36.0);
+        let mut known = HashMap::new();
+        assert!(!navigation.point_reaches_home(home, Vec2::new(252.0, 180.0), &mut known));
+        let first = navigation.expansions.snapshot().coarse_expansions;
+        assert!(first > 0);
+        for x in 250..255 {
+            assert!(!navigation.point_reaches_home(home, Vec2::new(x as f32, 180.0), &mut known));
+        }
+        assert_eq!(navigation.expansions.snapshot().coarse_expansions, first);
     }
 
     #[test]

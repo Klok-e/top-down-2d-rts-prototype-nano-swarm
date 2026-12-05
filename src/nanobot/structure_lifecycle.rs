@@ -9,7 +9,7 @@ use super::{
     OwnerSwarm, PowerLine, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
-    placement::footprint_intent_cells,
+    placement::footprint_covered_by,
 };
 use crate::{
     intent::IntentGrid,
@@ -125,7 +125,7 @@ fn reconcile_structure_paint_system(
             unreachable!();
         };
         let intent = kind.placement_intent();
-        let covered = footprint_intent_cells(center, half).all(|cell| {
+        let covered = footprint_covered_by(center, half, |cell| {
             grid.cell(cell)
                 .is_some_and(|paint| paint.has_owned(intent, swarm))
         });
@@ -304,9 +304,10 @@ pub fn clear_finished_structures_system(
         // Nothing has to clear a structure that never blocks movement.
         if !plan.kind.blocks_movement() {
             if let Some(counters) = counters.as_deref_mut() {
-                counters.record(swarm, BattleEvent::StructureBuilt);
                 if plan.kind == PlannedKind::PowerLine {
                     counters.record(swarm, BattleEvent::PowerLineBuilt);
+                } else {
+                    counters.record(swarm, BattleEvent::StructureBuilt);
                 }
             }
             promote_planned_to_completion(
@@ -846,13 +847,17 @@ fn promote_planned_to_completion(
         .entity(planned_entity)
         .remove::<(PlannedStructure, StructureClearing)>();
     if kind == PlannedKind::PowerLine {
-        commands
-            .entity(planned_entity)
-            .insert((PowerLine, Visibility::default()));
+        commands.entity(planned_entity).insert((
+            PowerLine,
+            Structure::with_tuning(super::StructureKind::PowerLine, tuning),
+            Visibility::default(),
+        ));
         return;
     }
     let visual = StructureVisual::completed(kind).components(
-        structure_sprites.handle(kind, StructureVisualState::Completed),
+        structure_sprites
+            .handle(kind, StructureVisualState::Completed)
+            .expect("blocking structure has sprite art"),
         transform,
     );
     match kind {

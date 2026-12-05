@@ -523,17 +523,17 @@ fn collect_structure_emissions(
     emissions: &mut Vec<Emission>,
 ) {
     let now = effects.clock;
-    let max_health = tuning.construction.max_health;
     effects.structure_emissions.retain(|entity, _| {
         structures
             .get(*entity)
             .is_ok_and(|(_, structure, transform, _)| {
-                structure_emits(structure, max_health)
+                structure_emits(structure, structure.kind.max_health(tuning))
                     && view.contains(transform.translation.truncate())
             })
     });
     for (entity, structure, transform, owner) in structures {
         let position = transform.translation.truncate();
+        let max_health = structure.kind.max_health(tuning);
         if !structure_emits(structure, max_health) || !view.contains(position) {
             continue;
         }

@@ -8,9 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Cargo, ExtractProgress, HaulerLoad, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
-        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
+        Cargo, Charger, ExtractProgress, HaulerLoad, LogisticsReservation, MaintenanceAssignment,
+        MaintenanceProgress, PlannedKind, PlannedStructure, PowerLine, PowerStation,
+        ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
     structure_overlay::{
@@ -130,6 +130,58 @@ fn power_station_overlay_bar_uses_amount_over_capacity() {
     let overlay = find_overlay_for(&mut app, station);
     assert_eq!(kind_of(&app, overlay), StructureOverlayKind::PowerStation);
     assert_fill_fraction(&app, overlay, StructureOverlayKind::PowerStation, 0.25);
+}
+
+#[test]
+fn a_charger_keeps_its_condition_bars_without_an_amount_bar() {
+    let mut app = build_app();
+    let charger = app
+        .world_mut()
+        .spawn((
+            Charger::new(IVec2::ZERO),
+            Structure::new(StructureKind::Basic),
+            Transform::default(),
+        ))
+        .id();
+    app.update();
+    assert_no_overlay_for(&mut app, charger);
+    find_condition_overlay_for(&mut app, charger, ConditionOverlayKind::Maintenance);
+    find_condition_overlay_for(&mut app, charger, ConditionOverlayKind::Health);
+}
+
+#[test]
+fn a_power_line_shows_only_damaged_health_and_no_construction_bar() {
+    let mut app = build_app();
+    let line = app
+        .world_mut()
+        .spawn((
+            PlannedStructure::new(PlannedKind::PowerLine, IVec2::ZERO),
+            Transform::default(),
+        ))
+        .id();
+    app.update();
+    assert_no_overlay_for(&mut app, line);
+    app.world_mut()
+        .entity_mut(line)
+        .remove::<PlannedStructure>()
+        .insert((PowerLine, Structure::new(StructureKind::PowerLine)));
+    app.update();
+    assert_no_condition_overlay_for(&mut app, line);
+    app.world_mut().get_mut::<Structure>(line).unwrap().health -= 1;
+    app.update();
+    find_condition_overlay_for(&mut app, line, ConditionOverlayKind::Health);
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .query::<&ConditionOverlay>()
+            .iter(world)
+            .filter(|bar| bar.target == line)
+            .count(),
+        1
+    );
+    world.get_mut::<Structure>(line).unwrap().health += 1;
+    app.update();
+    assert_no_condition_overlay_for(&mut app, line);
 }
 
 #[test]

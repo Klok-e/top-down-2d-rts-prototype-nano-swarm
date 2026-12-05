@@ -118,6 +118,33 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
     panic!("closing a passage used only by enemy Stockpiles must remain permissible");
 }
 
+#[test]
+fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
+    let mut app = common::minimal_app();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_worker_at(&mut app, Vec2::splat(108.0));
+    let blocker = common::spawn_stockpile(&mut app, Vec2::new(396.0, 252.0), 0, 20);
+    app.world_mut()
+        .entity_mut(blocker)
+        .insert(OwnerSwarm(player));
+    app.update();
+    let (pending, rejected) = app
+        .world_mut()
+        .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+            let layout = access.snapshot();
+            let status = |swarm, position| {
+                access.placement_status(&layout, &grid, swarm, PlannedKind::PowerStation, position)
+            };
+            (
+                status(SwarmId::PLAYER, Vec2::splat(252.0)),
+                status(SwarmId(2), Vec2::new(396.0, 252.0)),
+            )
+        })
+        .unwrap();
+    assert_eq!(pending, AccessStatus::Pending);
+    assert_eq!(rejected, AccessStatus::Rejected);
+}
+
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         GatherAssignment, PopulationDemandPlugin, ProductionPressure, Structure, StructureKind,

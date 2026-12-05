@@ -30,6 +30,8 @@ pub(super) enum StatusPanelText {
 #[derive(Debug, Component)]
 pub(super) enum SpectatorSpan {
     Details,
+    Power,
+    Unpowered,
     Production,
 }
 
@@ -47,6 +49,7 @@ struct SwarmHudState {
     defender_demand: u32,
     facilities: u32,
     power_stations: u32,
+    station_minerals: u32,
     power_lines: u32,
     unpowered_chargers: u32,
     unpowered_facilities: u32,
@@ -86,11 +89,12 @@ impl ProductionStatus {
 
 fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
-        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\nDefenders: {} / {}\n\nProduction: {}",
+        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\nDefenders: {} / {}\n\nProduction: {}",
         state.minerals,
         home_deposit_minerals,
         state.facilities,
         format_power(state),
+        format_unpowered(state),
         state.workers,
         state.worker_demand,
         state.haulers,
@@ -103,7 +107,7 @@ fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> Stri
 
 fn format_spectator_details(state: SwarmHudState) -> String {
     format!(
-        "\nWorkers: {} / {}    Haulers: {} / {}\nDefenders: {} / {}\nMinerals: {}    Facilities: {}\n{}",
+        "\nWorkers: {} / {}    Haulers: {} / {}\nDefenders: {} / {}\nMinerals: {}    Facilities: {}",
         state.workers,
         state.worker_demand,
         state.haulers,
@@ -112,17 +116,20 @@ fn format_spectator_details(state: SwarmHudState) -> String {
         state.defender_demand,
         state.minerals,
         state.facilities,
-        format_power(state),
     )
 }
 
 fn format_power(state: SwarmHudState) -> String {
     format!(
-        "Power stations: {}    Lines: {}\nUnpowered: {} Charger / {} Facility",
-        state.power_stations,
-        state.power_lines,
-        state.unpowered_chargers,
-        state.unpowered_facilities,
+        "Power stations: {}    Lines: {}\nStation minerals: {}",
+        state.power_stations, state.power_lines, state.station_minerals,
+    )
+}
+
+fn format_unpowered(state: SwarmHudState) -> String {
+    format!(
+        "Unpowered: {} Charger / {} Facility",
+        state.unpowered_chargers, state.unpowered_facilities,
     )
 }
 
@@ -226,7 +233,12 @@ pub(super) fn setup_status_panel(
                         StatusPanelText::Spectator { opponent },
                     ))
                     .with_children(|text| {
-                        for part in [SpectatorSpan::Details, SpectatorSpan::Production] {
+                        for part in [
+                            SpectatorSpan::Details,
+                            SpectatorSpan::Power,
+                            SpectatorSpan::Unpowered,
+                            SpectatorSpan::Production,
+                        ] {
                             text.spawn((
                                 part,
                                 TextSpan::default(),
@@ -253,7 +265,7 @@ pub(super) fn update_status_panel_system(
             Option<&SupportCondition>,
         )>,
         Query<
-            (Entity, &OwnerSwarm, Has<PowerStation>, Has<PowerLine>),
+            (Entity, &OwnerSwarm, Option<&PowerStation>, Has<PowerLine>),
             Or<(With<PowerStation>, With<PowerLine>, With<Charger>)>,
         >,
         Option<Res<PowerNetworks>>,
@@ -328,9 +340,12 @@ pub(super) fn update_status_panel_system(
 
         for (entity, owner, station, line) in &power_structures {
             if owner.0 == swarm {
-                state.power_stations += u32::from(station);
+                if let Some(station) = station {
+                    state.power_stations += 1;
+                    state.station_minerals = state.station_minerals.saturating_add(station.amount);
+                }
                 state.power_lines += u32::from(line);
-                if !station && !line && !is_powered(networks.as_deref(), entity) {
+                if station.is_none() && !line && !is_powered(networks.as_deref(), entity) {
                     state.unpowered_chargers += 1;
                 }
             }
@@ -440,6 +455,17 @@ pub(super) fn update_status_panel_system(
                             SpectatorSpan::Details => {
                                 (format_spectator_details(state), Color::WHITE)
                             }
+                            SpectatorSpan::Power => {
+                                (format!("\n{}", format_power(state)), Color::WHITE)
+                            }
+                            SpectatorSpan::Unpowered => (
+                                format!("\n{}", format_unpowered(state)),
+                                if state.unpowered_chargers > 0 || state.unpowered_facilities > 0 {
+                                    WARNING_COLOR
+                                } else {
+                                    Color::WHITE
+                                },
+                            ),
                             SpectatorSpan::Production => (
                                 format!("\nProduction: {}", format_production(state)),
                                 state.production_status.color(),

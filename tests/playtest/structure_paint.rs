@@ -517,11 +517,16 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
             "{role:?} loading did not resume after repainting"
         );
         assert_eq!(stock(&app) + cargo(&app) + received(&app), MINERALS);
+        let station_stock = app
+            .world()
+            .resource::<Tuning>()
+            .power
+            .power_station_capacity;
         assert_eq!(
             app.world()
                 .resource::<ResourceLedger>()
                 .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-            MINERALS
+            MINERALS + station_stock
         );
     }
 }

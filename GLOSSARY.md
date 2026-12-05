@@ -105,7 +105,7 @@ A terminal consumer that Haulers stock with minerals and that powers its Power N
 _Avoid_: Generator, battery
 
 **Power Line**:
-A one-cell structure that connects Power Network members. It never blocks movement, ages, or asks for Maintenance, and it does not count toward Swarm Elimination.
+A one-cell structure that connects Power Network members. It never blocks movement or ages. Workers can maintain it when damaged. It does not count toward Swarm Elimination.
 _Avoid_: Cable, wire, conduit
 
 **Power Network**:
@@ -149,7 +149,7 @@ The phase after a Planned Structure's construction work in which it bars new ent
 _Avoid_: Forced eviction, instant completion
 
 **Maintenance**:
-Ongoing Worker time required to prevent structure collapse. A structure loses eligibility for Maintenance if its Building Footprint loses its swarm's matching intent, and a Charger needs a friendly Defender within its radius. Power Lines do not age or require Maintenance.
+Worker time that repairs damage and prevents aging structures from collapsing. A structure loses eligibility for Maintenance if its Building Footprint loses its swarm's matching intent, and a Charger needs a friendly Defender within its radius. Power Lines need Maintenance only when damaged.
 _Avoid_: Permanent buildings, fire-and-forget construction
 
 **Overlapping Intent**:
@@ -196,7 +196,7 @@ Resources move physically through nanobots carrying them. Minerals remain swarm-
 _Avoid_: Global stockpile, teleporting resources
 
 **Logistics Corridor**:
-A player-painted movement intent for haulers that encourages resource transport along a path between stockpiles, facilities, chargers, or other resource needs. Owned Corridor cells apply a fixed route bias; their shape defines the preferred path, while cells without that swarm's Corridor paint give no benefit. Corridors do not create resource tasks by themselves and are special hauler guidance, not general direct movement commands.
+A player-painted movement intent for Haulers that encourages resource transport along a path between Stockpiles, Production Facilities, and Power Stations. Owned Corridor cells apply a fixed route bias; their shape defines the preferred path, while cells without that swarm's Corridor paint give no benefit. Corridors do not create resource tasks by themselves and are special Hauler guidance, not general direct movement commands.
 _Avoid_: Road, waypoint chain, manual route
 
 **Transit Overlap**:

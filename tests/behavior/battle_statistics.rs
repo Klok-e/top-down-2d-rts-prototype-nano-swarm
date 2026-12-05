@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1006,7 +1006,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
 }
 
 #[test]
@@ -1236,7 +1236,7 @@ fn battle_samples_record_the_gather_quota_inputs() {
 fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, ProductionFacility, Structure,
-        StructureKind, nav_cell_center,
+        StructureKind, WithinChargerRadius, nav_cell_center,
     };
 
     let mut app = common::minimal_app();
@@ -1270,7 +1270,10 @@ fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner()
     charger(&mut app, IVec2::new(6, 6), Some(1), opponent);
 
     common::spawn_defender_at(&mut app, common::cell_world_center(disconnected));
-    common::spawn_defender_at(&mut app, Vec2::splat(4000.0));
+    let marked = common::spawn_defender_at(&mut app, Vec2::splat(4000.0));
+    app.world_mut()
+        .entity_mut(marked)
+        .insert(WithinChargerRadius);
     let facility = nav_cell_center(IVec2::new(3, 30));
     app.world_mut().spawn((
         ProductionFacility::new(),
@@ -1285,6 +1288,9 @@ fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner()
     assert_eq!(row["powered_chargers"], 2);
     assert_eq!(row["unpowered_chargers"], 3);
     assert_eq!(row["defenders_within_charger_radius"], 1);
+    app.world_mut()
+        .entity_mut(marked)
+        .remove::<WithinChargerRadius>();
     assert_eq!(row["unpowered_production_facilities"], 1);
     assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
     let other = latest_row(&mut app, u64::from(enemy.0));
@@ -1299,6 +1305,7 @@ fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner()
     let row = latest_row(&mut app, 0);
     assert_eq!(row["powered_production_facilities"], 1);
     assert_eq!(row["unpowered_production_facilities"], 0);
+    assert_eq!(row["defenders_within_charger_radius"], 0);
     assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
 }
 
@@ -1383,5 +1390,38 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     assert_eq!(row["chargers_built"], 1);
     assert_eq!(row["power_stations_built"], 1);
     assert_eq!(row["power_lines_built"], 1);
-    assert_eq!(row["structures_built"], 3);
+    assert_eq!(row["structures_built"], 2);
+}
+
+#[test]
+fn power_samples_share_the_no_plugin_power_fallback() {
+    let mut app = common::minimal_app();
+    record_battle(&mut app);
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_home_facility(&mut app, swarm);
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["powered_production_facilities"], 1);
+    assert_eq!(row["unpowered_facility_seconds"].as_f64(), Some(0.0));
+}
+
+#[test]
+fn a_destroyed_power_line_is_counted_separately_from_other_structures() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Structure;
+    let mut app = common::sim_app_with_combat();
+    record_battle(&mut app);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let position = Vec2::splat(252.0);
+    let line = common::spawn_power_line(&mut app, player, position);
+    app.world_mut().get_mut::<Structure>(line).unwrap().health = 1;
+    common::spawn_opponent_swarm_with_nanobots(
+        &mut app,
+        position + Vec2::X * 72.0,
+        &[(NanobotType::Defender, 1)],
+    );
+    advance(&mut app, 120);
+    assert!(app.world().get_entity(line).is_err());
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["power_lines_lost"], 1);
+    assert_eq!(row["structures_lost"], 0);
 }

@@ -52,9 +52,9 @@ impl PowerStation {
         }
     }
 
-    /// Whether the station can still pay for anything.
+    /// Fractional credit carries forward but cannot keep a network powered.
     pub fn has_supply(&self) -> bool {
-        self.amount > 0 || self.mineral_credit > 0.0
+        self.amount > 0
     }
 
     /// Minerals plus carried credit.
@@ -263,7 +263,7 @@ pub fn power_network_system(
 
 /// The station in `member`'s network holding the most minerals, ties by
 /// stable entity order.
-pub fn richest_station(
+fn richest_station(
     networks: &PowerNetworks,
     member: Entity,
     holding: impl Fn(Entity) -> Option<f32>,
@@ -284,14 +284,18 @@ pub fn richest_station(
 /// Pay `minerals` for `member` from the richest station in its network.
 /// Returns the paying station and the whole minerals it took, or `None` when
 /// the network cannot pay.
-pub fn pay_for_member(
+fn pay_for_member(
     networks: &PowerNetworks,
     member: Entity,
     minerals: f32,
     stations: &mut Query<&mut PowerStation>,
 ) -> Option<(Entity, u32)> {
     let station = richest_station(networks, member, |station| {
-        stations.get(station).ok().map(PowerStation::holding)
+        stations
+            .get(station)
+            .ok()
+            .filter(|station| station.has_supply())
+            .map(PowerStation::holding)
     })?;
     let paid = stations.get_mut(station).ok()?.pay(minerals)?;
     Some((station, paid))
@@ -407,7 +411,7 @@ fn observe_station_capacity(
 }
 
 /// Record a shortfall when the network could not pay after hitting capacity.
-pub(crate) fn note_shortfall(
+fn note_shortfall(
     networks: Option<&PowerNetworks>,
     shortfalls: Option<&mut PowerShortfalls>,
     member: Entity,

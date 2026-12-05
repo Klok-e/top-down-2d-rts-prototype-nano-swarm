@@ -99,11 +99,12 @@ Power and Charge fields are recorded for each swarm.
 | `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Build paint or failing final construction access validation. |
 | `charger_pulses` | Cumulative Charger pulses that restored Charge to at least one Defender. |
 | `power_stations_built`, `power_lines_built` | Cumulative Power Stations and Power Lines completed through construction, excluding scenario starting structures. |
+| `power_lines_lost` | Cumulative Power Lines destroyed. Power Lines are excluded from `structures_built` and `structures_lost`. |
 | `power_minerals_spent_on_charge`, `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for Charge and production respectively. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Both totals are included in `minerals_consumed`. |
 | `powered_chargers`, `unpowered_chargers` | Counts of standing, completed Chargers by power state at sample time. |
 | `powered_production_facilities`, `unpowered_production_facilities` | Counts of standing, completed Production Facilities by power state at sample time. |
 | `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
-| `defenders_within_charger_radius` | Living Defenders within the radius of at least one standing, completed friendly Charger at sample time, regardless of its power state. Each Defender counts once. |
+| `defenders_within_charger_radius` | Living Defenders receiving the defense bonus from an operational, powered friendly Charger at sample time. Each Defender counts once. |
 | `charged_defenders` | Living Defenders with any Charge remaining at sample time. |
 
 Strategic Controller fields are recorded for each swarm.
@@ -113,6 +114,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 16. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 17. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

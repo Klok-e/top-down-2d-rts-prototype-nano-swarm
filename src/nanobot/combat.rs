@@ -503,7 +503,12 @@ pub fn defender_combat_system(
                 if was_alive && let Some(victim) = structure_snapshots.get(&entity).copied() {
                     combat_deaths.push((key, ResolvedCombatDeath { victim }));
                     if let Some(counters) = counters.as_deref_mut() {
-                        counters.record(victim.swarm, BattleEvent::StructureLost);
+                        let event = if target.kind == super::StructureKind::PowerLine {
+                            BattleEvent::PowerLineLost
+                        } else {
+                            BattleEvent::StructureLost
+                        };
+                        counters.record(victim.swarm, event);
                     }
                 }
                 commands.entity(entity).despawn();

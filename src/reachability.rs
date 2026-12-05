@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use bevy::prelude::{IVec2, Resource, Vec2};
+use bevy::{
+    platform::collections::HashMap as RegionMap,
+    prelude::{IVec2, Resource, Vec2},
+};
 
 use crate::{
     ZONE_BLOCK_SIZE,
@@ -62,6 +65,7 @@ struct ReachabilityInner {
     navigation: Navigation,
     homes: BTreeMap<SwarmId, Vec2>,
     cells: Mutex<HashMap<(SwarmId, IVec2), Option<Vec2>>>,
+    home_regions: Mutex<HashMap<SwarmId, RegionMap<IVec2, bool>>>,
 }
 
 impl SwarmReachabilityMap {
@@ -83,6 +87,7 @@ impl SwarmReachabilityMap {
                 navigation,
                 homes,
                 cells: Mutex::new(HashMap::new()),
+                home_regions: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -159,10 +164,16 @@ impl SwarmReachabilityMap {
         };
         self.reachable_point(owner, cell, grid)
             .is_some_and(|ground| navigation.segment_clear(ground, position))
-            || navigation
-                .connected_point_with_budget(home, [Some(position)], &mut || true)
-                .expect("unlimited connectivity query")
-                .is_some()
+            || navigation.point_reaches_home(
+                home,
+                position,
+                self.inner
+                    .home_regions
+                    .lock()
+                    .unwrap()
+                    .entry(owner)
+                    .or_default(),
+            )
     }
 }
 

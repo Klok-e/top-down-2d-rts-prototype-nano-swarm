@@ -125,8 +125,8 @@ impl StructureSprites {
         )
     }
 
-    pub fn handle(&self, kind: PlannedKind, state: StructureVisualState) -> Handle<Image> {
-        match (kind, state) {
+    pub fn handle(&self, kind: PlannedKind, state: StructureVisualState) -> Option<Handle<Image>> {
+        Some(match (kind, state) {
             (PlannedKind::SourceStockpile, StructureVisualState::Planned) => {
                 self.planned_source_stockpile.clone()
             }
@@ -154,12 +154,12 @@ impl StructureSprites {
                 self.power_station.clone()
             }
             // Power Lines are drawn procedurally between network members.
-            (PlannedKind::PowerLine, _) => Handle::default(),
-        }
+            (PlannedKind::PowerLine, _) => return None,
+        })
     }
 
     pub fn sprite(&self, kind: PlannedKind, state: StructureVisualState) -> Sprite {
-        Sprite::from_image(self.handle(kind, state))
+        Sprite::from_image(self.handle(kind, state).expect("structure has sprite art"))
     }
 }
 

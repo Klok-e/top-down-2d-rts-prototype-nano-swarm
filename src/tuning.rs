@@ -328,6 +328,26 @@ mod tests {
         let (_, loaded) = TuningStore::load(store.path()).unwrap();
         assert_eq!(current, loaded);
 
+        let previous_power = new_tuning
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("power_line_health:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(store.path(), &previous_power).unwrap();
+        let (_, loaded) = TuningStore::load(store.path()).unwrap();
+        assert_eq!(current, loaded);
+        let missing_kept_power = previous_power
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("power_line_materials:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(store.path(), missing_kept_power).unwrap();
+        assert!(
+            TuningStore::load(store.path())
+                .unwrap_err()
+                .contains("power_line_materials")
+        );
+
         let missing_kept_key = new_tuning
             .lines()
             .filter(|line| !line.trim_start().starts_with("max_charge:"))

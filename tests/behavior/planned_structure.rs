@@ -639,12 +639,19 @@ fn every_kind_preserves_aligned_authored_rectangle_through_completion() {
             (actual.scale - transform.scale).length() < 0.001,
             "{kind:?} resized"
         );
-        let size =
-            completed.get::<Sprite>().unwrap().custom_size.unwrap() * actual.scale.truncate();
-        assert!(
-            (size - Vec2::new(144.0, 216.0)).length() < 0.001,
-            "{kind:?}: {size}"
-        );
+        if kind == PlannedKind::PowerLine {
+            assert!(
+                completed.get::<Sprite>().is_none(),
+                "lines use procedural art"
+            );
+        } else {
+            let size =
+                completed.get::<Sprite>().unwrap().custom_size.unwrap() * actual.scale.truncate();
+            assert!(
+                (size - Vec2::new(144.0, 216.0)).length() < 0.001,
+                "{kind:?}: {size}"
+            );
+        }
     }
 }
 

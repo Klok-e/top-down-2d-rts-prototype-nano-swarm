@@ -192,7 +192,15 @@ pub fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = 
 }
 
 fn footprint_inside_zone(pos: Vec2, half_extent: f32, cells: &[IVec2]) -> bool {
-    footprint_intent_cells(pos, Vec2::splat(half_extent)).all(|cell| cells.contains(&cell))
+    footprint_covered_by(pos, Vec2::splat(half_extent), |cell| cells.contains(&cell))
+}
+
+pub(super) fn footprint_covered_by(
+    center: Vec2,
+    half: Vec2,
+    covers: impl FnMut(IVec2) -> bool,
+) -> bool {
+    footprint_intent_cells(center, half).all(covers)
 }
 
 /// Score a candidate for the haul-direction bias. The

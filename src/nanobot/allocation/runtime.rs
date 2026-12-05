@@ -567,8 +567,7 @@ pub fn regional_allocation_acquisition_system(
             };
             let reserved = reserved_source.get(&source).copied().unwrap_or_default();
             let unclaimed = stockpile.amount.saturating_sub(reserved);
-            // A refilling sliver serves only Charger emergencies, so it must
-            // not pin terminals away from pickups that hold full loads.
+            // A refilling sliver must not pin terminals away from full loads.
             let inbound = reserved_destination
                 .get(&source)
                 .copied()
@@ -1103,21 +1102,19 @@ pub fn regional_allocation_acquisition_system(
     );
 }
 
-/// Base urgency of a startable production cycle. Lower base urgencies are
-/// Charger emergencies that sustain committed Defenders.
+/// Base urgency of a startable production cycle or urgent Power Station refill.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
 
 /// Let background route estimates settle for a few allocation passes before
 /// falling back to the ordinary refill for a waiting terminal.
 const RESTART_ROUTE_WAIT_PASSES: u32 = 4;
 
-/// Strict tier: urgency, waiting-age fairness, then proportional deficit.
-type StrictRank = (u8, u32, u64);
+/// Strict tier: waiting-age fairness, then proportional deficit.
+type StrictRank = (u32, u64);
 
 #[derive(Clone, Copy)]
 struct TerminalLogisticsScore {
-    /// `Some` for Charger emergencies and fully aged terminals, which keep
-    /// strict ordering ahead of all other haul work.
+    /// Fully aged terminals keep strict ordering ahead of other haul work.
     strict: Option<StrictRank>,
     /// Use the selected load for ties between pickups for one terminal.
     pickup_cost: f32,
@@ -1324,8 +1321,7 @@ fn choose_terminal_logistics_work(
                 as u8;
             let deficit_ratio = u64::from(quote.unclaimed_space).saturating_mul(1_000_000)
                 / u64::from(buffer.capacity.max(1));
-            let strict =
-                (urgency == 0).then_some((urgency, u32::MAX - age, u64::MAX - deficit_ratio));
+            let strict = (urgency == 0).then_some((u32::MAX - age, u64::MAX - deficit_ratio));
             let urgency_cost = f32::from(urgency) * tuning.logistics.haul_urgency_cost;
             let score = TerminalLogisticsScore {
                 strict,
