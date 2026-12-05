@@ -23,7 +23,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     navigation::Obstacle,
     resources::StockpileRole,
-    zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZoneOwnership},
+    zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
 /// Directory where screenshot artifacts are written. Under `target/` so it is
@@ -77,12 +77,12 @@ pub fn clear_intent(world: &mut World) {
     }
 }
 
-pub fn assert_rendered_zone_ownership(
-    world: &mut World,
-    cell: IVec2,
-    kind: IntentKind,
-    expected: ZoneOwnership,
-) {
+pub fn assert_rendered_zone(world: &mut World, cell: IVec2, expected: ZonePointData) {
+    assert_eq!(rendered_zone(world, cell), expected, "overlay at {cell}");
+}
+
+/// What the camera's intent overlay shows at `cell`.
+pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
         .single(world)
@@ -98,10 +98,9 @@ pub fn assert_rendered_zone_ownership(
         (grid.width(), grid.height()),
         (material.width as i32, material.height as i32)
     );
-    let x = cell.x + grid.width() / 2;
-    let y = grid.height() - (cell.y + grid.height() / 2) - 1;
-    let mirrored = material.zone_data[(y * grid.width() + x) as usize];
-    assert_eq!(mirrored.ownership(kind.index() as u32), expected);
+    material
+        .shown_at(cell)
+        .expect("the cell must be on the overlay")
 }
 
 /// Paint every intent cell overlapped by the actual footprint of an owned logistics structure.

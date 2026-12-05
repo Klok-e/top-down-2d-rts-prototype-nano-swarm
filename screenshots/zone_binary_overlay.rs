@@ -1,14 +1,15 @@
-//! Offscreen evidence for binary zone presence, colours, overlap, and opacity.
+//! Offscreen evidence for binary zone presence, colours, overlap, opacity, and
+//! which swarms' orders a player and a spectator see.
 
 use std::path::Path;
 
 use bevy::{prelude::*, render::storage::ShaderStorageBuffer};
 use top_down_2d_rts_prototype_nano_swarm::{
-    MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
+    ZONE_BLOCK_SIZE,
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{Nanobot, NanobotVisual, SwarmId},
-    zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZoneOwnership, ZonePointData},
+    zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
 use crate::harness::{TestContext, TestFlow};
@@ -21,11 +22,26 @@ const PRESENT_CELLS: [IVec2; 4] = [
 ];
 const OVERLAP_CELL: IVec2 = IVec2::new(2, 5);
 const ABSENT_CELL: IVec2 = IVec2::new(4, 5);
-// Absent, player Gather, opponent Build, overlapping Defend, player Corridor,
-// all four player-owned layers, and player Gather overlapping three enemy kinds.
-// Presence occupies bits 0..=3 and each ownership class occupies two bits
-// beginning at bit 4.
-const DISPLAY_VALUES: [u32; 7] = [0, 17, 130, 772, 1032, 1375, 695];
+const ENEMY_CELL: IVec2 = IVec2::new(6, 5);
+const ENEMY: SwarmId = SwarmId(9);
+// Player and enemy orders in each display cell, from left to right: absent,
+// player Gather, enemy Build, both swarms' Defend, player Corridor, all four
+// player layers, and player Gather beside enemy Gather, Build, and Defend.
+const DISPLAY_CELLS: [(&[IntentKind], &[IntentKind]); 7] = [
+    (&[], &[]),
+    (&[IntentKind::Gather], &[]),
+    (&[], &[IntentKind::Build]),
+    (&[IntentKind::Defend], &[IntentKind::Defend]),
+    (&[IntentKind::Corridor], &[]),
+    (&IntentKind::ALL, &[]),
+    (
+        &[IntentKind::Gather],
+        &[IntentKind::Gather, IntentKind::Build, IntentKind::Defend],
+    ),
+];
+const PLAYER_VIEW: f32 = 0.0;
+const SPECTATOR_VIEW: f32 = 1.0;
+const BACKGROUND: [u8; 3] = [20, 20, 26];
 const CAPTURE_FRAME: u32 = 60;
 const FRAMING_SCALE: f32 = 2.8;
 const STRIP_HEIGHT: f32 = ZONE_BLOCK_SIZE * 0.75;
@@ -39,8 +55,8 @@ pub fn zone_binary_overlay(ctx: &mut TestContext) -> TestFlow {
         focus_camera(ctx.world);
         hide_existing_scene(ctx.world);
         paint_examples(ctx.world);
-        spawn_binary_display(ctx.world, STRIP_HEIGHT / 2.0, false);
-        spawn_binary_display(ctx.world, -STRIP_HEIGHT / 2.0, true);
+        spawn_binary_display(ctx.world, STRIP_HEIGHT / 2.0, Some(SwarmId::PLAYER));
+        spawn_binary_display(ctx.world, -STRIP_HEIGHT / 2.0, None);
         return TestFlow::Continue;
     }
     if ctx.frame < CAPTURE_FRAME {
@@ -59,7 +75,7 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
         .to_rgba8();
     let cell_width = ZONE_BLOCK_SIZE / FRAMING_SCALE;
     let strip_height = STRIP_HEIGHT / FRAMING_SCALE;
-    let display_width = DISPLAY_VALUES.len() as f32 * cell_width;
+    let display_width = DISPLAY_CELLS.len() as f32 * cell_width;
     let left = (image.width() as f32 - display_width) / 2.0;
     let top = image.height() as f32 / 2.0 - strip_height;
     let position = |row: f32, cell: f32, u: f32, v: f32| {
@@ -71,19 +87,19 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
 
     require_solid_patch(
         &image,
-        position(0.0, 0.0, 0.5, 0.5),
-        [20, 20, 26],
+        position(PLAYER_VIEW, 0.0, 0.5, 0.5),
+        BACKGROUND,
         "absent zone",
     )?;
     require_solid_patch(
         &image,
-        position(0.0, 1.0, 0.5, 0.5),
+        position(PLAYER_VIEW, 1.0, 0.5, 0.5),
         [87, 37, 35],
         "player Gather",
     )?;
     require_solid_patch(
         &image,
-        position(0.0, 4.0, 0.5, 0.5),
+        position(PLAYER_VIEW, 4.0, 0.5, 0.5),
         [83, 71, 34],
         "player Corridor",
     )?;
@@ -96,45 +112,67 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
     ];
     for (kind, (fill, hatch_gap, hatch_fill, label)) in layers.into_iter().enumerate() {
         let column = (kind as f32 + 0.5) / 4.0;
-        require_solid_patch(&image, position(0.0, 5.0, column, 0.5), fill, label)?;
+        require_solid_patch(&image, position(PLAYER_VIEW, 5.0, column, 0.5), fill, label)?;
         require_striped_patch(
             &image,
-            position(1.0, 5.0, column, 0.5),
+            position(SPECTATOR_VIEW, 5.0, column, 0.5),
             hatch_gap,
             hatch_fill,
             label,
         )?;
     }
+
+    require_solid_patch(
+        &image,
+        position(PLAYER_VIEW, 2.0, 0.5, 0.5),
+        BACKGROUND,
+        "enemy Build is hidden from the player",
+    )?;
+    for v in [0.25, 0.5, 0.75] {
+        require_solid_patch(
+            &image,
+            position(PLAYER_VIEW, 3.0, 0.5, v),
+            layers[2].0,
+            "the player sees only their own Defend",
+        )?;
+        require_solid_patch(
+            &image,
+            position(PLAYER_VIEW, 6.0, 0.5, v),
+            layers[0].0,
+            "the player sees only their own Gather",
+        )?;
+    }
+
     require_striped_patch(
         &image,
-        position(0.0, 2.0, 0.5, 0.5),
+        position(SPECTATOR_VIEW, 2.0, 0.5, 0.5),
         layers[1].1,
         layers[1].2,
-        "opponent Build keeps its hue",
+        "enemy Build keeps its hue",
     )?;
-    require_solid_patch(
-        &image,
-        position(0.0, 3.0, 0.5, 0.25),
-        layers[2].0,
-        "shared Defend, player",
-    )?;
+    for (v, label) in [
+        (0.25, "shared Defend, player"),
+        (0.75, "shared Defend, enemy"),
+    ] {
+        require_striped_patch(
+            &image,
+            position(SPECTATOR_VIEW, 3.0, 0.5, v),
+            layers[2].1,
+            layers[2].2,
+            label,
+        )?;
+    }
     require_striped_patch(
         &image,
-        position(0.0, 3.0, 0.5, 0.75),
-        layers[2].1,
-        layers[2].2,
-        "shared Defend, opponent",
-    )?;
-    require_solid_patch(
-        &image,
-        position(0.0, 6.0, 0.5, 0.25),
-        layers[0].0,
+        position(SPECTATOR_VIEW, 6.0, 0.5, 0.25),
+        layers[0].1,
+        layers[0].2,
         "player Gather keeps its hue under overlap",
     )?;
     for (kind, (_, hatch_gap, hatch_fill, label)) in layers[..3].iter().copied().enumerate() {
         require_striped_patch(
             &image,
-            position(0.0, 6.0, (kind as f32 + 0.5) / 3.0, 0.75),
+            position(SPECTATOR_VIEW, 6.0, (kind as f32 + 0.5) / 3.0, 0.75),
             hatch_gap,
             hatch_fill,
             label,
@@ -142,17 +180,17 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
     }
 
     let pixel = |pos: Vec2| image.get_pixel(pos.x as u32, pos.y as u32).0;
-    let separator = pixel(position(0.0, 6.0, 0.5, 0.5));
+    let separator = pixel(position(SPECTATOR_VIEW, 6.0, 0.5, 0.5));
     if separator[1] < 85 || separator[0].abs_diff(separator[2]) > 12 {
         return Err(format!(
             "overlapping orders need a visible neutral separator: {separator:?}"
         ));
     }
 
-    let first_down = pixel(position(1.0, 3.0, 0.18, 0.055))[2];
-    let first_up = pixel(position(1.0, 3.0, 0.18, 0.195))[2];
-    let second_down = pixel(position(1.0, 3.0, 0.18, 0.555))[2];
-    let second_up = pixel(position(1.0, 3.0, 0.18, 0.695))[2];
+    let first_down = pixel(position(SPECTATOR_VIEW, 3.0, 0.18, 0.055))[2];
+    let first_up = pixel(position(SPECTATOR_VIEW, 3.0, 0.18, 0.195))[2];
+    let second_down = pixel(position(SPECTATOR_VIEW, 3.0, 0.18, 0.555))[2];
+    let second_up = pixel(position(SPECTATOR_VIEW, 3.0, 0.18, 0.695))[2];
     if first_down < first_up.saturating_add(25) || second_up < second_down.saturating_add(25) {
         return Err("spectator swarms need opposing hatch directions".into());
     }
@@ -160,8 +198,8 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
         return Err("spectator swarms must have equal hatch contrast".into());
     }
 
-    let border = pixel(position(0.0, 1.0, 0.004, 0.5));
-    let fill = pixel(position(0.0, 1.0, 0.5, 0.5));
+    let border = pixel(position(PLAYER_VIEW, 1.0, 0.004, 0.5));
+    let fill = pixel(position(PLAYER_VIEW, 1.0, 0.5, 0.5));
     if border[0] < fill[0].saturating_add(35) {
         return Err(format!(
             "Gather border must be distinct from translucent fill: border={border:?}, fill={fill:?}"
@@ -238,32 +276,35 @@ fn paint_examples(world: &mut World) {
     }
     for kind in IntentKind::ALL {
         grid.paint(OVERLAP_CELL, kind, SwarmId::PLAYER);
-        grid.paint(OVERLAP_CELL, kind, SwarmId(9));
+        grid.paint(OVERLAP_CELL, kind, ENEMY);
+        grid.paint(ENEMY_CELL, kind, ENEMY);
     }
 }
 
-/// Split the screenshot between the Standard and AI Battle presentations of the same cells.
-fn spawn_binary_display(world: &mut World, y: f32, spectator: bool) {
-    let zone_data = DISPLAY_VALUES
-        .into_iter()
-        .map(|active| ZonePointData { active })
-        .collect::<Vec<_>>();
-    let mut material = {
+/// Show the display cells to `viewer`: the player swarm in the upper strip,
+/// as in Standard, and a spectator (`None`) in the lower one, as in AI Battle.
+fn spawn_binary_display(world: &mut World, y: f32, viewer: Option<SwarmId>) {
+    let mut grid = IntentGrid::new(DISPLAY_CELLS.len() as i32, 1);
+    for (x, (player, enemy)) in (-(DISPLAY_CELLS.len() as i32) / 2..).zip(DISPLAY_CELLS) {
+        for &kind in player {
+            grid.paint(IVec2::new(x, 0), kind, SwarmId::PLAYER);
+        }
+        for &kind in enemy {
+            grid.paint(IVec2::new(x, 0), kind, ENEMY);
+        }
+    }
+    let material = {
         let mut buffers = world.resource_mut::<Assets<ShaderStorageBuffer>>();
-        let material = ZoneMaterial::new(DISPLAY_VALUES.len() as u32, 1, &mut buffers);
-        buffers
-            .get_mut(&material.zone_map)
-            .unwrap()
-            .set_data(DISPLAY_VALUES.to_vec());
+        let mut material = ZoneMaterial::new(DISPLAY_CELLS.len() as u32, 1, &mut buffers);
+        material.rebuild(&grid, viewer);
+        material.upload(&mut buffers);
         material
     };
-    material.zone_data = zone_data;
-    material.spectator = u32::from(spectator);
     let material = world.resource_mut::<Assets<ZoneMaterial>>().add(material);
     let mesh = world
         .resource_mut::<Assets<Mesh>>()
         .add(Mesh::from(Rectangle::default()));
-    let width = DISPLAY_VALUES.len() as f32 * ZONE_BLOCK_SIZE;
+    let width = DISPLAY_CELLS.len() as f32 * ZONE_BLOCK_SIZE;
 
     world.spawn((
         Sprite::from_color(Color::srgb(0.08, 0.08, 0.1), Vec2::new(width, STRIP_HEIGHT)),
@@ -276,6 +317,7 @@ fn spawn_binary_display(world: &mut World, y: f32, spectator: bool) {
     ));
 }
 
+/// Standard's own overlay shows the player only their own orders.
 fn assert_mirror(world: &mut World) {
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
@@ -284,43 +326,21 @@ fn assert_mirror(world: &mut World) {
         .expect("zone material handle must exist")
         .handle
         .clone();
-    let grid = world.resource::<IntentGrid>();
     let materials = world.resource::<Assets<ZoneMaterial>>();
     let material = materials.get(&handle).expect("zone material must exist");
+    let own = |kinds: &[IntentKind]| {
+        Some(ZonePointData {
+            first: kinds.iter().fold(0, |mask, kind| mask | kind.bit()),
+            second: 0,
+        })
+    };
 
-    for (cell, expected_kind) in PRESENT_CELLS.into_iter().zip(IntentKind::ALL) {
-        let sim = grid.cell(cell).unwrap();
-        let mirrored = material.zone_data[buffer_index(cell)];
-        for kind in IntentKind::ALL {
-            let expected = kind == expected_kind;
-            assert_eq!(sim.has(kind), expected);
-            assert_eq!(mirrored.present(kind.index() as u32), expected);
-            assert_eq!(
-                mirrored.ownership(kind.index() as u32),
-                if expected {
-                    ZoneOwnership::Player
-                } else {
-                    ZoneOwnership::Absent
-                }
-            );
-        }
+    for (cell, kind) in PRESENT_CELLS.into_iter().zip(IntentKind::ALL) {
+        assert_eq!(material.shown_at(cell), own(&[kind]));
     }
-    for kind in IntentKind::ALL {
-        assert!(grid.cell(OVERLAP_CELL).unwrap().has(kind));
-        assert!(material.zone_data[buffer_index(OVERLAP_CELL)].present(kind.index() as u32));
-        assert_eq!(
-            material.zone_data[buffer_index(OVERLAP_CELL)].ownership(kind.index() as u32),
-            ZoneOwnership::Overlap
-        );
-        assert!(!grid.cell(ABSENT_CELL).unwrap().has(kind));
-        assert!(!material.zone_data[buffer_index(ABSENT_CELL)].present(kind.index() as u32));
-    }
-}
-
-fn buffer_index(cell: IVec2) -> usize {
-    let mut index = cell + IVec2::new(MAP_WIDTH as i32 / 2, MAP_HEIGHT as i32 / 2);
-    index.y = MAP_HEIGHT as i32 - index.y - 1;
-    index.y as usize * MAP_WIDTH as usize + index.x as usize
+    assert_eq!(material.shown_at(OVERLAP_CELL), own(&IntentKind::ALL));
+    assert_eq!(material.shown_at(ENEMY_CELL), own(&[]));
+    assert_eq!(material.shown_at(ABSENT_CELL), own(&[]));
 }
 
 fn focus_camera(world: &mut World) {
