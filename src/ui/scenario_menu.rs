@@ -46,7 +46,6 @@ pub struct MenuRoot;
 enum MenuLabel {
     Title,
     CurrentScenario,
-    ScenarioChoice(Scenario, &'static str),
     Error,
 }
 
@@ -204,10 +203,7 @@ fn setup_menu(mut commands: Commands, fonts: Option<Res<FontsResource>>) {
                     panel
                         .spawn(button(MenuAction::Select(scenario)))
                         .with_children(|b| {
-                            b.spawn((
-                                menu_text(description, 17.0, &font),
-                                MenuLabel::ScenarioChoice(scenario, description),
-                            ));
+                            b.spawn(menu_text(description, 17.0, &font));
                         });
                 }
                 panel.spawn((menu_text("", 15.0, &font), MenuLabel::Error));
@@ -250,12 +246,6 @@ fn refresh_menu(
             MenuLabel::Title if complete => "Match complete".to_owned(),
             MenuLabel::Title => "Paused".to_owned(),
             MenuLabel::CurrentScenario => format!("Current: {}", selection.current.label()),
-            MenuLabel::ScenarioChoice(scenario, description)
-                if *scenario == selection.next_launch =>
-            {
-                format!("{description} · Selected")
-            }
-            MenuLabel::ScenarioChoice(_, description) => (*description).to_owned(),
             MenuLabel::Error => {
                 node.display = if selection.error.is_some() {
                     Display::Flex

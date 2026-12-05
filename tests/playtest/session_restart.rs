@@ -11,6 +11,7 @@ use bevy::{
         keyboard::{Key, KeyboardInput},
     },
     prelude::*,
+    render::storage::ShaderStorageBuffer,
     ui::RelativeCursorPosition,
 };
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -34,10 +35,14 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::{
         FontsResource,
         intent_layer_panel::{
-            IntentLayerButton, intent_layer_button_click_system, setup_intent_layer_panel,
-            update_intent_layer_panel_highlight,
+            IntentLayerButton, PaintingDisabledNotice, intent_layer_button_click_system,
+            setup_intent_layer_panel, update_intent_layer_panel_highlight,
         },
         scenario_menu::{MenuAction, ScenarioMenu, ScenarioMenuPlugin},
+    },
+    zones::{
+        ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData,
+        mirror_intent_to_zone_material_system,
     },
 };
 
@@ -250,10 +255,7 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         count::<IntentLayerButton>(app.world_mut()),
         IntentKind::COUNT
     );
-    assert!(has_label(
-        app.world_mut(),
-        "Right-click erases the selected layer"
-    ));
+    assert!(!painting_disabled_notice_shown(app.world_mut()));
     let buttons = app
         .world_mut()
         .query::<(Entity, &IntentLayerButton, &RelativeCursorPosition)>()
@@ -286,14 +288,13 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         app.world().resource::<BrushSelection>().kind,
         IntentKind::Defend
     );
-    assert!(has_label(app.world_mut(), "Painting disabled"));
+    assert!(painting_disabled_notice_shown(app.world_mut()));
     assert!(!has_label(app.world_mut(), "3: Defend"));
 
     request_start(&mut app, Scenario::AiBattle);
 
     assert_eq!(count::<IntentLayerButton>(app.world_mut()), 0);
     assert!(!has_label(app.world_mut(), "Painting disabled"));
-    assert!(!has_label(app.world_mut(), "Both swarms"));
 
     request_start(&mut app, Scenario::Standard);
 
@@ -302,6 +303,14 @@ fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() 
         IntentKind::COUNT
     );
     assert!(has_label(app.world_mut(), "3: Defend"));
+    assert!(!painting_disabled_notice_shown(app.world_mut()));
+}
+
+fn painting_disabled_notice_shown(world: &mut World) -> bool {
+    world
+        .query_filtered::<&Node, With<PaintingDisabledNotice>>()
+        .iter(world)
+        .any(|node| node.display != Display::None)
 }
 
 fn press_intent_button(app: &mut App, button: Entity) {
@@ -310,6 +319,75 @@ fn press_intent_button(app: &mut App, button: Entity) {
         .insert(Interaction::Pressed);
     app.update();
     app.world_mut().entity_mut(button).insert(Interaction::None);
+}
+
+#[test]
+fn intent_overlay_shows_enemy_paint_only_to_spectators() {
+    let output = TemporaryDirectory::new();
+    let (mut app, _) = session_app(output.path());
+    let overlay = add_intent_overlay(&mut app);
+    app.update();
+    assert_intent_overlay(&app, &overlay, false);
+
+    request_start(&mut app, Scenario::AiBattle);
+    assert_intent_overlay(&app, &overlay, true);
+
+    request_start(&mut app, Scenario::Standard);
+    assert_intent_overlay(&app, &overlay, false);
+
+    *app.world_mut().resource_mut::<MatchOutcome>() = MatchOutcome::Winner(SwarmId::PLAYER);
+    app.update();
+    assert_intent_overlay(&app, &overlay, false);
+}
+
+fn add_intent_overlay(app: &mut App) -> Handle<ZoneMaterial> {
+    app.init_asset::<ShaderStorageBuffer>()
+        .init_asset::<ZoneMaterial>()
+        .add_systems(PostUpdate, mirror_intent_to_zone_material_system);
+    let handle =
+        app.world_mut()
+            .resource_scope(|world, mut buffers: Mut<Assets<ShaderStorageBuffer>>| {
+                world
+                    .resource_mut::<Assets<ZoneMaterial>>()
+                    .add(ZoneMaterial::new(MAP_WIDTH, MAP_HEIGHT, &mut buffers))
+            });
+    app.world_mut().spawn(ZoneMaterialHandleComponent {
+        handle: handle.clone(),
+    });
+    handle
+}
+
+/// Every map cell shows the player swarm's orders, and other swarms' orders
+/// only to a spectator.
+fn assert_intent_overlay(app: &App, overlay: &Handle<ZoneMaterial>, spectator: bool) {
+    let world = app.world();
+    let overlay = world
+        .resource::<Assets<ZoneMaterial>>()
+        .get(overlay)
+        .expect("the intent overlay material exists");
+    let mut enemy_cells = 0;
+    for (point, cell) in world.resource::<IntentGrid>().iter_cells() {
+        let owned_by = |player: bool| {
+            IntentKind::ALL
+                .into_iter()
+                .filter(|&kind| {
+                    cell.owners(kind)
+                        .any(|owner| (owner == SwarmId::PLAYER) == player)
+                })
+                .fold(0, |mask, kind| mask | kind.bit())
+        };
+        let enemy = owned_by(false);
+        enemy_cells += usize::from(enemy != 0);
+        assert_eq!(
+            overlay.shown_at(point),
+            Some(ZonePointData {
+                first: owned_by(true),
+                second: if spectator { enemy } else { 0 },
+            }),
+            "overlay at {point}"
+        );
+    }
+    assert!(enemy_cells > 0, "the scenario must include enemy paint");
 }
 
 #[test]
