@@ -908,6 +908,17 @@ mod tests {
             0,
             "the passage search must not outlive the rejection"
         );
+        // A Worker that crosses the wall starts the check again.
+        layout.builders = vec![(SwarmId::PLAYER, Vec2::new(180.0, 0.0))];
+        let check = || layout.check(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None);
+        for _ in 0..10_000 {
+            match check() {
+                AccessStatus::Accepted => return,
+                AccessStatus::Rejected => panic!("the moved Worker reaches the site"),
+                AccessStatus::Pending => navigation.advance(&grid, 16),
+            };
+        }
+        panic!("the check did not start again");
     }
 
     #[test]

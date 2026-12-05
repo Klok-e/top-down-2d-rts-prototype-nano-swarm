@@ -1971,8 +1971,8 @@ impl Navigation {
         }
     }
 
-    /// A cached half of an access check. A running search keeps its answer for
-    /// the builders it started from; once it finishes, that answer holds only
+    /// A cached half of an access check. A running search stays pending whatever
+    /// the builders; once it finishes, that answer holds only
     /// for builders it is linked to, and is dropped when it says nothing about
     /// the current ones.
     fn cached_access_part(
