@@ -6,10 +6,10 @@ use std::collections::HashSet;
 
 use super::{
     Charger, Commitment, DirectMovementComponent, InteractionRegion, Nanobot, NanobotType,
-    OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
+    OwnerSwarm, PowerLine, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
-    placement::footprint_intent_cells,
+    placement::footprint_covered_by,
 };
 use crate::{
     intent::IntentGrid,
@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::planned::{PlannedKind, sink_stockpile_demand_system};
-use crate::resources::{ResourceKind, Stockpile, StockpileRole};
+use crate::resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::structure_sprites::StructureVisual;
 
 /// End-of-tick publication of construction transitions and their spatial consequences.
@@ -31,10 +31,15 @@ pub enum StructureLifecycleSet {
     Commit,
 }
 
-pub(crate) fn configure_structure_paint(app: &mut App) {
+/// Paint coverage of completed structures is current after this set.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StructurePaintSet;
+
+pub fn configure_structure_paint(app: &mut App) {
     app.add_systems(
         FixedUpdate,
         reconcile_structure_paint_system
+            .in_set(StructurePaintSet)
             .after(super::NanobotSimulationSet::Movement)
             .after(crate::strategic_runtime::StrategicControllerSet)
             .before(super::RegionalAllocationSet::Project)
@@ -59,12 +64,15 @@ fn reconcile_structure_paint_system(
             Has<ProductionFacility>,
             Has<Charger>,
             Option<&StockpileRole>,
+            (Has<PowerStation>, Has<PowerLine>),
         ),
         Or<(
             With<PlannedStructure>,
             With<ProductionFacility>,
             With<Charger>,
             With<Stockpile>,
+            With<PowerStation>,
+            With<PowerLine>,
         )>,
     >,
     workers: Query<
@@ -83,8 +91,17 @@ fn reconcile_structure_paint_system(
     >,
 ) {
     let mut cancelled = HashSet::new();
-    for (entity, transform, owner, plan, condition, facility, charger, stockpile_role) in
-        &mut structures
+    for (
+        entity,
+        transform,
+        owner,
+        plan,
+        condition,
+        facility,
+        charger,
+        stockpile_role,
+        (station, line),
+    ) in &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
@@ -95,6 +112,10 @@ fn reconcile_structure_paint_system(
             PlannedKind::ProductionFacility
         } else if charger {
             PlannedKind::Charger
+        } else if station {
+            PlannedKind::PowerStation
+        } else if line {
+            PlannedKind::PowerLine
         } else if stockpile_role == Some(&StockpileRole::Sink) {
             PlannedKind::SinkStockpile
         } else {
@@ -104,7 +125,7 @@ fn reconcile_structure_paint_system(
             unreachable!();
         };
         let intent = kind.placement_intent();
-        let covered = footprint_intent_cells(center, half).all(|cell| {
+        let covered = footprint_covered_by(center, half, |cell| {
             grid.cell(cell)
                 .is_some_and(|paint| paint.has_owned(intent, swarm))
         });
@@ -258,6 +279,7 @@ pub fn clear_finished_structures_system(
     >,
     engagements: Option<Res<super::DefenderEngagements>>,
     mut counters: Option<ResMut<BattleCounters>>,
+    mut ledger: Option<ResMut<ResourceLedger>>,
 ) {
     let physical = world.p0().snapshot();
     let mut plans = world.p1();
@@ -280,6 +302,23 @@ pub fn clear_finished_structures_system(
             .and_then(|owner| swarms.get(owner.0).ok())
             .copied()
             .unwrap_or(SwarmId::PLAYER);
+        // Nothing has to clear a structure that never blocks movement.
+        if !plan.kind.blocks_movement() {
+            complete_plan(
+                &mut commands,
+                Completion {
+                    counters: counters.as_deref_mut(),
+                    ledger: ledger.as_deref_mut(),
+                    sprites: &sprites,
+                    tuning: &tuning,
+                },
+                swarm,
+                entity,
+                plan,
+                *transform,
+            );
+            continue;
+        }
         let shape = Obstacle::structure(transform);
         let occupied_now = occupants
             .iter()
@@ -404,27 +443,69 @@ pub fn clear_finished_structures_system(
             }
         }
         if !occupied_now {
-            if let Some(counters) = counters.as_deref_mut() {
-                counters.record(swarm, BattleEvent::StructureBuilt);
-                if plan.kind == PlannedKind::Charger {
-                    counters.record(swarm, BattleEvent::ChargerBuilt);
-                }
-            }
-            promote_planned_to_completion(
+            complete_plan(
                 &mut commands,
+                Completion {
+                    counters: counters.as_deref_mut(),
+                    ledger: ledger.as_deref_mut(),
+                    sprites: &sprites,
+                    tuning: &tuning,
+                },
+                swarm,
                 entity,
-                plan.kind,
+                plan,
                 *transform,
-                plan.cell,
-                &sprites,
-                &tuning,
             );
         }
     }
 }
 
+/// What finishing a structure updates besides the structure itself.
+struct Completion<'a> {
+    counters: Option<&'a mut BattleCounters>,
+    ledger: Option<&'a mut ResourceLedger>,
+    sprites: &'a StructureSprites,
+    tuning: &'a Tuning,
+}
+
+/// Count the finished structure, spend its delivered Build Cost, and activate it.
+fn complete_plan(
+    commands: &mut Commands,
+    completion: Completion,
+    swarm: SwarmId,
+    entity: Entity,
+    plan: &PlannedStructure,
+    transform: Transform,
+) {
+    if let Some(counters) = completion.counters {
+        if plan.kind == PlannedKind::PowerLine {
+            counters.record(swarm, BattleEvent::PowerLineBuilt);
+        } else {
+            counters.record(swarm, BattleEvent::StructureBuilt);
+        }
+        match plan.kind {
+            PlannedKind::Charger => counters.record(swarm, BattleEvent::ChargerBuilt),
+            PlannedKind::PowerStation => counters.record(swarm, BattleEvent::PowerStationBuilt),
+            _ => {}
+        }
+        counters.record(swarm, BattleEvent::ConstructionSpent(plan.minerals()));
+    }
+    if let Some(ledger) = completion.ledger {
+        ledger.consume_for(swarm, ResourceKind::Minerals, plan.minerals());
+    }
+    promote_planned_to_completion(
+        commands,
+        entity,
+        plan.kind,
+        transform,
+        plan.cell,
+        completion.sprites,
+        completion.tuning,
+    );
+}
+
 /// A construction commitment that remains present until safe activation or cancellation.
-/// Its work budget and Worker reservation are owned by lifecycle transitions.
+/// Its work budget, Build Cost and Worker reservation are owned by lifecycle transitions.
 #[derive(Debug, Component, Clone, Copy)]
 pub struct PlannedStructure {
     pub kind: PlannedKind,
@@ -432,19 +513,62 @@ pub struct PlannedStructure {
     work_budget: u32,
     work_remaining: u32,
     active_worker: Option<Entity>,
+    mineral_cost: u32,
+    minerals: u32,
 }
 
 impl PlannedStructure {
-    /// Build a fresh planned structure of `kind` in `cell` with
-    /// the default work budget and no active worker.
+    /// A fresh plan with the default tuning's work and Build Cost for `kind`.
     pub fn new(kind: PlannedKind, cell: IVec2) -> Self {
+        Self::with_tuning(kind, cell, &Tuning::default())
+    }
+
+    /// A fresh plan with `tuning`'s work and Build Cost for `kind`.
+    pub fn with_tuning(kind: PlannedKind, cell: IVec2, tuning: &Tuning) -> Self {
+        let work = kind.work_ticks(tuning);
         Self {
             kind,
             cell,
-            work_budget: Tuning::default().construction.work_ticks,
-            work_remaining: Tuning::default().construction.work_ticks,
+            work_budget: work,
+            work_remaining: work,
             active_worker: None,
+            mineral_cost: kind.mineral_cost(tuning),
+            minerals: 0,
         }
+    }
+
+    /// Set the Build Cost: the minerals that must arrive before Workers build.
+    pub fn with_mineral_cost(mut self, mineral_cost: u32) -> Self {
+        self.mineral_cost = mineral_cost;
+        self
+    }
+
+    pub fn mineral_cost(&self) -> u32 {
+        self.mineral_cost
+    }
+
+    /// Minerals delivered toward the Build Cost.
+    pub fn minerals(&self) -> u32 {
+        self.minerals
+    }
+
+    pub fn minerals_needed(&self) -> u32 {
+        self.mineral_cost.saturating_sub(self.minerals)
+    }
+
+    pub fn is_paid(&self) -> bool {
+        self.minerals >= self.mineral_cost
+    }
+
+    /// Accept up to `amount` delivered minerals, returning how many the Build Cost still took.
+    pub fn receive_minerals(&mut self, amount: u32) -> u32 {
+        let taken = amount.min(self.minerals_needed());
+        self.minerals += taken;
+        taken
+    }
+
+    pub(crate) fn reprice(&mut self, mineral_cost: u32) {
+        self.mineral_cost = mineral_cost;
     }
 
     /// Set the total and remaining work for a newly created plan.
@@ -469,8 +593,19 @@ impl PlannedStructure {
     pub fn active_worker(&self) -> Option<Entity> {
         self.active_worker
     }
+
+    /// Work a Worker could do now: none until the Build Cost has arrived.
     pub fn available_work(&self) -> u32 {
-        self.work_remaining
+        if self.is_paid() {
+            self.work_remaining
+        } else {
+            0
+        }
+    }
+
+    /// Construction work has begun, so the Build Cost was paid in full.
+    pub fn construction_started(&self) -> bool {
+        self.work_remaining < self.work_budget
     }
 
     /// Reserve construction only while work remains and no different Worker owns it.
@@ -521,6 +656,16 @@ impl PlannedStructure {
         self.assign_worker(commands, target, worker, worker_position, transform)
     }
 
+    /// Keep the completed share of work under a new total work budget.
+    pub(crate) fn rescale_work(&mut self, budget: u32) {
+        if self.work_remaining > 0 {
+            self.work_remaining =
+                crate::tuning::rescale_ticks(self.work_remaining, self.work_budget, budget)
+                    .clamp(1, budget.max(1));
+        }
+        self.work_budget = budget;
+    }
+
     /// Completed work and the plan's original total used by the progress display.
     pub fn construction_progress(&self) -> (u32, u32) {
         (
@@ -529,9 +674,9 @@ impl PlannedStructure {
         )
     }
 
-    /// Work remains and no Worker currently holds the construction reservation.
+    /// Paid work remains and no Worker currently holds the construction reservation.
     pub fn can_accept_worker(&self) -> bool {
-        self.work_remaining > 0 && self.active_worker.is_none()
+        self.available_work() > 0 && self.active_worker.is_none()
     }
 
     /// True when build progress has finished and the planned
@@ -791,8 +936,18 @@ fn promote_planned_to_completion(
     commands
         .entity(planned_entity)
         .remove::<(PlannedStructure, StructureClearing)>();
+    if kind == PlannedKind::PowerLine {
+        commands.entity(planned_entity).insert((
+            PowerLine,
+            Structure::with_tuning(super::StructureKind::PowerLine, tuning),
+            Visibility::default(),
+        ));
+        return;
+    }
     let visual = StructureVisual::completed(kind).components(
-        structure_sprites.handle(kind, StructureVisualState::Completed),
+        structure_sprites
+            .handle(kind, StructureVisualState::Completed)
+            .expect("blocking structure has sprite art"),
         transform,
     );
     match kind {
@@ -829,11 +984,17 @@ fn promote_planned_to_completion(
             commands.entity(planned_entity).insert((facility, visual));
         }
         PlannedKind::Charger => {
-            // Completed chargers begin empty. OwnerSwarm remains on the
-            // entity through Bevy component-merge semantics.
-            let charger = crate::nanobot::Charger::with_tuning(cell, tuning);
-            commands.entity(planned_entity).insert((charger, visual));
+            // OwnerSwarm remains on the entity through Bevy component-merge semantics.
+            commands
+                .entity(planned_entity)
+                .insert((crate::nanobot::Charger::new(cell), visual));
         }
+        PlannedKind::PowerStation => {
+            commands
+                .entity(planned_entity)
+                .insert((PowerStation::with_tuning(tuning), visual));
+        }
+        PlannedKind::PowerLine => unreachable!("handled above"),
     }
 }
 
@@ -851,22 +1012,26 @@ fn empty_mineral_stockpile(capacity: u32) -> Stockpile {
 }
 
 /// Apply economy edits to existing commitments without restarting paid or completed work.
+/// A Build Cost edit reprices only unpaid plans that no mineral has reached or been
+/// promised to, so no delivery under way loses the room it claimed.
 pub fn reconcile_economy_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
-    if old.construction.work_ticks != new.construction.work_ticks {
-        let mut plans = world.query::<&mut PlannedStructure>();
-        for mut plan in plans.iter_mut(world) {
-            let remaining = if plan.work_remaining == 0 {
-                0
-            } else {
-                crate::tuning::rescale_ticks(
-                    plan.work_remaining,
-                    plan.work_budget,
-                    new.construction.work_ticks,
-                )
-                .clamp(1, new.construction.work_ticks)
-            };
-            plan.work_budget = new.construction.work_ticks;
-            plan.work_remaining = remaining;
+    let promised: HashSet<Entity> = world
+        .query::<&super::LogisticsReservation>()
+        .iter(world)
+        .filter(|reservation| reservation.destination_remaining > 0)
+        .map(|reservation| reservation.destination)
+        .collect();
+    let mut plans = world.query::<(Entity, &mut PlannedStructure)>();
+    for (entity, mut plan) in plans.iter_mut(world) {
+        let work = plan.kind.work_ticks(new);
+        if plan.kind.work_ticks(old) != work {
+            plan.rescale_work(work);
+        }
+        let cost = plan.kind.mineral_cost(new);
+        let awaiting_first_mineral =
+            !plan.is_paid() && plan.minerals() == 0 && !promised.contains(&entity);
+        if plan.kind.mineral_cost(old) != cost && awaiting_first_mineral {
+            plan.reprice(cost);
         }
     }
     super::production::reconcile_production_tuning(world, old, new);
@@ -880,6 +1045,7 @@ impl Plugin for PlannedStructurePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tuning>()
             .init_resource::<crate::nanobot::construction_access::CancelledSites>()
+            .add_observer(crate::resources::forget_held_minerals::<PlannedStructure>)
             .add_systems(
                 FixedUpdate,
                 crate::structure_overlay::animate_cancelled_plans_system,

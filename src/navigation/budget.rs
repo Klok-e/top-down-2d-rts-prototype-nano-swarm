@@ -333,7 +333,6 @@ impl Navigation {
         start: Vec2,
         region: crate::nanobot::InteractionRegion,
         costs: RouteCosts<'_>,
-        meter_probes: bool,
     ) -> RouteOutcome {
         let start_clear = self.async_point_clear(start).await;
         if start_clear && region.contains(start) {
@@ -343,20 +342,14 @@ impl Navigation {
             });
         }
         let mut probes = self
-            .interaction_probes(start, region, start_clear, meter_probes)
+            .interaction_probes(start, region, start_clear, false)
             .await;
         loop {
             WorkUnit::new().await;
             let Some(probe) = probes.next() else {
                 break;
             };
-            let task = self.resolve_interaction_probe(start, probe);
-            let endpoint = if meter_probes {
-                task.await
-            } else {
-                poll_with_budget(task, &mut || true).expect("unlimited interaction probe")
-            };
-            let Some(endpoint) = endpoint else {
+            let Some(endpoint) = self.resolve_interaction_probe(start, probe).await else {
                 continue;
             };
             if let RouteOutcome::Found(route) =
@@ -371,7 +364,7 @@ impl Navigation {
         let paint = PaintCosts::default();
         let costs = RouteCosts::physical(&paint);
         let RouteGoal::Interaction(destination) = goal else {
-            return self.async_solve(start, goal, costs, false).await;
+            return self.async_solve(start, goal, costs).await;
         };
         let mut shortest = None::<Route>;
         for dropoff in destination.candidates(start) {
@@ -398,7 +391,10 @@ impl Navigation {
             return RouteOutcome::Unreachable;
         }
         match goal {
-            RouteGoal::Point(end) => self.first_connected_endpoint(start, [Some(end)]).await,
+            RouteGoal::Point(end) => {
+                self.first_connected_endpoint(start, [std::future::ready(Some(end))])
+                    .await
+            }
             RouteGoal::Interaction(region) => {
                 if region.contains(start) {
                     return RouteOutcome::Found(Route {
@@ -409,10 +405,7 @@ impl Navigation {
                 let probes = self
                     .interaction_probes(start, region, true, false)
                     .await
-                    .map(|probe| {
-                        let task = self.resolve_interaction_probe(start, probe);
-                        poll_with_budget(task, &mut || true).expect("unlimited interaction probe")
-                    });
+                    .map(|probe| self.resolve_interaction_probe(start, probe));
                 self.first_connected_endpoint(start, probes).await
             }
             RouteGoal::Range { center, radius } => {
@@ -441,8 +434,13 @@ impl Navigation {
                     a.distance_squared(start)
                         .total_cmp(&b.distance_squared(start))
                 });
-                self.first_connected_endpoint(start, points.into_iter().map(Some))
-                    .await
+                self.first_connected_endpoint(
+                    start,
+                    points
+                        .into_iter()
+                        .map(|point| std::future::ready(Some(point))),
+                )
+                .await
             }
         }
     }
@@ -450,7 +448,7 @@ impl Navigation {
     async fn first_connected_endpoint(
         &self,
         start: Vec2,
-        probes: impl IntoIterator<Item = Option<Vec2>>,
+        probes: impl IntoIterator<Item = impl Future<Output = Option<Vec2>>>,
     ) -> RouteOutcome {
         let paint = PaintCosts::default();
         let mut probes = probes.into_iter();
@@ -459,7 +457,7 @@ impl Navigation {
             let Some(probe) = probes.next() else {
                 break;
             };
-            let Some(endpoint) = probe else {
+            let Some(endpoint) = probe.await else {
                 continue;
             };
             if let result @ RouteOutcome::Found(_) = self
@@ -809,7 +807,6 @@ enum SearchKind {
     Movement { swarm: SwarmId, hauler: bool },
     Connectivity,
     PhysicalTravelEstimate,
-    ChargerRotation,
     ProspectiveDelivery(Obstacle),
     Construction(Arc<AccessCheck>, AccessPart),
 }
@@ -818,9 +815,7 @@ impl SearchKind {
     fn purpose(&self) -> RequestPurpose {
         match self {
             Self::Movement { .. } => RequestPurpose::Movement,
-            Self::Connectivity | Self::ChargerRotation | Self::ProspectiveDelivery(_) => {
-                RequestPurpose::Connectivity
-            }
+            Self::Connectivity | Self::ProspectiveDelivery(_) => RequestPurpose::Connectivity,
             Self::PhysicalTravelEstimate => RequestPurpose::PhysicalRoute,
             Self::Construction(..) => RequestPurpose::Construction,
         }
@@ -989,11 +984,6 @@ impl Navigation {
         footprint: Obstacle,
     ) -> RouteRequestId {
         self.request_background_route(start, goal, SearchKind::ProspectiveDelivery(footprint))
-    }
-
-    /// Estimate uncommitted physical travel on the background navigation budget.
-    pub(crate) fn request_physical_route(&self, start: Vec2, goal: RouteGoal) -> RouteRequestId {
-        self.request_background_route(start, goal, SearchKind::ChargerRotation)
     }
 
     fn request_background_route(
@@ -1254,24 +1244,13 @@ impl Navigation {
                                         hauler,
                                         traffic: traffic.as_ref(),
                                     },
-                                    false,
                                 )
                                 .await
                         }
                         SearchKind::Connectivity => snapshot.async_connectivity(start, goal).await,
                         SearchKind::PhysicalTravelEstimate => {
                             snapshot
-                                .async_solve(start, goal, RouteCosts::physical(&paint), false)
-                                .await
-                        }
-                        SearchKind::ChargerRotation => {
-                            snapshot
-                                .async_solve(
-                                    start,
-                                    goal,
-                                    RouteCosts::physical(&PaintCosts::default()),
-                                    true,
-                                )
+                                .async_solve(start, goal, RouteCosts::physical(&paint))
                                 .await
                         }
                         SearchKind::ProspectiveDelivery(_) => {
@@ -1465,6 +1444,47 @@ impl Navigation {
 }
 
 impl Navigation {
+    /// Permanent-terrain point membership. The attachment to the graph depends
+    /// on the exact point; connectivity beyond that attachment depends only on
+    /// the local region, which is safe to memoize for a fixed home and map.
+    pub(crate) fn point_reaches_home(
+        &self,
+        home: Vec2,
+        point: Vec2,
+        known_regions: &mut HashMap<IVec2, bool>,
+    ) -> bool {
+        poll_with_budget(
+            async {
+                if self.async_segment_clear(home, point).await {
+                    return true;
+                }
+                for connector in self.async_connectors(point).await {
+                    let Some(region) = self.async_region(connector).await else {
+                        continue;
+                    };
+                    if let Some(&connected) = known_regions.get(&region) {
+                        if connected {
+                            return true;
+                        }
+                        continue;
+                    }
+                    let connected = matches!(
+                        self.async_connectivity(home, RouteGoal::Point(Self::center(region)))
+                            .await,
+                        RouteOutcome::Found(_)
+                    );
+                    known_regions.insert(region, connected);
+                    if connected {
+                        return true;
+                    }
+                }
+                false
+            },
+            &mut || true,
+        )
+        .expect("unlimited permanent-terrain connectivity check")
+    }
+
     pub(crate) fn connected_point_with_budget(
         &self,
         start: Vec2,
@@ -1514,84 +1534,6 @@ impl Navigation {
         }
     }
 
-    pub(crate) fn point_clear_with_budget(
-        &self,
-        point: Vec2,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
-        poll_with_budget(self.async_point_clear(point), allow_work)
-    }
-
-    pub(crate) fn segment_clear_with_budget(
-        &self,
-        from: Vec2,
-        to: Vec2,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
-        poll_with_budget(
-            async {
-                self.async_point_clear(from).await
-                    && self.async_point_clear(to).await
-                    && self.async_segment_clear(from, to).await
-            },
-            allow_work,
-        )
-    }
-
-    /// Reuse movement routing without making existing Corridor paint favor its own path.
-    /// Return no outcome when the caller's planning allowance is exhausted.
-    pub(crate) fn route_without_paint(
-        &self,
-        origin: Vec2,
-        goal: RouteGoal,
-        mut allow_work: impl FnMut() -> bool,
-    ) -> Option<RouteOutcome> {
-        let paint = PaintCosts::default();
-        let future = async {
-            if self.async_point_clear(origin).await {
-                return self
-                    .async_solve(origin, goal, RouteCosts::physical(&paint), true)
-                    .await;
-            }
-            for start in self.clear_origins_in_tile(origin).await {
-                WorkUnit::new().await;
-                if let RouteOutcome::Found(mut route) = self
-                    .async_solve(start, goal, RouteCosts::physical(&paint), true)
-                    .await
-                {
-                    route.waypoints.insert(0, start);
-                    return RouteOutcome::Found(route);
-                }
-            }
-            RouteOutcome::Unreachable
-        };
-        poll_with_budget(future, &mut allow_work).ok()
-    }
-
-    async fn clear_origins_in_tile(&self, origin: Vec2) -> Vec<Vec2> {
-        if !origin.is_finite() || !origin.cmpge(self.min).all() || !origin.cmplt(self.max).all() {
-            return Vec::new();
-        }
-        let tile = world_to_cell(origin);
-        let min = Self::cell(tile.as_vec2() * ZONE_BLOCK_SIZE);
-        let max = Self::cell((tile + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE);
-        let mut origins = Vec::new();
-        for y in min.y..=max.y {
-            for x in min.x..=max.x {
-                WorkUnit::new().await;
-                let point = Self::center(IVec2::new(x, y));
-                if world_to_cell(point) == tile && self.async_point_clear(point).await {
-                    origins.push(point);
-                }
-            }
-        }
-        origins.sort_by(|a, b| {
-            a.distance_squared(origin)
-                .total_cmp(&b.distance_squared(origin))
-        });
-        origins
-    }
-
     pub(super) fn solve(
         &self,
         start: Vec2,
@@ -1633,7 +1575,6 @@ impl Navigation {
                 hauler,
                 traffic: None
             },
-            false
         ));
         loop {
             if let (Poll::Ready(outcome), _) = poll_units(future.as_mut(), usize::MAX) {
@@ -1646,7 +1587,6 @@ impl Navigation {
         start: Vec2,
         goal: RouteGoal,
         costs: RouteCosts<'_>,
-        meter_probes: bool,
     ) -> RouteOutcome {
         match goal {
             RouteGoal::Point(end) => self.async_route_search(start, end, costs, false).await,
@@ -1655,8 +1595,7 @@ impl Navigation {
                     .await
             }
             RouteGoal::Interaction(region) => {
-                self.async_route_to_interaction(start, region, costs, meter_probes)
-                    .await
+                self.async_route_to_interaction(start, region, costs).await
             }
         }
     }
@@ -2405,6 +2344,27 @@ mod tests {
             apply(&mut navigation, &grid, rock, footprint);
             assert_eq!(navigation.clearance_identity() != before, changes, "{step}");
         }
+    }
+
+    #[test]
+    fn moving_points_in_one_isolated_region_reuse_the_connectivity_answer() {
+        let grid = IntentGrid::new(8, 8);
+        let navigation = Navigation::new(
+            &grid,
+            vec![Obstacle::Rectangle {
+                center: Vec2::new(0.0, 0.0),
+                half: Vec2::new(36.0, 8_000.0),
+            }],
+        );
+        let home = Vec2::new(-252.0, 36.0);
+        let mut known = HashMap::new();
+        assert!(!navigation.point_reaches_home(home, Vec2::new(252.0, 180.0), &mut known));
+        let first = navigation.expansions.snapshot().coarse_expansions;
+        assert!(first > 0);
+        for x in 250..255 {
+            assert!(!navigation.point_reaches_home(home, Vec2::new(x as f32, 180.0), &mut known));
+        }
+        assert_eq!(navigation.expansions.snapshot().coarse_expansions, first);
     }
 
     #[test]

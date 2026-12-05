@@ -5,7 +5,7 @@ use crate::{
     ZONE_BLOCK_SIZE,
     intent::IntentGrid,
     nanobot::{
-        Charger, PlannedStructure, ProductionFacility, Structure, StructureClearing,
+        Charger, PlannedStructure, PowerLine, ProductionFacility, Structure, StructureClearing,
         StructurePassage, structure_passage,
     },
     navigation::{Navigation, Obstacle},
@@ -29,15 +29,18 @@ pub struct PhysicalWorld<'w, 's> {
             Option<&'static PlannedStructure>,
             Option<&'static StructureClearing>,
         ),
-        Or<(
-            With<ResourceDeposit>,
-            With<Structure>,
-            With<Stockpile>,
-            With<ProductionFacility>,
-            With<Charger>,
-            With<PlannedStructure>,
-            With<StructureClearing>,
-        )>,
+        (
+            Or<(
+                With<ResourceDeposit>,
+                With<Structure>,
+                With<Stockpile>,
+                With<ProductionFacility>,
+                With<Charger>,
+                With<PlannedStructure>,
+                With<StructureClearing>,
+            )>,
+            Without<PowerLine>,
+        ),
     >,
 }
 
@@ -53,6 +56,9 @@ impl PhysicalWorld<'_, '_> {
                     transform.translation.truncate(),
                     deposit.radius,
                 ));
+                continue;
+            }
+            if plan.is_some_and(|plan| !plan.kind.blocks_movement()) {
                 continue;
             }
             let shape = Obstacle::structure(transform);

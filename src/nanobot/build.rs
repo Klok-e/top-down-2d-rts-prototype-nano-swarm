@@ -58,17 +58,25 @@ pub const BUILD_REQUIRED_MATERIALS: u32 = 20;
 /// Health restored per unit of material consumed during repair.
 pub const BUILD_HEALTH_PER_MATERIAL: u32 = 5;
 
-/// Distinct kinds of structures the swarm can build. The first
-/// implementation only models `Basic`; later issues (production
-/// facilities, chargers) extend this enum.
+/// Structure classes with distinct health and maintenance rules.
 #[derive(Debug, Component, Default, Clone, Copy, PartialEq, Eq)]
 pub enum StructureKind {
     #[default]
     Basic,
+    PowerLine,
+}
+
+impl StructureKind {
+    pub fn max_health(self, tuning: &Tuning) -> u32 {
+        match self {
+            Self::Basic => tuning.construction.max_health,
+            Self::PowerLine => tuning.power.power_line_health,
+        }
+    }
 }
 
 /// A completed structure in the world. `health` is in
-/// `[0, tuning.construction.max_health]`. A new structure starts at full
+/// `[0, kind.max_health(tuning)]`. A new structure starts at full
 /// health; degradation (issue #12) lowers it. The build work
 /// system treats a `Structure` with `health < max` as repair work
 /// and raises the value back to the cap.
@@ -98,7 +106,7 @@ impl Structure {
     pub fn with_tuning(kind: StructureKind, tuning: &Tuning) -> Self {
         Self {
             kind,
-            health: tuning.construction.max_health,
+            health: kind.max_health(tuning),
             ticks_since_maintained: 0,
             paint_suspended: false,
         }
@@ -108,7 +116,7 @@ impl Structure {
     /// by the build work system to decide whether repair is
     /// still useful.
     pub fn is_full_health(&self, tuning: &Tuning) -> bool {
-        self.health >= tuning.construction.max_health
+        self.health >= self.kind.max_health(tuning)
     }
 
     /// True when the structure has just collapsed (no health
@@ -491,7 +499,10 @@ pub fn worker_build_work_system(
                 ResourceKind::Minerals,
             ) {
                 let heal = amount * BUILD_HEALTH_PER_MATERIAL;
-                structure.health = (structure.health + heal).min(tuning.construction.max_health);
+                structure.health = structure
+                    .health
+                    .saturating_add(heal)
+                    .min(structure.kind.max_health(&tuning));
                 if structure.is_full_health(&tuning) {
                     release_build_worker(&mut commands, &mut slots, entity, progress.cell);
                 }

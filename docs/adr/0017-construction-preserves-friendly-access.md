@@ -1,5 +1,7 @@
 # Construction preserves friendly access
 
+[ADR 0056](0056-deliver-build-costs-before-construction.md) gives Planned Structures a Build Cost. Cancellation still refunds nothing: minerals delivered to a cancelled plan are lost.
+
 Automatic Construction preserves every previously connected pair of friendly structure and eligible Resource Deposit interaction areas, with clearance for their users, and keeps the new site reachable by its builder. Placement and pre-completion checks consider all Planned Structures as completed together, preventing individually safe commitments from jointly sealing access without requiring disconnected networks to join or protecting enemy routes. A plan failing its final check is cancelled rather than left pending, extending ADR-0011's stable commitment lifecycle.
 
 ## Consequences

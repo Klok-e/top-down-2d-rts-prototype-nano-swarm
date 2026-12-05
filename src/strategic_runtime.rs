@@ -19,10 +19,9 @@ use crate::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, ChargerAssignment, ChargerProgress, DefenderDisengagement, DefenderRout,
-        GatherQuotas, Health, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet, Structure,
-        Swarm, SwarmId, SwarmMember,
+        Charge, Charger, DefenderRout, GatherQuotas, Health, MatchOutcome, Nanobot, NanobotType,
+        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
+        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -220,12 +219,7 @@ fn strategic_intent_system(
             &Transform,
             &Health,
             Option<&Charge>,
-            (
-                Has<ChargerAssignment>,
-                Has<ChargerProgress>,
-                Has<DefenderDisengagement>,
-                Has<DefenderRout>,
-            ),
+            Has<DefenderRout>,
         ),
         With<Nanobot>,
     >,
@@ -283,25 +277,15 @@ fn strategic_intent_system(
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(
-                entity,
-                member,
-                kind,
-                transform,
-                health,
-                charge,
-                (assigned, charging, disengaged, routing),
-            )| {
-                BotState {
-                    id: entity.to_bits(),
-                    owner: member.0,
-                    kind: *kind,
-                    position: transform.translation.truncate(),
-                    health: health.current,
-                    max_health: health.max,
-                    charge: charge.map_or(0.0, |charge| charge.current),
-                    available: !(assigned || charging || disengaged || routing),
-                }
+            |(entity, member, kind, transform, health, charge, routing)| BotState {
+                id: entity.to_bits(),
+                owner: member.0,
+                kind: *kind,
+                position: transform.translation.truncate(),
+                health: health.current,
+                max_health: health.max,
+                charge: charge.map_or(0.0, |charge| charge.current),
+                available: !routing,
             },
         )
         .collect();
@@ -320,6 +304,8 @@ fn strategic_intent_system(
                     Some(PlannedKind::SourceStockpile) => StructureKind::Source,
                     Some(PlannedKind::SinkStockpile) => StructureKind::Sink,
                     Some(PlannedKind::Charger) => StructureKind::Charger,
+                    // The policy observes no power structures until it is retrained.
+                    Some(PlannedKind::PowerStation | PlannedKind::PowerLine) => return None,
                     None if facility.is_some() => StructureKind::Facility,
                     None if charger.is_some() => StructureKind::Charger,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
@@ -327,7 +313,7 @@ fn strategic_intent_system(
                     None => return None,
                 };
                 let operational = plan.is_none() && condition.is_none_or(Structure::is_operational);
-                let minerals = buffered_minerals(facility, stockpile, charger);
+                let minerals = buffered_minerals(facility, stockpile, None);
                 if operational {
                     *banked.entry(owner).or_default() += minerals;
                     let full_and_idle = facility.is_some_and(|facility| {
@@ -348,7 +334,7 @@ fn strategic_intent_system(
                     half,
                     operational,
                     condition: condition.map_or(1.0, |condition| {
-                        condition.health as f32 / tuning.construction.max_health.max(1) as f32
+                        condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
                     }),
                     minerals,
                 })
@@ -418,7 +404,7 @@ fn strategic_intent_system(
             bots: &bot_states,
             structures: &structure_states,
             deposits: &deposit_states,
-            charge: &tuning.charge,
+            tuning: &tuning,
         };
         for (owner, entity) in ordered {
             let Ok((_, _, mut controller)) = controllers.get_mut(entity) else {

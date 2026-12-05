@@ -1276,46 +1276,6 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
 }
 
 #[test]
-fn charger_emergency_precedes_a_restart_refill() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Charge, ChargerAssignment};
-
-    let mut fixture = RestartRefill::new(0, RESTART_COST, RESTART_COST, Vec2::new(1800.0, 200.0));
-    add_restart_rock_wall(&mut fixture.app, 540.0);
-    let owner = *fixture
-        .app
-        .world()
-        .get::<OwnerSwarm>(fixture.facility)
-        .unwrap();
-    let charger = common::spawn_operational_charger_at(&mut fixture.app, IVec2::new(1, -1), 0);
-    fixture.app.world_mut().entity_mut(charger).insert(owner);
-    let defender = common::spawn_defender_at(&mut fixture.app, Vec2::new(700.0, -250.0));
-    fixture.app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.0,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    fixture.return_defender_demand();
-
-    assert!(fixture.cycle_starts(40).is_empty());
-    let production = fixture
-        .app
-        .world()
-        .get::<ProductionFacility>(fixture.facility)
-        .unwrap();
-    assert!(production.demand_waiting && production.input_amount == 0);
-    assert_eq!(
-        fixture
-            .app
-            .world()
-            .get::<HaulerAssignment>(fixture.fast_hauler)
-            .map(|assignment| assignment.sink),
-        Some(charger),
-    );
-}
-
-#[test]
 fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     use top_down_2d_rts_prototype_nano_swarm::{
         intent::{IntentGrid, IntentKind},

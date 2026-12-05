@@ -5,11 +5,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     MainCamera,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActiveCombatBolts, ActiveCombatEffects, Charge, CombatBolt, CombatDeathPop,
-        CombatParticleKind, DefenderAttackCooldown, DefenderResponse, Health,
-        NanobotPresentationPlugin, NanobotSimulationSet, NonCombatDestruction, OpponentSwarm,
-        PlannedKind, Structure, Swarm, SwarmId, SwarmMember, completed_visual_color,
-        defender_health_loss_when_empty_system, nanobot_death_cleanup_system,
+        ActiveCombatBolts, ActiveCombatEffects, CombatBolt, CombatDeathPop, CombatParticleKind,
+        DefenderAttackCooldown, DefenderResponse, Health, NanobotPresentationPlugin,
+        NanobotSimulationSet, NonCombatDestruction, OpponentSwarm, PlannedKind, Structure, Swarm,
+        SwarmId, SwarmMember, completed_visual_color, nanobot_death_cleanup_system,
         structure_degradation_system, swarm_presentation_color, world_to_cell,
     },
     tuning::Tuning,
@@ -435,15 +434,11 @@ fn lethal_real_structure_hit_starts_death_effects_on_arrival() {
 }
 
 #[test]
-fn far_casualties_include_depletion_and_lethal_combat_once_each() {
+fn far_casualties_include_noncombat_and_lethal_combat_deaths_once_each() {
     let (mut app, _) = combat_presentation_app();
-    app.add_systems(
-        FixedUpdate,
-        defender_health_loss_when_empty_system.before(NanobotSimulationSet::Combat),
-    );
     let center = common::cell_world_center(IVec2::ZERO);
     let destroyed_by_combat = center + Vec2::X * 72.0;
-    let destroyed_by_depletion = center + Vec2::Y * 512.0;
+    let destroyed_outside_combat = center + Vec2::Y * 512.0;
     app.world_mut().spawn((
         MainCamera,
         Transform::from_translation(center.extend(0.0)),
@@ -453,21 +448,11 @@ fn far_casualties_include_depletion_and_lethal_combat_once_each() {
             ..OrthographicProjection::default_2d()
         }),
     ));
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .empty_damage_interval_ticks = 1;
-    let out_of_charge = common::spawn_defender_at(&mut app, destroyed_by_depletion);
-    app.world_mut().entity_mut(out_of_charge).insert((
-        Charge {
-            current: 0.0,
-            ..default()
-        },
-        Health {
-            current: 1,
-            ..default()
-        },
-    ));
+    let outside_combat = common::spawn_defender_at(&mut app, destroyed_outside_combat);
+    app.world_mut().entity_mut(outside_combat).insert(Health {
+        current: 0,
+        ..default()
+    });
     let attacker = common::spawn_defender_at(&mut app, center);
     app.world_mut()
         .entity_mut(attacker)
@@ -483,13 +468,13 @@ fn far_casualties_include_depletion_and_lethal_combat_once_each() {
 
     app.update();
 
-    assert!(!app.world().entities().contains(out_of_charge));
+    assert!(!app.world().entities().contains(outside_combat));
     assert!(!app.world().entities().contains(combat_target));
     let effects = effects(&app);
     let flashes = effects.casualty_flashes();
     assert_eq!(flashes.len(), 2);
     assert!(flashes.iter().any(|flash| {
-        flash.position.abs_diff_eq(destroyed_by_depletion, 0.01)
+        flash.position.abs_diff_eq(destroyed_outside_combat, 0.01)
             && flash.color == swarm_presentation_color(SwarmId::PLAYER)
     }));
     assert!(flashes.iter().any(|flash| {

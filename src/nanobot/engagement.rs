@@ -1,10 +1,10 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    Charge, ChargerAssignment, ChargerProgress, ClearingEvacuation, CombatIdentity, DefenderRout,
-    Health, Nanobot, NanobotType, SwarmId, SwarmMember, charge_strength_multiplier,
+    Charge, ClearingEvacuation, CombatIdentity, DefenderRout, Health, Nanobot, NanobotType,
+    SwarmId, SwarmMember, WithinChargerRadius,
     combat::combat_hash,
-    combat_key,
+    combat_key, defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
 };
 use crate::tuning::Tuning;
@@ -23,7 +23,6 @@ pub(super) struct EngagementDefender {
     pub(super) swarm: SwarmId,
     pub(super) strength: f64,
     pub(super) routing: bool,
-    using_charger: bool,
     evacuating: bool,
 }
 
@@ -38,7 +37,6 @@ struct Engagement {
 pub struct DefenderEngagements {
     contacts: EntityHashMap<Engagement>,
     defenders: Option<DefenderIndex>,
-    disengage_velocities: EntityHashMap<Vec2>,
 }
 
 impl DefenderEngagements {
@@ -47,19 +45,13 @@ impl DefenderEngagements {
     }
 
     pub(super) fn controls_movement(&self, entity: Entity) -> bool {
-        self.disengage_velocities.contains_key(&entity)
-            || self
-                .contacts
-                .get(&entity)
-                .is_some_and(|engagement| !engagement.defender.evacuating)
+        self.contacts
+            .get(&entity)
+            .is_some_and(|engagement| !engagement.defender.evacuating)
     }
 
     pub(super) fn stop_engaged_movement(&mut self, entity: Entity) {
         self.contacts.remove(&entity);
-    }
-
-    pub(super) fn set_disengage_velocity(&mut self, entity: Entity, velocity: Vec2) {
-        self.disengage_velocities.insert(entity, velocity);
     }
 
     /// Whether a Defender outside `swarm` is within `radius` of `position`.
@@ -67,19 +59,6 @@ impl DefenderEngagements {
         self.defenders
             .as_ref()
             .is_some_and(|defenders| defenders.any_hostile(position, swarm, radius))
-    }
-
-    /// The closest Defender outside `swarm` within `radius`, with its squared
-    /// distance; equal distances break by combat key.
-    pub(super) fn nearest_hostile(
-        &self,
-        position: Vec2,
-        swarm: SwarmId,
-        radius: f32,
-    ) -> Option<(f32, &EngagementDefender)> {
-        self.defenders
-            .as_ref()?
-            .nearest_hostile(position, swarm, radius, None)
     }
 
     /// Whether Defender strength within `radius` leaves `swarm` below `ratio` of
@@ -102,9 +81,6 @@ impl DefenderEngagements {
         current: Vec2,
         push: Vec2,
     ) -> Vec2 {
-        if let Some(retreat) = self.disengage_velocities.get(&entity) {
-            return *retreat + push;
-        }
         let Some(engagement) = self.contacts.get(&entity) else {
             return current + push;
         };
@@ -168,8 +144,7 @@ pub fn defender_engagement_system(
             &SwarmMember,
             &Health,
             Option<&Charge>,
-            Has<ChargerAssignment>,
-            Has<ChargerProgress>,
+            Has<WithinChargerRadius>,
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
             Option<&CombatIdentity>,
@@ -181,7 +156,6 @@ pub fn defender_engagement_system(
     time: Res<Time<Fixed>>,
 ) {
     engagements.contacts.clear();
-    engagements.disengage_velocities.clear();
     engagements.defenders = None;
     let mut defenders: Vec<_> = bots
         .iter()
@@ -194,8 +168,7 @@ pub fn defender_engagement_system(
                 member,
                 health,
                 charge,
-                travelling,
-                charging,
+                within_charger_radius,
                 evacuating,
                 routing,
                 identity,
@@ -206,11 +179,11 @@ pub fn defender_engagement_system(
                     position: transform.translation.truncate(),
                     swarm: member.0,
                     strength: f64::from(health.current) / f64::from(health.max.max(1))
-                        * f64::from(charge_strength_multiplier(
-                            charge.map_or(tuning.charge.max_charge, |charge| charge.current),
-                            &tuning.charge,
+                        * f64::from(defender_strength_multiplier(
+                            charge.is_some_and(Charge::is_charged),
+                            within_charger_radius,
+                            &tuning,
                         )),
-                    using_charger: travelling || charging,
                     evacuating,
                     routing,
                 }
@@ -237,7 +210,7 @@ pub fn defender_engagement_system(
     for &defender in index
         .defenders()
         .iter()
-        .filter(|defender| !defender.using_charger && !defender.routing)
+        .filter(|defender| !defender.routing)
     {
         let Some((distance_squared, hostile)) =
             index.nearest_hostile(defender.position, defender.swarm, range, Some(1))

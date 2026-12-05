@@ -297,59 +297,152 @@ pub(crate) type GatherStockpiles<'w, 's> = Query<
     Without<PlannedStructure>,
 >;
 
+/// Planned structures, read for Source Stockpiles still awaiting their Build Cost.
+pub(crate) type GatherSites<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static PlannedStructure,
+        &'static Transform,
+        Option<&'static OwnerSwarm>,
+    ),
+>;
+
+/// Planned structures for systems that also claim them; `as_readonly()` gives
+/// [`GatherSites`].
+pub(crate) type PlannedSites<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut PlannedStructure,
+        &'static Transform,
+        Option<&'static OwnerSwarm>,
+    ),
+>;
+
+/// A place a Worker can unload gathered material.
+#[derive(Clone, Copy)]
+pub(crate) struct DropOff<'q> {
+    pub entity: Entity,
+    pub transform: &'q Transform,
+    /// Room before reservations.
+    pub room: u32,
+    pub capacity: u32,
+}
+
+/// Where Workers unload gathered material: built Source Stockpiles and planned
+/// Source Stockpiles whose Build Cost Workers pay with what they gather, so a
+/// swarm without a stocked Stockpile can still build one.
+#[derive(Clone, Copy)]
+pub(crate) struct DropOffs<'q, 'w, 's, 'a> {
+    pub stockpiles: &'q GatherStockpiles<'w, 's>,
+    pub sites: &'q GatherSites<'w, 's>,
+    pub swarms: &'q Query<'w, 's, &'a SwarmId, With<Swarm>>,
+}
+
+impl<'q> DropOffs<'q, '_, '_, '_> {
+    /// `entity` when it takes `kind` from `swarm`'s Workers within `area`.
+    pub(crate) fn get(
+        self,
+        entity: Entity,
+        kind: ResourceKind,
+        swarm: SwarmId,
+        area: Option<DropOffArea>,
+    ) -> Option<DropOff<'q>> {
+        if let Ok((entity, stockpile, transform, role, owner, condition)) =
+            self.stockpiles.get(entity)
+        {
+            return eligible_drop_off(
+                kind,
+                swarm,
+                stockpile,
+                transform,
+                role,
+                owner,
+                condition,
+                self.swarms,
+                area,
+            )
+            .then_some(DropOff {
+                entity,
+                transform,
+                room: stockpile.free_space(),
+                capacity: stockpile.capacity,
+            });
+        }
+        let (entity, plan, transform, owner) = self.sites.get(entity).ok()?;
+        (plan.kind == PlannedKind::SourceStockpile
+            && kind == ResourceKind::Minerals
+            && plan.minerals_needed() > 0
+            && stockpile_owned_by(owner, swarm, self.swarms)
+            && area.is_none_or(|area| area.contains(transform.translation.truncate())))
+        .then_some(DropOff {
+            entity,
+            transform,
+            room: plan.minerals_needed(),
+            capacity: plan.mineral_cost(),
+        })
+    }
+
+    fn iter(
+        self,
+        kind: ResourceKind,
+        swarm: SwarmId,
+        area: Option<DropOffArea>,
+    ) -> impl Iterator<Item = DropOff<'q>> {
+        let stockpiles = self.stockpiles.iter().map(|(entity, ..)| entity);
+        let sites = self.sites.iter().map(|(entity, ..)| entity);
+        stockpiles
+            .chain(sites)
+            .filter_map(move |entity| self.get(entity, kind, swarm, area))
+    }
+}
+
+/// The nearest drop-off with `available_room` for at least `minimum_capacity`,
+/// or for all it can ever hold when that is less.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn find_nearest_stockpile(
+pub(crate) fn find_nearest_drop_off<'q>(
+    drop_offs: DropOffs<'q, '_, '_, '_>,
     kind: ResourceKind,
     worker_pos: Vec2,
     worker_swarm: SwarmId,
     minimum_capacity: u32,
-    excluding_stockpile: Option<Entity>,
-    stockpiles: &GatherStockpiles,
-    swarms: &Query<&SwarmId, With<Swarm>>,
+    excluding: Option<Entity>,
     identities: &Query<&super::CombatIdentity>,
     area: Option<DropOffArea>,
-    mut available_room: impl FnMut(Entity, &Stockpile) -> u32,
+    mut available_room: impl FnMut(Entity, u32) -> u32,
     mut reachable: impl FnMut(&Transform) -> bool,
-) -> Option<(Entity, u32)> {
+) -> Option<(DropOff<'q>, u32)> {
     let identity_key = |entity: Entity| {
         (
             super::combat_key(entity, identities.get(entity).ok()),
             entity.to_bits(),
         )
     };
-    let mut best: Option<(f32, Entity, u32)> = None;
-    for (entity, stockpile, transform, role, owner, condition) in stockpiles.iter() {
-        if Some(entity) == excluding_stockpile
-            || !eligible_drop_off(
-                kind,
-                worker_swarm,
-                stockpile,
-                transform,
-                role,
-                owner,
-                condition,
-                swarms,
-                area,
-            )
-        {
+    let mut best: Option<(f32, DropOff<'q>, u32)> = None;
+    for drop_off in drop_offs.iter(kind, worker_swarm, area) {
+        if Some(drop_off.entity) == excluding {
             continue;
         }
-        let available = available_room(entity, stockpile);
-        if available < minimum_capacity.min(stockpile.capacity) || available == 0 {
+        let available = available_room(drop_off.entity, drop_off.room);
+        if available < minimum_capacity.min(drop_off.capacity) || available == 0 {
             continue;
         }
-        if !reachable(transform) {
+        if !reachable(drop_off.transform) {
             continue;
         }
-        let distance = worker_pos.distance(transform.translation.truncate());
-        if best.is_none_or(|(best_distance, best_entity, _)| {
+        let distance = worker_pos.distance(drop_off.transform.translation.truncate());
+        if best.is_none_or(|(best_distance, best, _)| {
             distance < best_distance
-                || (distance == best_distance && identity_key(entity) < identity_key(best_entity))
+                || (distance == best_distance
+                    && identity_key(drop_off.entity) < identity_key(best.entity))
         }) {
-            best = Some((distance, entity, available));
+            best = Some((distance, drop_off, available));
         }
     }
-    best.map(|(_, entity, available)| (entity, available))
+    best.map(|(_, drop_off, available)| (drop_off, available))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,21 +452,19 @@ pub(crate) fn find_reachable_drop_off(
     swarm: SwarmId,
     minimum_capacity: u32,
     navigation: &Navigation,
-    stockpiles: &GatherStockpiles,
-    swarms: &Query<&SwarmId, With<Swarm>>,
+    drop_offs: DropOffs,
     identities: &Query<&super::CombatIdentity>,
     area: DropOffArea,
-    available_room: impl FnMut(Entity, &Stockpile) -> u32,
+    available_room: impl FnMut(Entity, u32) -> u32,
 ) -> (Option<(Entity, u32)>, bool) {
     let mut pending = false;
-    let target = find_nearest_stockpile(
+    let target = find_nearest_drop_off(
+        drop_offs,
         kind,
         position,
         swarm,
         minimum_capacity,
         None,
-        stockpiles,
-        swarms,
         identities,
         Some(area),
         available_room,
@@ -389,7 +480,10 @@ pub(crate) fn find_reachable_drop_off(
             ConnectivityStatus::Unreachable => false,
         },
     );
-    (target, pending)
+    (
+        target.map(|(drop_off, available)| (drop_off.entity, available)),
+        pending,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -670,7 +764,7 @@ pub fn source_stockpile_demand_system(
     stockpiles: Query<SourceStockpileCapacity>,
     planned: Query<(&PlannedStructure, &Transform, Option<&OwnerSwarm>)>,
     facility_obstacles: Query<&Transform, With<crate::nanobot::production::ProductionFacility>>,
-    charger_obstacles: Query<&Transform, With<crate::nanobot::Charger>>,
+    terminal_obstacles: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
     swarms: Query<(Entity, &SwarmId, &Transform), With<Swarm>>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     grid: Res<IntentGrid>,
@@ -721,7 +815,7 @@ pub fn source_stockpile_demand_system(
         obstacles.extend(stockpiles.iter().map(|(_, t, ..)| Obstacle::structure(t)));
         obstacles.extend(planned.iter().map(|(_, t, _)| Obstacle::structure(t)));
         obstacles.extend(facility_obstacles.iter().map(Obstacle::structure));
-        obstacles.extend(charger_obstacles.iter().map(Obstacle::structure));
+        obstacles.extend(terminal_obstacles.iter().map(Obstacle::structure));
         obstacles.extend(
             newly_planned_positions
                 .iter()
@@ -760,8 +854,7 @@ pub fn source_stockpile_demand_system(
         let placement_cell = world_to_cell(placement_pos);
         newly_planned_positions.push(placement_pos);
         let mut entity_commands = commands.spawn((
-            PlannedStructure::new(PlannedKind::SourceStockpile, placement_cell)
-                .with_work_budget(tuning.construction.work_ticks),
+            PlannedStructure::with_tuning(PlannedKind::SourceStockpile, placement_cell, &tuning),
             planned_visual_components(
                 PlannedKind::SourceStockpile,
                 &structure_sprites,
@@ -948,11 +1041,16 @@ pub fn worker_gather_arrive_system(
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: GatherStockpiles,
     swarms: Query<&SwarmId, With<Swarm>>,
-    planned_structures: Query<(&PlannedStructure, &Transform, Option<&OwnerSwarm>)>,
+    sites: GatherSites,
     reservations: Query<(Entity, &LogisticsReservation)>,
     identities: Query<&super::CombatIdentity>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
+    let drop_offs = DropOffs {
+        stockpiles: &stockpiles,
+        sites: &sites,
+        swarms: &swarms,
+    };
     let mut same_tick_sources = std::collections::HashMap::<Entity, u32>::new();
     let mut same_tick_destinations = std::collections::HashMap::<Entity, u32>::new();
     ordered.clear();
@@ -1012,35 +1110,21 @@ pub fn worker_gather_arrive_system(
             &tuning,
         );
         if let Some((_, claim)) = claim {
-            let Some((_, stockpile, transform, ..)) = stockpiles
-                .get(claim.destination)
-                .ok()
-                .filter(|(_, stockpile, transform, role, owner, condition)| {
-                    eligible_drop_off(
-                        deposit.kind,
-                        swarm_member.0,
-                        stockpile,
-                        transform,
-                        *role,
-                        *owner,
-                        *condition,
-                        &swarms,
-                        Some(area),
-                    )
-                })
+            let Some(drop_off) =
+                drop_offs.get(claim.destination, deposit.kind, swarm_member.0, Some(area))
             else {
                 release(&mut commands);
                 continue;
             };
             let other_claims =
                 reserved_destination_capacity(&reservations, claim.destination, Some(entity));
-            if stockpile.free_space().saturating_sub(other_claims) < claim.destination_remaining {
+            if drop_off.room.saturating_sub(other_claims) < claim.destination_remaining {
                 release(&mut commands);
                 continue;
             }
             match navigation.query_connectivity(
                 worker_pos,
-                RouteGoal::Interaction(InteractionRegion::structure(transform)),
+                RouteGoal::Interaction(InteractionRegion::structure(drop_off.transform)),
             ) {
                 ConnectivityStatus::Connected { .. } => {
                     commands.entity(entity).insert((
@@ -1060,12 +1144,11 @@ pub fn worker_gather_arrive_system(
             swarm_member.0,
             1,
             &navigation,
-            &stockpiles,
-            &swarms,
+            drop_offs,
             &identities,
             area,
-            |destination, stockpile| {
-                stockpile.free_space().saturating_sub(
+            |destination, room| {
+                room.saturating_sub(
                     reserved_destination_capacity(&reservations, destination, None).saturating_add(
                         same_tick_destinations
                             .get(&destination)
@@ -1082,7 +1165,7 @@ pub fn worker_gather_arrive_system(
             let deposit_pos = deposit_transform.translation.truncate();
             let mut waiting_for_plan = false;
             let mut can_build_source = false;
-            for (plan, transform, owner) in &planned_structures {
+            for (_, plan, transform, owner) in &sites {
                 let serves_deposit = plan.cell == assignment.cell
                     || transform.translation.truncate().distance(deposit_pos)
                         <= tuning.logistics.source_proximity_radius;
@@ -1294,11 +1377,17 @@ pub fn worker_gather_reroute_system(
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: GatherStockpiles,
+    sites: GatherSites,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
     identities: Query<&super::CombatIdentity>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
+    let drop_offs = DropOffs {
+        stockpiles: &stockpiles,
+        sites: &sites,
+        swarms: &swarms,
+    };
     let mut same_tick_claims = std::collections::HashMap::new();
     ordered.clear();
     ordered.extend(
@@ -1317,46 +1406,36 @@ pub fn worker_gather_reroute_system(
         let Ok((_, transform, cargo, swarm_member, reservation, _)) = workers.get(entity) else {
             continue;
         };
-        let current_valid = stockpiles.get(reservation.destination).is_ok_and(
-            |(_, stockpile, _, role, owner, condition)| {
+        let current = drop_offs
+            .get(reservation.destination, cargo.kind, swarm_member.0, None)
+            .filter(|drop_off| {
                 reservation.destination_remaining > 0
-                    && stockpile.kind == cargo.kind
-                    && !matches!(role, Some(StockpileRole::Sink))
-                    && stockpile_owned_by(owner, swarm_member.0, &swarms)
-                    && condition.is_none_or(|condition| condition.is_operational())
-                    && stockpile
-                        .free_space()
-                        .saturating_sub(reserved_destination_capacity(
-                            &reservations,
-                            reservation.destination,
-                            Some(entity),
-                        ))
-                        >= reservation.destination_remaining.min(cargo.amount)
-            },
-        );
-        if current_valid {
-            let (_, _, destination_transform, _, _, _) =
-                stockpiles.get(reservation.destination).unwrap();
+                    && drop_off.room.saturating_sub(reserved_destination_capacity(
+                        &reservations,
+                        reservation.destination,
+                        Some(entity),
+                    )) >= reservation.destination_remaining.min(cargo.amount)
+            });
+        if let Some(current) = current {
             match navigation.query_connectivity(
                 transform.translation.truncate(),
-                RouteGoal::Interaction(InteractionRegion::structure(destination_transform)),
+                RouteGoal::Interaction(InteractionRegion::structure(current.transform)),
             ) {
                 ConnectivityStatus::Connected { .. } | ConnectivityStatus::Pending => continue,
                 ConnectivityStatus::Unreachable => {}
             }
         }
-        let replacement = find_nearest_stockpile(
+        let replacement = find_nearest_drop_off(
+            drop_offs,
             cargo.kind,
             transform.translation.truncate(),
             swarm_member.0,
             cargo.amount,
             (reservation.destination_remaining > 0).then_some(reservation.destination),
-            &stockpiles,
-            &swarms,
             &identities,
             DropOffArea::of(reservation.source, &deposits, &tuning),
-            |destination, stockpile| {
-                stockpile.free_space().saturating_sub(
+            |destination, room| {
+                room.saturating_sub(
                     reserved_destination_capacity(&reservations, destination, Some(entity))
                         .saturating_add(same_tick_claims.get(&destination).copied().unwrap_or(0)),
                 )
@@ -1382,19 +1461,16 @@ pub fn worker_gather_reroute_system(
             continue;
         };
         let claim = cargo.amount.min(available);
-        *same_tick_claims.entry(destination).or_default() += claim;
-        let Ok((_, _stockpile, stockpile_transform, _, _, _)) = stockpiles.get(destination) else {
-            continue;
-        };
+        *same_tick_claims.entry(destination.entity).or_default() += claim;
         let mut redirected = *reservation;
-        redirected.destination = destination;
+        redirected.destination = destination.entity;
         redirected.destination_remaining = claim;
         commands.entity(entity).insert((
             redirected,
             ReturningToStockpile {
-                stockpile: destination,
+                stockpile: destination.entity,
             },
-            InteractionRegion::structure(stockpile_transform)
+            InteractionRegion::structure(destination.transform)
                 .movement_from(transform.translation.truncate()),
         ));
     }
@@ -1421,11 +1497,17 @@ pub fn worker_gather_carry_assign_system(
         ),
     >,
     stockpiles: GatherStockpiles,
+    sites: GatherSites,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
     identities: Query<&super::CombatIdentity>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
+    let drop_offs = DropOffs {
+        stockpiles: &stockpiles,
+        sites: &sites,
+        swarms: &swarms,
+    };
     let mut same_tick_claims = std::collections::HashMap::new();
     ordered.clear();
     ordered.extend(
@@ -1445,17 +1527,12 @@ pub fn worker_gather_carry_assign_system(
             continue;
         };
         let selected = if let Some(reservation) = reservation {
-            stockpiles
-                .get(reservation.destination)
-                .ok()
-                .filter(|(_, stockpile, _, role, owner, condition)| {
+            drop_offs
+                .get(reservation.destination, load.kind, swarm_member.0, None)
+                .filter(|drop_off| {
                     reservation.destination_remaining > 0
-                        && stockpile.kind == load.kind
-                        && !matches!(role, Some(StockpileRole::Sink))
-                        && stockpile_owned_by(*owner, swarm_member.0, &swarms)
-                        && condition.is_none_or(|condition| condition.is_operational())
-                        && stockpile
-                            .free_space()
+                        && drop_off
+                            .room
                             .saturating_sub(reserved_destination_capacity(
                                 &reservations,
                                 reservation.destination,
@@ -1469,20 +1546,19 @@ pub fn worker_gather_carry_assign_system(
                             )
                             >= reservation.destination_remaining.min(load.amount)
                 })
-                .map(|(destination, _, transform, _, _, _)| (destination, transform, None))
+                .map(|drop_off| (drop_off.entity, drop_off.transform, None))
         } else {
-            find_nearest_stockpile(
+            find_nearest_drop_off(
+                drop_offs,
                 load.kind,
                 transform.translation.truncate(),
                 swarm_member.0,
                 load.amount,
                 None,
-                &stockpiles,
-                &swarms,
                 &identities,
                 None,
-                |destination, stockpile| {
-                    stockpile.free_space().saturating_sub(
+                |destination, room| {
+                    room.saturating_sub(
                         reserved_destination_capacity(&reservations, destination, Some(entity))
                             .saturating_add(
                                 same_tick_claims.get(&destination).copied().unwrap_or(0),
@@ -1501,13 +1577,12 @@ pub fn worker_gather_carry_assign_system(
                     )
                 },
             )
-            .and_then(|(destination, available)| {
-                stockpiles
-                    .get(destination)
-                    .ok()
-                    .map(|(_, _, transform, _, _, _)| {
-                        (destination, transform, Some(load.amount.min(available)))
-                    })
+            .map(|(destination, available)| {
+                (
+                    destination.entity,
+                    destination.transform,
+                    Some(load.amount.min(available)),
+                )
             })
         };
         let Some((stockpile_entity, stockpile_transform, new_claim)) = selected else {
@@ -1555,13 +1630,18 @@ pub fn worker_gather_delivery_system(
             Without<ExtractProgress>,
         ),
     >,
-    mut stockpiles: Query<(
-        &mut Stockpile,
-        &Transform,
-        Option<&StockpileRole>,
-        Option<&OwnerSwarm>,
-        Option<&SupportCondition>,
-    )>,
+    mut stockpiles: Query<
+        (
+            Entity,
+            &'static mut Stockpile,
+            &'static Transform,
+            Option<&'static StockpileRole>,
+            Option<&'static OwnerSwarm>,
+            Option<&'static SupportCondition>,
+        ),
+        Without<PlannedStructure>,
+    >,
+    mut sites: PlannedSites,
     mut expansion: Option<ResMut<super::expansion_supply::ExpansionHistory>>,
     swarms: Query<&SwarmId, With<Swarm>>,
 ) {
@@ -1571,25 +1651,26 @@ pub fn worker_gather_delivery_system(
         if *nanobot_type != NanobotType::Worker {
             continue;
         }
-        let Ok((mut stockpile, stockpile_transform, role, owner, condition)) =
-            stockpiles.get_mut(returning.stockpile)
-        else {
-            commands.entity(entity).remove::<ReturningToStockpile>();
-            continue;
-        };
-        if stockpile.kind != load.kind
-            || matches!(role, Some(StockpileRole::Sink))
-            || !stockpile_owned_by(owner, swarm_member.0, &swarms)
-            || stockpile.free_space() == 0
-            || condition.is_some_and(|condition| !condition.is_operational())
-        {
+        let target = returning.stockpile;
+        let drop_off = DropOffs {
+            stockpiles: &stockpiles.as_readonly(),
+            sites: &sites.as_readonly(),
+            swarms: &swarms,
+        }
+        .get(target, load.kind, swarm_member.0, None)
+        .map(|drop_off| {
+            (
+                drop_off.room,
+                InteractionRegion::structure(drop_off.transform),
+            )
+        });
+        let Some((room, region)) = drop_off.filter(|&(room, _)| room > 0) else {
             commands.entity(entity).remove::<ReturningToStockpile>();
             if let Some(reservation) = reservation.as_deref_mut() {
                 reservation.destination_remaining = 0;
             }
             continue;
-        }
-        let region = InteractionRegion::structure(stockpile_transform);
+        };
         let position = transform.translation.truncate();
         if !region.contains(position) {
             commands
@@ -1606,15 +1687,19 @@ pub fn worker_gather_delivery_system(
                     .as_ref()
                     .map_or(u32::MAX, |reservation| reservation.destination_remaining),
             )
-            .min(stockpile.free_space());
-        stockpile.amount += delivered;
-        load.amount -= delivered;
-        if delivered > 0
-            && load.kind == ResourceKind::Minerals
-            && let Some(history) = expansion.as_deref_mut()
-        {
-            history.record_dropoff(swarm_member.0, returning.stockpile, delivered);
+            .min(room);
+        if let Ok((_, mut stockpile, ..)) = stockpiles.get_mut(target) {
+            stockpile.amount += delivered;
+            if delivered > 0
+                && load.kind == ResourceKind::Minerals
+                && let Some(history) = expansion.as_deref_mut()
+            {
+                history.record_dropoff(swarm_member.0, target, delivered);
+            }
+        } else if let Ok((_, mut plan, ..)) = sites.get_mut(target) {
+            plan.receive_minerals(delivered);
         }
+        load.amount -= delivered;
         if let Some(reservation) = reservation.as_deref_mut() {
             reservation.destination_remaining =
                 reservation.destination_remaining.saturating_sub(delivered);

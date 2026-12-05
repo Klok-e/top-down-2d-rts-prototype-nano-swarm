@@ -1,17 +1,20 @@
 use bevy::prelude::Resource;
-use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, IgnoredAny},
+};
 
 use super::TuningField;
 
 const MAX_CHARGE_AMOUNT: f64 = 3_600.0;
 
 macro_rules! tuning_schema {
-    ($( $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),+])? )*) => {
+    ($( $(#[$section_meta:meta])* $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),*] $(=> added [$($added:ident),+])?)? )*) => {
         #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
         #[serde(deny_unknown_fields)]
-        pub struct Tuning { $(pub $section: $section_type,)* }
+        pub struct Tuning { $($(#[$section_meta])* pub $section: $section_type,)* }
         $(
-            tuning_schema!(@section $section_type { $($field: $ty,)* } $(ignore [$($retired),+])?);
+            tuning_schema!(@section $section_type { $($field: $ty,)* } $(ignore [$($retired),*] added [$($($added),+)?])?);
             impl Default for $section_type {
                 fn default() -> Self { Self { $($field: $default,)* } }
             }
@@ -65,7 +68,7 @@ macro_rules! tuning_schema {
         #[serde(deny_unknown_fields)]
         pub struct $section_type { $(pub $field: $ty,)* }
     };
-    (@section $section_type:ident { $($field:ident: $ty:ty,)* } ignore [$($retired:ident),+]) => {
+    (@section $section_type:ident { $($field:ident: $ty:ty,)* } ignore [$($retired:ident),*] added [$($added:ident),*]) => {
         #[derive(Debug, Clone, PartialEq, Serialize)]
         pub struct $section_type { $(pub $field: $ty,)* }
 
@@ -75,16 +78,34 @@ macro_rules! tuning_schema {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct $section_type {
-                    $($field: $ty,)*
-                    $(#[serde(default)] $retired: IgnoredAny,)+
+                    $(#[serde(default)] $field: Supplied<$ty>,)*
+                     $(#[serde(default)] $retired: IgnoredAny,)*
                 }
 
-                let $section_type { $($field,)* $($retired: IgnoredAny,)+ } =
+                 let $section_type { $($field,)* $($retired: IgnoredAny,)* } =
                     $section_type::deserialize(deserializer)?;
-                Ok(Self { $($field,)* })
+                $(let $added = Supplied($added.0.or_else(|| Some(<Self as Default>::default().$added)));)*
+                Ok(Self {
+                    $($field: $field.0.ok_or_else(|| D::Error::missing_field(stringify!($field)))?,)*
+                })
             }
         }
     };
+}
+
+/// A section field that older balance files may omit.
+struct Supplied<T>(Option<T>);
+
+impl<T> Default for Supplied<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Supplied<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(|value| Self(Some(value)))
+    }
 }
 
 tuning_schema! {
@@ -96,10 +117,18 @@ tuning_schema! {
         reserve_seconds: f32 = 10.0 => ("Reserve target", "s of spending", 1.0, 1.0, 0.0, 3600.0);
         gather_rate_fallback: f32 = 0.3 => ("Gather rate per Worker before measurement", "/s", 1.0, 0.05, 0.01, 1_000.0);
     }
+    // Build costs default to free so balance files from before them keep free construction.
     construction: ConstructionTuning {
         work_ticks: u32 = 1500 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         max_health: u32 = 100 => ("Max health", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        source_stockpile_cost: u32 = 0 => ("Source Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        sink_stockpile_cost: u32 = 0 => ("Sink Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        production_facility_cost: u32 = 0 => ("Production Facility cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        charger_cost: u32 = 0 => ("Charger cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        power_station_cost: u32 = 0 => ("Power Station cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        power_line_cost: u32 = 0 => ("Power Line cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
     }
+    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, power_line_cost]
     logistics: LogisticsTuning {
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         hauler_carry_capacity: u32 = 20 => ("Hauler carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -137,17 +166,24 @@ tuning_schema! {
         max_charge: f32 = 1.0 => ("Max charge", "", 1.0, 0.05, 0.000001, MAX_CHARGE_AMOUNT);
         drain_per_tick: f32 = 0.000125 => ("Charge drain", "/s", 60.0, 0.001, 0.0, 1.0);
         pulse_interval_ticks: u16 = 150 => ("Charging interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 65535.0);
-        per_pulse: f32 = 0.03 => ("Per pulse", "", 1.0, 0.01, 0.000001, MAX_CHARGE_AMOUNT);
-        material_per_pulse: u32 = 2 => ("Material per pulse", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        weakened_threshold: f32 = 0.3 => ("Weakened threshold", "", 1.0, 0.05, 0.0, MAX_CHARGE_AMOUNT);
-        weakened_strength_floor: f32 = 0.4 => ("Weakened strength floor", "", 1.0, 0.05, 0.0, 2.0);
-        low_threshold: f32 = 0.5 => ("Low threshold", "", 1.0, 0.05, 0.0, MAX_CHARGE_AMOUNT);
-        empty_damage_interval_ticks: u8 = 6 => ("Empty charge damage interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 255.0);
-        empty_health_damage: u32 = 1 => ("Empty health damage", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        charger_capacity: u32 = 120 => ("Charger capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        max_defenders_per_charger: u32 = 3 => ("Max defenders per charger", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        delivery_allowance_ticks: u32 = 780 => ("Charger delivery allowance", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
+        minerals_per_full_charge: f32 = 2.0 => ("Minerals per full Charge", "", 1.0, 0.5, 0.0, 1_000_000.0);
+        charged_attack_bonus: f32 = 0.5 => ("Charged attack bonus", "%", 100.0, 5.0, 0.0, 10.0);
+        charged_defense_bonus: f32 = 0.5 => ("Charged defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
+        charger_defense_bonus: f32 = 0.5 => ("Charger defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
+        charging_radius: f32 = 360.0 => ("Charging radius", "world", 1.0, 8.0, 0.0, 1_000_000.0);
+        charger_min_uncovered_defenders: u32 = 4 => ("Uncovered Defenders that plan a Charger", "", 1.0, 1.0, 1.0, 1_000_000.0);
     }
+    => ignore [per_pulse, material_per_pulse, weakened_threshold, weakened_strength_floor, low_threshold, empty_damage_interval_ticks, empty_health_damage, max_defenders_per_charger, delivery_allowance_ticks, charger_capacity]
+    => added [minerals_per_full_charge, charged_attack_bonus, charged_defense_bonus, charger_defense_bonus, charging_radius, charger_min_uncovered_defenders]
+    // Balance files from before the power network have no power section.
+    #[serde(default)]
+    power: PowerTuning {
+        power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
+        power_line_work_ticks: u32 = 375 => ("Power Line work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        power_line_health: u32 = 100 => ("Power Line health", "", 1.0, 1.0, 1.0, 1_000_000.0);
+    }
+    => ignore [] => added [power_line_health]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

@@ -8,8 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Cargo, ClearingEvacuation, DirectMovementComponent, HaulerAssignment, HaulerLoading,
         InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
         MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure,
-        StructureClearing, Swarm, SwarmId, SwarmMember, construction_access::ConstructionAccess,
+        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
+        Structure, StructureClearing, Swarm, SwarmId, SwarmMember,
+        construction_access::ConstructionAccess,
     },
     reachability::SwarmReachabilityMap,
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
@@ -90,7 +91,7 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
             IntentKind::Build,
             IVec2::new(2, 1),
         ),
-        (PlannedKind::Charger, IntentKind::Defend, IVec2::new(2, 2)),
+        (PlannedKind::Charger, IntentKind::Build, IVec2::new(2, 2)),
     ] {
         apply_paint(&mut app, cell, paint, PlayerIntentAction::Paint);
         let transform = kind.footprint_transform(common::cell_world_center(cell).extend(0.));
@@ -217,10 +218,10 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
 }
 
 #[test]
-fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
+fn charger_builds_beyond_cancelled_sites() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
-        nanobot::{Charge, Charger, MaintenancePlugin, construction_access::CancelledSites},
+        nanobot::{Charger, MaintenancePlugin, construction_access::CancelledSites},
         navigation::CELL_WIDTH,
     };
 
@@ -232,18 +233,14 @@ fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
     common::spawn_owned_source(&mut app, owner, source, 40, 40);
     common::spawn_hauler_at(&mut app, source + 100.0 * Vec2::Y);
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 350.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(108.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 52.0;
+    common::spawn_uncovered_defenders(&mut app, Vec2::new(108.0, 252.0));
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.construction.work_ticks = 45;
         tuning.logistics.material_work_ticks = 4;
-        tuning.charge.drain_per_tick = 0.1;
-        tuning.charge.low_threshold = 26.0;
-        tuning.charge.pulse_interval_ticks = 30;
     }
     let destination = Vec2::new(396.0, 108.0);
     let layout = app
@@ -273,14 +270,12 @@ fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
         if world
             .query::<(&Charger, &Transform)>()
             .iter(world)
-            .any(|(charger, transform)| {
-                charger.has_supply() && transform.translation.truncate() == destination
-            })
+            .any(|(_, transform)| transform.translation.truncate() == destination)
         {
             return;
         }
     }
-    panic!("the available site beyond the cancellations never received a mineral delivery");
+    panic!("the available site beyond the cancellations never got a Charger");
 }
 
 #[test]
@@ -304,6 +299,13 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
         .id();
+    // A full Power Station below the facility, clear of the erased edge.
+    let station = PowerStation::full(app.world().resource::<Tuning>());
+    app.world_mut().spawn((
+        station,
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(Vec3::new(972., 108., 0.)),
+    ));
 
     let region = InteractionRegion::structure(&transform);
     let worker = common::spawn_worker_at(
@@ -515,11 +517,16 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
             "{role:?} loading did not resume after repainting"
         );
         assert_eq!(stock(&app) + cargo(&app) + received(&app), MINERALS);
+        let station_stock = app
+            .world()
+            .resource::<Tuning>()
+            .power
+            .power_station_capacity;
         assert_eq!(
             app.world()
                 .resource::<ResourceLedger>()
                 .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-            MINERALS
+            MINERALS + station_stock
         );
     }
 }

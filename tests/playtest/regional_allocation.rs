@@ -403,6 +403,37 @@ fn spare_gathering_leaves_the_last_load_for_a_quota_gatherer_on_approach() {
 }
 
 #[test]
+fn spare_gathering_pays_a_planned_source_stockpile_beside_its_deposit() {
+    let mut mine = SpareGatherFixture::new(SwarmId::PLAYER, 1, -Vec2::Y * 83.0);
+    mine.start_spare_worker();
+    mine.advance(6);
+    assert!(
+        mine.spare_reservation().is_none(),
+        "the built Source holds only the quota gatherer's load"
+    );
+
+    let carry = Tuning::default().logistics.worker_carry_capacity;
+    let plan = mine
+        .app
+        .world_mut()
+        .spawn((
+            PlannedStructure::new(PlannedKind::SourceStockpile, IVec2::ZERO)
+                .with_mineral_cost(2 * carry),
+            Transform::from_translation((mine.center + Vec2::X * 200.0).extend(0.0)),
+            OwnerSwarm(mine.owner),
+        ))
+        .id();
+    mine.advance(12);
+    let claim = mine
+        .spare_reservation()
+        .expect("an unpaid Source Stockpile plan takes a spare load");
+    assert_eq!(
+        (claim.destination, claim.destination_remaining),
+        (plan, carry)
+    );
+}
+
+#[test]
 fn spare_gathering_waits_for_a_reachable_local_source() {
     let mut mine = SpareGatherFixture::with_layout(
         SwarmId::PLAYER,
@@ -621,7 +652,7 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .world_mut()
         .resource_mut::<Tuning>()
         .charge
-        .material_per_pulse = 1000;
+        .minerals_per_full_charge = 40_000.0;
     common::spawn_defender_at(&mut mine.app, mine.center - Vec2::Y * 250.0);
     mine.advance(6);
 

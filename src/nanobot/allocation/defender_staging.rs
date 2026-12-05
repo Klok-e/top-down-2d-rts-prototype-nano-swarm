@@ -27,9 +27,8 @@ use crate::{
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ChargerAssignment, ChargerProgress, ClearingEvacuation, Commitment, DefenderDisengagement,
-        DefenderResponse, DefenderRout, DirectMovementComponent, Health, Nanobot, NanobotType,
-        SwarmId, SwarmMember, world_to_cell,
+        ClearingEvacuation, Commitment, DefenderResponse, DefenderRout, DirectMovementComponent,
+        Health, Nanobot, NanobotType, SwarmId, SwarmMember, world_to_cell,
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
@@ -669,11 +668,8 @@ pub(super) fn reconcile_defender_staging_system(
             &Commitment,
             Option<&Health>,
             Option<&DefenderResponse>,
-            Option<&ChargerAssignment>,
-            Option<&ChargerProgress>,
             Option<&DefenderStaging>,
             Option<&DirectMovementComponent>,
-            Has<DefenderDisengagement>,
             Has<DefenderRout>,
             Has<ClearingEvacuation>,
         ),
@@ -689,11 +685,8 @@ pub(super) fn reconcile_defender_staging_system(
         commitment,
         health,
         response,
-        charger_assignment,
-        charger_progress,
         staging,
         _,
-        disengaged,
         routing,
         evacuating,
     ) in &mut defenders
@@ -702,9 +695,6 @@ pub(super) fn reconcile_defender_staging_system(
             && *commitment == Commitment::Idle
             && health.is_none_or(|health| health.current > 0)
             && response.is_none()
-            && charger_assignment.is_none()
-            && charger_progress.is_none()
-            && !disengaged
             && !routing
             && !evacuating;
         if !available {
@@ -784,7 +774,7 @@ pub(super) fn reconcile_defender_staging_system(
 
     let navigation_revision = navigation.revision();
     roaming_misses.retain(|entity, _| assignments.contains_key(entity));
-    for (entity, transform, _, member, _, _, _, _, _, staging, movement, ..) in &mut defenders {
+    for (entity, transform, _, member, _, _, _, staging, movement, ..) in &mut defenders {
         let Some(&target_cell) = assignments.get(&entity) else {
             continue;
         };

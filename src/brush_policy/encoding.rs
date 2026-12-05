@@ -12,7 +12,7 @@ use super::{
 use crate::{
     ZONE_BLOCK_SIZE,
     intent::IntentKind,
-    nanobot::{NanobotType, SwarmId, charge_strength_multiplier, footprint_intent_cells},
+    nanobot::{NanobotType, SwarmId, defender_strength_multiplier, footprint_intent_cells},
 };
 
 /// Defender positions this many decisions ago show where forces are heading.
@@ -402,7 +402,8 @@ impl Encoder {
                 NanobotType::Hauler => count(&mut counts, [1, 3][side], 1.0),
                 NanobotType::Defender => {
                     let strength = strength(bot, observation);
-                    let filled = bot.charge / observation.charge.max_charge.max(f32::EPSILON);
+                    let filled =
+                        bot.charge / observation.tuning.charge.max_charge.max(f32::EPSILON);
                     total.strength += strength;
                     total.charge += filled;
                     if bot.available {
@@ -483,10 +484,15 @@ fn structure_planes(structure: &StructureState, own: bool) -> (Plane, Plane, Pla
     }
 }
 
-/// Combat strength of one Defender: its health share scaled by Charge.
+/// Combat strength of one Defender: its health share scaled by its strength
+/// without Charge relative to a charged Defender, so a charged Defender at
+/// full health counts one.
 fn strength(bot: &BotState, observation: &Observation<'_>) -> f32 {
     let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
-    health * charge_strength_multiplier(bot.charge, observation.charge)
+    let tuning = observation.tuning;
+    let charged = bot.charge > 0.0;
+    health * defender_strength_multiplier(charged, false, tuning)
+        / defender_strength_multiplier(true, false, tuning)
 }
 
 fn open_ground(corner: Vec2, observation: &Observation<'_>) -> f32 {

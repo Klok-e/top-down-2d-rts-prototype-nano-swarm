@@ -48,7 +48,8 @@ fn prepare(world: &mut World) {
     let kind = PlannedKind::SourceStockpile;
     let image = world
         .resource::<StructureSprites>()
-        .handle(kind, StructureVisualState::Planned);
+        .handle(kind, StructureVisualState::Planned)
+        .expect("Stockpile plan has sprite art");
     let plan = world
         .spawn((
             PlannedStructure::new(kind, IVec2::ZERO).with_work_remaining(0),

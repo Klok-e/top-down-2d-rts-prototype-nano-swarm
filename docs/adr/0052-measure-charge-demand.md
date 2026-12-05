@@ -4,6 +4,8 @@ status: accepted
 
 # Measure charge demand
 
+[ADR 0055](0055-power-network-and-radius-charging.md) measures Charge costs at Power Stations and uses Charger power state for the full-upkeep fallback. The trailing window and Haul Quota rule still apply.
+
 Spending Capacity charged every Defender full Charge upkeep, but many Defenders die before they need another Charge. The Reserve Target, Gather Quota, Haul Quota and facility expansion all planned for minerals Chargers never used.
 
 The Defender term is now the minerals the swarm's Charger pulses consumed over a trailing Charge cycle, about 90 seconds. A Defender pulses about once per cycle, so a 20-second window like the Haul Quota's would swing with each rotation. Pulses need stocked Chargers, so measuring alone would let a shortage lower the demand that should end it. Full upkeep therefore applies until a cycle has passed since the first pulse, and for a cycle after a Charger that had held minerals was last empty or the swarm last had no operational Charger in its Defend paint. The no-Charger condition lasts a whole cycle because a swarm that rebuilds its only Charger would otherwise measure the cycle in which nothing could pulse, and plan no minerals to stock it. A new Charger awaiting its first delivery does not count as empty. Facility expansion uses the same charge demand.

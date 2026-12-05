@@ -4,10 +4,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
-    nanobot::{
-        ChargerAssignment, DefenderResponse, DirectMovementComponent, SwarmId, SwarmMember,
-        world_to_cell,
-    },
+    nanobot::{DefenderResponse, DirectMovementComponent, SwarmId, SwarmMember, world_to_cell},
 };
 
 #[path = "../common/mod.rs"]
@@ -466,7 +463,7 @@ fn swarm_tiles_stage_defenders_when_owned_defend_paint_is_absent() {
 }
 
 #[test]
-fn response_and_charging_defenders_do_not_consume_staging_slots() {
+fn response_defenders_do_not_consume_staging_slots() {
     let mut app = common::sim_app();
     let crowded = IVec2::ZERO;
     let empty = IVec2::X;
@@ -492,18 +489,6 @@ fn response_and_charging_defenders_do_not_consume_staging_slots() {
     app.world_mut()
         .entity_mut(responder)
         .insert(DefenderResponse { target: hostile });
-    let charging = common::spawn_defender_at(&mut app, empty_center + Vec2::new(-20.0, 0.0));
-    app.world_mut().entity_mut(charging).insert((
-        ChargerAssignment {
-            charger: Entity::PLACEHOLDER,
-        },
-        DirectMovementComponent {
-            speed: None,
-            interaction: None,
-            xy: empty_center,
-            stop_radius: 0.0,
-        },
-    ));
 
     app.update();
 
@@ -518,7 +503,7 @@ fn response_and_charging_defenders_do_not_consume_staging_slots() {
         .count();
     assert_eq!(
         moving_to_empty, 1,
-        "response and Charge duties should not satisfy the empty staging slot",
+        "a response duty should not satisfy the empty staging slot",
     );
     assert_eq!(
         app.world()
@@ -527,16 +512,10 @@ fn response_and_charging_defenders_do_not_consume_staging_slots() {
             .map(|response| response.target),
         Some(hostile),
     );
-    assert!(
-        app.world()
-            .entity(charging)
-            .get::<ChargerAssignment>()
-            .is_some(),
-    );
 }
 
 #[test]
-fn returning_response_and_charge_defenders_join_the_current_layout() {
+fn returning_response_defenders_join_the_current_layout() {
     let mut app = common::sim_app();
     let old_west = IVec2::ZERO;
     let old_east = IVec2::X;
@@ -550,7 +529,7 @@ fn returning_response_and_charge_defenders_join_the_current_layout() {
     let old_west_center = common::cell_world_center(old_west);
     let old_east_center = common::cell_world_center(old_east);
     let responder = common::spawn_defender_at(&mut app, old_west_center);
-    let charging = common::spawn_defender_at(&mut app, old_east_center);
+    let second_responder = common::spawn_defender_at(&mut app, old_east_center);
     app.update();
 
     let hostile = common::spawn_worker_at(&mut app, old_east_center + Vec2::new(20.0, 0.0));
@@ -560,17 +539,9 @@ fn returning_response_and_charge_defenders_join_the_current_layout() {
     app.world_mut()
         .entity_mut(responder)
         .insert(DefenderResponse { target: hostile });
-    app.world_mut().entity_mut(charging).insert((
-        ChargerAssignment {
-            charger: Entity::PLACEHOLDER,
-        },
-        DirectMovementComponent {
-            speed: None,
-            interaction: None,
-            xy: old_east_center,
-            stop_radius: 0.0,
-        },
-    ));
+    app.world_mut()
+        .entity_mut(second_responder)
+        .insert(DefenderResponse { target: hostile });
     app.update();
 
     let new_west = IVec2::Y;
@@ -596,13 +567,9 @@ fn returning_response_and_charge_defenders_join_the_current_layout() {
     app.update();
 
     app.world_mut().despawn(hostile);
-    app.world_mut()
-        .entity_mut(charging)
-        .remove::<ChargerAssignment>()
-        .remove::<DirectMovementComponent>();
     app.update();
 
-    for (defender, expected_cell) in [(responder, new_west), (charging, new_east)] {
+    for (defender, expected_cell) in [(responder, new_west), (second_responder, new_east)] {
         let movement = app
             .world()
             .entity(defender)

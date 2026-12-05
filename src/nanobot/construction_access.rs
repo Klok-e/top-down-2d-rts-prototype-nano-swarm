@@ -2,7 +2,7 @@
 
 use super::{
     Charger, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-    ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
+    PowerLine, ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
 };
 use crate::{
     intent::{IntentGrid, IntentKind},
@@ -34,7 +34,7 @@ struct AccessObject {
 pub struct AccessLayout {
     objects: Vec<AccessObject>,
     builders: Vec<(SwarmId, Vec2)>,
-    pending: std::cell::Cell<bool>,
+    pending: std::cell::RefCell<std::collections::HashSet<SwarmId>>,
     /// Object-derived parts of `validation_key` and the cancelled-site signature.
     /// Every candidate check needs them, so they are built once per object set.
     derived: std::cell::OnceCell<DerivedKeys>,
@@ -203,7 +203,7 @@ impl AccessLayout {
         Self {
             objects,
             builders,
-            pending: std::cell::Cell::new(false),
+            pending: Default::default(),
             derived: std::cell::OnceCell::new(),
         }
     }
@@ -317,15 +317,18 @@ pub struct ConstructionAccess<'w, 's> {
             Option<&'static OwnerSwarm>,
             Option<&'static RockFormation>,
         ),
-        Or<(
-            With<RockFormation>,
-            With<ResourceDeposit>,
-            With<Structure>,
-            With<Stockpile>,
-            With<ProductionFacility>,
-            With<Charger>,
-            With<PlannedStructure>,
-        )>,
+        (
+            Or<(
+                With<RockFormation>,
+                With<ResourceDeposit>,
+                With<Structure>,
+                With<Stockpile>,
+                With<ProductionFacility>,
+                With<Charger>,
+                With<PlannedStructure>,
+            )>,
+            Without<PowerLine>,
+        ),
     >,
     swarms: Query<'w, 's, &'static SwarmId>,
     workers: Query<
@@ -345,6 +348,10 @@ impl ConstructionAccess<'_, '_> {
         AccessLayout::new(
             self.objects
                 .iter()
+                // Planned Power Lines, like built ones, never block movement.
+                .filter(|(_, _, _, planned, ..)| {
+                    planned.is_none_or(|plan| plan.kind.blocks_movement())
+                })
                 .map(
                     |(entity, transform, deposit, planned, owner, rock)| AccessObject {
                         entity,
@@ -420,12 +427,12 @@ impl ConstructionAccess<'_, '_> {
         kind: PlannedKind,
         position: Vec2,
     ) -> AccessStatus {
-        if layout.pending.get() {
+        if layout.pending.borrow().contains(&swarm) {
             return AccessStatus::Pending;
         }
         let status = self.site_status(layout, grid, swarm, kind, position);
         if status == AccessStatus::Pending {
-            layout.pending.set(true);
+            layout.pending.borrow_mut().insert(swarm);
         }
         status
     }

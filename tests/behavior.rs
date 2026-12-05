@@ -12,6 +12,8 @@ mod actionable_projection;
 mod automatic_construction_issue34;
 #[path = "behavior/brush_policy.rs"]
 mod brush_policy;
+#[path = "behavior/build_cost.rs"]
+mod build_cost;
 #[path = "behavior/charger.rs"]
 mod charger;
 #[path = "behavior/charger_planned.rs"]
@@ -66,6 +68,8 @@ mod physical_worker_gather;
 mod planned_structure;
 #[path = "behavior/population_demand.rs"]
 mod population_demand;
+#[path = "behavior/power.rs"]
+mod power;
 #[path = "behavior/production_facility.rs"]
 mod production_facility;
 #[path = "behavior/production_facility_planned.rs"]

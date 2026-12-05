@@ -9,9 +9,9 @@ use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, ChargerAssignment, CombatAppearance, CombatPlugin, DefenderAttackCooldown,
-        DefenderResponse, DirectMovementComponent, Health, NanobotBundle, NanobotType, OwnerSwarm,
-        PlannedKind, ProductionFacility, ResolvedCombatFact, Structure, StructureCombatAppearance,
+        Charge, CombatAppearance, CombatPlugin, DefenderAttackCooldown, DefenderResponse,
+        DirectMovementComponent, Health, NanobotBundle, NanobotType, OwnerSwarm, PlannedKind,
+        ProductionFacility, ResolvedCombatFact, Structure, StructureCombatAppearance,
         StructureKind, Swarm, SwarmId, SwarmMember, nanobot_death_cleanup_system,
     },
     structure_overlay::StructureOverlayPlugin,
@@ -69,7 +69,8 @@ fn delivered_hit_publishes_the_resolved_combat_snapshot() {
     assert!(app.world().get::<DefenderResponse>(attacker).is_none());
     assert_eq!(
         app.world().entity(target).get::<Health>().unwrap().current,
-        74,
+        61,
+        "a charged Defender hits at base attack plus the Charge bonus",
     );
     let facts = resolved_facts(&app);
     let [ResolvedCombatFact::Hit(hit)] = facts.as_slice() else {
@@ -89,11 +90,11 @@ fn delivered_hit_publishes_the_resolved_combat_snapshot() {
         hit.target.appearance,
         CombatAppearance::Nanobot(NanobotType::Worker),
     );
-    assert_eq!(hit.damage, 26);
+    assert_eq!(hit.damage, 39);
     assert!(!hit.target_destroyed);
     let damage = effective_damage(&app, SwarmId::PLAYER);
-    assert_eq!(damage["effective_damage_total"], 26);
-    assert_eq!(damage["effective_damage_nanobots"], 26);
+    assert_eq!(damage["effective_damage_total"], 39);
+    assert_eq!(damage["effective_damage_nanobots"], 39);
     assert_eq!(damage["effective_damage_structures"], 0);
 }
 
@@ -124,7 +125,7 @@ fn simultaneous_overkill_is_attributed_once_with_a_stable_swarm_remainder() {
             .insert((SwarmMember::new(swarm), DefenderAttackCooldown::new(0)));
         if swarm == SwarmId(22) {
             app.world_mut().entity_mut(attacker).insert(Charge {
-                current: 0.15,
+                current: 0.0,
                 max: 1.0,
             });
         }
@@ -143,7 +144,7 @@ fn simultaneous_overkill_is_attributed_once_with_a_stable_swarm_remainder() {
         })
         .collect::<Vec<_>>();
     nominal_hits.sort_unstable();
-    assert_eq!(nominal_hits, [18, 26, 26]);
+    assert_eq!(nominal_hits, [26, 39, 39]);
     assert_eq!(
         effective_damage(&app, SwarmId::PLAYER)["effective_damage_total"],
         3
@@ -254,10 +255,7 @@ fn firing_prefers_defenders_then_other_nanobots_then_structures() {
     for hostile in [nearest, tied, farther] {
         app.world_mut().entity_mut(hostile).insert((
             SwarmMember::new(opponent),
-            Charge {
-                current: 0.0,
-                max: 1.0,
-            },
+            DefenderAttackCooldown::new(u32::MAX),
         ));
     }
     let worker = common::spawn_worker_at(&mut app, Vec2::X * 30.0);
@@ -590,7 +588,7 @@ fn zero_health_nearest_target_is_skipped_for_the_nearest_living_hostile() {
 
     assert_eq!(
         app.world().entity(live).get::<Health>().unwrap().current,
-        74
+        61
     );
     let facts = resolved_facts(&app);
     let [ResolvedCombatFact::Hit(hit)] = facts.as_slice() else {
@@ -638,7 +636,7 @@ fn lethal_structure_hit_publishes_stable_appearance_and_despawns_target() {
     };
     assert_eq!(hit.attacker.entity, attacker);
     assert_eq!(
-        hit.damage, 7,
+        hit.damage, 10,
         "presentation retains nominal structure damage"
     );
     assert!(hit.target_destroyed);
@@ -670,7 +668,6 @@ enum DefenderDuty {
     Passing,
     Pursuit,
     Combat,
-    Charge,
 }
 
 #[test]
@@ -680,7 +677,6 @@ fn defender_presence_never_captures_paint_in_any_duty() {
         DefenderDuty::Passing,
         DefenderDuty::Pursuit,
         DefenderDuty::Combat,
-        DefenderDuty::Charge,
     ] {
         let mut app = common::sim_app_with_combat();
         app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
@@ -728,13 +724,6 @@ fn defender_presence_never_captures_paint_in_any_duty() {
                 app.world_mut()
                     .entity_mut(challenger)
                     .insert(DefenderResponse { target });
-            }
-            DefenderDuty::Charge => {
-                app.world_mut()
-                    .entity_mut(challenger)
-                    .insert(ChargerAssignment {
-                        charger: Entity::PLACEHOLDER,
-                    });
             }
         }
 

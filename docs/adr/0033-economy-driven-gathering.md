@@ -1,6 +1,6 @@
 # Economy-driven gathering and throughput-ranked logistics
 
-[ADR 0048](0048-plan-chargers-for-large-armies.md) adds a refill tier for dry Chargers, and [ADR 0050](0050-keep-hauler-demand-in-step-with-delivery.md) counts Hauler pickup demand once per terminal and stops the Haul Quota from keeping Haulers that did not raise delivery.
+[ADR 0050](0050-keep-hauler-demand-in-step-with-delivery.md) counts Hauler pickup demand once per terminal and stops the Haul Quota from keeping Haulers that did not raise delivery. [ADR 0055](0055-power-network-and-radius-charging.md) moves Charger mineral delivery and the refill tier to Power Stations, which replace Chargers as terminals for Reserve stock.
 
 Workers gathered whenever Gather work existed, because Gather pressure counts unclaimed deposit minerals (tens of thousands) against single units of construction and maintenance. Swarms banked hundreds of minerals in stockpiles while facilities starved and structures decayed. Gathering is now sized by the economy instead of by deposit contents.
 

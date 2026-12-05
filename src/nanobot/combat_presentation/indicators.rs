@@ -16,7 +16,6 @@ use crate::nanobot::{
     Charge, Health, NanobotType, PresentedNanobot, ResolvedCombatFact, SwarmMember,
     swarm_presentation_color,
 };
-use crate::tuning::Tuning;
 
 use super::{
     CombatView, CombatZoomTier,
@@ -31,6 +30,8 @@ const TILE_SIZE: usize = 44;
 const ATLAS_COLUMNS: usize = 16;
 const ATLAS_ROWS: usize = 8;
 const FULL_ARC_TILE: usize = ATLAS_COLUMNS * ATLAS_ROWS - 1;
+/// Swarm-colour brightness of the core of a Defender without the Charge buff.
+pub const UNCHARGED_CORE_BRIGHTNESS: f32 = 0.3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CombatIndicatorKind {
@@ -137,7 +138,6 @@ fn record_damage(
 #[allow(clippy::type_complexity)]
 fn collect_indicators(
     time: Option<Res<Time>>,
-    tuning: Res<Tuning>,
     view: Res<CombatView>,
     units: Query<(
         Entity,
@@ -154,8 +154,6 @@ fn collect_indicators(
         return;
     }
     let now = time.as_ref().map_or(Duration::ZERO, |time| time.elapsed());
-    let pulse_phase = now.as_secs_f64() * 1.5 % 1.0;
-    let pulse_strength = 0.5 + 0.2 * (TAU * pulse_phase as f32).sin();
     let margin =
         view.effect_size(Vec2::splat(ARC_RADIUS * 2.0)).x * 0.5 + view.line_width(ARC_THICKNESS);
 
@@ -195,10 +193,10 @@ fn collect_indicators(
         if *kind == NanobotType::Defender
             && let Some(charge) = charge
         {
-            let strength = if charge.current < tuning.charge.weakened_threshold {
-                pulse_strength
+            let strength = if charge.is_charged() {
+                1.0
             } else {
-                (charge.current / charge.max.max(f32::EPSILON)).clamp(0.0, 1.0)
+                UNCHARGED_CORE_BRIGHTNESS
             };
             let base = swarm_presentation_color(member.0).to_linear();
             indicators.0.push(CombatIndicator {

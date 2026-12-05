@@ -24,17 +24,18 @@ use super::{
 use crate::{
     nanobot::{
         Cargo, Commitment, DirectMovementComponent, ExtractProgress, GatherAssignment,
-        GatherQuotas, HaulerAssignment, HaulerLoad, HaulerLoading, Health, InteractionRegion,
+        GatherQuotas, HaulerAssignment, HaulerLoad, HaulerLoading, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MaterialWorkProgress,
-        Nanobot, NanobotType, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
-        ProductionFacility, RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering,
-        SupportCondition, SwarmId, SwarmMember, WorkerLoad,
-        charge::{Charge, Charger, ChargerAssignment, ChargerProgress, minerals_to_fully_charge},
+        Nanobot, NanobotType, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
+        RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering, SupportCondition,
+        SwarmId, SwarmMember, WorkerLoad,
+        gather::PlannedSites,
         gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
         },
+        power::PowerStation,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
@@ -215,17 +216,7 @@ struct BotSnapshot {
 pub struct AllocationInputs<'w, 's> {
     grid: Res<'w, crate::intent::IntentGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
-    chargers: Query<'w, 's, (&'static Charger, &'static Transform)>,
-    defenders: Query<
-        'w,
-        's,
-        (
-            &'static Charge,
-            Option<&'static Health>,
-            Option<&'static ChargerAssignment>,
-            Option<&'static ChargerProgress>,
-        ),
-    >,
+    stations: Query<'w, 's, (&'static PowerStation, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
     travelling: TravellingWorkers<'w, 's>,
@@ -389,7 +380,7 @@ fn hand_off_travelling_worker_jobs(
     candidates: &mut Vec<BotSnapshot>,
     travelling: &TravellingWorkers,
     structures: &Query<&Transform>,
-    planned: &mut Query<(Entity, &mut PlannedStructure, &Transform)>,
+    planned: &mut PlannedSites,
     navigation: &Navigation,
     now_tick: u64,
     lease_ttl: u64,
@@ -449,7 +440,7 @@ fn hand_off_travelling_worker_jobs(
                 .entity(holder)
                 .remove::<(MaintenanceAssignment, MaintenanceProgress)>();
         } else {
-            let Ok((_, mut plan, transform)) = planned.get_mut(structure) else {
+            let Ok((_, mut plan, transform, _)) = planned.get_mut(structure) else {
                 continue;
             };
             if !plan.hand_over_worker(commands, structure, bot.entity, bot.position, transform) {
@@ -517,9 +508,8 @@ pub fn regional_allocation_acquisition_system(
             With<HaulerLoad>,
         )>,
     >,
-    charge_busy: Query<(), Or<(With<ChargerAssignment>, With<ChargerProgress>)>>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
-    mut planned: Query<(Entity, &mut PlannedStructure, &Transform)>,
+    mut planned: PlannedSites,
     structures: Query<&Transform>,
     stockpiles: Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     mut terminal: AllocationInputs,
@@ -541,7 +531,7 @@ pub fn regional_allocation_acquisition_system(
     }
 
     let facilities = &terminal.facilities;
-    let chargers = &terminal.chargers;
+    let stations = &terminal.stations;
 
     let mut claim_counts = BTreeMap::new();
     for lease in &active_leases {
@@ -558,33 +548,6 @@ pub fn regional_allocation_acquisition_system(
             .or_default() += reservation.destination_remaining;
     }
 
-    let mut charger_demand = BTreeMap::<Entity, (u8, u32)>::new();
-    for (charge, health, assignment, progress) in &terminal.defenders {
-        let charger = progress
-            .map(|progress| progress.charger)
-            .or_else(|| assignment.map(|assignment| assignment.charger));
-        let Some(charger) = charger else {
-            continue;
-        };
-        let urgency =
-            if charge.is_empty() || health.is_some_and(|health| health.current < health.max) {
-                0
-            } else if charge.current < tuning.charge.weakened_threshold {
-                1
-            } else if charge.current <= tuning.charge.low_threshold {
-                2
-            } else {
-                4
-            };
-        let entry = charger_demand.entry(charger).or_insert((urgency, 0));
-        entry.0 = entry.0.min(urgency);
-        entry.1 = entry.1.saturating_add(minerals_to_fully_charge(
-            charge.current,
-            charge.max,
-            &tuning.charge,
-        ));
-    }
-
     let mut active_terminals = BTreeMap::new();
     let mut nearest_terminal_source = BTreeMap::<Entity, f32>::new();
     for (_, opportunities) in projection.iter_regions() {
@@ -595,7 +558,8 @@ pub fn regional_allocation_acquisition_system(
             let Some(terminal_transform) = facilities
                 .get(sink)
                 .map(|(_, transform)| transform)
-                .or_else(|_| chargers.get(sink).map(|(_, transform)| transform))
+                .or_else(|_| stations.get(sink).map(|(_, transform)| transform))
+                .or_else(|_| planned.get(sink).map(|(_, _, transform, _)| transform))
                 .ok()
             else {
                 continue;
@@ -606,8 +570,7 @@ pub fn regional_allocation_acquisition_system(
             };
             let reserved = reserved_source.get(&source).copied().unwrap_or_default();
             let unclaimed = stockpile.amount.saturating_sub(reserved);
-            // A refilling sliver serves only Charger emergencies, so it must
-            // not pin terminals away from pickups that hold full loads.
+            // A refilling sliver must not pin terminals away from full loads.
             let inbound = reserved_destination
                 .get(&source)
                 .copied()
@@ -636,7 +599,7 @@ pub fn regional_allocation_acquisition_system(
 
     let planned_workers = planned
         .iter_mut()
-        .map(|(entity, planned, _)| {
+        .map(|(entity, planned, ..)| {
             (
                 entity.to_bits(),
                 planned.active_worker().map(|worker| worker.to_bits()),
@@ -649,9 +612,6 @@ pub fn regional_allocation_acquisition_system(
         .iter()
         .filter_map(|(entity, transform, kind, commitment, swarm, lease, _)| {
             if *commitment != Commitment::Idle {
-                return None;
-            }
-            if charge_busy.contains(entity) {
                 return None;
             }
             let bot = BotSnapshot {
@@ -921,11 +881,11 @@ pub fn regional_allocation_acquisition_system(
                 rejected.map(|rejected| rejected.region),
                 &stockpiles,
                 facilities,
-                chargers,
+                stations,
+                &planned,
                 &navigation,
                 &reserved_source,
                 &reserved_destination,
-                &charger_demand,
                 &terminal.ages,
                 &nearest_terminal_source,
                 refills,
@@ -1073,7 +1033,7 @@ pub fn regional_allocation_acquisition_system(
             decision.opportunity
         };
         if let OpportunityTarget::Haul { sink, .. } = work.target
-            && (facilities.get(sink).is_ok() || chargers.get(sink).is_ok())
+            && (facilities.contains(sink) || stations.contains(sink) || planned.contains(sink))
         {
             terminal.ages.waiting.insert(sink, 0);
             terminal.ages.restart_route_waits.remove(&sink);
@@ -1146,21 +1106,19 @@ pub fn regional_allocation_acquisition_system(
     );
 }
 
-/// Base urgency of a startable production cycle. Lower base urgencies are
-/// Charger emergencies that sustain committed Defenders.
+/// Base urgency of a startable production cycle or urgent Power Station refill.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
 
 /// Let background route estimates settle for a few allocation passes before
 /// falling back to the ordinary refill for a waiting terminal.
 const RESTART_ROUTE_WAIT_PASSES: u32 = 4;
 
-/// Strict tier: urgency, waiting-age fairness, then proportional deficit.
-type StrictRank = (u8, u32, u64);
+/// Strict tier: waiting-age fairness, then proportional deficit.
+type StrictRank = (u32, u64);
 
 #[derive(Clone, Copy)]
 struct TerminalLogisticsScore {
-    /// `Some` for Charger emergencies and fully aged terminals, which keep
-    /// strict ordering ahead of all other haul work.
+    /// Fully aged terminals keep strict ordering ahead of other haul work.
     strict: Option<StrictRank>,
     /// Use the selected load for ties between pickups for one terminal.
     pickup_cost: f32,
@@ -1205,11 +1163,11 @@ fn choose_terminal_logistics_work(
     rejected: Option<InteractionRegion>,
     stockpiles: &Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     facilities: &Query<(&ProductionFacility, &Transform)>,
-    chargers: &Query<(&Charger, &Transform)>,
+    stations: &Query<(&PowerStation, &Transform)>,
+    planned: &PlannedSites,
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
     reserved_destination: &BTreeMap<Entity, u32>,
-    charger_demand: &BTreeMap<Entity, (u8, u32)>,
     ages: &TerminalDemandAges,
     nearest_terminal_source: &BTreeMap<Entity, f32>,
     restart_refills: &BTreeMap<Entity, RestartForecast>,
@@ -1250,12 +1208,21 @@ fn choose_terminal_logistics_work(
                     },
                     transform,
                 )
-            } else if let Ok((charger, transform)) = chargers.get(sink) {
+            } else if let Ok((station, transform)) = stations.get(sink) {
                 (
                     PickupBuffer {
-                        role: DestinationRole::Charger,
-                        buffered: charger.amount,
-                        capacity: charger.capacity,
+                        role: DestinationRole::PowerStation,
+                        buffered: station.amount,
+                        capacity: station.capacity,
+                    },
+                    transform,
+                )
+            } else if let Ok((_, plan, transform, _)) = planned.get(sink) {
+                (
+                    PickupBuffer {
+                        role: DestinationRole::PlannedStructure,
+                        buffered: plan.minerals(),
+                        capacity: plan.mineral_cost(),
                     },
                     transform,
                 )
@@ -1289,7 +1256,6 @@ fn choose_terminal_logistics_work(
                 source_state.amount,
                 source_claims,
                 reserved_destination.get(&sink).copied().unwrap_or_default(),
-                charger_demand.get(&sink).copied(),
                 tuning.logistics.hauler_carry_capacity,
                 tuning.production.cost_per_bot,
             );
@@ -1298,7 +1264,7 @@ fn choose_terminal_logistics_work(
             }
             // A Sink being refilled offers its unclaimed stock in slivers as
             // loads land. Taking a sliver costs a whole round trip, so wait
-            // for a full load unless a Charger emergency cannot wait.
+            // for a full load.
             let unclaimed_stock = source_state.amount.saturating_sub(source_claims);
             let inbound = reserved_destination
                 .get(&source)
@@ -1311,7 +1277,6 @@ fn choose_terminal_logistics_work(
                     tuning.logistics.hauler_carry_capacity,
                 )
                 && quote.amount >= unclaimed_stock
-                && quote.base_urgency >= STARTABLE_PRODUCTION_URGENCY
             {
                 continue;
             }
@@ -1370,11 +1335,7 @@ fn choose_terminal_logistics_work(
                 as u8;
             let deficit_ratio = u64::from(quote.unclaimed_space).saturating_mul(1_000_000)
                 / u64::from(buffer.capacity.max(1));
-            let strict = (base_urgency < STARTABLE_PRODUCTION_URGENCY || urgency == 0).then_some((
-                urgency,
-                u32::MAX - age,
-                u64::MAX - deficit_ratio,
-            ));
+            let strict = (urgency == 0).then_some((u32::MAX - age, u64::MAX - deficit_ratio));
             let urgency_cost = f32::from(urgency) * tuning.logistics.haul_urgency_cost;
             let score = TerminalLogisticsScore {
                 strict,
@@ -1565,7 +1526,7 @@ fn assign_worker_work(
     bot: BotSnapshot,
     work: ActionableOpportunity,
     gather_approaches: &BTreeMap<Entity, GatherApproach>,
-    planned: &mut Query<(Entity, &mut PlannedStructure, &Transform)>,
+    planned: &mut PlannedSites,
     structures: &Query<&Transform>,
 ) -> bool {
     match work.target {
@@ -1579,7 +1540,7 @@ fn assign_worker_work(
             ));
         }
         OpportunityTarget::PlannedBuild { structure, .. } => {
-            let Ok((_, mut planned_state, transform)) = planned.get_mut(structure) else {
+            let Ok((_, mut planned_state, transform, _)) = planned.get_mut(structure) else {
                 return false;
             };
             if !planned_state.assign_worker(

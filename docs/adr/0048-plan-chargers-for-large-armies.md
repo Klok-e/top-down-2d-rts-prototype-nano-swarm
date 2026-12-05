@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0055
 ---
 
 # Plan Chargers for large armies
+
+[ADR 0055](0055-power-network-and-radius-charging.md) replaces the service forecast and rotation with radius coverage, and moves the refill tier to Power Stations. An access-accepted Charger site can still win while a higher-ranked site waits.
 
 Once an army grew past a few dozen Defenders, Charger planning stopped. The forecast of existing Charger service simulates the whole army's rotations and never finished within the review's work, so every review skipped the swarm while each swarm kept two to four Chargers for up to a hundred Defenders. Past that gate, site scoring weighed Defenders that would die before any new Charger could serve them, delivery estimates probed the Haulers nearest the stock even when all of them were busy with long trips, and a pending construction access check on the best site blocked a runner-up whose access was already accepted. An empty Charger also refilled at ordinary priority: it cannot admit the Defenders whose need would make its refill urgent.
 

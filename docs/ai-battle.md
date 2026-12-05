@@ -48,7 +48,7 @@ mkdir -p .tmp &&
 
 `--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
-The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and per-swarm Swarm Elimination time, Chargers built, Charger pulses, and Charge expiries. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Chargers built, Power Stations built, Power Lines built, Charger pulses, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 
 ## Recorded results
 
@@ -68,16 +68,15 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
-| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Chargers, and Nanobot cargo. |
-| `empty_charge_defenders` | Defenders at zero Charge at sample time. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus what its Charger pulses consumed over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously stocked Charger was last empty or the swarm last had no operational Charger in its Defend paint. |
+| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, planned structures, and Nanobot cargo. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus the power each produced Nanobot costs and what its Power Stations spent on Charge over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously powered Charger was last unpowered or the swarm last had no powered Charger. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
-| `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Charger (in full within `reserve_seconds`). |
+| `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Power Station (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
 | `gathering_workers` | Workers travelling to, working at, or returning from a deposit, or holding gathered cargo, at sample time. Includes Spare Gathering. |
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
 | `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
-| `delivered_rate` | Minerals per second the swarm's Production Facilities and Chargers consumed over that window. |
+| `delivered_rate` | Minerals per second the swarm's Production Facilities and Power Stations consumed over that window. |
 | `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
 | `haul_growing` | Whether the growth guard lets Hauler demand exceed the most Haulers whose addition raised delivery: false while added Haulers fail to raise delivery on average and for `haul_growth_retry_ticks` after. |
@@ -91,22 +90,23 @@ Each `mineral_starvation_onsets` entry records the first fixed tick of a continu
 
 See the [battle statistics reference](agents/agent-control.md#battle-statistics) for onset retention and polling.
 
-Charge support fields are recorded for each swarm.
+Power and Charge fields are recorded for each swarm.
 
 | Field | Measurement |
 | --- | --- |
-| `charge_expiries` | Cumulative Defender deaths directly caused by the empty-Charge damage tick. |
 | `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
 | `charger_plans_started`, `chargers_built` | Cumulative Charger plans created and Chargers completed. |
-| `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Defend paint or failing final construction access validation. |
-| `charger_site_reviews_decided`, `charger_site_reviews_pending` | Cumulative times a Charger planning review asked for the access of a ranked site and got an answer, or was left waiting for one. A review asks for its best site and moves on only past rejected ones; a review that ranks no site asks for none. |
-| `charger_pulses` | Cumulative recharge pulses that consumed minerals. |
-| `travelling_to_charge`, `charging_defenders` | Defenders with an assigned trip in progress or already charging at sample time. |
-| `chargers_supplied` | Completed, operational Chargers with owner Defend paint and a nonempty mineral buffer at sample time. |
-| `available_charger_slots` | Sum of open stocked slots at sample time. For each supplied Charger, round its minerals up to the next pulse, cap that count by its admission limit, and subtract live assignments down to zero. |
-| `near_term_charge_demand_defenders` | Living Defenders without an active Charge trip or Rout who will reach low Charge within the configured construction duration plus the Charger planning delivery allowance. |
-| `timely_charger_service_defenders` | Defenders in that demand count whose first pulse can arrive by their depletion tick using current Charger minerals, navigable travel, and admission across successive rotation waves. `null` indicates that the forecast was unavailable. |
-| `charger_service_work_exhausted` | Whether the forecast needed more than its equal share of the sample's 40,000 work units. A completed forecast with no timely service reports zero. |
+| `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Build paint or failing final construction access validation. |
+| `charger_pulses` | Cumulative Charger pulses that restored Charge to at least one Defender. |
+| `power_stations_built`, `power_lines_built` | Cumulative Power Stations and Power Lines completed through construction, excluding scenario starting structures. |
+| `power_lines_lost` | Cumulative Power Lines destroyed. Power Lines are excluded from `structures_built` and `structures_lost`. |
+| `power_minerals_spent_on_charge`, `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for Charge and production respectively. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Both totals are included in `minerals_consumed`. |
+| `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
+| `powered_chargers`, `unpowered_chargers` | Counts of standing, completed Chargers by power state at sample time. |
+| `powered_production_facilities`, `unpowered_production_facilities` | Counts of standing, completed Production Facilities by power state at sample time. |
+| `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
+| `defenders_within_charger_radius` | Living Defenders receiving the defense bonus from an operational, powered friendly Charger at sample time. Each Defender counts once. |
+| `charged_defenders` | Living Defenders with any Charge remaining at sample time. |
 
 Strategic Controller fields are recorded for each swarm.
 
@@ -115,6 +115,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 14. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 15. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

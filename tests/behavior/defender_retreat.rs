@@ -2,11 +2,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, ChargerAssignment, DefenderDisengagement, DefenderResponse, DefenderRout,
-        DirectMovementComponent, Health, OwnerSwarm, SwarmId, SwarmMember, VelocityComponent,
-        world_to_cell,
+        Charge, DefenderResponse, DefenderRout, DirectMovementComponent, Health, SwarmId,
+        SwarmMember, VelocityComponent, world_to_cell,
     },
-    navigation::{BODY_RADIUS, Obstacle},
+    navigation::Obstacle,
     tuning::Tuning,
 };
 
@@ -34,90 +33,6 @@ fn paint(app: &mut App, cell: IVec2, kind: IntentKind) {
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(cell, kind, SwarmId::PLAYER);
-}
-
-#[test]
-fn weakened_defender_releases_response_and_holds_until_charger_admits_it() {
-    let mut app = common::sim_app_with_charge();
-    let center = common::cell_world_center(IVec2::ZERO);
-    let owner = common::spawn_swarm_at(&mut app, center);
-    paint(&mut app, IVec2::ZERO, IntentKind::Defend);
-    let charger_cell = -IVec2::X;
-    paint(&mut app, charger_cell, IntentKind::Defend);
-    let charger = common::spawn_operational_charger_at(&mut app, charger_cell, 100);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(owner));
-    let rotating = common::spawn_defender_at(&mut app, center + Vec2::Y * 600.0);
-    app.world_mut()
-        .entity_mut(rotating)
-        .insert((
-            Charge {
-                current: 0.2,
-                max: 1.0,
-            },
-            ChargerAssignment { charger },
-        ))
-        .remove::<VelocityComponent>();
-
-    let hostile_position = center + Vec2::X * 144.0;
-    let hostile = common::spawn_stationary_defender_at(&mut app, hostile_position, OPPONENT);
-    let defender = common::spawn_defender_at(&mut app, center);
-    let tuning = app.world().resource::<Tuning>();
-    let weakened = tuning.charge.weakened_threshold;
-    let low = tuning.charge.low_threshold;
-    let desired_distance = tuning.combat.attack_range + 4.0 * BODY_RADIUS;
-    let charge_tuning = &mut app.world_mut().resource_mut::<Tuning>().charge;
-    charge_tuning.drain_per_tick = 0.0;
-    charge_tuning.pulse_interval_ticks = 5;
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: weakened * 0.75,
-            max: 1.0,
-        },
-        DefenderResponse { target: hostile },
-    ));
-
-    app.update();
-    assert!(app.world().get::<DefenderResponse>(defender).is_none());
-    assert!(app.world().get::<DefenderDisengagement>(defender).is_some());
-    assert!(position(&app, defender).x < center.x);
-
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = (weakened + low) * 0.5;
-    for _ in 0..80 {
-        app.update();
-    }
-    let holding = position(&app, defender);
-    assert!(holding.distance(hostile_position) >= desired_distance - 0.001);
-    assert!((holding.distance(hostile_position) - desired_distance).abs() < 0.01);
-    for _ in 0..20 {
-        app.update();
-        assert_eq!(position(&app, defender), holding);
-        assert!(app.world().get::<DefenderResponse>(defender).is_none());
-        assert!(app.world().get::<ChargerAssignment>(defender).is_none());
-    }
-
-    app.world_mut().despawn(rotating);
-    for _ in 0..20 {
-        app.update();
-        if app.world().get::<ChargerAssignment>(defender).is_some() {
-            break;
-        }
-    }
-    assert_eq!(
-        app.world()
-            .get::<ChargerAssignment>(defender)
-            .map(|state| state.charger),
-        Some(charger)
-    );
-    for _ in 0..300 {
-        app.update();
-        if app.world().get::<DefenderDisengagement>(defender).is_none() {
-            break;
-        }
-    }
-    assert!(app.world().get::<Charge>(defender).unwrap().current >= low);
-    assert!(app.world().get::<DefenderDisengagement>(defender).is_none());
 }
 
 #[test]
@@ -151,14 +66,13 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
     }
-    app.world_mut().get_mut::<Health>(defender).unwrap().current = 20;
+    app.world_mut().get_mut::<Health>(defender).unwrap().current = 30;
 
     for _ in 0..confirm - 1 {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
     }
-    let weakened = app.world().resource::<Tuning>().charge.weakened_threshold;
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = weakened * 0.1;
+    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 0.0;
     app.update();
     assert!(app.world().get::<DefenderRout>(defender).is_none());
     app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 1.0;
@@ -184,7 +98,7 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
 }
 
 #[test]
-fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_clearance_and_charge_recovery() {
+fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_and_clearance() {
     let mut app = common::sim_app();
     let cell = IVec2::ONE;
     let retreat_cell = cell - IVec2::X;
@@ -204,16 +118,10 @@ fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_clearance_and_charge_re
     let hostile_position = start + Vec2::X * 160.0;
     let hostile = common::spawn_stationary_defender_at(&mut app, hostile_position, OPPONENT);
     let defender = common::spawn_defender_at(&mut app, start);
-    app.world_mut().entity_mut(defender).insert((
-        Health {
-            current: 20,
-            max: 100,
-        },
-        Charge {
-            current: 0.2,
-            max: 1.0,
-        },
-    ));
+    app.world_mut().entity_mut(defender).insert(Health {
+        current: 20,
+        max: 100,
+    });
     let minimum = 220;
     let mut tuning = app.world_mut().resource_mut::<Tuning>();
     tuning.combat.rout_confirm_ticks = 1;
@@ -268,10 +176,12 @@ fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_clearance_and_charge_re
         .insert(SwarmMember(OPPONENT));
     app.update();
     assert!(app.world().get::<DefenderRout>(defender).is_none());
-    assert!(app.world().get::<DefenderResponse>(defender).is_none());
-    let low = app.world().resource::<Tuning>().charge.low_threshold;
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = low;
-    app.update();
+    for _ in 0..10 {
+        if app.world().get::<DefenderResponse>(defender).is_some() {
+            break;
+        }
+        app.update();
+    }
     assert_eq!(
         app.world()
             .get::<DefenderResponse>(defender)

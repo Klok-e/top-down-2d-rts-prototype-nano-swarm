@@ -2,9 +2,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::IntentGrid,
     nanobot::{
-        AllocationClock, Charge, ChargerAssignment, DirectMovementComponent, HaulerAssignment,
-        InteractionRegion, LogisticsReservation, NanobotType, OwnerSwarm, ProductionFacility,
-        RegionalAllocationWake, RegionalLease, TerminalDemandAges,
+        AllocationClock, HaulerAssignment, InteractionRegion, LogisticsReservation, NanobotType,
+        OwnerSwarm, ProductionFacility, RegionalAllocationWake, TerminalDemandAges,
     },
     navigation::{ConnectivityStatus, Navigation, RouteGoal},
     navigation_runtime::NavigationBudget,
@@ -142,88 +141,6 @@ fn resolve_connection(app: &App, start: Vec2, target: Entity) -> Vec2 {
 }
 
 #[test]
-fn empty_committed_defender_makes_charger_beat_startable_production() {
-    let mut app = common::sim_app_with_gather_haul();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
-    app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-
-    let facility = app
-        .world_mut()
-        .spawn((
-            ProductionFacility::new(),
-            OwnerSwarm(swarm),
-            Transform::from_xyz(700.0, 0.0, 0.0),
-        ))
-        .id();
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(20.0, 0.0));
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.0,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
-
-    wait_for_assignment(&mut app, hauler);
-
-    let assignment = app
-        .world()
-        .entity(hauler)
-        .get::<HaulerAssignment>()
-        .expect("hauler receives terminal work");
-    assert_eq!(assignment.source, source);
-    assert_eq!(assignment.sink, charger);
-    assert_ne!(assignment.sink, facility);
-}
-
-#[test]
-fn charger_emergency_reserves_only_uncovered_committed_charge_need() {
-    let mut app = common::sim_app_with_gather_haul();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
-    app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 80);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(20.0, 0.0));
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.5,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    app.world_mut().spawn(LogisticsReservation::new(
-        source,
-        charger,
-        top_down_2d_rts_prototype_nano_swarm::resources::ResourceKind::Minerals,
-        1,
-    ));
-    let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
-
-    wait_for_assignment(&mut app, hauler);
-
-    let reservation = app
-        .world()
-        .entity(hauler)
-        .get::<LogisticsReservation>()
-        .expect("partial emergency demand is reservable");
-    assert_eq!(reservation.destination, charger);
-    assert_eq!(reservation.amount, 9);
-    assert_eq!(reservation.source_remaining, 9);
-    assert_eq!(reservation.destination_remaining, 9);
-}
-
-#[test]
 fn owned_terminal_ignores_shared_sink_stockpile() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -253,77 +170,23 @@ fn owned_terminal_ignores_shared_sink_stockpile() {
 }
 
 #[test]
-fn waiting_production_eventually_beats_continuous_charger_emergency() {
+fn startable_production_beats_nearer_ordinary_power_station_refill() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let facility = app
-        .world_mut()
-        .spawn((
-            ProductionFacility::new(),
-            OwnerSwarm(swarm),
-            Transform::from_xyz(700.0, 0.0, 0.0),
-        ))
-        .id();
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-    let defender = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.0,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
-
-    let mut production_selected = false;
-    // The production terminal needs four eight-tick fairness promotions. At
-    // the shipped 60 Hz simulation clock, the 10 Hz allocation clock reaches
-    // that debt within four seconds.
-    for _ in 0..240 {
-        app.update();
-        let sink = app
-            .world()
-            .entity(hauler)
-            .get::<HaulerAssignment>()
-            .map(|assignment| assignment.sink);
-        if sink == Some(facility) {
-            production_selected = true;
-            break;
-        }
-        if sink.is_none() {
-            continue;
-        }
-        assert_eq!(sink, Some(charger));
-        app.world_mut()
-            .entity_mut(hauler)
-            .remove::<HaulerAssignment>()
-            .remove::<LogisticsReservation>()
-            .remove::<DirectMovementComponent>()
-            .remove::<RegionalLease>();
-    }
-
-    assert!(
-        production_selected,
-        "waiting-age fairness must prevent production starvation"
+    let half_capacity = app
+        .world()
+        .resource::<Tuning>()
+        .power
+        .power_station_capacity
+        / 2;
+    common::spawn_power_station(
+        &mut app,
+        swarm,
+        common::cell_world_center(IVec2::ZERO),
+        half_capacity,
     );
-}
-
-#[test]
-fn startable_production_beats_nearer_ordinary_charger_refill() {
-    let mut app = common::sim_app_with_gather_haul();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
-    app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let half_capacity = app.world().resource::<Tuning>().charge.charger_capacity / 2;
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, half_capacity);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
     let mut production = ProductionFacility::new();
     production.input_amount = 20;
     let facility = app
@@ -390,10 +253,11 @@ fn route_cost_breaks_equal_terminal_demand_ties() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let near = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(near).insert(OwnerSwarm(swarm));
-    let far = common::spawn_operational_charger_at(&mut app, IVec2::new(1, 0), 0);
-    app.world_mut().entity_mut(far).insert(OwnerSwarm(swarm));
+    let station_at = |app: &mut App, cell| {
+        common::spawn_power_station(app, swarm, common::cell_world_center(cell), 0)
+    };
+    let near = station_at(&mut app, IVec2::ZERO);
+    station_at(&mut app, IVec2::new(1, 0));
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
 
     wait_for_assignment(&mut app, hauler);
@@ -414,10 +278,9 @@ fn entity_id_breaks_fully_equal_terminal_ties() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let first = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(first).insert(OwnerSwarm(swarm));
-    let second = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(second).insert(OwnerSwarm(swarm));
+    let center = common::cell_world_center(IVec2::ZERO);
+    let first = common::spawn_power_station(&mut app, swarm, center, 0);
+    let second = common::spawn_power_station(&mut app, swarm, center, 0);
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
 
     wait_for_assignment(&mut app, hauler);
@@ -547,30 +410,6 @@ fn haulers_wait_for_a_full_load_from_a_sink_being_refilled() {
         app.world().get::<HaulerAssignment>(hauler).unwrap().source,
         sink
     );
-}
-
-#[test]
-fn a_charger_emergency_takes_a_sliver_from_a_sink_being_refilled() {
-    let (mut app, swarm, sink, _) = refilling_sink_with_hungry_facility(3);
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(20.0, 0.0));
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.0,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-200.0, 100.0));
-
-    wait_for_assignment(&mut app, hauler);
-
-    let assignment = app.world().get::<HaulerAssignment>(hauler).unwrap();
-    assert_eq!(assignment.source, sink);
-    assert_eq!(assignment.sink, charger);
 }
 
 #[test]

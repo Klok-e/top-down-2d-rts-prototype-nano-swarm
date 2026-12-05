@@ -24,8 +24,8 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveCombatBolts, ActiveCombatIndicators, ActiveSkirmishRings, CombatIndicatorKind,
-    CombatView, CombatZoomTier, combat_hdr,
+    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActivePowerLines,
+    ActiveSkirmishRings, CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
 };
@@ -33,6 +33,9 @@ use crate::nanobot::combat_presentation::{
 const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
+const CHARGER_RING_THICKNESS: f32 = 4.0;
+const POWER_LINE_THICKNESS: f32 = 10.0;
+const PLANNED_POWER_LINE_THICKNESS: f32 = 6.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -77,6 +80,8 @@ struct EffectExtraction<'w, 's> {
     effects: Extract<'w, 's, Res<'static, ActiveCombatEffects>>,
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
+    charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
+    power_lines: Extract<'w, 's, Res<'static, ActivePowerLines>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
@@ -95,6 +100,8 @@ fn extract_effect_sprites(
         effects,
         indicators,
         rings,
+        charger_radii,
+        power_lines,
         view,
         tuning,
         atlas_layouts,
@@ -111,6 +118,9 @@ fn extract_effect_sprites(
         && !draw_casualties
         && !draw_arcs
         && rings.iter().next().is_none()
+        && charger_radii.iter().len() == 0
+        && power_lines.iter().len() == 0
+        && power_lines.unpowered_consumers().is_empty()
     {
         return;
     }
@@ -170,6 +180,40 @@ fn extract_effect_sprites(
             commands: &mut commands,
         };
 
+        for ring in charger_radii.iter() {
+            batch.ring(
+                ring.center,
+                ring.radius,
+                CHARGER_RING_THICKNESS,
+                ring.color,
+                None,
+                Art::SoftRingSegment,
+            );
+        }
+
+        for segment in power_lines.iter() {
+            let along = segment.to - segment.from;
+            let thickness = if segment.planned {
+                PLANNED_POWER_LINE_THICKNESS
+            } else {
+                POWER_LINE_THICKNESS
+            };
+            batch.sized(
+                (segment.from + segment.to) / 2.0,
+                Vec2::new(
+                    if segment.planned {
+                        along.length() * 0.52
+                    } else {
+                        along.length() + thickness / 2.0
+                    },
+                    thickness,
+                ),
+                along.to_angle(),
+                segment.color,
+                Art::RingSegment,
+            );
+        }
+
         for decal in effects.decals.values() {
             let remaining = decal.lifetime() - (effects.clock - decal.born);
             let fade = (remaining / 10.0).clamp(0.0, 1.0) as f32;
@@ -189,6 +233,27 @@ fn extract_effect_sprites(
             batch.sized(decal.position, size, 0.0, color, art);
         }
         batch.begin_layer(EFFECT_Z);
+
+        if view.tier != CombatZoomTier::Far {
+            for &position in power_lines.unpowered_consumers() {
+                batch.sized(position, Vec2::splat(31.0), 0.0, Color::BLACK, Art::Disc);
+                let color = Color::srgb(1.0, 0.68, 0.40);
+                batch.sized(
+                    position + Vec2::Y * 3.0,
+                    Vec2::new(4.0, 11.0),
+                    0.0,
+                    color,
+                    Art::RingSegment,
+                );
+                batch.sized(
+                    position - Vec2::Y * 6.0,
+                    Vec2::splat(4.0),
+                    0.0,
+                    color,
+                    Art::Disc,
+                );
+            }
+        }
 
         for bolt in bolts.iter() {
             if intensity == 0.0 || !view.contains_with_margin(bolt.position, 36.0) {

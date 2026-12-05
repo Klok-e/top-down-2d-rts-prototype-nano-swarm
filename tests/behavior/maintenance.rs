@@ -13,10 +13,9 @@ use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, Charge, ChargerAssignment, DirectMovementComponent, MaintenanceAssignment,
-        MaintenancePlugin, MaintenanceProgress, NanobotBundle, OwnerSwarm, ReturningToStockpile,
-        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId,
-        worker_gather_delivery_system,
+        Cargo, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, NanobotBundle,
+        OwnerSwarm, ReturningToStockpile, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure,
+        StructureKind, SwarmId, WithinChargerRadius, worker_gather_delivery_system,
     },
     resources::{ResourceKind, ResourceLedger, Stockpile},
 };
@@ -446,8 +445,8 @@ fn unattended_valid_charger_rejects_worker_upkeep_and_degrades() {
     let swarm = common::spawn_swarm_at(&mut app, center);
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 20);
+        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+    let charger = common::spawn_operational_charger_at(&mut app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -483,7 +482,7 @@ fn unattended_valid_charger_rejects_worker_upkeep_and_degrades() {
 }
 
 #[test]
-fn erased_defend_paint_leaves_charger_inactive_and_degrading() {
+fn a_charger_suspended_by_erased_build_paint_is_inactive_and_degrades() {
     let mut app = common::sim_app_with_charge_planned();
     app.add_plugins(MaintenancePlugin);
     let cell = IVec2::ZERO;
@@ -491,46 +490,44 @@ fn erased_defend_paint_leaves_charger_inactive_and_degrading() {
     let swarm = common::spawn_swarm_at(&mut app, center);
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 20);
+        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+    let charger = common::spawn_operational_charger_at(&mut app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
     let defender = common::spawn_defender_at(&mut app, center);
 
     app.update();
+    assert!(
+        app.world()
+            .entity(defender)
+            .contains::<WithinChargerRadius>()
+    );
 
-    assert!(app.world_mut().resource_mut::<IntentGrid>().erase(
-        cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER
-    ),);
+    // Erasing the paint under its footprint suspends a completed structure.
     {
         let mut charger_entity = app.world_mut().entity_mut(charger);
         let mut condition = charger_entity
             .get_mut::<Structure>()
             .expect("Charger has shared condition");
+        condition.paint_suspended = true;
         condition.ticks_since_maintained = Tuning::default().maintenance.buffer_ticks
             + Tuning::default().maintenance.degradation_interval_ticks
             - 1;
     }
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
     let worker = common::spawn_worker_at(&mut app, center + Vec2::new(-100.0, 0.0));
 
+    app.update();
     app.update();
 
     let world = app.world();
     assert!(
         world.get_entity(charger).is_ok(),
-        "paint erasure must not despawn the completed Charger",
+        "paint suspension must not despawn the completed Charger",
     );
     assert!(
-        world.entity(defender).get::<ChargerAssignment>().is_none(),
-        "a Charger outside owned Defend paint must be inactive for service",
+        !world.entity(defender).contains::<WithinChargerRadius>(),
+        "a Charger outside owned Build paint lends no bonus",
     );
     assert!(
         world
@@ -538,21 +535,21 @@ fn erased_defend_paint_leaves_charger_inactive_and_degrading() {
             .get::<MaintenanceAssignment>()
             .is_none()
             && world.entity(worker).get::<MaintenanceProgress>().is_none(),
-        "a Charger outside owned Defend paint must not receive Worker upkeep",
+        "a Charger outside owned Build paint must not receive Worker upkeep",
     );
-    assert_eq!(
+    assert!(
         world
             .entity(charger)
             .get::<Structure>()
             .expect("Charger remains a structure")
-            .health,
-        Tuning::default().construction.max_health - 1,
+            .health
+            < Tuning::default().construction.max_health,
         "unmaintained Charger must degrade through the existing condition rules",
     );
 }
 
 #[test]
-fn en_route_service_assigns_worker_to_stale_charger() {
+fn a_defender_within_the_radius_brings_a_worker_to_a_stale_charger() {
     let mut app = common::sim_app_with_charge_planned();
     app.add_plugins(MaintenancePlugin);
     let charger_cell = IVec2::ZERO;
@@ -560,10 +557,10 @@ fn en_route_service_assigns_worker_to_stale_charger() {
     let swarm = common::spawn_swarm_at(&mut app, charger_center);
     app.world_mut().resource_mut::<IntentGrid>().paint(
         charger_cell,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
-    let charger = common::spawn_operational_charger_at(&mut app, charger_cell, 20);
+    let charger = common::spawn_operational_charger_at(&mut app, charger_cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -572,27 +569,17 @@ fn en_route_service_assigns_worker_to_stale_charger() {
         .get_mut::<Structure>()
         .expect("Charger has shared condition")
         .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
-    let defender = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(3, 0)));
-    app.world_mut().entity_mut(defender).insert((
-        ChargerAssignment { charger },
-        DirectMovementComponent {
-            speed: None,
-            interaction: None,
-            xy: charger_center,
-            stop_radius: 32.0,
-        },
-    ));
+    let radius = Tuning::default().charge.charging_radius;
+    common::spawn_defender_at(&mut app, charger_center + Vec2::Y * (radius - 10.0));
     let worker = common::spawn_worker_at(&mut app, charger_center + Vec2::new(-100.0, 0.0));
 
-    app.update();
-
     for _ in 0..60 {
+        app.update();
         if app.world().get::<MaintenanceAssignment>(worker).is_some()
             || app.world().get::<MaintenanceProgress>(worker).is_some()
         {
             break;
         }
-        app.update();
     }
     let worker = app.world().entity(worker);
     let target = worker
@@ -606,7 +593,7 @@ fn en_route_service_assigns_worker_to_stale_charger() {
     assert_eq!(
         target,
         Some(charger),
-        "active Charger service must produce assignable Worker upkeep",
+        "a Charger with a friendly Defender within its radius asks for Maintenance",
     );
 }
 

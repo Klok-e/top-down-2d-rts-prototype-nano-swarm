@@ -30,11 +30,12 @@ The game can run in one command, including a background one, while the client ru
 
 Headless mode disables Winit and creates no desktop window. Rendering, UI layout, fixed simulation, and GPU screenshots remain active. The runner handles `AppExit` and Ctrl-C; its default pacing is 60 application frames per second. `--headless --unbounded` advances one fixed simulation tick per application update without frame sleeping for any scenario. See [AI Battle](../ai-battle.md) for launch options and statistics.
 
-A built executable links the Rust standard library and Bevy dynamically, so launching it without Cargo fails with `libstd-*.so: cannot open shared object file`. Add the toolchain and build directories to the library path:
+A built executable links the Rust standard library and Bevy dynamically. When launching without Cargo, add their directories to the library path and tell Bevy where to find the checkout's `assets/`:
 
 ```bash
 host=$(rustc -vV | sed -n 's/^host: //p')
 export LD_LIBRARY_PATH="$(rustc --print sysroot)/lib/rustlib/$host/lib:$PWD/target/release:$LD_LIBRARY_PATH"
+export BEVY_ASSET_ROOT="$PWD"
 ```
 
 The executable must load the Bevy library from its own build. A later build of the same profile replaces `target/<profile>/libbevy_dylib.so`, and an older executable then fails with an undefined symbol. To compare executables from different revisions, copy each executable together with its `libbevy_dylib.so` into its own directory and put that directory on the library path, or build them in separate target directories.
@@ -208,9 +209,9 @@ For AI Battle execution diagnosis, request `state --details --cell-limit 1`. The
 
 `execution` contains `nanobots`, `structures`, and `deposits` collections, each with `total`, `items`, and `truncated`. Each collection returns at most 256 items sorted by entity ID. Check `truncated` before drawing conclusions from absence. IDs are entity bits, not stable identities across fresh matches; task references can name entities outside the returned collection or entities that no longer exist.
 
-Nanobot records expose `id`, `owner`, `type`, `position`, `health`, `charge`, `movement`, `velocity`, `work_blocked`, and `commitment`. Optional component facts are `defender_response`, `defender_attack_cooldown`, `charger_assignment`, `charger_progress`, `charger_pulse_progress`, `cargo`, `gather_assignment`, `extract_progress`, `returning_to_stockpile`, `build_assignment`, `build_progress`, `planned_structure_claim`, `planned_structure_progress`, `maintenance_assignment`, `maintenance_progress`, `hauler_assignment`, and `logistics_reservation`; `hauler_loading` is a boolean marker. Cooldown reports `ticks_remaining`, and recharge-pulse progress reports `ticks_elapsed`.
+Nanobot records expose `id`, `owner`, `type`, `position`, `health`, `charge`, `movement`, `velocity`, `work_blocked`, `within_charger_radius`, and `commitment`. Optional component facts are `defender_response`, `defender_attack_cooldown`, `cargo`, `gather_assignment`, `extract_progress`, `returning_to_stockpile`, `build_assignment`, `build_progress`, `planned_structure_claim`, `planned_structure_progress`, `maintenance_assignment`, `maintenance_progress`, `hauler_assignment`, and `logistics_reservation`; `hauler_loading` is a boolean marker. Cooldown reports `ticks_remaining`.
 
-Structure records expose `id`, `owner` (resolved swarm ID), `owner_entity_id`, `position`, `kind`, `health`, and `maintenance_age_ticks`, plus optional `charger`, `stockpile`, `production_facility`, `build_site`, and `planned_structure` buffer/progress facts. Deposit records expose `id`, `position`, `kind`, `amount`, and `capacity`. Absent optional components are `null`.
+Structure records expose `id`, `owner` (resolved swarm ID), `owner_entity_id`, `position`, `kind`, `health`, and `maintenance_age_ticks`, plus optional `charger`, `power_station`, `stockpile`, `production_facility`, `build_site`, and `planned_structure` buffer/progress facts. Kinds include `power_station` and `power_line`, and planned kinds include the same names. `powered` reports whether a completed Charger, Production Facility, Power Station, or Power Line belongs to a power network with a stocked station; it is `null` for plans and other structures. `power_station` reports `amount`, `capacity`, and the fractional `mineral_credit`. `planned_structure` reports `completed_work`, `total_work`, the Build Cost as `mineral_cost`, the `minerals` delivered toward it, and `active_worker_id`. Deposit records expose `id`, `position`, `kind`, `amount`, and `capacity`. Absent optional components are `null`.
 
 These are observed component facts, which may coexist, rather than a guessed exclusive status. Compare snapshots using their response clocks: a single unassigned, empty, or pending observation does not establish a sustained stall.
 

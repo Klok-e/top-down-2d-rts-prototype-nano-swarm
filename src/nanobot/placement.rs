@@ -192,7 +192,15 @@ pub fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = 
 }
 
 fn footprint_inside_zone(pos: Vec2, half_extent: f32, cells: &[IVec2]) -> bool {
-    footprint_intent_cells(pos, Vec2::splat(half_extent)).all(|cell| cells.contains(&cell))
+    footprint_covered_by(pos, Vec2::splat(half_extent), |cell| cells.contains(&cell))
+}
+
+pub(super) fn footprint_covered_by(
+    center: Vec2,
+    half: Vec2,
+    covers: impl FnMut(IVec2) -> bool,
+) -> bool {
+    footprint_intent_cells(center, half).all(covers)
 }
 
 /// Score a candidate for the haul-direction bias. The
@@ -432,21 +440,8 @@ pub(crate) fn find_build_zone_placement_until(
     find_dense_build_zone_placement(build_cells, obstacles, half_extent, kind_seed, &mut accepts)
 }
 
-/// Pick the nearest stable, non-overlapping Charger placement from the shared
-/// dense in-cell lattice across owned Defend cells. Distance from `origin`
-/// wins; cell and position coordinates provide deterministic tie-breakers.
-pub fn find_nearest_defend_zone_placement(
-    defend_cells: &[IVec2],
-    obstacles: &[Obstacle],
-    origin: Vec2,
-) -> Option<(IVec2, Vec2)> {
-    let mut cells = defend_cells.to_vec();
-    cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
-    SiteLattice::build(&cells, obstacles).find_nearest_accepting(origin, |_| true)
-}
-
 /// Footprint-valid sites for a one-cell support structure inside a set of
-/// intent cells, such as a swarm's Defend cells for Chargers or a facility's
+/// intent cells, such as a swarm's Build cells for Chargers or a facility's
 /// Build cells for its Sink. It depends only on the cells and obstacles it was
 /// built from, so callers may keep it until either differs by value.
 pub struct SiteLattice {
@@ -513,7 +508,12 @@ impl SiteLattice {
         None
     }
 
-    pub(crate) fn nearest_sites(&self, origin: Vec2) -> impl Iterator<Item = (IVec2, Vec2)> {
+    /// Every site, in cell order.
+    pub(crate) fn sites(&self) -> impl Iterator<Item = (IVec2, Vec2)> + '_ {
+        self.sites.iter().copied()
+    }
+
+    fn nearest_sites(&self, origin: Vec2) -> impl Iterator<Item = (IVec2, Vec2)> {
         let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<SiteOrder>> = self
             .sites
             .iter()
@@ -571,6 +571,16 @@ mod tests {
 
     const EPS: f32 = 1e-3;
 
+    fn nearest_site(
+        cells: &[IVec2],
+        obstacles: &[Obstacle],
+        origin: Vec2,
+    ) -> Option<(IVec2, Vec2)> {
+        let mut cells = cells.to_vec();
+        cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
+        SiteLattice::build(&cells, obstacles).find_nearest_accepting(origin, |_| true)
+    }
+
     #[test]
     fn site_lattice_visits_sites_nearest_first_and_is_reusable() {
         let cells = [IVec2::new(0, 0), IVec2::new(1, 0)];
@@ -584,10 +594,7 @@ mod tests {
         assert_eq!(visited.len(), 5);
         assert!(visited.windows(2).all(|pair| pair[0] <= pair[1]));
         let first = lattice.find_nearest_accepting(origin, |_| true);
-        assert_eq!(
-            first,
-            find_nearest_defend_zone_placement(&cells, &[], origin)
-        );
+        assert_eq!(first, nearest_site(&cells, &[], origin));
         assert_eq!(lattice.find_nearest_accepting(origin, |_| false), None);
     }
 
@@ -1108,20 +1115,20 @@ mod tests {
     }
 
     #[test]
-    fn nearest_defend_placement_breaks_equal_distance_by_cell() {
+    fn nearest_site_breaks_equal_distance_by_cell() {
         let left = IVec2::new(-1, 0);
         let right = IVec2::ZERO;
         let left_center = crate::ai::get_world_from_zone(left);
         let right_center = crate::ai::get_world_from_zone(right);
         let origin = (left_center + right_center) / 2.0;
-        let chosen = find_nearest_defend_zone_placement(&[right, left], &[], origin).unwrap();
+        let chosen = nearest_site(&[right, left], &[], origin).unwrap();
 
         assert_eq!(chosen.0, left);
         assert!(chosen.1.abs_diff_eq(Vec2::new(-36.0, 252.0), 0.001));
     }
 
     #[test]
-    fn nearest_defend_placement_uses_dense_space_beyond_ring_samples() {
+    fn nearest_site_uses_dense_space_beyond_ring_samples() {
         let cell = IVec2::ZERO;
         let center = crate::ai::get_world_from_zone(cell);
         let kind_seed = 28;
@@ -1140,7 +1147,7 @@ mod tests {
             }));
         }
 
-        let (_, chosen) = find_nearest_defend_zone_placement(&[cell], &obstacles, center)
+        let (_, chosen) = nearest_site(&[cell], &obstacles, center)
             .expect("open dense in-cell space must remain usable");
 
         assert!(!overlaps_any_obstacle(
@@ -1152,12 +1159,12 @@ mod tests {
     }
 
     #[test]
-    fn nearest_defend_placement_ranks_dense_sites_from_off_center_origin() {
+    fn nearest_site_ranks_dense_sites_from_off_center_origin() {
         let cell = IVec2::ZERO;
         let center = crate::ai::get_world_from_zone(cell);
         let origin = center + Vec2::new(83.0, 51.0);
 
-        let chosen = find_nearest_defend_zone_placement(&[cell], &[], origin).unwrap();
+        let chosen = nearest_site(&[cell], &[], origin).unwrap();
 
         assert_eq!(chosen.0, cell);
         assert!(chosen.1.abs_diff_eq(Vec2::new(324.0, 324.0), 0.001));

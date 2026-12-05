@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, MatchOutcome, Nanobot, OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm,
-        SwarmId, SwarmMember,
+        Charger, MatchOutcome, Nanobot, OpponentSwarm, OwnerSwarm, PowerStation,
+        ProductionFacility, Swarm, SwarmId, SwarmMember,
     },
     resources::Stockpile,
     scenario::{OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEFEND_CELL},
@@ -57,7 +57,12 @@ pub fn opponent_gameplay_loop(ctx: &mut TestContext) -> TestFlow {
             .collect::<Vec<_>>();
         let opponent_structures = ctx
             .world
-            .query_filtered::<(Entity, &OwnerSwarm), Or<(With<ProductionFacility>, With<Stockpile>, With<Charger>)>>()
+            .query_filtered::<(Entity, &OwnerSwarm), Or<(
+                With<ProductionFacility>,
+                With<Stockpile>,
+                With<Charger>,
+                With<PowerStation>,
+            )>>()
             .iter(ctx.world)
             .filter_map(|(entity, owner)| (owner.0 == opponent_entity).then_some(entity))
             .collect::<Vec<_>>();

@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 14);
+    assert_eq!(payload["summary"]["schema_version"], 15);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 14);
+    assert_eq!(payload["summary"]["schema_version"], 15);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -594,7 +594,7 @@ fn battle_samples_distinguish_painted_deposits_that_yield_minerals() {
 }
 
 #[test]
-fn battle_samples_measure_unfunded_demand_and_empty_charge_per_swarm() {
+fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         Charge, OwnerSwarm, PopulationDemand, ProductionFacility, SwarmMember,
         production_facility_pick_target_system,
@@ -649,11 +649,11 @@ fn battle_samples_measure_unfunded_demand_and_empty_charge_per_swarm() {
             .current_target,
         Some(NanobotType::Defender),
     );
-    let fields = ["mineral_starved_facility_seconds", "empty_charge_defenders"];
+    let fields = ["mineral_starved_facility_seconds", "charged_defenders"];
     let player_sample = latest_stat_columns(&mut app, 0, &fields);
     assert!((player_sample[0] - 1.0).abs() < 1e-6, "{player_sample:?}");
-    assert_eq!(player_sample[1], 0.0);
-    assert_eq!(latest_stat_columns(&mut app, 1, &fields), [0.0, 1.0]);
+    assert_eq!(player_sample[1], 1.0);
+    assert_eq!(latest_stat_columns(&mut app, 1, &fields), [0.0, 0.0]);
 }
 
 #[test]
@@ -875,11 +875,11 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
 }
 
 #[test]
-fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
+fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapses() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
-            Cargo, Charger, OwnerSwarm, ProductionFacility, Structure, StructureKind,
-            structure_degradation_system,
+            Cargo, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
+            Structure, StructureKind, structure_degradation_system,
         },
         resources::{ResourceKind, ResourceLedger},
         tuning::Tuning,
@@ -901,18 +901,25 @@ fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
     let mut facility = ProductionFacility::new();
     facility.input_amount = 12;
     world.spawn((facility, owner));
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 7;
-    world.spawn((charger, owner));
+    world.spawn((
+        PowerStation {
+            amount: 7,
+            ..PowerStation::with_tuning(&Tuning::default())
+        },
+        owner,
+    ));
+    let mut plan = PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO).with_mineral_cost(10);
+    plan.receive_minerals(6);
+    world.spawn((plan, owner));
     world
         .resource_mut::<ResourceLedger>()
-        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 62);
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 68);
 
     let columns = ["unspent_minerals"];
     for _ in 0..60 {
         app.update();
     }
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [62.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [68.0]);
 
     let world = app.world_mut();
     let maintenance = &world.resource::<Tuning>().maintenance;
@@ -928,7 +935,7 @@ fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
         app.update();
     }
     assert!(app.world().get_entity(stockpile).is_err());
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [22.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [28.0]);
 }
 
 fn advance(app: &mut App, ticks: usize) {
@@ -1002,7 +1009,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 14);
+    assert_eq!(payload["summary"]["schema_version"], 15);
 }
 
 #[test]
@@ -1209,11 +1216,12 @@ fn battle_samples_record_the_gather_quota_inputs() {
         .spawn((facility, owner, Transform::from_xyz(-300.0, 0.0, 0.0)));
     advance(&mut app, 60);
 
-    // One facility at default tuning spends 40 minerals per 10 s cycle.
+    // One facility at default tuning spends 40 minerals and one of power per
+    // 10 s cycle.
     let tuning = Tuning::default();
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["spending_capacity"], 4.0);
-    assert_eq!(row["reserve_target"], 40);
+    assert!((row["spending_capacity"].as_f64().unwrap() - 4.1).abs() < 1e-5);
+    assert_eq!(row["reserve_target"], 41);
     // The stockpile is 600 units from the facility, a delivery longer than
     // the reserve horizon at default tuning, so it counts in part.
     let weighted = (30.0 * reserve_weight(&tuning, Some(600.0))).round() as u64;
@@ -1228,204 +1236,80 @@ fn battle_samples_record_the_gather_quota_inputs() {
 }
 
 #[test]
-fn charge_expiry_counts_the_owners_lethal_tick_once() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Charge, Health, SwarmMember, defender_health_loss_when_empty_system},
-        tuning::Tuning,
+fn power_samples_count_status_coverage_and_cumulative_unpowered_time_per_owner() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, ProductionFacility, Structure,
+        StructureKind, WithinChargerRadius, nav_cell_center,
     };
 
     let mut app = common::minimal_app();
+    app.add_plugins(PowerPlugin);
     record_battle(&mut app);
-    app.add_systems(FixedUpdate, defender_health_loss_when_empty_system);
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .empty_damage_interval_ticks = 1;
-
-    common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
-    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let expiring = common::spawn_defender_at(&mut app, Vec2::X * 500.);
-    let already_dead = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    app.world_mut()
-        .entity_mut(expiring)
-        .insert(SwarmMember(enemy));
-    for (defender, health) in [(expiring, 1), (already_dead, 0)] {
-        app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.;
-        app.world_mut().get_mut::<Health>(defender).unwrap().current = health;
-    }
-
-    for _ in 0..121 {
-        app.update();
-    }
-    assert_eq!(app.world().get::<Health>(expiring).unwrap().current, 0);
-    assert_eq!(
-        latest_row(&mut app, u64::from(enemy.0))["charge_expiries"],
-        1
-    );
-    assert_eq!(latest_row(&mut app, 0)["charge_expiries"], 0);
-}
-
-#[test]
-fn charger_availability_samples_count_operational_owned_stock_and_open_admission() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{ChargerAssignment, ChargerProgress, OwnerSwarm, Structure, SwarmMember},
-        tuning::Tuning,
-    };
-
-    let mut app = common::minimal_app();
-    record_battle(&mut app);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.charge.max_defenders_per_charger = 4;
-        tuning.charge.material_per_pulse = 2;
-    }
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let charger = |app: &mut App, cell, amount, owner, paint| {
-        let charger = common::spawn_operational_charger_at(app, cell, amount);
+    // A Charger with a station of `minerals` touching it from below, if any.
+    let charger = |app: &mut App, cell, minerals: Option<u32>, owner| {
+        let charger = common::spawn_operational_charger_at(app, cell);
         app.world_mut()
             .entity_mut(charger)
             .insert(OwnerSwarm(owner));
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, paint);
+        if let Some(minerals) = minerals {
+            let below = common::cell_world_center(cell) - Vec2::Y * 72.0;
+            common::spawn_power_station(app, owner, below, minerals);
+        }
         charger
     };
-    let limited_stock = charger(&mut app, IVec2::ZERO, 5, player, SwarmId::PLAYER);
-    let capped_admission = charger(&mut app, IVec2::X, 100, player, SwarmId::PLAYER);
-    charger(&mut app, IVec2::Y, 0, player, SwarmId::PLAYER);
-    charger(&mut app, IVec2::NEG_X, 100, player, enemy);
-    let suspended = charger(&mut app, IVec2::NEG_Y, 100, player, SwarmId::PLAYER);
+    charger(&mut app, IVec2::ZERO, Some(5), player);
+    charger(&mut app, IVec2::X, Some(100), player);
+    let disconnected = IVec2::new(0, 2);
+    charger(&mut app, disconnected, Some(0), player);
+    charger(&mut app, IVec2::new(2, 2), None, player);
+    let suspended = charger(&mut app, IVec2::new(4, 0), Some(100), player);
     app.world_mut()
         .get_mut::<Structure>(suspended)
         .unwrap()
         .paint_suspended = true;
-    charger(&mut app, IVec2::ONE, 1, opponent, enemy);
+    charger(&mut app, IVec2::new(6, 6), Some(1), opponent);
 
-    for (target, owner, charging) in [
-        (limited_stock, SwarmId::PLAYER, false),
-        (limited_stock, SwarmId::PLAYER, true),
-        (capped_admission, SwarmId::PLAYER, false),
-        (capped_admission, enemy, false),
-    ] {
-        let defender = common::spawn_defender_at(&mut app, Vec2::ZERO);
-        let mut defender = app.world_mut().entity_mut(defender);
-        defender.insert((SwarmMember(owner), ChargerAssignment { charger: target }));
-        if charging {
-            defender.insert(ChargerProgress { charger: target });
-        }
-    }
-
-    for _ in 0..61 {
-        app.update();
-    }
-    let row = latest_row(&mut app, 0);
-    assert_eq!(row["chargers_supplied"], 2);
-    assert_eq!(row["available_charger_slots"], 4);
-    assert_eq!(row["travelling_to_charge"], 2);
-    assert_eq!(row["charging_defenders"], 1);
-    let row = latest_row(&mut app, u64::from(enemy.0));
-    assert_eq!(row["chargers_supplied"], 1);
-    assert_eq!(row["available_charger_slots"], 1);
-}
-
-#[test]
-fn charger_availability_samples_forecast_timely_waves_for_near_term_demand() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Charge, ChargerAssignment, Health, OwnerSwarm},
-        tuning::Tuning,
-    };
-
-    let mut app = common::minimal_app();
-    record_battle(&mut app);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.charge.drain_per_tick = 0.0001;
-        tuning.charge.low_threshold = 0.06;
-        tuning.charge.pulse_interval_ticks = 120;
-        tuning.charge.per_pulse = 1.;
-        tuning.charge.max_defenders_per_charger = 1;
-    }
-    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
-    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let enemy_charger = IVec2::new(-2, 2);
-    for (cell, owner, id) in [
-        (IVec2::ZERO, player, SwarmId::PLAYER),
-        (enemy_charger, opponent, enemy),
-    ] {
-        let charger = common::spawn_operational_charger_at(&mut app, cell, 4);
-        app.world_mut()
-            .entity_mut(charger)
-            .insert(OwnerSwarm(owner));
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, id);
-    }
-
-    let near = common::cell_world_center(IVec2::ZERO) + Vec2::X * 80.;
-    for current in [0.018, 0.1] {
-        let defender = common::spawn_defender_at(&mut app, near);
-        app.world_mut().get_mut::<Charge>(defender).unwrap().current = current;
-    }
-    let far = common::cell_world_center(enemy_charger) + Vec2::X * 800.;
-    let defender = common::spawn_stationary_defender_at(&mut app, far, enemy);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.018;
-    let dead = common::spawn_defender_at(&mut app, near);
-    app.world_mut().get_mut::<Charge>(dead).unwrap().current = 0.018;
-    app.world_mut().get_mut::<Health>(dead).unwrap().current = 0;
-    let committed = common::spawn_defender_at(&mut app, near);
+    common::spawn_defender_at(&mut app, common::cell_world_center(disconnected));
+    let marked = common::spawn_defender_at(&mut app, Vec2::splat(4000.0));
     app.world_mut()
-        .get_mut::<Charge>(committed)
+        .entity_mut(marked)
+        .insert(WithinChargerRadius);
+    let facility = nav_cell_center(IVec2::new(3, 30));
+    app.world_mut().spawn((
+        ProductionFacility::new(),
+        OwnerSwarm(player),
+        Structure::new(StructureKind::Basic),
+        PlannedKind::ProductionFacility.footprint_transform(facility.extend(0.0)),
+    ));
+    let station = common::spawn_power_station(&mut app, player, facility + Vec2::X * 144.0, 0);
+    advance(&mut app, 120);
+
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["powered_chargers"], 2);
+    assert_eq!(row["unpowered_chargers"], 3);
+    assert_eq!(row["defenders_within_charger_radius"], 1);
+    app.world_mut()
+        .entity_mut(marked)
+        .remove::<WithinChargerRadius>();
+    assert_eq!(row["unpowered_production_facilities"], 1);
+    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+    let other = latest_row(&mut app, u64::from(enemy.0));
+    assert_eq!(other["powered_chargers"], 1);
+    assert_eq!(other["unpowered_facility_seconds"].as_f64(), Some(0.0));
+
+    app.world_mut()
+        .get_mut::<PowerStation>(station)
         .unwrap()
-        .current = 0.2;
-    app.world_mut()
-        .entity_mut(committed)
-        .insert(ChargerAssignment {
-            charger: Entity::PLACEHOLDER,
-        });
-    common::spawn_defender_at(&mut app, near);
-
-    for _ in 0..61 {
-        app.update();
-    }
-    let player_row = latest_row(&mut app, 0);
-    let enemy_row = latest_row(&mut app, u64::from(enemy.0));
-    for row in [&player_row, &enemy_row] {
-        assert_eq!(row["chargers_supplied"], 1);
-        assert_eq!(row["available_charger_slots"], 1);
-        assert_eq!(row["charger_service_work_exhausted"], false);
-    }
-    assert_eq!(player_row["near_term_charge_demand_defenders"], 2);
-    assert_eq!(player_row["timely_charger_service_defenders"], 2);
-    assert_eq!(enemy_row["near_term_charge_demand_defenders"], 1);
-    assert_eq!(enemy_row["timely_charger_service_defenders"], 0);
-}
-
-#[test]
-fn charger_service_sample_keeps_demand_when_forecast_is_unavailable() {
-    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Charge, session::SessionRules};
-
-    let mut app = App::new();
-    app.add_plugins(bevy::time::TimePlugin)
-        .insert_resource(SessionRules {
-            record_statistics: true,
-            ..default()
-        });
-    record_battle(&mut app);
-    common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let defender = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
-
-    for _ in 0..61 {
-        app.update();
-    }
+        .amount = 5;
+    advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["near_term_charge_demand_defenders"], 1);
-    assert!(row["timely_charger_service_defenders"].is_null());
-    assert_eq!(row["charger_service_work_exhausted"], false);
+    assert_eq!(row["powered_production_facilities"], 1);
+    assert_eq!(row["unpowered_production_facilities"], 0);
+    assert_eq!(row["defenders_within_charger_radius"], 0);
+    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 2.0).abs() < 1e-6);
 }
 
 #[test]
@@ -1440,17 +1324,17 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let ready_charger = |app: &mut App, cell, swarm, owner| {
+    let ready_plan = |app: &mut App, kind: PlannedKind, cell, swarm, owner| {
         let center = common::cell_world_center(cell);
-        let site = PlannedKind::Charger.footprint_transform(center.extend(0.));
+        let site = kind.footprint_transform(center.extend(0.));
         let builder = site.translation.truncate() - Vec2::X * 72.;
         app.world_mut()
             .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, swarm);
+            .paint(cell, IntentKind::Build, swarm);
         let plan = app
             .world_mut()
             .spawn((
-                PlannedStructure::new(PlannedKind::Charger, cell).with_work_remaining(0),
+                PlannedStructure::new(kind, cell).with_work_remaining(0),
                 StructureClearing::awaiting_validation(builder),
                 OwnerSwarm(owner),
                 site,
@@ -1458,10 +1342,35 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
             .id();
         (plan, builder)
     };
-    let (cancelled, blocked_builder) =
-        ready_charger(&mut app, IVec2::ZERO, SwarmId::PLAYER, player);
+    let (cancelled, blocked_builder) = ready_plan(
+        &mut app,
+        PlannedKind::Charger,
+        IVec2::ZERO,
+        SwarmId::PLAYER,
+        player,
+    );
     common::spawn_structure_at(&mut app, blocked_builder);
-    let (completed, _) = ready_charger(&mut app, IVec2::new(0, 2), enemy, opponent);
+    let (completed, _) = ready_plan(
+        &mut app,
+        PlannedKind::Charger,
+        IVec2::new(0, 2),
+        enemy,
+        opponent,
+    );
+    ready_plan(
+        &mut app,
+        PlannedKind::PowerLine,
+        IVec2::new(1, 2),
+        enemy,
+        opponent,
+    );
+    ready_plan(
+        &mut app,
+        PlannedKind::PowerStation,
+        IVec2::new(2, 2),
+        enemy,
+        opponent,
+    );
 
     for _ in 0..240 {
         app.update();
@@ -1472,6 +1381,8 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     assert_eq!(row["charger_plans_access_cancelled"], 1);
     assert_eq!(row["charger_plans_paint_cancelled"], 0);
     assert_eq!(row["chargers_built"], 0);
+    assert_eq!(row["power_stations_built"], 0);
+    assert_eq!(row["power_lines_built"], 0);
     let row = latest_row(&mut app, u64::from(enemy.0));
     assert!(
         app.world().get::<Charger>(completed).is_some(),
@@ -1480,5 +1391,40 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     );
     assert_eq!(row["charger_plans_access_cancelled"], 0);
     assert_eq!(row["chargers_built"], 1);
-    assert_eq!(row["structures_built"], 1);
+    assert_eq!(row["power_stations_built"], 1);
+    assert_eq!(row["power_lines_built"], 1);
+    assert_eq!(row["structures_built"], 2);
+}
+
+#[test]
+fn power_samples_share_the_no_plugin_power_fallback() {
+    let mut app = common::minimal_app();
+    record_battle(&mut app);
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_home_facility(&mut app, swarm);
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["powered_production_facilities"], 1);
+    assert_eq!(row["unpowered_facility_seconds"].as_f64(), Some(0.0));
+}
+
+#[test]
+fn a_destroyed_power_line_is_counted_separately_from_other_structures() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Structure;
+    let mut app = common::sim_app_with_combat();
+    record_battle(&mut app);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let position = Vec2::splat(252.0);
+    let line = common::spawn_power_line(&mut app, player, position);
+    app.world_mut().get_mut::<Structure>(line).unwrap().health = 1;
+    common::spawn_opponent_swarm_with_nanobots(
+        &mut app,
+        position + Vec2::X * 72.0,
+        &[(NanobotType::Defender, 1)],
+    );
+    advance(&mut app, 120);
+    assert!(app.world().get_entity(line).is_err());
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["power_lines_lost"], 1);
+    assert_eq!(row["structures_lost"], 0);
 }

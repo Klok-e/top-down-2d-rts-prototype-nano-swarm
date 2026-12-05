@@ -48,11 +48,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
         DefenderEngagements, GatherPlugin, HaulPlugin, Health, LogisticsReservation,
         MaintenancePlugin, Nanobot, NanobotBundle, NanobotSimulationSet, NanobotType,
         NanobotVisual, OpponentSwarm, OwnerSwarm, PlannedStructure, PlannedStructurePlugin,
-        PopulationDemandPlugin, ProductionFacility, ProductionPlugin, RegionalAllocationPlugin,
-        ReturningToStockpile, SoftWorkSlots, Structure, StructureKind, Swarm,
-        SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent, bot_debug_circle_system,
-        defender_engagement_system, defender_retreat_system, idle_spread_system,
-        initialize_nanobot_type_components, move_velocity_system,
+        PopulationDemandPlugin, PowerLine, PowerStation, ProductionFacility, ProductionPlugin,
+        RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure, StructureKind,
+        Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
+        bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
+        idle_spread_system, initialize_nanobot_type_components, move_velocity_system,
         project_actionable_opportunities_system, separation_system, velocity_system,
         work_standing_system,
     },
@@ -269,11 +269,8 @@ pub fn sim_app_with_maintenance() -> App {
     app
 }
 
-/// `sim_app` + gather + haul + charge. The full sustain loop: Defenders drain,
-/// release responses, rotate through swarm-wide
-/// working Chargers, and re-enter current allocation. Haul is registered so a hauler
-/// can deliver to a charger (the logistics support half of the
-/// charge contract).
+/// `sim_app` + gather + haul + charge: Defenders drain, operational Chargers
+/// charge them within their radius, and Haulers stock Chargers.
 pub fn sim_app_with_charge() -> App {
     let mut app = sim_app_with_gather_haul();
     app.add_plugins(ChargePlugin);
@@ -304,13 +301,9 @@ pub fn sim_app_with_production_planned() -> App {
     app
 }
 
-/// `sim_app` + charge + planned structure. The issue #28
-/// flow: unmet low-Charge service need creates a Planned Charger, a
-/// Worker builds it, the completed charger then runs
-/// through the existing charge sustain loop (drain, health
-/// loss, rotation, arrive, work). Use this builder for any
-/// test that exercises the
-/// response -> plan -> build -> charge chain.
+/// `sim_app` + charge + planned structure: uncovered Defenders plan a Charger,
+/// a Worker builds it, and the completed Charger charges Defenders within its
+/// radius.
 pub fn sim_app_with_charge_planned() -> App {
     let mut app = sim_app();
     app.add_plugins(GatherPlugin);
@@ -553,16 +546,35 @@ pub fn spawn_defender_in_cell(app: &mut App, cell: IVec2) -> Entity {
     spawn_defender_at(app, cell_world_center(cell))
 }
 
-/// Spawn a player Defender at the low-Charge rotation threshold while it
-/// physically occupies `cell`.
-pub fn spawn_low_charge_defender_in_cell(app: &mut App, cell: IVec2) -> Entity {
-    let defender = spawn_defender_in_cell(app, cell);
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
-    defender
+/// Spawn `count` Defenders of `swarm` around `center`, within a Charger radius
+/// of each other.
+pub fn spawn_defender_group(
+    app: &mut App,
+    swarm: SwarmId,
+    center: Vec2,
+    count: usize,
+) -> Vec<Entity> {
+    (0..count)
+        .map(|index| {
+            let offset = Vec2::from_angle(index as f32) * 40.0;
+            let defender = spawn_defender_at(app, center + offset);
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(SwarmMember::new(swarm));
+            defender
+        })
+        .collect()
+}
+
+/// Spawn enough player Defenders around `center` to justify a Charger plan
+/// when no Charger radius covers them.
+pub fn spawn_uncovered_defenders(app: &mut App, center: Vec2) -> Vec<Entity> {
+    let count = app
+        .world()
+        .resource::<Tuning>()
+        .charge
+        .charger_min_uncovered_defenders as usize;
+    spawn_defender_group(app, SwarmId::PLAYER, center, count)
 }
 
 /// Spawn a Hauler nanobot at `world_pos` with an idle commitment,
@@ -671,16 +683,14 @@ pub fn spawn_sink_stockpile(app: &mut App, world_pos: Vec2, amount: u32, capacit
 /// condition have no defaults so tests that rely on either keep them visible.
 pub struct ChargerFixture {
     pub cell: IVec2,
-    pub amount: u32,
     pub ticks_since_maintained: u32,
 }
 
-/// Spawn a completed Charger from explicit supply and condition state.
-/// Ownership and Defend paint remain separate because both are scenario
+/// Spawn a completed Charger from explicit condition state.
+/// Ownership and Build paint remain separate because both are scenario
 /// decisions rather than intrinsic Charger construction.
 pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
-    let mut charger = Charger::new(fixture.cell);
-    charger.amount = fixture.amount;
+    let charger = Charger::new(fixture.cell);
     let mut condition = Structure::new(StructureKind::Basic);
     condition.ticks_since_maintained = fixture.ticks_since_maintained;
     app.world_mut()
@@ -696,26 +706,24 @@ pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
 /// as Maintenance work. Every validity input remains visible at the call site.
 pub struct ProjectedChargerFixture {
     pub cell: IVec2,
-    pub amount: u32,
     pub ticks_since_maintained: u32,
     pub owner: SwarmId,
-    pub defend_paint_owner: SwarmId,
+    pub build_paint_owner: SwarmId,
 }
 
-/// Spawn the owning Swarm, authored Defend paint, and completed Charger needed
+/// Spawn the owning Swarm, authored Build paint, and completed Charger needed
 /// for an actionable-projection scenario.
 pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) -> Entity {
     let owner = app.world_mut().spawn((Swarm {}, fixture.owner)).id();
     app.world_mut().resource_mut::<IntentGrid>().paint(
         fixture.cell,
-        IntentKind::Defend,
-        fixture.defend_paint_owner,
+        IntentKind::Build,
+        fixture.build_paint_owner,
     );
     let charger = spawn_charger(
         app,
         ChargerFixture {
             cell: fixture.cell,
-            amount: fixture.amount,
             ticks_since_maintained: fixture.ticks_since_maintained,
         },
     );
@@ -725,29 +733,29 @@ pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) 
     charger
 }
 
-/// Spawn a completed, operational [`Charger`] in `cell` with the given
-/// `amount` of minerals. The charger lives at the cell's world centre, so
+/// Spawn a completed, operational [`Charger`] in `cell`. Without
+/// [`PowerPlugin`] it is powered. The charger lives at the cell's world centre, so
 /// tests that assert "the charger is in the cell" can compare the
 /// transform without doing the cell-to-world math themselves.
-pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2, amount: u32) -> Entity {
+pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2) -> Entity {
     spawn_charger(
         app,
         ChargerFixture {
             cell,
-            amount,
             ticks_since_maintained: 0,
         },
     )
 }
 
-pub fn spawn_defended_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
-    let charger = spawn_operational_charger_at(app, cell, 100);
+/// Spawn a Charger owned by `swarm` on its owner's Build paint.
+pub fn spawn_supplied_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
+    let charger = spawn_operational_charger_at(app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, owner);
+        .paint(cell, IntentKind::Build, owner);
     charger
 }
 
@@ -841,6 +849,16 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         structure_sprites::{StructureVisual, StructureVisualState},
     };
     let center = cell_world_center(cell);
+    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::PowerLine {
+        return app
+            .world_mut()
+            .spawn((
+                PlannedStructure::new(kind, cell),
+                kind.footprint_transform(center.extend(0.0)),
+                Visibility::default(),
+            ))
+            .id();
+    }
     let structure_sprites = app.world().resource::<StructureSprites>().clone();
     let mut sprite = structure_sprites.sprite(kind, StructureVisualState::Planned);
     sprite.color = planned_visual_color();
@@ -897,23 +915,11 @@ pub fn spawn_planned_production_facility_at_cell(app: &mut App, cell: IVec2) -> 
 /// colors against the same starting state the
 /// charger-auto-creation system produces.
 pub fn spawn_planned_charger_at_cell(app: &mut App, cell: IVec2) -> Entity {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{PLANNED_STRUCTURE_FOOTPRINT, PlannedKind, planned_visual_color},
-        structure_sprites::{StructureVisual, StructureVisualState},
-    };
-    let center = cell_world_center(cell);
-    let structure_sprites = app.world().resource::<StructureSprites>().clone();
-    let mut sprite = structure_sprites.sprite(PlannedKind::Charger, StructureVisualState::Planned);
-    sprite.color = planned_visual_color();
-    sprite.custom_size = Some(Vec2::splat(PLANNED_STRUCTURE_FOOTPRINT));
-    app.world_mut()
-        .spawn((
-            PlannedStructure::new(PlannedKind::Charger, cell),
-            sprite,
-            Transform::from_translation(center.extend(0.0)),
-            StructureVisual::planned(PlannedKind::Charger),
-        ))
-        .id()
+    spawn_planned_structure_of_kind_at_cell(
+        app,
+        cell,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Charger,
+    )
 }
 
 /// Spawn an [`OpponentSwarm`] at `world_pos` with `counts` of each nanobot type.
@@ -1070,6 +1076,12 @@ pub fn spawn_empty_completed_structure(
         PlannedKind::Charger => {
             entity.insert(Charger::new(IVec2::ZERO));
         }
+        PlannedKind::PowerStation => {
+            entity.insert(PowerStation::with_tuning(&Tuning::default()));
+        }
+        PlannedKind::PowerLine => {
+            entity.insert(PowerLine);
+        }
         PlannedKind::SourceStockpile | PlannedKind::SinkStockpile => {
             entity.insert((
                 Stockpile {
@@ -1087,4 +1099,36 @@ pub fn spawn_empty_completed_structure(
         }
     }
     entity.id()
+}
+
+/// Spawn a completed, standing Power Station owned by `owner` on the
+/// navigation cell holding `position`, with `amount` minerals.
+pub fn spawn_power_station(app: &mut App, owner: Entity, position: Vec2, amount: u32) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    let station = PowerStation {
+        amount,
+        ..PowerStation::with_tuning(app.world().resource::<Tuning>())
+    };
+    app.world_mut()
+        .spawn((
+            station,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Basic),
+            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
+        ))
+        .id()
+}
+
+/// Spawn a completed, standing Power Line owned by `owner` on the navigation
+/// cell holding `position`.
+pub fn spawn_power_line(app: &mut App, owner: Entity, position: Vec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    app.world_mut()
+        .spawn((
+            PowerLine,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::PowerLine),
+            PlannedKind::PowerLine.footprint_transform(position.extend(0.0)),
+        ))
+        .id()
 }

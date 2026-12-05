@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    intent::IntentGrid,
     navigation::{
         BODY_RADIUS, CELL_WIDTH, ConnectivityStatus, Navigation, Obstacle, Route, RouteGoal,
         RouteRequestId, RouteStatus, ShapeBits, separated,
@@ -15,9 +14,9 @@ use crate::{
 };
 
 use super::{
-    Cargo, Charger, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-    Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
-    SwarmMember, charge::charger_in_owned_zone, charge_upkeep, interaction::CandidateParts,
+    Cargo, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion, Nanobot,
+    NanobotType, OwnerSwarm, PowerStation, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
+    SwarmMember, charge_upkeep, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -139,11 +138,11 @@ pub struct ExpansionSupply<'w, 's> {
             Option<&'static SupportCondition>,
         ),
     >,
-    chargers: Query<
+    stations: Query<
         'w,
         's,
         (
-            &'static Charger,
+            &'static PowerStation,
             &'static Transform,
             &'static OwnerSwarm,
             Option<&'static SupportCondition>,
@@ -180,7 +179,6 @@ impl ExpansionSupply<'_, '_> {
         owner: Entity,
         swarm: SwarmId,
         facilities: &[Transform],
-        grid: &IntentGrid,
         tuning: &Tuning,
     ) -> Option<SupplyBudget> {
         let history = self.history.as_ref()?;
@@ -279,14 +277,12 @@ impl ExpansionSupply<'_, '_> {
         if charge > 0.0 {
             spending.push(charge);
         }
-        let chargers = self
-            .chargers
+        let stations = self
+            .stations
             .iter()
-            .filter_map(|(charger, transform, charger_owner, condition)| {
-                (charger_owner.0 == owner
-                    && condition.is_none_or(SupportCondition::is_operational)
-                    && charger_in_owned_zone(charger, swarm, grid))
-                .then_some(transform)
+            .filter_map(|(_, transform, station_owner, condition)| {
+                (station_owner.0 == owner && condition.is_none_or(SupportCondition::is_operational))
+                    .then_some(transform)
             })
             .collect::<Vec<_>>();
 
@@ -306,10 +302,10 @@ impl ExpansionSupply<'_, '_> {
             if charge == 0.0 {
                 continue;
             }
-            // Until a Charger is available, reserve charge demand where the current economy can use it.
-            let mut connected = !source.spending.is_empty() && chargers.is_empty();
-            let mut pending = !source.pending_spending.is_empty() && chargers.is_empty();
-            for terminal in &chargers {
+            // Until a Power Station is available, reserve charge demand where the current economy can use it.
+            let mut connected = !source.spending.is_empty() && stations.is_empty();
+            let mut pending = !source.pending_spending.is_empty() && stations.is_empty();
+            for terminal in &stations {
                 match can_supply(&self.navigation, source, terminal) {
                     Some(true) => {
                         connected = true;
@@ -734,6 +730,7 @@ enum RouteEstimate {
     Missing,
 }
 
+#[cfg(test)]
 pub(super) enum DropoffDistance {
     Found(f32),
     Pending,
@@ -876,6 +873,7 @@ impl DeliveryPaths {
         self.pending = None;
     }
 
+    #[cfg(test)]
     pub(super) fn dropoff_distance(
         &mut self,
         navigation: &Navigation,
@@ -1098,6 +1096,7 @@ impl Consumption {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intent::IntentGrid;
 
     struct DropoffForecast {
         grid: IntentGrid,

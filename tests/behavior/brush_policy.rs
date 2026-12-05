@@ -202,7 +202,9 @@ fn a_different_gameplay_balance_is_flagged_and_play_continues() {
 fn the_released_policy_plays_by_default_on_the_shipped_balance() {
     let model = BrushModel::released();
     let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
-    assert!(model.matches_balance(&tuning));
+    // The released policy was trained before radius charging (ADR 0055); it
+    // keeps playing, and the game reports the balance mismatch.
+    assert!(!model.matches_balance(&tuning));
 
     let mut app = build_app_with_presentation(Presentation::SimulationOnly);
     let mut selection = ScenarioSelection::default();

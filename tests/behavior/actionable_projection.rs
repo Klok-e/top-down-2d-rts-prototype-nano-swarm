@@ -2,12 +2,13 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActionableOpportunity, ActionableProjection, AllocationRegion, ChargerAssignment,
-        ChargerProgress, Health, OpportunityCategory, OpportunityTarget, OwnerSwarm, PlannedKind,
-        PlannedStructure, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure,
-        StructureKind, SwarmId, SwarmMember,
+        ActionableOpportunity, ActionableProjection, AllocationRegion, Health, OpportunityCategory,
+        OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
+        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId, SwarmMember,
+        charger_coverage_system, project_actionable_opportunities_system,
     },
     resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole},
+    tuning::Tuning,
 };
 
 #[path = "../common/mod.rs"]
@@ -152,165 +153,139 @@ fn sink_that_stops_paying_its_upkeep_loses_maintenance_work() {
     );
 }
 
-#[test]
-fn unattended_valid_charger_does_not_project_maintenance() {
+/// Projection with Charger coverage, which records the Defenders within each radius.
+fn charger_maintenance_app() -> App {
     let mut app = common::minimal_app_with_actionable_projection();
-    let charger = common::spawn_projected_charger(
-        &mut app,
+    app.add_systems(
+        Update,
+        charger_coverage_system.before(project_actionable_opportunities_system),
+    );
+    app
+}
+
+fn spawn_stale_projected_charger(app: &mut App) -> Entity {
+    common::spawn_projected_charger(
+        app,
         common::ProjectedChargerFixture {
             cell: IVec2::ZERO,
-            amount: 10,
-            ticks_since_maintained: top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default()
-                .maintenance
-                .needs_threshold,
+            ticks_since_maintained: Tuning::default().maintenance.needs_threshold,
             owner: SwarmId::PLAYER,
-            defend_paint_owner: SwarmId::PLAYER,
+            build_paint_owner: SwarmId::PLAYER,
         },
-    );
+    )
+}
 
-    app.update();
-
-    let maintenance = app
+fn spawn_defender_near(app: &mut App, charger: Entity, offset: Vec2, swarm: SwarmId) -> Entity {
+    let center = app
         .world()
+        .get::<Transform>(charger)
+        .unwrap()
+        .translation
+        .truncate();
+    let defender = common::spawn_defender_at(app, center + offset);
+    app.world_mut()
+        .entity_mut(defender)
+        .insert(SwarmMember::new(swarm));
+    defender
+}
+
+fn projects_charger_maintenance(app: &App, charger: Entity) -> bool {
+    app.world()
         .resource::<ActionableProjection>()
         .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
         .iter()
-        .filter(|opportunity| {
+        .any(|opportunity| {
             opportunity.category == OpportunityCategory::Maintenance
                 && opportunity.target == OpportunityTarget::Maintenance { structure: charger }
         })
-        .count();
-    assert_eq!(
-        maintenance, 0,
+}
+
+#[test]
+fn unattended_valid_charger_does_not_project_maintenance() {
+    let mut app = charger_maintenance_app();
+    let charger = spawn_stale_projected_charger(&mut app);
+
+    app.update();
+
+    assert!(
+        !projects_charger_maintenance(&app, charger),
         "unattended Charger capacity must be allowed to degrade",
     );
 }
 
 #[test]
-fn friendly_defender_in_charger_or_adjacent_cell_projects_maintenance() {
-    let offsets = [
-        IVec2::new(-1, -1),
-        IVec2::new(0, -1),
-        IVec2::new(1, -1),
-        IVec2::new(-1, 0),
-        IVec2::ZERO,
-        IVec2::new(1, 0),
-        IVec2::new(-1, 1),
-        IVec2::new(0, 1),
-        IVec2::new(1, 1),
-    ];
-
-    for offset in offsets {
-        let mut app = common::minimal_app_with_actionable_projection();
-        let charger = common::spawn_projected_charger(
-            &mut app,
-            common::ProjectedChargerFixture {
-                cell: IVec2::ZERO,
-                amount: 10,
-                ticks_since_maintained:
-                    top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default()
-                        .maintenance
-                        .needs_threshold,
-                owner: SwarmId::PLAYER,
-                defend_paint_owner: SwarmId::PLAYER,
-            },
-        );
-        let defender = common::spawn_defender_at(&mut app, common::cell_world_center(offset));
-        app.world_mut()
-            .entity_mut(defender)
-            .insert(SwarmMember::new(SwarmId::PLAYER));
+fn friendly_defender_within_the_radius_projects_charger_maintenance() {
+    let radius = Tuning::default().charge.charging_radius;
+    for offset in [
+        Vec2::ZERO,
+        Vec2::X * (radius - 1.0),
+        Vec2::NEG_Y * (radius - 1.0),
+        Vec2::splat((radius - 1.0) / 2f32.sqrt()),
+    ] {
+        let mut app = charger_maintenance_app();
+        let charger = spawn_stale_projected_charger(&mut app);
+        spawn_defender_near(&mut app, charger, offset, SwarmId::PLAYER);
 
         app.update();
 
-        let projected = app
-            .world()
-            .resource::<ActionableProjection>()
-            .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-            .iter()
-            .any(|opportunity| {
-                opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-            });
         assert!(
-            projected,
-            "friendly Defender offset {offset:?} must keep nearby Charger capacity maintained",
+            projects_charger_maintenance(&app, charger),
+            "friendly Defender at {offset:?} must keep the Charger maintained",
         );
     }
 }
 
 #[test]
-fn despawned_nearby_defender_removes_cached_charger_maintenance() {
-    let mut app = common::minimal_app_with_actionable_projection();
-    let charger = common::spawn_projected_charger(
-        &mut app,
-        common::ProjectedChargerFixture {
-            cell: IVec2::ZERO,
-            amount: 10,
-            ticks_since_maintained: top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default()
-                .maintenance
-                .needs_threshold,
-            owner: SwarmId::PLAYER,
-            defend_paint_owner: SwarmId::PLAYER,
-        },
-    );
-    let defender = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(1, 0)));
-    app.world_mut()
-        .entity_mut(defender)
-        .insert(SwarmMember::new(SwarmId::PLAYER));
+fn a_defender_leaving_the_radius_removes_cached_charger_maintenance() {
+    let radius = Tuning::default().charge.charging_radius;
+    let mut app = charger_maintenance_app();
+    let charger = spawn_stale_projected_charger(&mut app);
+    let defender = spawn_defender_near(&mut app, charger, Vec2::X * radius / 2.0, SwarmId::PLAYER);
     app.update();
     assert!(
-        app.world()
-            .resource::<ActionableProjection>()
-            .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-            .iter()
-            .any(|opportunity| {
-                opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-            }),
-        "nearby live Defender initially requests Charger Maintenance",
+        projects_charger_maintenance(&app, charger),
+        "a Defender within the radius requests Charger Maintenance",
     );
 
+    app.world_mut()
+        .get_mut::<Transform>(defender)
+        .unwrap()
+        .translation
+        .x += radius;
+    app.update();
+    assert!(
+        !projects_charger_maintenance(&app, charger),
+        "a Defender that walked out of the radius stops requesting Maintenance",
+    );
+
+    app.world_mut()
+        .get_mut::<Transform>(defender)
+        .unwrap()
+        .translation
+        .x -= radius;
+    app.update();
+    assert!(projects_charger_maintenance(&app, charger));
     app.world_mut().despawn(defender);
     app.update();
-
     assert!(
-        app.world()
-            .resource::<ActionableProjection>()
-            .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-            .iter()
-            .all(|opportunity| {
-                opportunity.target != OpportunityTarget::Maintenance { structure: charger }
-            }),
+        !projects_charger_maintenance(&app, charger),
         "despawned Defender must stop requesting cached Charger Maintenance",
     );
 }
 
 #[test]
 fn distant_foreign_or_dead_defender_does_not_project_charger_maintenance() {
+    let radius = Tuning::default().charge.charging_radius;
     let cases = [
-        ("two-cell distance", SwarmId::PLAYER, IVec2::new(2, 0), true),
-        ("foreign Defender", SwarmId(11), IVec2::new(1, 0), true),
-        ("dead Defender", SwarmId::PLAYER, IVec2::new(1, 0), false),
+        ("beyond the radius", SwarmId::PLAYER, radius + 1.0, true),
+        ("foreign Defender", SwarmId(11), 10.0, true),
+        ("dead Defender", SwarmId::PLAYER, 10.0, false),
     ];
 
-    for (label, swarm, defender_cell, alive) in cases {
-        let mut app = common::minimal_app_with_actionable_projection();
-        let charger = common::spawn_projected_charger(
-            &mut app,
-            common::ProjectedChargerFixture {
-                cell: IVec2::ZERO,
-                amount: 10,
-                ticks_since_maintained:
-                    top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default()
-                        .maintenance
-                        .needs_threshold,
-                owner: SwarmId::PLAYER,
-                defend_paint_owner: SwarmId::PLAYER,
-            },
-        );
-        let defender =
-            common::spawn_defender_at(&mut app, common::cell_world_center(defender_cell));
-        app.world_mut()
-            .entity_mut(defender)
-            .insert(SwarmMember::new(swarm));
+    for (label, swarm, distance, alive) in cases {
+        let mut app = charger_maintenance_app();
+        let charger = spawn_stale_projected_charger(&mut app);
+        let defender = spawn_defender_near(&mut app, charger, Vec2::X * distance, swarm);
         if !alive {
             app.world_mut()
                 .entity_mut(defender)
@@ -321,78 +296,9 @@ fn distant_foreign_or_dead_defender_does_not_project_charger_maintenance() {
 
         app.update();
 
-        let projected = app
-            .world()
-            .resource::<ActionableProjection>()
-            .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-            .iter()
-            .any(|opportunity| {
-                opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-            });
-        assert!(!projected, "{label} must not maintain the Charger");
-    }
-}
-
-#[test]
-fn assigned_en_route_or_charging_defender_projects_charger_maintenance() {
-    for service_state in ["assigned", "en-route", "charging"] {
-        let mut app = common::minimal_app_with_actionable_projection();
-        let charger = common::spawn_projected_charger(
-            &mut app,
-            common::ProjectedChargerFixture {
-                cell: IVec2::ZERO,
-                amount: 10,
-                ticks_since_maintained:
-                    top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default()
-                        .maintenance
-                        .needs_threshold,
-                owner: SwarmId::PLAYER,
-                defend_paint_owner: SwarmId::PLAYER,
-            },
-        );
-        let defender =
-            common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(3, 0)));
-        app.world_mut()
-            .entity_mut(defender)
-            .insert(SwarmMember::new(SwarmId::PLAYER));
-        match service_state {
-            "assigned" => {
-                app.world_mut()
-                    .entity_mut(defender)
-                    .insert(ChargerAssignment { charger });
-            }
-            "en-route" => {
-                app.world_mut().entity_mut(defender).insert((
-                    ChargerAssignment { charger },
-                    top_down_2d_rts_prototype_nano_swarm::nanobot::DirectMovementComponent {
-                        speed: None,
-                        interaction: None,
-                        xy: Vec2::ZERO,
-                        stop_radius: 1.0,
-                    },
-                ));
-            }
-            "charging" => {
-                app.world_mut()
-                    .entity_mut(defender)
-                    .insert((ChargerAssignment { charger }, ChargerProgress { charger }));
-            }
-            _ => unreachable!(),
-        }
-
-        app.update();
-
-        let projected = app
-            .world()
-            .resource::<ActionableProjection>()
-            .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-            .iter()
-            .any(|opportunity| {
-                opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-            });
         assert!(
-            projected,
-            "{service_state} Defender service must maintain the Charger",
+            !projects_charger_maintenance(&app, charger),
+            "{label} must not maintain the Charger"
         );
     }
 }
@@ -457,8 +363,9 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
         .world_mut()
         .spawn((ProductionFacility::new(), OwnerSwarm(swarm)))
         .id();
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    for endpoint in [source, stocked_sink, empty_sink, unpaid_sink, charger] {
+    let station =
+        common::spawn_power_station(&mut app, swarm, common::cell_world_center(IVec2::ZERO), 0);
+    for endpoint in [source, stocked_sink, empty_sink, unpaid_sink] {
         app.world_mut()
             .entity_mut(endpoint)
             .insert(OwnerSwarm(swarm));
@@ -479,11 +386,11 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
     let mut expected = vec![
         (source, empty_sink),
         (source, facility),
-        (source, charger),
+        (source, station),
         (stocked_sink, facility),
-        (stocked_sink, charger),
+        (stocked_sink, station),
         (unpaid_sink, facility),
-        (unpaid_sink, charger),
+        (unpaid_sink, station),
     ];
     let mut actual = haul_pairs;
     expected.sort();

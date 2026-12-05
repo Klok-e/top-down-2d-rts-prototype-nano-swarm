@@ -468,11 +468,16 @@ fn restarting_clears_mutated_session_state_and_rebuilds_the_selected_scenario() 
     assert_scenario_shape(&mut app, Scenario::Standard);
     assert_eq!(app.world().resource::<SessionGeneration>().0, 1);
     assert!(app.world().get_entity(stale_runtime_bot).is_err());
+    let starting_station_stock = app
+        .world()
+        .resource::<Tuning>()
+        .power
+        .power_station_capacity;
     assert_eq!(
         app.world()
             .resource::<ResourceLedger>()
             .total(ResourceKind::Minerals),
-        0
+        2 * starting_station_stock
     );
     assert!(
         !app.world()

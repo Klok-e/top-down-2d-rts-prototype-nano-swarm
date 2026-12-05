@@ -6,9 +6,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, Charger, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-        LogisticsReservation, MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm,
-        ProductionFacility, Swarm, SwarmId, SwarmMember,
+        Cargo, HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
+        MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility,
+        Swarm, SwarmId, SwarmMember,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     structure_overlay::{
@@ -185,7 +185,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
             (source, StructureOverlayKind::Stockpile),
             (sink, StructureOverlayKind::Stockpile),
             (facility, StructureOverlayKind::Facility),
-            (charger, StructureOverlayKind::Charger),
+            (charger, StructureOverlayKind::PowerStation),
             (worker, StructureOverlayKind::Worker),
             (hauler, StructureOverlayKind::Hauler),
         ],
@@ -238,9 +238,13 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
 }
 
 fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 5;
-    charger.capacity = 20;
+    let charger = PowerStation {
+        amount: 5,
+        capacity: 20,
+        ..PowerStation::with_tuning(
+            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
+        )
+    };
     world
         .spawn((
             charger,
@@ -303,7 +307,7 @@ fn assert_scene_indicators(world: &mut World) {
     for (_, kind, outgoing, incoming) in overlays {
         let reservation_entity = match kind {
             StructureOverlayKind::Stockpile => outgoing,
-            StructureOverlayKind::Facility | StructureOverlayKind::Charger => incoming,
+            StructureOverlayKind::Facility | StructureOverlayKind::PowerStation => incoming,
             _ => continue,
         };
         let entity = world.entity(reservation_entity);
@@ -431,7 +435,7 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
 
 fn spawn_restart_scene(world: &mut World) -> RestartScene {
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Commitment, PlannedKind, VelocityComponent},
+        nanobot::{Commitment, PlannedKind, PowerStation, VelocityComponent},
         resources::ResourceLedger,
         structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     };
@@ -446,6 +450,7 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
     tuning.logistics.material_work_ticks = 18;
     let mut facility = ProductionFacility::with_tuning(&tuning);
     facility.input_amount = 2;
+    let power = PowerStation::full(&tuning);
     let fast_pickup = spawn_stockpile(world, Vec2::new(-180.0, 36.0), 10, StockpileRole::Source);
     let full_pickup = spawn_stockpile(world, Vec2::new(252.0, 36.0), 10, StockpileRole::Source);
     let facility = world
@@ -455,8 +460,19 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
             Transform::from_xyz(36.0, 36.0, GAMEPLAY_SPRITE_Z),
         ))
         .id();
+    let station = world
+        .spawn((
+            power,
+            PlannedKind::PowerStation.footprint_transform(Vec3::new(
+                36.0,
+                108.0,
+                GAMEPLAY_SPRITE_Z,
+            )),
+        ))
+        .id();
     for (entity, kind) in [
         (facility, PlannedKind::ProductionFacility),
+        (station, PlannedKind::PowerStation),
         (fast_pickup, PlannedKind::SourceStockpile),
         (full_pickup, PlannedKind::SourceStockpile),
     ] {
@@ -499,9 +515,11 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
         },
         claim,
     ));
-    world
-        .resource_mut::<ResourceLedger>()
-        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 27);
+    world.resource_mut::<ResourceLedger>().add_for(
+        SwarmId::PLAYER,
+        ResourceKind::Minerals,
+        27 + power.amount,
+    );
     RestartScene {
         facility,
         fast_pickup,

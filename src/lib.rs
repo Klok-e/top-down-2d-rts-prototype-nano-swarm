@@ -158,6 +158,7 @@ fn build_app_with_logging(
             nanobot::reconcile_economy_tuning,
             nanobot::reconcile_combat_tuning,
             nanobot::reconcile_charge_tuning,
+            nanobot::reconcile_power_tuning,
             nanobot::reconcile_logistics_tuning,
             nanobot::allocation::reconcile_autonomy_tuning,
             strategic_runtime::reconcile_controller_tuning,
@@ -260,7 +261,7 @@ fn build_app_with_logging(
         .add_plugins(PlannedStructurePlugin)
         // MaintenancePlugin chains after planned-structure work so maintenance
         // can reset condition before degradation. Completed Stockpiles,
-        // Production Facilities, and Chargers receive the shared `Structure`
+        // Production Facilities, Chargers, and power structures receive the shared `Structure`
         // condition sidecar and participate in this lifecycle.
         .add_plugins(nanobot::MaintenancePlugin)
         // ProductionPlugin chains after `move_velocity_system`
@@ -271,9 +272,11 @@ fn build_app_with_logging(
         // Match outcomes observe completed creation and death cleanup each tick.
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(battle_statistics::BattleStatisticsPlugin)
-        // ChargePlugin settles consumer state after movement and before regional
-        // acquisition so rotation releases current allocation immediately.
+        // ChargePlugin drains Charge, pulses Chargers, and marks Defenders inside a
+        // Charger radius before combat reads them.
         .add_plugins(nanobot::ChargePlugin)
+        // Power networks settle before Chargers pulse and facilities produce.
+        .add_plugins(nanobot::PowerPlugin)
         // Combat consumes territory-wide responses and Charge-scaled stats.
         .add_plugins(CombatPlugin)
         // The authored opponent changes only its own Defend intent; normal

@@ -7,8 +7,8 @@ use bevy::prelude::*;
 
 use crate::nanobot::{
     Charge, CombatIdentity, CombatIdentityPlugin, Health, Nanobot, NanobotType, OwnerSwarm,
-    Structure, StructureKind, Swarm, SwarmId, SwarmMember, combat_key, effective_attack,
-    effective_defense,
+    Structure, StructureKind, Swarm, SwarmId, SwarmMember, WithinChargerRadius, combat_key,
+    effective_attack, effective_defense,
 };
 use crate::spatial::PackedSpatialBuckets;
 use crate::structure_sprites::StructureVisual;
@@ -85,7 +85,8 @@ struct Combatant {
     position: Vec2,
     swarm: SwarmId,
     kind: NanobotType,
-    charge: Option<f32>,
+    charged: bool,
+    within_charger_radius: bool,
     cooldown: Option<DefenderAttackCooldown>,
 }
 
@@ -175,11 +176,16 @@ fn hit_interval(key: u64, tick: u64, tuning: &Tuning) -> u32 {
     (interval + jitter as i32).max(1) as u32
 }
 
+/// What a hit's attack is divided by against `defense`.
+pub(crate) fn damage_divisor(defense: f32) -> f32 {
+    1.0 + defense / 10.0
+}
+
 fn damage_after_defense(attack: f32, defense: f32) -> u32 {
     if attack <= 0.0 {
         return 0;
     }
-    (attack / (1.0 + defense / 10.0)).round().max(1.0) as u32
+    (attack / damage_divisor(defense)).round().max(1.0) as u32
 }
 
 fn structure_hit_damage(attack: f32, tuning: &Tuning) -> u32 {
@@ -246,6 +252,7 @@ pub fn defender_combat_system(
                 &NanobotType,
                 &Health,
                 Option<&Charge>,
+                Has<WithinChargerRadius>,
                 Option<&mut DefenderAttackCooldown>,
                 Option<&CombatIdentity>,
             ),
@@ -273,14 +280,27 @@ pub fn defender_combat_system(
         .iter()
         .filter(|(_, _, _, _, health, ..)| health.current > 0)
         .map(
-            |(entity, transform, member, kind, _, charge, cooldown, identity)| Combatant {
+            |(
                 entity,
-                key: combat_key(entity, identity),
-                position: transform.translation.truncate(),
-                swarm: member.0,
-                kind: *kind,
-                charge: charge.map(|charge| charge.current),
-                cooldown: cooldown.copied(),
+                transform,
+                member,
+                kind,
+                _,
+                charge,
+                within_charger_radius,
+                cooldown,
+                identity,
+            )| {
+                Combatant {
+                    entity,
+                    key: combat_key(entity, identity),
+                    position: transform.translation.truncate(),
+                    swarm: member.0,
+                    kind: *kind,
+                    charged: charge.is_some_and(Charge::is_charged),
+                    within_charger_radius,
+                    cooldown: cooldown.copied(),
+                }
             },
         )
         .collect::<Vec<_>>();
@@ -356,11 +376,11 @@ pub fn defender_combat_system(
         };
 
         if ready && let Some((_, target)) = target {
-            let attack = effective_attack(attacker.charge.unwrap_or_default(), &tuning);
+            let attack = effective_attack(attacker.charged, &tuning);
             let (damage, target_snapshot, target_damage) = match target {
                 CombatTarget::Nanobot(target) => {
                     let defense = if target.kind == NanobotType::Defender {
-                        effective_defense(target.charge.unwrap_or_default(), &tuning)
+                        effective_defense(target.charged, target.within_charger_radius, &tuning)
                     } else {
                         0.0
                     };
@@ -483,7 +503,12 @@ pub fn defender_combat_system(
                 if was_alive && let Some(victim) = structure_snapshots.get(&entity).copied() {
                     combat_deaths.push((key, ResolvedCombatDeath { victim }));
                     if let Some(counters) = counters.as_deref_mut() {
-                        counters.record(victim.swarm, BattleEvent::StructureLost);
+                        let event = if target.kind == super::StructureKind::PowerLine {
+                            BattleEvent::PowerLineLost
+                        } else {
+                            BattleEvent::StructureLost
+                        };
+                        counters.record(victim.swarm, event);
                     }
                 }
                 commands.entity(entity).despawn();
@@ -551,7 +576,7 @@ impl Plugin for CombatPlugin {
                 defender_combat_system
                     .in_set(crate::nanobot::NanobotSimulationSet::Combat)
                     .after(crate::nanobot::RegionalAllocationSet::Acquire)
-                    .after(crate::nanobot::defender_charger_work_system),
+                    .after(crate::nanobot::charger_coverage_system),
             );
     }
 }

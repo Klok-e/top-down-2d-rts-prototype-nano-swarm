@@ -13,9 +13,9 @@ use super::{
     threat_danger_rank,
 };
 use crate::nanobot::{
-    ChargerAssignment, ChargerProgress, CombatIdentity, Commitment, DefenderDisengagement,
-    DefenderRout, DirectMovementComponent, Health, Nanobot, NanobotType, OwnerSwarm, RegionalLease,
-    Structure, Swarm, SwarmId, SwarmMember, combat_key, world_to_cell,
+    CombatIdentity, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot,
+    NanobotType, OwnerSwarm, RegionalLease, Structure, Swarm, SwarmId, SwarmMember, combat_key,
+    world_to_cell,
 };
 use crate::{intent::IntentGrid, reachability::SwarmReachabilityMap};
 
@@ -408,10 +408,7 @@ pub fn reconcile_defender_responses_system(
             &Commitment,
             Option<&Health>,
             Option<&DefenderResponse>,
-            Option<&ChargerAssignment>,
-            Option<&ChargerProgress>,
             Option<&CombatIdentity>,
-            Has<DefenderDisengagement>,
             Has<DefenderRout>,
         ),
         With<Nanobot>,
@@ -472,20 +469,7 @@ pub fn reconcile_defender_responses_system(
         .iter()
         .filter(|(_, _, kind, ..)| **kind == NanobotType::Defender)
         .map(
-            |(
-                entity,
-                transform,
-                _,
-                member,
-                commitment,
-                health,
-                response,
-                assignment,
-                progress,
-                identity,
-                disengaged,
-                routing,
-            )| {
+            |(entity, transform, _, member, commitment, health, response, identity, routing)| {
                 let position = transform.translation.truncate();
                 DefenderState {
                     entity,
@@ -497,9 +481,6 @@ pub fn reconcile_defender_responses_system(
                     target: None,
                     available: health.is_none_or(|health| health.current > 0)
                         && *commitment == Commitment::Idle
-                        && assignment.is_none()
-                        && progress.is_none()
-                        && !disengaged
                         && !routing,
                 }
             },

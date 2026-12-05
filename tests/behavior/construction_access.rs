@@ -3,8 +3,7 @@ use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId,
-        charger_auto_creation_system,
+        OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId, charger_auto_creation_system,
         construction_access::{CancelledSites, ConstructionAccess},
     },
     navigation::AccessStatus,
@@ -21,11 +20,14 @@ fn charger_plan(app: &mut App) -> Option<Vec2> {
         .map(|(_, transform)| transform.translation.truncate())
 }
 
+/// Spawn a Defender outside every Charger radius and let one such Defender
+/// justify a Charger plan.
 fn spawn_defender_with_charger_demand(app: &mut App, position: Vec2) -> Entity {
-    let low = app.world().resource::<Tuning>().charge.low_threshold;
-    let defender = common::spawn_defender_at(app, position);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = low;
-    defender
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .charger_min_uncovered_defenders = 1;
+    common::spawn_defender_at(app, position)
 }
 
 #[test]
@@ -39,7 +41,7 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     // A full-height wall separates two friendly Stockpiles. The builder and
@@ -75,7 +77,7 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     // The sole passage connects enemy Stockpiles; no friendly endpoint depends on it.
@@ -116,11 +118,38 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
     panic!("closing a passage used only by enemy Stockpiles must remain permissible");
 }
 
+#[test]
+fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
+    let mut app = common::minimal_app();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_worker_at(&mut app, Vec2::splat(108.0));
+    let blocker = common::spawn_stockpile(&mut app, Vec2::new(396.0, 252.0), 0, 20);
+    app.world_mut()
+        .entity_mut(blocker)
+        .insert(OwnerSwarm(player));
+    app.update();
+    let (pending, rejected) = app
+        .world_mut()
+        .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+            let layout = access.snapshot();
+            let status = |swarm, position| {
+                access.placement_status(&layout, &grid, swarm, PlannedKind::PowerStation, position)
+            };
+            (
+                status(SwarmId::PLAYER, Vec2::splat(252.0)),
+                status(SwarmId(2), Vec2::new(396.0, 252.0)),
+            )
+        })
+        .unwrap();
+    assert_eq!(pending, AccessStatus::Pending);
+    assert_eq!(rejected, AccessStatus::Rejected);
+}
+
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherAssignment, PopulationDemandPlugin, ProductionPressure, SwarmMember,
-        production_facility_auto_creation_system, sink_stockpile_demand_system,
-        source_stockpile_demand_system,
+        GatherAssignment, PopulationDemandPlugin, ProductionPressure, Structure, StructureKind,
+        SwarmMember, power_auto_creation_system, production_facility_auto_creation_system,
+        sink_stockpile_demand_system, source_stockpile_demand_system,
     };
     for swarm in [SwarmId::PLAYER, SwarmId(2)] {
         let mut app = common::sim_app();
@@ -138,7 +167,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             OwnerSwarm(wall_owner),
         ));
         let intent = match kind {
-            PlannedKind::Charger => IntentKind::Defend,
             PlannedKind::SourceStockpile => IntentKind::Gather,
             _ => IntentKind::Build,
         };
@@ -147,7 +175,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             .paint(IVec2::ZERO, intent, swarm);
         match kind {
             PlannedKind::Charger => {
-                common::spawn_charger_supply(&mut app, owner, Vec2::new(380.0, 385.0));
                 let defender = spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
                 app.world_mut()
                     .entity_mut(defender)
@@ -178,6 +205,15 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                     .init_resource::<ProductionPressure>()
                     .add_systems(Update, production_facility_auto_creation_system);
             }
+            PlannedKind::PowerStation => {
+                // A facility with no station plans one beside it.
+                let facility = common::spawn_facility_at(&mut app, owner, Vec2::splat(252.0));
+                app.world_mut()
+                    .entity_mut(facility)
+                    .insert(Structure::new(StructureKind::Basic));
+                app.add_systems(Update, power_auto_creation_system);
+            }
+            PlannedKind::PowerLine => unreachable!("Power Lines never block movement"),
         }
         // The only Worker is west of a full-height wall; all painted sites
         // and demand are east of it. Deferred search must settle without a plan.
@@ -241,6 +277,11 @@ fn production_planner_waits_for_builder_access_for_both_swarms() {
 }
 
 #[test]
+fn power_station_planner_waits_for_builder_access_for_both_swarms() {
+    assert_planner_waits_for_builder(PlannedKind::PowerStation);
+}
+
+#[test]
 fn automatic_construction_considers_both_passages_when_another_plan_closes_one() {
     for lower_passage_planned in [false, true] {
         let mut app = common::minimal_app();
@@ -252,7 +293,7 @@ fn automatic_construction_considers_both_passages_when_another_plan_closes_one()
         spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::ZERO,
-            IntentKind::Defend,
+            IntentKind::Build,
             SwarmId::PLAYER,
         );
         // The wall has two 144-unit openings, at y=-108..36 and 180..324.
@@ -310,7 +351,7 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(256.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     common::spawn_charger_supply(&mut app, friendly, Vec2::new(430.0, 252.0));
@@ -380,7 +421,7 @@ fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passa
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     let mut shapes = Vec::new();

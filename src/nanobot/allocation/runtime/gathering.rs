@@ -13,9 +13,9 @@ use crate::{
     intent::IntentGrid,
     nanobot::{
         Cargo, CombatIdentity, GatherAssignment, InteractionRegion, LogisticsReservation, Nanobot,
-        NanobotType, PlannedStructure, SpareGathering, Swarm, SwarmId, SwarmMember,
+        NanobotType, SpareGathering, Swarm, SwarmId, SwarmMember,
         gather::{
-            DropOffArea, GatherStockpiles, eligible_drop_off, find_reachable_drop_off,
+            DropOffArea, DropOffs, GatherStockpiles, PlannedSites, find_reachable_drop_off,
             painted_gather_regions,
         },
         gather_worker_slots,
@@ -94,7 +94,7 @@ pub(super) fn assign_spare_gatherers(
     worker_regions: &[(AllocationRegion, Vec<ActionableOpportunity>)],
     gather_open: &BTreeMap<SwarmId, u32>,
     claim_counts: &ClaimCounts,
-    planned: &Query<(Entity, &mut PlannedStructure, &Transform)>,
+    planned: &PlannedSites,
     deposits: &Query<(&ResourceDeposit, &Transform)>,
     unused_workers: impl Iterator<Item = (BotSnapshot, Option<InteractionRegion>)>,
     mut required_trips: Vec<RequiredGatherTrip>,
@@ -109,7 +109,7 @@ pub(super) fn assign_spare_gatherers(
             work.category != OpportunityCategory::Gather
                 && claims_for(claim_counts, **work) == 0
                 && !matches!(work.target, OpportunityTarget::PlannedBuild { structure, .. }
-                    if planned.get(structure).is_ok_and(|(_, plan, _)| plan.active_worker().is_some()))
+                    if planned.get(structure).is_ok_and(|(_, plan, ..)| plan.active_worker().is_some()))
         })
         .collect::<Vec<_>>();
     let mut required_staffed = BTreeMap::new();
@@ -144,6 +144,7 @@ pub(super) fn assign_spare_gatherers(
             cargo,
             claim,
             &expected_dropoffs,
+            planned,
         ) {
             continue;
         }
@@ -156,6 +157,7 @@ pub(super) fn assign_spare_gatherers(
             deposit_transform,
             cargo.amount,
             &expected_dropoffs,
+            planned,
         );
         if let Some((destination, _)) = destination {
             *expected_dropoffs.entry(destination).or_default() += cargo.amount;
@@ -202,6 +204,7 @@ pub(super) fn assign_spare_gatherers(
             transform,
             1,
             &expected_dropoffs,
+            planned,
         );
         let Some((destination, room)) = target else {
             if pending {
@@ -282,6 +285,7 @@ pub(super) fn assign_spare_gatherers(
                         transform,
                         capacity,
                         &expected_dropoffs,
+                        planned,
                     )
                     .0?;
                 let mut claim = LogisticsReservation::new(
@@ -359,6 +363,7 @@ pub(super) fn reachable_gather_approach(
 }
 
 impl GatheringInputs<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
     fn delivery_claim_covers(
         &self,
         navigation: &Navigation,
@@ -367,33 +372,28 @@ impl GatheringInputs<'_, '_> {
         cargo: &Cargo,
         claim: &LogisticsReservation,
         reserved: &BTreeMap<Entity, u32>,
+        planned: &PlannedSites,
     ) -> bool {
         if claim.destination_remaining < cargo.amount {
             return false;
         }
-        self.stockpiles.get(claim.destination).is_ok_and(
-            |(_, stockpile, transform, role, owner, condition)| {
-                eligible_drop_off(
-                    cargo.kind,
-                    swarm,
-                    stockpile,
-                    transform,
-                    role,
-                    owner,
-                    condition,
-                    &self.swarms,
-                    None,
-                ) && stockpile.free_space()
-                    >= reserved
-                        .get(&claim.destination)
-                        .copied()
-                        .unwrap_or_default()
-                    && navigation.query_connectivity(
-                        position,
-                        RouteGoal::Interaction(InteractionRegion::structure(transform)),
-                    ) != ConnectivityStatus::Unreachable
-            },
-        )
+        let reserved = reserved
+            .get(&claim.destination)
+            .copied()
+            .unwrap_or_default();
+        DropOffs {
+            stockpiles: &self.stockpiles,
+            sites: &planned.as_readonly(),
+            swarms: &self.swarms,
+        }
+        .get(claim.destination, cargo.kind, swarm, None)
+        .is_some_and(|drop_off| {
+            drop_off.room >= reserved
+                && navigation.query_connectivity(
+                    position,
+                    RouteGoal::Interaction(InteractionRegion::structure(drop_off.transform)),
+                ) != ConnectivityStatus::Unreachable
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -407,6 +407,7 @@ impl GatheringInputs<'_, '_> {
         transform: &Transform,
         min_room: u32,
         reserved: &BTreeMap<Entity, u32>,
+        planned: &PlannedSites,
     ) -> (Option<(Entity, u32)>, bool) {
         find_reachable_drop_off(
             deposit.kind,
@@ -414,14 +415,15 @@ impl GatheringInputs<'_, '_> {
             swarm,
             min_room,
             navigation,
-            &self.stockpiles,
-            &self.swarms,
+            DropOffs {
+                stockpiles: &self.stockpiles,
+                sites: &planned.as_readonly(),
+                swarms: &self.swarms,
+            },
             &self.identities,
             DropOffArea::for_deposit(transform.translation.truncate(), deposit.radius, tuning),
-            |entity, stockpile| {
-                let room = stockpile
-                    .free_space()
-                    .saturating_sub(reserved.get(&entity).copied().unwrap_or_default());
+            |entity, room| {
+                let room = room.saturating_sub(reserved.get(&entity).copied().unwrap_or_default());
                 if room < min_room { 0 } else { room }
             },
         )
