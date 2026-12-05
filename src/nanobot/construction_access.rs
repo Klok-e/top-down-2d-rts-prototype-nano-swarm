@@ -795,6 +795,132 @@ mod tests {
         ));
     }
 
+    /// A wall that can be walked around, with friendly structures to keep connected.
+    fn divided_layout(builder: Vec2) -> AccessLayout {
+        let mut objects = vec![structure(
+            1,
+            Vec2::new(36.0, 0.0),
+            Vec2::new(36.0, 360.0),
+            Some(SwarmId(2)),
+            false,
+        )];
+        objects.extend((0..6).map(|index| {
+            structure(
+                index + 2,
+                Vec2::new(
+                    if index % 2 == 0 { -396.0 } else { 468.0 },
+                    (index / 2) as f32 * 288.0 - 288.0,
+                ),
+                Vec2::splat(36.0),
+                Some(SwarmId::PLAYER),
+                false,
+            )
+        }));
+        AccessLayout::new(objects, vec![(SwarmId::PLAYER, builder)])
+    }
+
+    #[test]
+    fn a_check_finishes_while_workers_keep_moving_out_of_sight() {
+        let grid = IntentGrid::new(8, 8);
+        let navigation = Navigation::new(&grid, vec![]);
+        let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
+        let sides = [Vec2::new(-108.0, 0.0), Vec2::new(180.0, 0.0)];
+        // Long enough for a reach search, too short for the passage search.
+        const STAY: usize = 12;
+        for step in 0..10_000 {
+            let layout = divided_layout(sides[step / STAY % 2]);
+            match layout.check(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None) {
+                AccessStatus::Accepted => {
+                    assert!(step > STAY, "the check outlasts the first stay");
+                    return;
+                }
+                AccessStatus::Rejected => panic!("both sides reach the site"),
+                AccessStatus::Pending => navigation.advance(&grid, 128),
+            };
+        }
+        panic!("moving Workers kept discarding the check");
+    }
+
+    #[test]
+    fn a_warm_cache_answers_moved_workers_like_a_cold_one() {
+        let grid = IntentGrid::new(2, 2);
+        let navigation = Navigation::new(&grid, vec![]);
+        let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
+        let mut answers = std::collections::BTreeSet::new();
+        for workers in [
+            &[180.0][..],
+            &[400.0, -108.0],
+            &[-108.0],
+            &[-300.0, -108.0],
+            &[-300.0, 180.0],
+            &[-108.0, -300.0],
+            &[400.0],
+        ] {
+            // The wall spans the map, so only Workers on the right reach the site.
+            let layout = AccessLayout::new(
+                vec![structure(
+                    1,
+                    Vec2::new(36.0, 0.0),
+                    Vec2::new(36.0, 512.0),
+                    Some(SwarmId(2)),
+                    false,
+                )],
+                workers
+                    .iter()
+                    .map(|&x| (SwarmId::PLAYER, Vec2::new(x, 200.0)))
+                    .collect(),
+            );
+            let warm =
+                layout.accepts_on(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None);
+            let cold = layout.accepts(&grid, SwarmId::PLAYER, &candidate, None, None);
+            assert_eq!(warm, cold, "Workers at x {workers:?}");
+            answers.insert(warm);
+        }
+        assert_eq!(answers.len(), 2, "both answers are exercised");
+    }
+
+    #[test]
+    fn an_unreachable_site_stops_its_passage_search() {
+        let grid = IntentGrid::new(2, 2);
+        let navigation = Navigation::new(&grid, vec![]);
+        // The wall spans the map, so the Worker on the left cannot reach the site.
+        let mut layout = divided_layout(Vec2::new(-108.0, 0.0));
+        layout.objects_mut()[0] = structure(
+            1,
+            Vec2::new(36.0, 0.0),
+            Vec2::new(36.0, 512.0),
+            Some(SwarmId(2)),
+            false,
+        );
+        let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
+        let check = || layout.check(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None);
+        let mut status = check();
+        for _ in 0..10_000 {
+            if status != AccessStatus::Pending {
+                break;
+            }
+            navigation.advance(&grid, 16);
+            status = check();
+        }
+        assert_eq!(status, AccessStatus::Rejected);
+        assert_eq!(
+            navigation.advance(&grid, 1_000_000).work,
+            0,
+            "the passage search must not outlive the rejection"
+        );
+        // A Worker that crosses the wall starts the check again.
+        layout.builders = vec![(SwarmId::PLAYER, Vec2::new(180.0, 0.0))];
+        let check = || layout.check(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None);
+        for _ in 0..10_000 {
+            match check() {
+                AccessStatus::Accepted => return,
+                AccessStatus::Rejected => panic!("the moved Worker reaches the site"),
+                AccessStatus::Pending => navigation.advance(&grid, 16),
+            };
+        }
+        panic!("the check did not start again");
+    }
+
     #[test]
     fn cancelled_site_stays_excluded_after_its_own_removal_until_layout_changes() {
         let cancelled = structure(
