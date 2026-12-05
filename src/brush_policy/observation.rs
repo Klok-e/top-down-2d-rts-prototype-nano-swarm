@@ -17,7 +17,7 @@ pub struct SwarmState {
     pub home: Vec2,
     /// Minerals per second extracted over the recent window.
     pub income: f32,
-    /// Minerals held in operational structures.
+    /// Minerals held in operational Stockpiles and Production Facilities.
     pub banked: u32,
     /// An operational Production Facility has a full hopper and no demand to fill.
     pub production_idle: bool,
@@ -46,14 +46,20 @@ pub enum StructureKind {
     Source,
     Sink,
     Charger,
+    PowerStation,
+    PowerLine,
 }
 
 impl StructureKind {
+    pub const COUNT: usize = 6;
+
     /// The owned intent that must cover the whole Building Footprint.
     pub fn placement_intent(self) -> IntentKind {
         match self {
-            Self::Facility | Self::Sink | Self::Charger => IntentKind::Build,
             Self::Source => IntentKind::Gather,
+            Self::Facility | Self::Sink | Self::Charger | Self::PowerStation | Self::PowerLine => {
+                IntentKind::Build
+            }
         }
     }
 }
@@ -68,6 +74,8 @@ pub struct StructureState {
     pub center: Vec2,
     pub half: Vec2,
     pub operational: bool,
+    /// False for a built Charger or Production Facility without power.
+    pub powered: bool,
     /// Remaining share of full health.
     pub condition: f32,
     pub minerals: u32,

@@ -11,9 +11,10 @@ import time
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 import checkpoint
-from model import STOP, full_batches, legal_edits, masked, sequence_log_probs, split_input
+from model import STOP, full_batches, legal_edits, masked, remaining_edits, sequence_log_probs, split_input
 from play import Brain, MAX_TICKS, choices
 from worker import Match, Pool
 
@@ -36,7 +37,7 @@ class Settings:
     hold_updates: int = 4  # value-only updates before the policy moves
     start_pull: float = 0.5  # weight of KL(policy || start), fading to zero
     start_pull_updates: int = 60
-    edit_penalty: float = 2e-5  # per accepted edit
+    edit_penalty: float = 1e-4  # per accepted edit
     edit_penalty_ramp: int = 40  # updates over which the penalty reaches full size
     latest_share: float = 0.7  # of training matches; the rest face past policies
     snapshot_every: int = 10  # updates between additions to the past policies
@@ -51,7 +52,9 @@ class Track:
         self.steps = []
 
     def add(self, raw, action, log_prob, value):
-        self.steps.append((raw, action, log_prob, value, int(((action >= 0) & (action < STOP)).sum())))
+        """`action` is a row in `sequence_log_probs` form; only its used draws are kept."""
+        action = action[action >= 0]
+        self.steps.append((raw, action, log_prob, value, int((action < STOP).sum())))
 
 
 def finish(track, settings, penalty, final_reward):
@@ -194,7 +197,7 @@ class Trainer:
     def learn(self, parts):
         s = self.settings
         raw = torch.from_numpy(np.stack([step[0] for part in parts for step in part[0]]))
-        actions = torch.from_numpy(np.stack([step[1] for part in parts for step in part[0]]))
+        actions = padded_actions([step[1] for part in parts for step in part[0]])
         old_log = torch.tensor(np.array([step[2] for part in parts for step in part[0]]))
         old_values = np.array([step[3] for part in parts for step in part[0]])
         advantages = torch.from_numpy(np.concatenate([part[1] for part in parts]))
@@ -208,12 +211,13 @@ class Trainer:
         for epoch in range(s.epochs):
             for index in full_batches(torch.randperm(len(raw)), s.minibatch):
                 batch = raw[index].cuda(non_blocking=True)
-                act = actions[index].cuda()
+                act = actions[index]
+                act = act[:, : max(1, int((act >= 0).sum(1).max()))].cuda()
                 board, scalars = split_input(batch, self.model.planes)
                 with torch.autocast("cuda", torch.float16):
-                    edits, stops, values = self.model(board, scalars)
+                    edits, stop, values = self.model(board, scalars)
                 legal = legal_edits(batch)
-                log_probs, entropy, _ = sequence_log_probs(masked(edits, legal), stops, act)
+                log_probs, entropy = sequence_log_probs(masked(edits, legal), stop, act)
                 log_ratio = log_probs.sum(1) - old_log[index].cuda()
                 ratio = log_ratio.exp()
                 advantage = advantages[index].cuda()
@@ -225,8 +229,8 @@ class Trainer:
                     loss = loss + policy_loss - s.entropy * entropy
                 if pull > 0:
                     with torch.no_grad(), torch.autocast("cuda", torch.float16):
-                        start_edits, start_stops, _ = self.start_model(board, scalars)
-                    divergence = sequence_divergence(masked(edits, legal), stops, masked(start_edits, legal), start_stops, act)
+                        start_edits, start_stop, _ = self.start_model(board, scalars)
+                    divergence = sequence_divergence(masked(edits, legal), stop, masked(start_edits, legal), start_stop, act)
                     loss = loss + pull * divergence
                     stats["start_kl"].append(divergence.item())
                 with torch.no_grad():
@@ -341,22 +345,25 @@ class Trainer:
                 self.save()
 
 
-def sequence_divergence(edits, stops, start_edits, start_stops, actions):
-    """Mean KL from the policy to the starting policy over the visited slots."""
+def padded_actions(rows):
+    """Variable-length action rows as one `[rows, longest]` tensor padded with -1."""
+    out = np.full((len(rows), max(1, max(map(len, rows), default=1))), -1, np.int64)
+    for index, row in enumerate(rows):
+        out[index, : len(row)] = row
+    return torch.from_numpy(out)
+
+
+def sequence_divergence(edits, stop, start_edits, start_stop, actions):
+    """Mean KL from the policy to the starting policy over the visited draws."""
+    stop, start_stop = stop.float(), start_stop.float()
+    ours_stop, ours_go = F.logsigmoid(stop), F.logsigmoid(-stop)
+    theirs_stop, theirs_go = F.logsigmoid(start_stop), F.logsigmoid(-start_stop)
+    stop_kl = ours_stop.exp() * (ours_stop - theirs_stop) + ours_go.exp() * (ours_go - theirs_go)
     total = 0.0
-    batch = len(edits)
-    for slot in range(actions.shape[1]):
-        action = actions[:, slot]
-        live = action >= 0
-        ours = torch.log_softmax(torch.cat([edits, stops[:, slot : slot + 1].float()], 1), 1)
-        theirs = torch.log_softmax(torch.cat([start_edits, start_stops[:, slot : slot + 1].float()], 1), 1)
-        difference = torch.where(ours == -torch.inf, torch.zeros_like(ours), ours - theirs)
-        kl = (ours.exp() * difference).sum(1)
-        total = total + torch.where(live, kl, torch.zeros_like(kl)).sum() / batch
-        blank = torch.zeros_like(edits, dtype=torch.bool)
-        blank[torch.arange(batch, device=edits.device), action.clamp(0, STOP - 1)] = live & (action < STOP)
-        edits = edits.masked_fill(blank, -torch.inf)
-        start_edits = start_edits.masked_fill(blank, -torch.inf)
+    for (action, ours), (_, theirs) in zip(remaining_edits(edits, actions), remaining_edits(start_edits, actions)):
+        difference = torch.where(ours == -torch.inf, 0.0, ours - theirs)
+        kl = stop_kl + ours_go.exp() * (ours.exp() * difference).sum(1)
+        total = total + torch.where(action >= 0, kl, 0.0).sum() / len(edits)
     return total
 
 

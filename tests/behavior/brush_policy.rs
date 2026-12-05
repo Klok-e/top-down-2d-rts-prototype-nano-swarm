@@ -13,7 +13,7 @@ use std::{
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
-    brush_policy::{BrushModel, EDITS_PER_DECISION, SCHEMA_VERSION, gameplay_balance},
+    brush_policy::{BrushModel, SCHEMA_VERSION, gameplay_balance},
     build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{MatchOutcome, SwarmId},
@@ -82,7 +82,7 @@ fn paint(app: &App, swarm: SwarmId) -> Paint {
 }
 
 #[test]
-fn a_policy_edits_only_its_own_intent_within_the_cap_and_on_reachable_ground() {
+fn a_policy_edits_only_its_own_intent_and_on_reachable_ground() {
     let mut app = match_app(Scenario::Standard, 3, model());
     app.update();
     let player = paint(&app, SwarmId::PLAYER);
@@ -93,7 +93,6 @@ fn a_policy_edits_only_its_own_intent_within_the_cap_and_on_reachable_ground() {
         app.update();
         let current = paint(&app, OPPONENT);
         let changed: Vec<_> = current.symmetric_difference(&previous).copied().collect();
-        assert!(changed.len() <= EDITS_PER_DECISION);
         edited += changed.len();
         for &(x, y, _) in current.difference(&previous) {
             let world = app.world();
@@ -202,9 +201,7 @@ fn a_different_gameplay_balance_is_flagged_and_play_continues() {
 fn the_released_policy_plays_by_default_on_the_shipped_balance() {
     let model = BrushModel::released();
     let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
-    // The released policy was trained before radius charging (ADR 0055); it
-    // keeps playing, and the game reports the balance mismatch.
-    assert!(!model.matches_balance(&tuning));
+    assert!(model.matches_balance(&tuning));
 
     let mut app = build_app_with_presentation(Presentation::SimulationOnly);
     let mut selection = ScenarioSelection::default();

@@ -10,9 +10,7 @@ use rand::{RngExt, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use tract_onnx::prelude::*;
 
-use super::{
-    BrushAction, CELLS, EDITS_PER_DECISION, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE,
-};
+use super::{BrushAction, CELLS, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE};
 use crate::{intent::IntentKind, tuning::Tuning};
 
 const PLANE_BYTES: usize = PLANES.len() * CELLS;
@@ -124,11 +122,10 @@ impl BrushModel {
         self.manifest.balance == gameplay_balance(tuning)
     }
 
-    /// Choose up to [`EDITS_PER_DECISION`] distinct legal edits for an encoded
-    /// observation.
+    /// Choose distinct legal edits for an encoded observation.
     pub fn choose(&self, input: &[u8], rng: &mut StdRng) -> Vec<BrushAction> {
         match self.logits(input) {
-            Ok((edits, stops)) => sample(input, &edits, &stops, rng),
+            Ok((edits, stop)) => sample(input, &edits, stop, rng),
             Err(error) => {
                 log::error!("brush policy inference failed: {error:#}");
                 Vec::new()
@@ -136,7 +133,8 @@ impl BrushModel {
         }
     }
 
-    fn logits(&self, input: &[u8]) -> TractResult<(Vec<f32>, Vec<f32>)> {
+    /// Edit logits and the decision's stop logit.
+    fn logits(&self, input: &[u8]) -> TractResult<(Vec<f32>, f32)> {
         debug_assert_eq!(input.len(), INPUT_BYTES);
         let scaled: Vec<f32> = input.iter().map(|&byte| f32::from(byte) / 255.0).collect();
         let (planes, scalars) = scaled.split_at(PLANE_BYTES);
@@ -152,7 +150,13 @@ impl BrushModel {
                 .copied()
                 .collect())
         };
-        Ok((values(0)?, values(1)?))
+        let stop = values(1)?;
+        anyhow::ensure!(
+            stop.len() == 1,
+            "the network has {} stop logits",
+            stop.len()
+        );
+        Ok((values(0)?, stop[0]))
     }
 }
 
@@ -160,7 +164,7 @@ fn load_network(mut contents: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
     tract_onnx::onnx()
         .model_for_read(&mut contents)?
         // The value output only serves training.
-        .with_outputs_by_name(["edits", "stops"])?
+        .with_outputs_by_name(["edits", "stop"])?
         .with_input_fact(0, f32::fact([1, PLANES.len(), SIDE, SIDE]).into())?
         .with_input_fact(1, f32::fact([1, SCALARS.len()]).into())?
         .into_optimized()?
@@ -174,28 +178,31 @@ fn legal(input: &[u8], action: usize) -> bool {
     input[action] > 0 || input[REACHABLE + action % CELLS] > 0
 }
 
-/// Draw edits one at a time from the legal edits not yet chosen and the slot's
-/// stop logit, until a stop.
-fn sample(input: &[u8], edits: &[f32], stops: &[f32], rng: &mut StdRng) -> Vec<BrushAction> {
+/// Draw edits one at a time until a stop. Every draw stops with the stop
+/// logit's probability, so the number of edits is geometric; otherwise it
+/// takes a legal edit not yet chosen, in proportion to its weight.
+fn sample(input: &[u8], edits: &[f32], stop: f32, rng: &mut StdRng) -> Vec<BrushAction> {
     let mut open: Vec<usize> = (0..BrushAction::COUNT)
         .filter(|&action| legal(input, action))
         .collect();
+    let stop_chance = 1.0 / (1.0 + (-f64::from(stop)).exp());
     let peak = open
         .iter()
         .map(|&action| edits[action])
-        .chain(stops.iter().copied())
         .fold(f32::NEG_INFINITY, f32::max);
     let weight = |logit: f32| f64::from(logit - peak).exp();
     let mut total: f64 = open.iter().map(|&action| weight(edits[action])).sum();
-    let mut chosen = Vec::with_capacity(EDITS_PER_DECISION);
-    for &stop in &stops[..EDITS_PER_DECISION] {
-        let mut draw = rng.random::<f64>() * (total + weight(stop));
-        let Some(position) = open.iter().position(|&action| {
-            draw -= weight(edits[action]);
-            draw < 0.0
-        }) else {
-            break;
-        };
+    let mut chosen = Vec::new();
+    while !open.is_empty() && rng.random::<f64>() >= stop_chance {
+        let mut draw = rng.random::<f64>() * total;
+        // Rounding can leave the draw past the last weight.
+        let position = open
+            .iter()
+            .position(|&action| {
+                draw -= weight(edits[action]);
+                draw < 0.0
+            })
+            .unwrap_or(open.len() - 1);
         let action = open.remove(position);
         total -= weight(edits[action]);
         chosen.extend(BrushAction::from_index(action));
@@ -217,34 +224,40 @@ mod tests {
         input
     }
 
+    /// Two reachable cells for every kind, and the own paint.
+    const LEGAL: usize = 2 * IntentKind::COUNT + 1;
+
     #[test]
-    fn sampling_stays_legal_distinct_capped_and_repeatable() {
+    fn sampling_stays_legal_distinct_and_repeatable_with_no_cap() {
         let input = reachable_input();
         let edits = vec![0.0; BrushAction::COUNT];
-        let stops = [-30.0; EDITS_PER_DECISION];
-        let draw = |seed| sample(&input, &edits, &stops, &mut StdRng::seed_from_u64(seed));
-        let mut seen = std::collections::BTreeSet::new();
-        for seed in 0..200 {
+        let draw = |seed| sample(&input, &edits, -40.0, &mut StdRng::seed_from_u64(seed));
+        for seed in 0..50 {
             let chosen = draw(seed);
             assert_eq!(chosen, draw(seed));
-            assert_eq!(chosen.len(), EDITS_PER_DECISION);
+            // An unlikely stop leaves no legal edit undrawn.
+            assert_eq!(chosen.len(), LEGAL);
             let distinct: std::collections::BTreeSet<_> = chosen.iter().copied().collect();
             assert_eq!(distinct.len(), chosen.len());
             assert!(chosen.iter().all(|action| legal(&input, action.index())));
-            seen.extend(distinct);
         }
-        assert_eq!(seen.len(), 2 * IntentKind::COUNT + 1);
         assert_ne!(draw(0), draw(1));
     }
 
     #[test]
-    fn a_dominant_stop_waits_and_a_later_stop_ends_early() {
+    fn a_likely_stop_waits_and_an_even_one_averages_one_edit() {
         let input = reachable_input();
         let edits = vec![0.0; BrushAction::COUNT];
         let mut rng = StdRng::seed_from_u64(1);
-        assert!(sample(&input, &edits, &[40.0; 4], &mut rng).is_empty());
-        let chosen = sample(&input, &edits, &[-40.0, -40.0, 40.0, -40.0], &mut rng);
-        assert_eq!(chosen.len(), 2);
+        assert!(sample(&input, &edits, 40.0, &mut rng).is_empty());
+        let draws = 4_000;
+        let total: usize = (0..draws)
+            .map(|_| sample(&input, &edits, 0.0, &mut rng).len())
+            .sum();
+        let mean = total as f64 / f64::from(draws);
+        // Geometric with an even stop: one edit on average, slightly fewer
+        // because only nine edits are legal.
+        assert!((0.9..1.05).contains(&mean), "{mean}");
     }
 
     #[test]

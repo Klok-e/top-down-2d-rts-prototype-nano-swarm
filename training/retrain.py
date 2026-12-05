@@ -49,9 +49,9 @@ def main():
     if not tuning.exists():
         shutil.copy2(args.balance, tuning)
     if not start.exists():
-        model, manifest = load_release(args.released)
         with Pool(1, tuning=tuning) as pool:
             hello = pool.hello
+        model, manifest = load_release(args.released, target=hello)
         checkpoint.save(start, model, hello=hello, stage="released", trained_from=manifest["code_revision"])
     settings = [f"--{name.replace('_', '-')}={value}" for name, value in settings_from(args)]
     run(TRAINING / "selfplay.py", directory / "selfplay", "--start", start, "--tuning", tuning,

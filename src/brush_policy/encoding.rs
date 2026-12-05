@@ -56,9 +56,12 @@ layout!(
         OwnSource,
         OwnSink,
         OwnCharger,
+        OwnStation,
+        OwnLine,
         OwnPlan,
         OwnMinerals,
         OwnCondition,
+        OwnUnpowered,
         NeedsGather,
         NeedsBuild,
         NeedsDefend,
@@ -66,9 +69,12 @@ layout!(
         HostileSource,
         HostileSink,
         HostileCharger,
+        HostileStation,
+        HostileLine,
         HostilePlan,
         HostileMinerals,
         HostileCondition,
+        HostileUnpowered,
         OwnWorkers,
         OwnHaulers,
         OwnDefenders,
@@ -78,10 +84,6 @@ layout!(
         HostileHaulers,
         HostileDefenders,
         HostileCharge,
-        HostileGather,
-        HostileBuild,
-        HostileDefend,
-        HostileCorridor,
         PastOwnDefenders,
         PastHostileDefenders,
         RecentPaint,
@@ -105,6 +107,9 @@ layout!(
         OwnSources,
         OwnSinks,
         OwnChargers,
+        OwnStations,
+        OwnLines,
+        OwnPower,
         OwnPlans,
         OwnTiles,
         HostileWorkers,
@@ -119,8 +124,10 @@ layout!(
         HostileSources,
         HostileSinks,
         HostileChargers,
+        HostileStations,
+        HostileLines,
+        HostilePower,
         HostilePlans,
-        HostileTiles,
         WorkerDemand,
         HaulerDemand,
         DefenderDemand,
@@ -132,6 +139,11 @@ layout!(
 
 /// Bytes in one encoded observation: every plane, then every scalar.
 pub const INPUT_BYTES: usize = PLANES.len() * CELLS + SCALARS.len();
+
+/// Scalars each side writes as one run, from its workers to its plans.
+const SIDE_SCALARS: usize = Scalar::OwnPlans as usize - Scalar::OwnWorkers as usize + 1;
+const _: () =
+    assert!(Scalar::HostilePlans as usize - Scalar::HostileWorkers as usize + 1 == SIDE_SCALARS);
 
 fn share(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -153,8 +165,11 @@ struct Totals {
     strength: f32,
     available: f32,
     charge: f32,
-    structures: [u32; 4],
+    structures: [u32; StructureKind::COUNT],
+    /// Minerals in built Power Stations.
+    power: u32,
     plans: u32,
+    /// Cells with the swarm's paint, counted only for the observing swarm.
     tiles: u32,
 }
 
@@ -301,37 +316,25 @@ impl Encoder {
         input: &mut Input,
         totals: &mut [Totals; 2],
     ) {
+        // A policy sees only its own paint, as a player does.
         const OWN: [Plane; IntentKind::COUNT] = [
             Plane::OwnGather,
             Plane::OwnBuild,
             Plane::OwnDefend,
             Plane::OwnCorridor,
         ];
-        const HOSTILE: [Plane; IntentKind::COUNT] = [
-            Plane::HostileGather,
-            Plane::HostileBuild,
-            Plane::HostileDefend,
-            Plane::HostileCorridor,
-        ];
         for (cell, intent) in observation.grid.iter_active_cells() {
             let Some(index) = self.board.index(cell) else {
                 continue;
             };
-            let mut tiles = [false; 2];
+            let mut painted = false;
             for kind in IntentKind::ALL {
-                for swarm in intent.owners(kind) {
-                    let (side, planes) = if swarm == owner {
-                        (0, OWN)
-                    } else {
-                        (1, HOSTILE)
-                    };
-                    input.set(planes[kind.index()], index, 255);
-                    tiles[side] = true;
+                if intent.has_owned(kind, owner) {
+                    input.set(OWN[kind.index()], index, 255);
+                    painted = true;
                 }
             }
-            for side in 0..2 {
-                totals[side].tiles += u32::from(tiles[side]);
-            }
+            totals[0].tiles += u32::from(painted);
         }
     }
 
@@ -342,6 +345,7 @@ impl Encoder {
         input: &mut Input,
         totals: &mut [Totals; 2],
     ) {
+        let mut lines = [vec![0.0f32; CELLS], vec![0.0; CELLS]];
         for structure in observation.structures {
             let own = structure.owner == owner;
             if own {
@@ -356,20 +360,40 @@ impl Encoder {
                     }
                 }
             }
-            let total = &mut totals[usize::from(!own)];
+            let side = usize::from(!own);
+            let total = &mut totals[side];
             if structure.planned {
                 total.plans += 1;
             } else {
                 total.structures[structure.kind as usize] += 1;
+                if structure.kind == StructureKind::PowerStation {
+                    total.power += structure.minerals;
+                }
             }
             let Some(index) = self.index_at(structure.center) else {
                 continue;
             };
-            let (kind, minerals, condition) = structure_planes(structure, own);
-            input.add(kind, index, 64);
+            if structure.kind == StructureKind::PowerLine {
+                lines[side][index] += 1.0;
+                continue;
+            }
+            let planes = structure_planes(structure, own);
+            input.add(planes.kind, index, 64);
             if !structure.planned {
-                input.add(minerals, index, root(structure.minerals as f32, 400.0));
-                input.lower(condition, index, share(structure.condition));
+                input.add(
+                    planes.minerals,
+                    index,
+                    root(structure.minerals as f32, 400.0),
+                );
+                input.lower(planes.condition, index, share(structure.condition));
+                if !structure.powered {
+                    input.set(planes.unpowered, index, 255);
+                }
+            }
+        }
+        for (plane, lines) in [Plane::OwnLine, Plane::HostileLine].into_iter().zip(&lines) {
+            for (index, &count) in lines.iter().enumerate() {
+                input.set(plane, index, root(count, FULL_LINES));
             }
         }
     }
@@ -454,6 +478,10 @@ impl Encoder {
 /// Bots in one cell that saturate a plane.
 const FULL_BOTS: f32 = 64.0;
 
+/// Power Lines in one cell that saturate a plane; a line crossing a cell has
+/// about seven.
+const FULL_LINES: f32 = 16.0;
+
 const COUNTED_PLANES: [Plane; 5] = [
     Plane::OwnWorkers,
     Plane::OwnHaulers,
@@ -462,7 +490,15 @@ const COUNTED_PLANES: [Plane; 5] = [
     Plane::OwnAvailable,
 ];
 
-fn structure_planes(structure: &StructureState, own: bool) -> (Plane, Plane, Plane) {
+/// The planes one structure other than a Power Line shows on.
+struct StructurePlanes {
+    kind: Plane,
+    minerals: Plane,
+    condition: Plane,
+    unpowered: Plane,
+}
+
+fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
     if own {
         let kind = match structure.kind {
             _ if structure.planned => Plane::OwnPlan,
@@ -470,8 +506,15 @@ fn structure_planes(structure: &StructureState, own: bool) -> (Plane, Plane, Pla
             StructureKind::Source => Plane::OwnSource,
             StructureKind::Sink => Plane::OwnSink,
             StructureKind::Charger => Plane::OwnCharger,
+            StructureKind::PowerStation => Plane::OwnStation,
+            StructureKind::PowerLine => Plane::OwnLine,
         };
-        (kind, Plane::OwnMinerals, Plane::OwnCondition)
+        StructurePlanes {
+            kind,
+            minerals: Plane::OwnMinerals,
+            condition: Plane::OwnCondition,
+            unpowered: Plane::OwnUnpowered,
+        }
     } else {
         let kind = match structure.kind {
             _ if structure.planned => Plane::HostilePlan,
@@ -479,8 +522,15 @@ fn structure_planes(structure: &StructureState, own: bool) -> (Plane, Plane, Pla
             StructureKind::Source => Plane::HostileSource,
             StructureKind::Sink => Plane::HostileSink,
             StructureKind::Charger => Plane::HostileCharger,
+            StructureKind::PowerStation => Plane::HostileStation,
+            StructureKind::PowerLine => Plane::HostileLine,
         };
-        (kind, Plane::HostileMinerals, Plane::HostileCondition)
+        StructurePlanes {
+            kind,
+            minerals: Plane::HostileMinerals,
+            condition: Plane::HostileCondition,
+            unpowered: Plane::HostileUnpowered,
+        }
     }
 }
 
@@ -539,7 +589,7 @@ fn encode_scalars(
         let (banked, income) = state.fold((0, 0.0), |(banked, income), swarm| {
             (banked + swarm.banked, income + swarm.income)
         });
-        let values = [
+        let values: [u8; SIDE_SCALARS] = [
             log(total.bots[NanobotType::Worker as usize] as f32, 200.0),
             log(total.bots[NanobotType::Hauler as usize] as f32, 200.0),
             log(total.bots[NanobotType::Defender as usize] as f32, 200.0),
@@ -561,11 +611,20 @@ fn encode_scalars(
                 total.structures[StructureKind::Charger as usize] as f32,
                 32.0,
             ),
+            log(
+                total.structures[StructureKind::PowerStation as usize] as f32,
+                32.0,
+            ),
+            log(
+                total.structures[StructureKind::PowerLine as usize] as f32,
+                256.0,
+            ),
+            log(total.power as f32, 400.0),
             log(total.plans as f32, 32.0),
-            log(total.tiles as f32, CELLS as f32),
         ];
         input.scalars_from(first, &values);
     }
+    input.scalar(Scalar::OwnTiles, log(totals[0].tiles as f32, CELLS as f32));
     // Shared systems resolve lower swarm IDs first, which can decide even fights.
     let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
     input.scalar(Scalar::ActsFirst, share(f32::from(acts_first)));

@@ -17,7 +17,7 @@ The full population of nanobots belonging to one side, steered by a player or an
 _Avoid_: Group, squad, unit group
 
 **Strategic Controller**:
-The game's single automatic controller: a learned policy with full knowledge of the current game state that chooses paint and erase edits for its own swarm under the player's intent write rules. Nanobots execute its intent through the same autonomy and gameplay rules as the player swarm.
+The game's single automatic controller: a learned policy that observes the current game state except enemy paint, which players cannot see either, and chooses paint and erase edits for its own swarm under the player's intent write rules. Nanobots execute its intent through the same autonomy and gameplay rules as the player swarm.
 _Avoid_: AI variant, Nanobot autonomy, scripted assault, direct unit control
 
 **Nanobot**:

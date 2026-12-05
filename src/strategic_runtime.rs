@@ -14,14 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     brush_policy::{
         Board, BotState, BrushAction, BrushModel, CELLS, DECISION_PERIOD_TICKS, DepositState,
-        EDITS_PER_DECISION, Encoder, IntentEditAction, Observation, StructureKind, StructureState,
-        SwarmState,
+        Encoder, IntentEditAction, Observation, StructureKind, StructureState, SwarmState,
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Charge, Charger, DefenderRout, GatherQuotas, Health, MatchOutcome, Nanobot, NanobotType,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
-        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
+        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerLine, PowerNetworks,
+        PowerStation, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
+        SwarmMember, is_powered,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -232,23 +232,27 @@ fn strategic_intent_system(
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
             Option<&Charger>,
+            (Option<&PowerStation>, Has<PowerLine>),
             Option<&PlannedStructure>,
         ),
         Or<(
             With<ProductionFacility>,
             With<Stockpile>,
             With<Charger>,
+            With<PowerStation>,
+            With<PowerLine>,
             With<PlannedStructure>,
         )>,
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver): (
+    (ledger, gather_quotas, demand, outcome, driver, networks): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
+        Option<Res<PowerNetworks>>,
     ),
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
@@ -296,7 +300,17 @@ fn strategic_intent_system(
     let mut structure_states: Vec<StructureState> = structures
         .iter()
         .filter_map(
-            |(entity, transform, owner, condition, facility, (stockpile, role), charger, plan)| {
+            |(
+                entity,
+                transform,
+                owner,
+                condition,
+                facility,
+                (stockpile, role),
+                charger,
+                (station, line),
+                plan,
+            )| {
                 let owner = *owners.get(&owner.0)?;
                 let transform = transform?;
                 let kind = match plan.map(|plan| plan.kind) {
@@ -304,18 +318,25 @@ fn strategic_intent_system(
                     Some(PlannedKind::SourceStockpile) => StructureKind::Source,
                     Some(PlannedKind::SinkStockpile) => StructureKind::Sink,
                     Some(PlannedKind::Charger) => StructureKind::Charger,
-                    // The policy observes no power structures until it is retrained.
-                    Some(PlannedKind::PowerStation | PlannedKind::PowerLine) => return None,
+                    Some(PlannedKind::PowerStation) => StructureKind::PowerStation,
+                    // A planned route's many lines would swamp the plan plane;
+                    // lines show once built.
+                    Some(PlannedKind::PowerLine) => return None,
                     None if facility.is_some() => StructureKind::Facility,
                     None if charger.is_some() => StructureKind::Charger,
+                    None if station.is_some() => StructureKind::PowerStation,
+                    None if line => StructureKind::PowerLine,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
                     None if stockpile.is_some() => StructureKind::Source,
                     None => return None,
                 };
                 let operational = plan.is_none() && condition.is_none_or(Structure::is_operational);
-                let minerals = buffered_minerals(facility, stockpile, None);
+                let consumer = plan.is_none() && (facility.is_some() || charger.is_some());
+                let minerals = buffered_minerals(facility, stockpile, station);
                 if operational {
-                    *banked.entry(owner).or_default() += minerals;
+                    if station.is_none() {
+                        *banked.entry(owner).or_default() += minerals;
+                    }
                     let full_and_idle = facility.is_some_and(|facility| {
                         facility.current_target.is_none()
                             && facility.finished_at.is_none()
@@ -333,6 +354,7 @@ fn strategic_intent_system(
                     center,
                     half,
                     operational,
+                    powered: !consumer || is_powered(networks.as_deref(), entity),
                     condition: condition.map_or(1.0, |condition| {
                         condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
                     }),
@@ -461,7 +483,6 @@ fn strategic_intent_system(
             edits.extend(
                 choice
                     .into_iter()
-                    .take(EDITS_PER_DECISION)
                     .filter_map(|action| action.edit(board, *owner, &grid, &reachability)),
             );
             encoder.note_edits(edits);

@@ -1,5 +1,5 @@
 {
- "schema": 1,
+ "schema": 2,
  "balance": {
   "autonomy": {
    "gather_weight": 1,
@@ -11,19 +11,15 @@
    "terminal_fairness_promotion_ticks": 8
   },
   "charge": {
-   "charger_capacity": 20,
-   "delivery_allowance_ticks": 2700,
+   "charged_attack_bonus": 0.5,
+   "charged_defense_bonus": 0.5,
+   "charger_defense_bonus": 0.5,
+   "charger_min_uncovered_defenders": 4,
+   "charging_radius": 360.0,
    "drain_per_tick": 0.10000000149011612,
-   "empty_damage_interval_ticks": 6,
-   "empty_health_damage": 1,
-   "low_threshold": 60.0,
-   "material_per_pulse": 2,
    "max_charge": 540.0,
-   "max_defenders_per_charger": 10,
-   "per_pulse": 540.0,
-   "pulse_interval_ticks": 120,
-   "weakened_strength_floor": 0.4000000059604645,
-   "weakened_threshold": 30.0
+   "minerals_per_full_charge": 2.0,
+   "pulse_interval_ticks": 120
   },
   "combat": {
    "attack_interval_ticks": 40,
@@ -43,7 +39,13 @@
    "structure_damage_factor": 0.25
   },
   "construction": {
+   "charger_cost": 10,
    "max_health": 100,
+   "power_line_cost": 1,
+   "power_station_cost": 10,
+   "production_facility_cost": 20,
+   "sink_stockpile_cost": 5,
+   "source_stockpile_cost": 5,
    "work_ticks": 300
   },
   "logistics": {
@@ -70,6 +72,12 @@
    "needs_threshold": 1800,
    "work_ticks": 30
   },
+  "power": {
+   "power_line_health": 100,
+   "power_line_work_ticks": 120,
+   "power_per_bot": 1.0,
+   "power_station_capacity": 40
+  },
   "production": {
    "cost_per_bot": 5,
    "gather_rate_fallback": 0.30000001192092896,
@@ -79,8 +87,8 @@
    "ticks_per_bot": 120
   }
  },
- "code_revision": "8ee5a5eb6d52cb7a6969062730e742e53b46f543",
- "dirty_worktree": false,
+ "code_revision": "4c4dc1beba8c9707d853047279ab7ea68101b097",
+ "dirty_worktree": true,
  "observation": {
   "planes": [
    "OwnGather",
@@ -100,9 +108,12 @@
    "OwnSource",
    "OwnSink",
    "OwnCharger",
+   "OwnStation",
+   "OwnLine",
    "OwnPlan",
    "OwnMinerals",
    "OwnCondition",
+   "OwnUnpowered",
    "NeedsGather",
    "NeedsBuild",
    "NeedsDefend",
@@ -110,9 +121,12 @@
    "HostileSource",
    "HostileSink",
    "HostileCharger",
+   "HostileStation",
+   "HostileLine",
    "HostilePlan",
    "HostileMinerals",
    "HostileCondition",
+   "HostileUnpowered",
    "OwnWorkers",
    "OwnHaulers",
    "OwnDefenders",
@@ -122,10 +136,6 @@
    "HostileHaulers",
    "HostileDefenders",
    "HostileCharge",
-   "HostileGather",
-   "HostileBuild",
-   "HostileDefend",
-   "HostileCorridor",
    "PastOwnDefenders",
    "PastHostileDefenders",
    "RecentPaint",
@@ -145,6 +155,9 @@
    "OwnSources",
    "OwnSinks",
    "OwnChargers",
+   "OwnStations",
+   "OwnLines",
+   "OwnPower",
    "OwnPlans",
    "OwnTiles",
    "HostileWorkers",
@@ -159,8 +172,10 @@
    "HostileSources",
    "HostileSinks",
    "HostileChargers",
+   "HostileStations",
+   "HostileLines",
+   "HostilePower",
    "HostilePlans",
-   "HostileTiles",
    "WorkerDemand",
    "HaulerDemand",
    "DefenderDemand",
@@ -172,12 +187,11 @@
  "actions": {
   "kinds": 4,
   "cells": 841,
-  "edits_per_decision": 4,
   "decision_period_ticks": 30
  },
  "network": {
-  "planes": 47,
-  "scalars": 35,
+  "planes": 49,
+  "scalars": 40,
   "widths": [
    32,
    64,
@@ -188,34 +202,11 @@
    1,
    2
   ],
-  "parameters": 616937
+  "parameters": 617862
  },
  "training": {
-  "stage": "selfplay",
-  "update": 260,
-  "settings": {
-   "workers": 12,
-   "rollout": 24576,
-   "minibatch": 1024,
-   "epochs": 3,
-   "lr": 5e-05,
-   "gamma": 0.9997,
-   "lam": 0.99,
-   "clip": 0.2,
-   "value_weight": 0.5,
-   "entropy": 0.0,
-   "max_kl": 0.03,
-   "hold_updates": 4,
-   "clone_pull": 0.5,
-   "clone_pull_updates": 60,
-   "edit_penalty": 2e-05,
-   "edit_penalty_ramp": 40,
-   "latest_share": 0.7,
-   "eval_share": 0.08,
-   "snapshot_every": 10,
-   "max_ticks": 108000,
-   "seed": 1
-  }
+  "stage": "released",
+  "trained_from": "8ee5a5eb6d52cb7a6969062730e742e53b46f543"
  },
  "outcomes": {}
 }
