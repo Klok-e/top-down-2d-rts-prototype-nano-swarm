@@ -1204,6 +1204,25 @@ fn rank_sites(
     ranked
 }
 
+/// Ask for the access of the best site, moving on only when it is rejected.
+/// While it waits, a lower site already known to be accepted wins: Defenders
+/// need the Charge now.
+fn choose_site<T>(
+    ranked: impl IntoIterator<Item = T>,
+    mut ask: impl FnMut(&T) -> AccessStatus,
+    known_accepted: impl Fn(&T) -> bool,
+) -> Option<T> {
+    let mut waiting = false;
+    ranked.into_iter().find(|site| {
+        if waiting {
+            return known_accepted(site);
+        }
+        let status = ask(site);
+        waiting = status == AccessStatus::Pending;
+        status == AccessStatus::Accepted
+    })
+}
+
 pub fn charger_auto_creation_system(
     mut commands: Commands,
     mut counters: Option<ResMut<BattleCounters>>,
@@ -1482,12 +1501,10 @@ pub fn charger_auto_creation_system(
             *lattice = SiteLattice::build(&defend_cells, &obstacles);
         }
         let layout = layout.get_or_insert_with(|| access.snapshot());
-        let shortlist = site_shortlist(
-            lattice,
-            work,
-            &defenders,
-            access.known_rejection(layout, &grid, swarm, PlannedKind::Charger),
-        );
+        let shortlist = site_shortlist(lattice, work, &defenders, {
+            let known = access.known_status(layout, &grid, swarm, PlannedKind::Charger);
+            move |position| known(position) == Some(AccessStatus::Rejected)
+        });
         if shortlist.is_empty() || !allow_work() {
             continue;
         }
@@ -1501,12 +1518,33 @@ pub fn charger_auto_creation_system(
             cursor,
             &mut allow_work,
         );
-        // A runner-up whose access is already settled beats waiting on a
-        // better site's pending check: Defenders need the Charge now.
-        let chosen = ranked.into_iter().find(|site| {
-            access.placement_status(layout, &grid, swarm, PlannedKind::Charger, site.position)
-                == AccessStatus::Accepted
-        });
+        let chosen = {
+            let known = access.known_status(layout, &grid, swarm, PlannedKind::Charger);
+            choose_site(
+                ranked,
+                |site| {
+                    let status = access.site_status(
+                        layout,
+                        &grid,
+                        swarm,
+                        PlannedKind::Charger,
+                        site.position,
+                    );
+                    if let Some(counters) = counters.as_deref_mut() {
+                        counters.record(
+                            swarm,
+                            if status == AccessStatus::Pending {
+                                BattleEvent::ChargerSitePending
+                            } else {
+                                BattleEvent::ChargerSiteDecided
+                            },
+                        );
+                    }
+                    status
+                },
+                |site| known(site.position) == Some(AccessStatus::Accepted),
+            )
+        };
         let Some(site) = chosen else {
             continue;
         };
@@ -1557,4 +1595,34 @@ pub fn charger_auto_creation_system(
         reservations,
         now,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_known_accepted_site_wins_while_a_better_one_waits() {
+        use AccessStatus::{Accepted, Pending, Rejected};
+        let choose = |statuses: &[AccessStatus]| {
+            let mut asked = Vec::new();
+            let chosen = choose_site(
+                0..statuses.len(),
+                |&site| {
+                    asked.push(site);
+                    statuses[site]
+                },
+                |&site| statuses[site] == Accepted,
+            );
+            (chosen, asked)
+        };
+        assert_eq!(choose(&[Accepted, Accepted]), (Some(0), vec![0]));
+        assert_eq!(choose(&[Rejected, Accepted]), (Some(1), vec![0, 1]));
+        assert_eq!(
+            choose(&[Pending, Rejected, Accepted]),
+            (Some(2), vec![0]),
+            "no new check starts behind a waiting site"
+        );
+        assert_eq!(choose(&[Pending, Pending]), (None, vec![0]));
+    }
 }
