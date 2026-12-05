@@ -24,12 +24,12 @@ use super::{
 use crate::{
     nanobot::{
         Cargo, Commitment, DirectMovementComponent, ExtractProgress, GatherAssignment,
-        GatherQuotas, HaulerAssignment, HaulerLoad, HaulerLoading, Health, InteractionRegion,
+        GatherQuotas, HaulerAssignment, HaulerLoad, HaulerLoading, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MaterialWorkProgress,
         Nanobot, NanobotType, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
         ProductionFacility, RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering,
         SupportCondition, SwarmId, SwarmMember, WorkerLoad,
-        charge::{Charge, Charger, ChargerAssignment, ChargerProgress, minerals_to_fully_charge},
+        charge::Charger,
         gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
@@ -216,16 +216,6 @@ pub struct AllocationInputs<'w, 's> {
     grid: Res<'w, crate::intent::IntentGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
     chargers: Query<'w, 's, (&'static Charger, &'static Transform)>,
-    defenders: Query<
-        'w,
-        's,
-        (
-            &'static Charge,
-            Option<&'static Health>,
-            Option<&'static ChargerAssignment>,
-            Option<&'static ChargerProgress>,
-        ),
-    >,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
     travelling: TravellingWorkers<'w, 's>,
@@ -517,7 +507,6 @@ pub fn regional_allocation_acquisition_system(
             With<HaulerLoad>,
         )>,
     >,
-    charge_busy: Query<(), Or<(With<ChargerAssignment>, With<ChargerProgress>)>>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     mut planned: Query<(Entity, &mut PlannedStructure, &Transform)>,
     structures: Query<&Transform>,
@@ -556,33 +545,6 @@ pub fn regional_allocation_acquisition_system(
         *reserved_destination
             .entry(reservation.destination)
             .or_default() += reservation.destination_remaining;
-    }
-
-    let mut charger_demand = BTreeMap::<Entity, (u8, u32)>::new();
-    for (charge, health, assignment, progress) in &terminal.defenders {
-        let charger = progress
-            .map(|progress| progress.charger)
-            .or_else(|| assignment.map(|assignment| assignment.charger));
-        let Some(charger) = charger else {
-            continue;
-        };
-        let urgency =
-            if charge.is_empty() || health.is_some_and(|health| health.current < health.max) {
-                0
-            } else if charge.current < tuning.charge.weakened_threshold {
-                1
-            } else if charge.current <= tuning.charge.low_threshold {
-                2
-            } else {
-                4
-            };
-        let entry = charger_demand.entry(charger).or_insert((urgency, 0));
-        entry.0 = entry.0.min(urgency);
-        entry.1 = entry.1.saturating_add(minerals_to_fully_charge(
-            charge.current,
-            charge.max,
-            &tuning.charge,
-        ));
     }
 
     let mut active_terminals = BTreeMap::new();
@@ -649,9 +611,6 @@ pub fn regional_allocation_acquisition_system(
         .iter()
         .filter_map(|(entity, transform, kind, commitment, swarm, lease, _)| {
             if *commitment != Commitment::Idle {
-                return None;
-            }
-            if charge_busy.contains(entity) {
                 return None;
             }
             let bot = BotSnapshot {
@@ -925,7 +884,6 @@ pub fn regional_allocation_acquisition_system(
                 &navigation,
                 &reserved_source,
                 &reserved_destination,
-                &charger_demand,
                 &terminal.ages,
                 &nearest_terminal_source,
                 refills,
@@ -1209,7 +1167,6 @@ fn choose_terminal_logistics_work(
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
     reserved_destination: &BTreeMap<Entity, u32>,
-    charger_demand: &BTreeMap<Entity, (u8, u32)>,
     ages: &TerminalDemandAges,
     nearest_terminal_source: &BTreeMap<Entity, f32>,
     restart_refills: &BTreeMap<Entity, RestartForecast>,
@@ -1289,7 +1246,6 @@ fn choose_terminal_logistics_work(
                 source_state.amount,
                 source_claims,
                 reserved_destination.get(&sink).copied().unwrap_or_default(),
-                charger_demand.get(&sink).copied(),
                 tuning.logistics.hauler_carry_capacity,
                 tuning.production.cost_per_bot,
             );
@@ -1298,7 +1254,7 @@ fn choose_terminal_logistics_work(
             }
             // A Sink being refilled offers its unclaimed stock in slivers as
             // loads land. Taking a sliver costs a whole round trip, so wait
-            // for a full load unless a Charger emergency cannot wait.
+            // for a full load.
             let unclaimed_stock = source_state.amount.saturating_sub(source_claims);
             let inbound = reserved_destination
                 .get(&source)
@@ -1311,7 +1267,6 @@ fn choose_terminal_logistics_work(
                     tuning.logistics.hauler_carry_capacity,
                 )
                 && quote.amount >= unclaimed_stock
-                && quote.base_urgency >= STARTABLE_PRODUCTION_URGENCY
             {
                 continue;
             }
@@ -1370,11 +1325,8 @@ fn choose_terminal_logistics_work(
                 as u8;
             let deficit_ratio = u64::from(quote.unclaimed_space).saturating_mul(1_000_000)
                 / u64::from(buffer.capacity.max(1));
-            let strict = (base_urgency < STARTABLE_PRODUCTION_URGENCY || urgency == 0).then_some((
-                urgency,
-                u32::MAX - age,
-                u64::MAX - deficit_ratio,
-            ));
+            let strict =
+                (urgency == 0).then_some((urgency, u32::MAX - age, u64::MAX - deficit_ratio));
             let urgency_cost = f32::from(urgency) * tuning.logistics.haul_urgency_cost;
             let score = TerminalLogisticsScore {
                 strict,

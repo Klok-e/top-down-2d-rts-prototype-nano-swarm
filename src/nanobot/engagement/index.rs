@@ -803,7 +803,6 @@ mod tests {
             swarm: SwarmId(swarm),
             strength,
             routing: false,
-            using_charger: false,
             evacuating: false,
         }
     }

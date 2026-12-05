@@ -2,12 +2,11 @@
 //! and planned/completed support structures obey shared footprint rules.
 
 use bevy::prelude::*;
-use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        BUILDING_FOOTPRINT_PADDING, BUILDING_FOOTPRINT_RADIUS, Charge, Commitment, OwnerSwarm,
-        PlannedKind, PlannedStructure, PlannedStructureClaim, SwarmId,
+        BUILDING_FOOTPRINT_PADDING, BUILDING_FOOTPRINT_RADIUS, Commitment, OwnerSwarm, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, SwarmId,
     },
     resources::ResourceDeposit,
 };
@@ -206,11 +205,6 @@ fn paint_gather(app: &mut App, cell: IVec2) {
     assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
 }
 
-fn paint_defend(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER));
-}
-
 fn planned_source_stockpile_position(app: &mut App) -> Option<Vec2> {
     let world = app.world_mut();
     world
@@ -362,7 +356,7 @@ fn charger_placement_rejects_planned_sink_stockpile_overlap() {
     // Acceptance: "Charger placement rejects candidates
     // that overlap ... Planned Structures ... including a
     // small padding gap." A Planned Sink Stockpile in the
-    // same Defend cell must be in the Charger placement's
+    // same Build cell must be in the Charger placement's
     // obstacle list, so the demand system either picks a
     // different position or produces no plan when every
     // candidate overlaps.
@@ -371,15 +365,9 @@ fn charger_placement_rejects_planned_sink_stockpile_overlap() {
     common::spawn_worker_at(&mut app, Vec2::new(65.0, 400.0));
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
-    paint_defend(&mut app, cell);
+    paint_build(&mut app, cell);
     let swarm = common::spawn_swarm_at(&mut app, center);
-    common::spawn_charger_supply(&mut app, swarm, center + 220.0 * Vec2::X);
-    let defender = common::spawn_defender_at(&mut app, center);
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
+    common::spawn_uncovered_defenders(&mut app, center);
     // A Planned Sink Stockpile at the cell center. The
     // Charger's natural placement (cell center) must
     // collide with this plan, so the demand system must
@@ -420,7 +408,7 @@ fn charger_placement_rejects_planned_sink_stockpile_overlap() {
     }
     assert!(
         charger_count > 0,
-        "unserved low Charge must still produce a plan at a non-overlapping Defend site"
+        "uncovered Defenders must still produce a plan at a non-overlapping Build site"
     );
 }
 

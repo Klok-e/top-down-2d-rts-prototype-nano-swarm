@@ -5,11 +5,10 @@ use approx::assert_abs_diff_eq;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
-        Charge, ChargerAssignment, CombatPlugin, Health, LogisticsReservation,
-        NanobotSimulationSet, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureProgress,
-        ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
+        Charge, CombatPlugin, Health, NanobotSimulationSet, OwnerSwarm, PlannedKind,
+        PlannedStructure, PlannedStructureProgress, ResolvedCombatFact, Structure, StructureKind,
+        Swarm, SwarmId, SwarmMember,
     },
-    scenario_selection::{Scenario, ScenarioSelection},
     tuning::Tuning,
 };
 
@@ -175,7 +174,7 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
 }
 
 #[test]
-fn full_charge_defender_duel_reaches_first_death_about_five_seconds_after_first_hit() {
+fn charged_defender_duel_reaches_first_death_about_four_seconds_after_first_hit() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -187,13 +186,13 @@ fn full_charge_defender_duel_reaches_first_death_about_five_seconds_after_first_
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 400)
         .expect("in-range Defenders must fight until one is killed");
     assert!(
-        (250..=320).contains(&elapsed),
+        (200..=280).contains(&elapsed),
         "duel lasted {elapsed} ticks"
     );
 }
 
 #[test]
-fn single_full_charge_defender_takes_about_nine_seconds_to_destroy_a_structure() {
+fn single_charged_defender_takes_about_six_seconds_to_destroy_a_structure() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -210,7 +209,7 @@ fn single_full_charge_defender_takes_about_nine_seconds_to_destroy_a_structure()
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 700)
         .expect("a Defender must eventually destroy an undefended structure");
     assert!(
-        (500..=620).contains(&elapsed),
+        (300..=400).contains(&elapsed),
         "structure lasted {elapsed} ticks"
     );
 }
@@ -239,48 +238,6 @@ fn shipped_charge_drain_is_shared_by_both_swarms() {
             .current;
         assert_abs_diff_eq!(actual, expected, epsilon = 1e-6);
     }
-}
-
-#[test]
-fn shipped_charge_drain_sets_the_actual_charger_delivery_demand() {
-    let mut app = common::sim_app_with_gather_haul();
-    app.world_mut().resource_mut::<ScenarioSelection>().current = Scenario::AiBattle;
-    app.insert_resource(Tuning::default());
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
-    app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 1);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(20.0, 0.0));
-    app.world_mut().entity_mut(defender).insert((
-        Charge {
-            current: 0.47,
-            max: 1.0,
-        },
-        ChargerAssignment { charger },
-    ));
-    let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
-
-    for _ in 0..30 {
-        app.update();
-        if app.world().get::<LogisticsReservation>(hauler).is_some() {
-            break;
-        }
-    }
-
-    let reservation = *app
-        .world()
-        .entity(hauler)
-        .get::<LogisticsReservation>()
-        .expect("empty assigned Defender creates reservable Charger demand");
-    assert_eq!(reservation.source, source);
-    assert_eq!(reservation.destination, charger);
-    assert_eq!(
-        reservation.amount, 20,
-        "shipped refill pulses must reserve their actual mineral demand",
-    );
 }
 
 #[test]

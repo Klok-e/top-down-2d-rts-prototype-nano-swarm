@@ -4,14 +4,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
         parse_request_line,
     },
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, ChargerAssignment,
-        ChargerProgress, ChargerPulseProgress, Commitment, DefenderAttackCooldown,
-        DefenderResponse, DirectMovementComponent, ExtractProgress, GatherAssignment,
-        HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
-        ReturningToStockpile, Structure, StructureKind, Swarm, SwarmEliminationState, SwarmId,
-        SwarmMember, VelocityComponent, WorkBlocked,
+        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
+        DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
+        GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
+        MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm,
+        PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
+        ProductionFacility, ReturningToStockpile, Structure, StructureKind, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -97,11 +96,11 @@ fn detailed_state_get_reports_a_nanobots_observable_execution_facts() {
 }
 
 #[test]
-fn detailed_state_get_reports_defender_attack_and_charging_progress() {
+fn detailed_state_get_reports_defender_attack_and_charger_radius() {
     use bevy::prelude::*;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::WithinChargerRadius;
 
     let mut app = App::new();
-    let charger = app.world_mut().spawn_empty().id();
     let defender = app
         .world_mut()
         .spawn((
@@ -112,9 +111,7 @@ fn detailed_state_get_reports_defender_attack_and_charging_progress() {
                 current: 14.0,
                 max: 100.0,
             },
-            ChargerAssignment { charger },
-            ChargerProgress { charger },
-            ChargerPulseProgress { ticks_elapsed: 17 },
+            WithinChargerRadius,
             DefenderAttackCooldown::new(9),
         ))
         .id();
@@ -130,14 +127,7 @@ fn detailed_state_get_reports_defender_attack_and_charging_progress() {
         .unwrap();
 
     assert_eq!(defender_state["type"], "defender");
-    assert_eq!(
-        defender_state["charger_progress"],
-        serde_json::json!({"charger_id": charger.to_bits()})
-    );
-    assert_eq!(
-        defender_state["charger_pulse_progress"],
-        serde_json::json!({"ticks_elapsed": 17})
-    );
+    assert_eq!(defender_state["within_charger_radius"], true);
     assert_eq!(
         defender_state["defender_attack_cooldown"],
         serde_json::json!({"ticks_remaining": 9})
@@ -172,10 +162,9 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         .world_mut()
         .spawn((
             Charger {
-                cell: IVec2::new(3, 4),
-                kind: ResourceKind::Minerals,
                 amount: 17,
                 capacity: 60,
+                ..Charger::new(IVec2::new(3, 4))
             },
             Structure {
                 kind: StructureKind::Basic,
@@ -261,8 +250,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             DefenderResponse {
                 target: dead_target,
             },
-            ChargerAssignment { charger },
-            ChargerProgress { charger },
             Cargo {
                 kind: ResourceKind::Minerals,
                 amount: 6,
@@ -350,14 +337,7 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         worker_state["defender_response"]["target_id"],
         dead_target.to_bits()
     );
-    assert_eq!(
-        worker_state["charger_assignment"]["charger_id"],
-        charger.to_bits()
-    );
-    assert_eq!(
-        worker_state["charger_progress"]["charger_id"],
-        charger.to_bits()
-    );
+    assert_eq!(worker_state["within_charger_radius"], false);
     assert_eq!(
         worker_state["gather_assignment"]["deposit_id"],
         deposit.to_bits()

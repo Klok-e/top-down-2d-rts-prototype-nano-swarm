@@ -86,13 +86,12 @@ impl PickupBuffer {
         source_amount: u32,
         source_claims: u32,
         incoming: u32,
-        charger_demand: Option<(u8, u32)>,
         hauler_capacity: u32,
         production_cost: u32,
     ) -> PickupQuote {
         let unclaimed_space =
             unclaimed_space(self.capacity.saturating_sub(self.buffered), incoming);
-        let mut amount = hauler_capacity
+        let amount = hauler_capacity
             .min(source_amount.saturating_sub(source_claims))
             .min(unclaimed_space);
         let base_urgency = match self.role {
@@ -110,23 +109,13 @@ impl PickupBuffer {
             {
                 3
             }
-            DestinationRole::Charger => {
-                let (urgency, total_need) = charger_demand.unwrap_or((4, 0));
-                let uncovered = total_need
-                    .saturating_sub(self.buffered)
-                    .saturating_sub(incoming);
-                if urgency < 4 && uncovered > 0 {
-                    amount = amount.min(uncovered);
-                    urgency
-                } else if self.buffered.saturating_add(incoming) < self.capacity / 2 {
-                    // A dry Charger cannot admit the Defenders whose need
-                    // would raise its urgency, so it refills like a facility
-                    // restart.
-                    3
-                } else {
-                    4
-                }
+            // A Charger below half its buffer refills like a facility restart.
+            DestinationRole::Charger
+                if self.buffered.saturating_add(incoming) < self.capacity / 2 =>
+            {
+                3
             }
+            DestinationRole::Charger => 4,
             DestinationRole::Stockpile(_) => 5,
             DestinationRole::ProductionFacility => 4,
         };
@@ -143,7 +132,7 @@ impl PickupBuffer {
 /// load.
 pub(super) const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
 
-/// Other terminals skip a refilling Sink sliver that only a Charger emergency takes.
+/// Terminals skip a refilling Sink sliver rather than spend a round trip on it.
 pub(super) fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
     inbound > 0 && unclaimed < hauler_capacity
 }
@@ -165,7 +154,7 @@ mod tests {
     }
 
     fn urgency(buffer: &PickupBuffer, incoming: u32) -> u8 {
-        buffer.quote(100, 0, incoming, None, 10, 5).base_urgency
+        buffer.quote(100, 0, incoming, 10, 5).base_urgency
     }
 
     #[test]
@@ -195,7 +184,11 @@ mod tests {
             buffered,
             capacity: 10,
         };
-        assert_eq!(urgency(&charger(0), 0), 3, "an empty Charger admits nobody");
+        assert_eq!(
+            urgency(&charger(0), 0),
+            3,
+            "an empty Charger charges nobody"
+        );
         assert_eq!(urgency(&charger(4), 0), 3, "below half it is still dry");
         assert_eq!(urgency(&charger(0), 10), 4, "a load on its way refills it");
         assert_eq!(

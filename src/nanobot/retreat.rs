@@ -3,10 +3,9 @@ use std::collections::BTreeMap;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    Charge, ChargerAssignment, ChargerProgress, ClearingEvacuation, CombatIdentity,
-    DefenderEngagements, DefenderResponse, DirectMovementComponent, Health, Nanobot, NanobotType,
-    RegionalLease, STOP_THRESHOLD, SwarmId, SwarmMember, combat_key,
-    engagement::direction_to_hostile, move_system::BODY_DIAMETER, world_to_cell,
+    ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderResponse,
+    DirectMovementComponent, Health, Nanobot, NanobotType, RegionalLease, STOP_THRESHOLD, SwarmId,
+    SwarmMember, combat_key, world_to_cell,
 };
 use crate::{
     ZONE_BLOCK_SIZE,
@@ -16,9 +15,6 @@ use crate::{
     reachability::SwarmReachabilityMap,
     tuning::{Tuning, elapsed_fixed_ticks},
 };
-
-#[derive(Component, Debug)]
-pub struct DefenderDisengagement;
 
 #[derive(Component, Debug, Clone, Copy)]
 pub struct DefenderRout {
@@ -172,11 +168,7 @@ pub fn defender_retreat_system(
             &NanobotType,
             &SwarmMember,
             &Health,
-            Option<&Charge>,
-            Has<ChargerAssignment>,
-            Has<ChargerProgress>,
             Has<ClearingEvacuation>,
-            Has<DefenderDisengagement>,
             Option<&mut DefenderRout>,
             Option<&DirectMovementComponent>,
             Option<&CombatIdentity>,
@@ -186,59 +178,26 @@ pub fn defender_retreat_system(
 ) {
     let tick = elapsed_fixed_ticks(&time);
     let radius = tuning.combat.rout_radius;
-    let safe_distance = tuning.combat.attack_range + 2.0 * BODY_DIAMETER;
-    let speed = tuning.logistics.bot_speed;
     let mut safe_cells = BTreeMap::new();
     understrength_ticks.retain(|entity, _| engagements.is_engaged(*entity));
 
     let mut ordered = Vec::new();
-    for (entity, _, kind, _, health, _, _, _, _, disengaged, rout, _, identity) in &bots {
+    for (entity, _, kind, _, health, _, rout, _, identity) in &bots {
         if *kind == NanobotType::Defender && health.current > 0 {
             let engaged = engagements.is_engaged(entity);
-            if engaged || disengaged || rout.is_some() {
+            if engaged || rout.is_some() {
                 ordered.push((combat_key(entity, identity), entity, engaged));
             }
         }
     }
     ordered.sort_unstable();
-    for (key, entity, engaged) in ordered {
-        let (
-            _,
-            transform,
-            _,
-            member,
-            _,
-            charge,
-            travelling,
-            charging,
-            evacuating,
-            disengaged,
-            rout,
-            movement,
-            _,
-        ) = bots
+    for (_, entity, engaged) in ordered {
+        let (_, transform, _, member, _, evacuating, rout, movement, _) = bots
             .get_mut(entity)
             .expect("Defender was in the retreat snapshot");
         let position = transform.translation.truncate();
         let swarm = member.0;
         let ground = reachability.as_deref().map(|map| (map, swarm, &*grid));
-        let charge = charge.map_or(tuning.charge.max_charge, |charge| charge.current);
-        let disengage = if disengaged {
-            charge < tuning.charge.low_threshold
-        } else {
-            engaged && charge < tuning.charge.weakened_threshold
-        };
-        if disengage && !disengaged {
-            let mut defender = commands.entity(entity);
-            defender
-                .remove::<(DefenderResponse, RegionalLease)>()
-                .insert(DefenderDisengagement);
-            if !evacuating {
-                defender.remove::<DirectMovementComponent>();
-            }
-        } else if disengaged && !disengage {
-            commands.entity(entity).remove::<DefenderDisengagement>();
-        }
 
         if let Some(mut rout) = rout {
             if tick.saturating_sub(rout.started_tick) >= u64::from(tuning.combat.rout_min_ticks)
@@ -293,24 +252,11 @@ pub fn defender_retreat_system(
                         } else if !evacuating {
                             defender.remove::<DirectMovementComponent>();
                         }
-                        continue;
                     }
                 }
             } else {
                 understrength_ticks.remove(&entity);
             }
         }
-
-        if !disengage || travelling || charging || evacuating {
-            continue;
-        }
-
-        let nearest = engagements.nearest_hostile(position, swarm, safe_distance);
-        let velocity = nearest.map_or(Vec2::ZERO, |(squared, hostile)| {
-            let distance = squared.sqrt();
-            let step = (safe_distance - distance).clamp(0.0, speed);
-            -direction_to_hostile(position, key, hostile) * step
-        });
-        engagements.set_disengage_velocity(entity, velocity);
     }
 }

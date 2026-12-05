@@ -24,8 +24,8 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveCombatBolts, ActiveCombatIndicators, ActiveSkirmishRings, CombatIndicatorKind,
-    CombatView, CombatZoomTier, combat_hdr,
+    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActiveSkirmishRings,
+    CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
 };
@@ -33,6 +33,7 @@ use crate::nanobot::combat_presentation::{
 const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
+const CHARGER_RING_THICKNESS: f32 = 4.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -77,6 +78,7 @@ struct EffectExtraction<'w, 's> {
     effects: Extract<'w, 's, Res<'static, ActiveCombatEffects>>,
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
+    charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
@@ -95,6 +97,7 @@ fn extract_effect_sprites(
         effects,
         indicators,
         rings,
+        charger_radii,
         view,
         tuning,
         atlas_layouts,
@@ -111,6 +114,7 @@ fn extract_effect_sprites(
         && !draw_casualties
         && !draw_arcs
         && rings.iter().next().is_none()
+        && charger_radii.iter().len() == 0
     {
         return;
     }
@@ -169,6 +173,17 @@ fn extract_effect_sprites(
             render_entity: None,
             commands: &mut commands,
         };
+
+        for ring in charger_radii.iter() {
+            batch.ring(
+                ring.center,
+                ring.radius,
+                CHARGER_RING_THICKNESS,
+                ring.color,
+                None,
+                Art::SoftRingSegment,
+            );
+        }
 
         for decal in effects.decals.values() {
             let remaining = decal.lifetime() - (effects.clock - decal.born);

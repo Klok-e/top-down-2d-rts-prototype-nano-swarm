@@ -90,7 +90,7 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
             IntentKind::Build,
             IVec2::new(2, 1),
         ),
-        (PlannedKind::Charger, IntentKind::Defend, IVec2::new(2, 2)),
+        (PlannedKind::Charger, IntentKind::Build, IVec2::new(2, 2)),
     ] {
         apply_paint(&mut app, cell, paint, PlayerIntentAction::Paint);
         let transform = kind.footprint_transform(common::cell_world_center(cell).extend(0.));
@@ -220,7 +220,7 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
 fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
-        nanobot::{Charge, Charger, MaintenancePlugin, construction_access::CancelledSites},
+        nanobot::{Charger, MaintenancePlugin, construction_access::CancelledSites},
         navigation::CELL_WIDTH,
     };
 
@@ -232,18 +232,14 @@ fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
     common::spawn_owned_source(&mut app, owner, source, 40, 40);
     common::spawn_hauler_at(&mut app, source + 100.0 * Vec2::Y);
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 350.0));
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(108.0, 252.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 52.0;
+    common::spawn_uncovered_defenders(&mut app, Vec2::new(108.0, 252.0));
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.construction.work_ticks = 45;
         tuning.logistics.material_work_ticks = 4;
-        tuning.charge.drain_per_tick = 0.1;
-        tuning.charge.low_threshold = 26.0;
-        tuning.charge.pulse_interval_ticks = 30;
     }
     let destination = Vec2::new(396.0, 108.0);
     let layout = app

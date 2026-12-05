@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    intent::IntentGrid,
     navigation::{
         BODY_RADIUS, CELL_WIDTH, ConnectivityStatus, Navigation, Obstacle, Route, RouteGoal,
         RouteRequestId, RouteStatus, ShapeBits, separated,
@@ -17,7 +16,7 @@ use crate::{
 use super::{
     Cargo, Charger, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
     Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
-    SwarmMember, charge::charger_in_owned_zone, charge_upkeep, interaction::CandidateParts,
+    SwarmMember, charge_upkeep, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -180,7 +179,6 @@ impl ExpansionSupply<'_, '_> {
         owner: Entity,
         swarm: SwarmId,
         facilities: &[Transform],
-        grid: &IntentGrid,
         tuning: &Tuning,
     ) -> Option<SupplyBudget> {
         let history = self.history.as_ref()?;
@@ -282,11 +280,9 @@ impl ExpansionSupply<'_, '_> {
         let chargers = self
             .chargers
             .iter()
-            .filter_map(|(charger, transform, charger_owner, condition)| {
-                (charger_owner.0 == owner
-                    && condition.is_none_or(SupportCondition::is_operational)
-                    && charger_in_owned_zone(charger, swarm, grid))
-                .then_some(transform)
+            .filter_map(|(_, transform, charger_owner, condition)| {
+                (charger_owner.0 == owner && condition.is_none_or(SupportCondition::is_operational))
+                    .then_some(transform)
             })
             .collect::<Vec<_>>();
 
@@ -734,6 +730,7 @@ enum RouteEstimate {
     Missing,
 }
 
+#[cfg(test)]
 pub(super) enum DropoffDistance {
     Found(f32),
     Pending,
@@ -876,6 +873,7 @@ impl DeliveryPaths {
         self.pending = None;
     }
 
+    #[cfg(test)]
     pub(super) fn dropoff_distance(
         &mut self,
         navigation: &Navigation,
@@ -1098,6 +1096,7 @@ impl Consumption {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intent::IntentGrid;
 
     struct DropoffForecast {
         grid: IntentGrid,

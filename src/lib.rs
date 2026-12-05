@@ -271,8 +271,8 @@ fn build_app_with_logging(
         // Match outcomes observe completed creation and death cleanup each tick.
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(battle_statistics::BattleStatisticsPlugin)
-        // ChargePlugin settles consumer state after movement and before regional
-        // acquisition so rotation releases current allocation immediately.
+        // ChargePlugin drains Charge, pulses Chargers, and marks Defenders inside a
+        // Charger radius before combat reads them.
         .add_plugins(nanobot::ChargePlugin)
         // Combat consumes territory-wide responses and Charge-scaled stats.
         .add_plugins(CombatPlugin)

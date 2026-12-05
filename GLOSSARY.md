@@ -93,11 +93,11 @@ A carrying nanobot's temporary claim on source minerals and destination capacity
 _Avoid_: Resource transfer, inventory deduction, delivery
 
 **Charge**:
-A Defender sustain resource restored by an operational, supplied Charger in owned Defend paint. Admitted Defenders seek the earliest first recharge pulse by a navigable route. A reachable Charger can restore Charge after depletion. Admission is capacity-limited and releases any Threat response. Accepted rotations may finish after casualties reduce the cap. Weakened engaged Defenders disengage and hold outside the front while awaiting admission. Recharged Defenders re-enter current allocation.
+A draining Defender buff. While a Defender has any Charge, it fights with bonus attack and defense; at zero it fights at base strength and takes no harm. Each pulse of an operational friendly Charger restores a full Charge to every Defender within that Charger's radius, once per Defender however many radii overlap it. Defenders never travel to recharge.
 _Avoid_: Ammo, mana, stamina
 
 **Charger**:
-A terminal consumer whose finite local mineral buffer restores Charge for its swarm while it is operational, supplied, and inside owned Defend paint. Unattended valid Chargers receive no Maintenance and may decay.
+A terminal consumer on owned Build paint that charges friendly Defenders within its radius, paying minerals from its finite local buffer in proportion to the Charge restored. While it is operational and supplied, Defenders within its radius also gain a defense bonus. It is planned where its radius would cover enough of the swarm's Defenders that no friendly radius covers, and receives Maintenance only while a friendly Defender is within its radius.
 _Avoid_: Charge stockpile, instant resupply, resource sink
 
 **Terminal Consumer**:
@@ -199,7 +199,7 @@ _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:
 A Defender's sustained retreat from a locally stronger hostile force to a safe Defend cell or Swarm Tile. It releases its pursuit response and rejoins defense once its minimum retreat time and clearance conditions are met.
-_Avoid_: Charger rotation, elimination
+_Avoid_: elimination
 
 **Population Demand**:
 The per-Nanobot-Type capacity justified by actionable workload: the Gather Quota plus construction and maintenance require Workers, physical transport requires Haulers, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves its greatest relative shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.

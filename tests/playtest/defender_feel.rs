@@ -1,5 +1,5 @@
 //! Near-runtime Defender feel flow: authored-front travel, readable combat,
-//! and staggered swarm-wide recharge.
+//! and radius charging.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -10,14 +10,14 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, ChargePlugin, Charger, ChargerAssignment, ChargerProgress, CombatPlugin,
-        DefenderResponse, DirectMovementComponent, GatherPlugin, HaulPlugin, Health,
-        MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, MatchOutcome, Nanobot,
-        NanobotPlugin, NanobotType, OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructurePlugin, PlannedStructureProgress,
-        PopulationDemand, PopulationDemandPlugin, ProductionPlugin, RegionalAllocationPlugin,
-        StrategicControllerPlugin, Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState,
-        SwarmId, SwarmMember, TerritorySnapshot, nanobot_death_cleanup_system, world_to_cell,
+        Charge, ChargePlugin, Charger, CombatPlugin, DefenderResponse, DirectMovementComponent,
+        GatherPlugin, HaulPlugin, Health, MaintenanceAssignment, MaintenancePlugin,
+        MaintenanceProgress, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
+        OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
+        PlannedStructurePlugin, PlannedStructureProgress, PopulationDemand, PopulationDemandPlugin,
+        ProductionPlugin, RegionalAllocationPlugin, StrategicControllerPlugin, Structure, Swarm,
+        SwarmEliminationPlugin, SwarmEliminationState, SwarmId, SwarmMember, TerritorySnapshot,
+        nanobot_death_cleanup_system, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     scenario::spawn_selected_scenario,
@@ -164,9 +164,7 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     );
     let mut previous = positions(app.world_mut());
     for _ in 0..300 {
-        let rotations = RotationSnapshot::capture(app.world_mut());
         app.update();
-        rotations.assert_admissions(app.world_mut());
         previous = assert_default_tick_state(app.world_mut(), &previous);
     }
     assert!(
@@ -193,9 +191,7 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     // Allow startup work allocation and crowd movement to settle within thirty
     // simulated seconds while continuing to enforce movement safety each tick.
     for tick in 601..=1_800 {
-        let rotations = RotationSnapshot::capture(app.world_mut());
         app.update();
-        rotations.assert_admissions(app.world_mut());
         previous = assert_default_tick_state(app.world_mut(), &previous);
         if tick == 900 {
             let world = app.world_mut();
@@ -454,97 +450,7 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
 }
 
 #[test]
-fn authored_charge_rotation_replaces_active_coverage_for_each_swarm() {
-    for (defending_swarm, hostile_swarm) in [
-        (SwarmId::PLAYER, SwarmId(11)),
-        (SwarmId(11), SwarmId::PLAYER),
-    ] {
-        let mut app = common::sim_app_with_charge();
-        let fixed_step = Duration::from_nanos(16_666_667);
-        app.insert_resource(Time::<Fixed>::from_duration(fixed_step));
-        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(fixed_step));
-        let defending_entity = app.world_mut().spawn((Swarm {}, defending_swarm)).id();
-        app.world_mut().spawn((Swarm {}, hostile_swarm));
-        let charger_cell = IVec2::ZERO;
-        let threatened_cell = IVec2::X;
-        {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            grid.paint(charger_cell, IntentKind::Defend, defending_swarm);
-            grid.paint(threatened_cell, IntentKind::Gather, defending_swarm);
-        }
-        let charger = common::spawn_operational_charger_at(&mut app, charger_cell, 100);
-        app.world_mut()
-            .entity_mut(charger)
-            .insert(OwnerSwarm(defending_entity));
-        let defenders = [
-            common::spawn_defender_at(
-                &mut app,
-                common::cell_world_center(threatened_cell) + Vec2::new(-24.0, 0.0),
-            ),
-            common::spawn_defender_at(
-                &mut app,
-                common::cell_world_center(threatened_cell) + Vec2::new(24.0, 0.0),
-            ),
-        ];
-        for defender in defenders {
-            app.world_mut()
-                .entity_mut(defender)
-                .insert(SwarmMember::new(defending_swarm));
-        }
-        let threat = common::spawn_worker_at(&mut app, common::cell_world_center(threatened_cell));
-        app.world_mut()
-            .entity_mut(threat)
-            .insert(SwarmMember::new(hostile_swarm));
-
-        app.update();
-        let responder = defenders
-            .into_iter()
-            .find(|defender| {
-                app.world()
-                    .entity(*defender)
-                    .get::<DefenderResponse>()
-                    .is_some_and(|response| response.target == threat)
-            })
-            .expect("one authored Defender should cover the non-Defend Threat");
-        let replacement = defenders
-            .into_iter()
-            .find(|defender| *defender != responder)
-            .expect("the authored flow keeps one staged replacement");
-        app.world_mut()
-            .entity_mut(responder)
-            .get_mut::<Charge>()
-            .expect("Defender has Charge")
-            .current = Tuning::default().charge.low_threshold;
-
-        for _ in 0..60 {
-            app.update();
-            if app.world().get::<ChargerAssignment>(responder).is_some() {
-                break;
-            }
-        }
-
-        let departing = app.world().entity(responder);
-        assert_eq!(
-            departing
-                .get::<ChargerAssignment>()
-                .map(|assignment| assignment.charger),
-            Some(charger),
-            "{defending_swarm:?} low-Charge responder should rotate to its owned Charger",
-        );
-        assert!(departing.get::<DefenderResponse>().is_none());
-        assert_eq!(
-            app.world()
-                .entity(replacement)
-                .get::<DefenderResponse>()
-                .map(|response| response.target),
-            Some(threat),
-            "{defending_swarm:?} should replace coverage on the same fixed step",
-        );
-    }
-}
-
-#[test]
-fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
+fn authored_charger_planning_and_maintenance_follow_defenders_in_radius() {
     let mut app = common::sim_app_with_charge_planned();
     app.add_plugins(MaintenancePlugin);
     let charger_cell = IVec2::ZERO;
@@ -552,16 +458,10 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
     let swarm = common::spawn_swarm_at(&mut app, center);
     app.world_mut().resource_mut::<IntentGrid>().paint(
         charger_cell,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
-    let defender = common::spawn_defender_at(&mut app, center);
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("authored Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
-    common::spawn_charger_supply(&mut app, swarm, center + 220.0 * Vec2::Y);
+    let defenders = common::spawn_uncovered_defenders(&mut app, center);
     let builder = common::spawn_worker_at(&mut app, center + Vec2::X * 68.0);
 
     for _ in 0..120 {
@@ -584,13 +484,8 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
             .find_map(|(entity, planned, owner)| {
                 (planned.kind == PlannedKind::Charger && owner.0 == swarm).then_some(entity)
             })
-            .expect("unserved low Charge should create one owner-scoped Charger plan")
+            .expect("uncovered Defenders should create one owner-scoped Charger plan")
     };
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("authored Defender has Charge")
-        .current = 1.0;
 
     let plan_position = app
         .world()
@@ -635,11 +530,6 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
         .get_mut::<Structure>()
         .expect("completed Charger has shared condition")
         .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("authored Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
     app.world_mut().despawn(builder);
     let charger_position = app
         .world()
@@ -651,33 +541,19 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
 
     for _ in 0..80 {
         app.update();
-        if app.world().get::<ChargerAssignment>(defender).is_some()
-            && (app
+        if app
+            .world()
+            .get::<MaintenanceAssignment>(service_worker)
+            .is_some()
+            || app
                 .world()
-                .get::<MaintenanceAssignment>(service_worker)
+                .get::<MaintenanceProgress>(service_worker)
                 .is_some()
-                || app
-                    .world()
-                    .get::<MaintenanceProgress>(service_worker)
-                    .is_some())
         {
             break;
         }
     }
 
-    let serviced_defender = app.world().entity(defender);
-    assert_eq!(
-        serviced_defender
-            .get::<ChargerAssignment>()
-            .map(|assignment| assignment.charger),
-        Some(planned_charger),
-        "supplied capacity should serve the low-Charge Defender",
-    );
-    assert!(
-        serviced_defender.get::<ChargerProgress>().is_some()
-            || serviced_defender.get::<DirectMovementComponent>().is_some(),
-        "service should be physically in progress or en route",
-    );
     let worker = app.world().entity(service_worker);
     let maintenance_target = worker
         .get::<MaintenanceAssignment>()
@@ -690,10 +566,12 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
     assert_eq!(
         maintenance_target,
         Some(planned_charger),
-        "active Charger service should create observable Worker Maintenance",
+        "a Charger with Defenders in its radius should create observable Worker Maintenance",
     );
 
-    app.world_mut().despawn(defender);
+    for defender in defenders {
+        app.world_mut().despawn(defender);
+    }
     app.world_mut().despawn(service_worker);
     {
         let mut charger_entity = app.world_mut().entity_mut(planned_charger);
@@ -713,7 +591,7 @@ fn authored_charger_planning_and_maintenance_follow_observed_service_need() {
     assert!(
         idle_worker.get::<MaintenanceAssignment>().is_none()
             && idle_worker.get::<MaintenanceProgress>().is_none(),
-        "unattended Charger capacity should not consume Worker upkeep",
+        "a Charger with no Defender in its radius should not consume Worker upkeep",
     );
     assert_eq!(
         app.world()
@@ -767,59 +645,6 @@ fn assert_charge_bounds(world: &mut World) {
     }
 }
 
-fn charger_loads(world: &mut World) -> HashMap<Entity, usize> {
-    let mut loads = HashMap::new();
-    for assignment in world.query::<&ChargerAssignment>().iter(world) {
-        *loads.entry(assignment.charger).or_default() += 1;
-    }
-    loads
-}
-
-struct RotationSnapshot {
-    assignments: HashMap<Entity, (SwarmId, Entity)>,
-    living: HashMap<SwarmId, usize>,
-}
-
-impl RotationSnapshot {
-    fn capture(world: &mut World) -> Self {
-        Self {
-            assignments: world
-                .query::<(Entity, &SwarmMember, &ChargerAssignment)>()
-                .iter(world)
-                .map(|(entity, member, assignment)| (entity, (member.0, assignment.charger)))
-                .collect(),
-            living: [SwarmId::PLAYER, OPPONENT_SWARM]
-                .map(|swarm| (swarm, live_defenders(world, swarm)))
-                .into_iter()
-                .collect(),
-        }
-    }
-
-    fn assert_admissions(&self, world: &mut World) {
-        let current = Self::capture(world);
-        for swarm in [SwarmId::PLAYER, OPPONENT_SWARM] {
-            let has_new_rotation = current.assignments.iter().any(|(entity, assignment)| {
-                assignment.0 == swarm && self.assignments.get(entity) != Some(assignment)
-            });
-            if !has_new_rotation {
-                continue;
-            }
-            // Combat and production can change the population within this tick.
-            // Focused Charge tests cover exact admission-time capacity.
-            let living = self.living[&swarm].max(current.living[&swarm]);
-            let rotating = current
-                .assignments
-                .values()
-                .filter(|(owner, _)| *owner == swarm)
-                .count();
-            assert!(
-                rotating <= (living / 2).max(1),
-                "swarm {swarm:?} admitted a new rotation with {rotating} active and {living} living Defenders"
-            );
-        }
-    }
-}
-
 fn participants_in_front(world: &mut World, cell: IVec2, swarm: SwarmId) -> usize {
     world
         .query_filtered::<(&Transform, &SwarmMember, &NanobotType, &Health), With<Nanobot>>()
@@ -849,17 +674,11 @@ fn assert_default_tick_state(
         }
     }
     assert_charge_bounds(world);
-    for (charger, load) in charger_loads(world) {
-        assert!(
-            load <= 3,
-            "authored default charger {charger:?} exceeded its three-Defender service limit: {load}"
-        );
-    }
 
     current_positions
 }
 
-fn spawn_runtime_front() -> (App, IVec2, Entity, Entity) {
+fn spawn_runtime_front() -> (App, IVec2) {
     let mut app = common::sim_app_with_charge();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
     app.add_plugins(PopulationDemandPlugin);
@@ -928,14 +747,8 @@ fn spawn_runtime_front() -> (App, IVec2, Entity, Entity) {
         grid.paint(front, IntentKind::Defend, SwarmId::PLAYER);
     }
 
-    let player_charger = common::spawn_operational_charger_at(&mut app, PLAYER_DEFEND_CELL, 60);
-    app.world_mut()
-        .entity_mut(player_charger)
-        .insert(OwnerSwarm(player_swarm));
-    let opponent_charger = common::spawn_operational_charger_at(&mut app, front, 60);
-    app.world_mut()
-        .entity_mut(opponent_charger)
-        .insert(OwnerSwarm(opponent_swarm));
+    common::spawn_supplied_charger(&mut app, player_swarm, SwarmId::PLAYER, PLAYER_DEFEND_CELL);
+    common::spawn_supplied_charger(&mut app, opponent_swarm, opponent_id, front);
     {
         let ledger = &mut *app.world_mut().resource_mut::<ResourceLedger>();
         ledger.add_for(SwarmId::PLAYER, ResourceKind::Minerals, 60);
@@ -989,12 +802,12 @@ fn spawn_runtime_front() -> (App, IVec2, Entity, Entity) {
             .current = 0.5;
     }
 
-    (app, front, player_charger, opponent_charger)
+    (app, front)
 }
 
 #[test]
-fn default_front_has_readable_combat_and_staggered_sustain() {
-    let (mut app, front, player_charger, opponent_charger) = spawn_runtime_front();
+fn default_front_has_readable_combat_with_radius_charging() {
+    let (mut app, front) = spawn_runtime_front();
     let initial_player_health = aggregate_defender_health(app.world_mut(), SwarmId::PLAYER);
     let initial_opponent_health = aggregate_defender_health(app.world_mut(), OPPONENT_SWARM);
     let mut previous_positions = positions(app.world_mut());
@@ -1003,7 +816,6 @@ fn default_front_has_readable_combat_and_staggered_sustain() {
     let mut saw_both_participants = false;
 
     for tick in 0..(MAX_CONTACT_TICKS + MAX_TICKS_AFTER_CONTACT) {
-        let rotations = RotationSnapshot::capture(app.world_mut());
         app.update();
 
         let current_positions = positions(app.world_mut());
@@ -1019,12 +831,6 @@ fn default_front_has_readable_combat_and_staggered_sustain() {
         }
         previous_positions = current_positions;
         assert_charge_bounds(app.world_mut());
-
-        let loads = charger_loads(app.world_mut());
-        for charger in [player_charger, opponent_charger] {
-            assert!(loads.get(&charger).copied().unwrap_or_default() <= 3);
-        }
-        rotations.assert_admissions(app.world_mut());
 
         let player_participants = participants_in_front(app.world_mut(), front, SwarmId::PLAYER);
         let opponent_participants = participants_in_front(app.world_mut(), front, OPPONENT_SWARM);

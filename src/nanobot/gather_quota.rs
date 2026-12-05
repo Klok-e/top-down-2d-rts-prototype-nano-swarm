@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bevy::prelude::*;
 
-use super::charge::charger_in_owned_zone;
 use super::work_access::{WorkAccess, WorkReachability};
-use crate::intent::IntentGrid;
 use crate::nanobot::{
     ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
     GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
@@ -116,7 +114,7 @@ impl GatherRateHistory {
     }
 }
 
-/// Minerals a swarm's Charger pulses consumed over a trailing Charge cycle.
+/// Minerals a swarm's Chargers spent on Charge over a trailing Charge cycle.
 #[derive(Debug, Default)]
 struct ChargeHistory {
     /// `(tick, cumulative pulse minerals)`, from the first pulse on.
@@ -127,8 +125,8 @@ struct ChargeHistory {
 impl ChargeHistory {
     /// Minerals per second to plan for recharging Defenders: what pulses
     /// consumed over the window, or `upkeep` while that is unknown or Charger
-    /// supply limited it: the swarm had no operational Charger in its Defend
-    /// paint, or one that had held minerals was empty.
+    /// supply limited it: the swarm had no operational Charger, or one that had
+    /// held minerals was empty.
     fn demand(
         &mut self,
         tick: u64,
@@ -172,8 +170,8 @@ impl ChargeHistory {
     }
 }
 
-/// Ticks a full Charge lasts, so a window this long sees each Defender's
-/// rotation once.
+/// Ticks a full Charge lasts, so a window this long sees each Defender
+/// recharged about once.
 fn charge_cycle_ticks(tuning: &Tuning) -> u64 {
     let charge = &tuning.charge;
     if charge.drain_per_tick > 0.0 {
@@ -187,9 +185,9 @@ fn charge_cycle_ticks(tuning: &Tuning) -> u64 {
 /// Minerals per second that keep `defenders` charged.
 pub fn charge_upkeep(defenders: u32, tuning: &Tuning) -> f32 {
     let charge = &tuning.charge;
-    if charge.per_pulse > 0.0 {
-        defenders as f32 * charge.drain_per_tick * crate::SIMULATION_HZ as f32 / charge.per_pulse
-            * charge.material_per_pulse as f32
+    if charge.max_charge > 0.0 {
+        defenders as f32 * charge.drain_per_tick * crate::SIMULATION_HZ as f32 / charge.max_charge
+            * charge.minerals_per_full_charge
     } else {
         0.0
     }
@@ -256,7 +254,6 @@ pub fn gather_quota_system(
     territory: Res<TerritorySnapshot>,
     access: WorkAccess,
     ledger: Option<Res<ResourceLedger>>,
-    grid: Option<Res<IntentGrid>>,
     mut quotas: ResMut<GatherQuotas>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
@@ -363,7 +360,7 @@ pub fn gather_quota_system(
     // Where each swarm spends minerals: its facilities and Chargers.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut producing = BTreeMap::<SwarmId, u32>::new();
-    // Absent for a swarm with no operational Charger in its Defend paint.
+    // Absent for a swarm with no operational Charger.
     let mut any_charger_dry = BTreeMap::<SwarmId, bool>::new();
     quotas
         .stocked_chargers
@@ -377,12 +374,7 @@ pub fn gather_quota_system(
         {
             *producing.entry(swarm).or_default() += 1;
         }
-        // Chargers outside owned Defend paint serve nobody.
-        if let Some(charger) = charger
-            && grid
-                .as_ref()
-                .is_some_and(|grid| charger_in_owned_zone(charger, swarm, grid))
-        {
+        if let Some(charger) = charger {
             let dry = any_charger_dry.entry(swarm).or_default();
             if charger.has_supply() {
                 quotas.stocked_chargers.insert(entity);
@@ -533,8 +525,8 @@ mod tests {
         let hz = crate::SIMULATION_HZ as f32;
         let facility =
             tuning.production.cost_per_bot as f32 * hz / tuning.production.ticks_per_bot as f32;
-        let defender = tuning.charge.drain_per_tick * hz / tuning.charge.per_pulse
-            * tuning.charge.material_per_pulse as f32;
+        let defender = tuning.charge.drain_per_tick * hz / tuning.charge.max_charge
+            * tuning.charge.minerals_per_full_charge;
         let spending = spending_capacity(2, charge_upkeep(3, &tuning), &tuning);
         assert!((spending - (2.0 * facility + 3.0 * defender)).abs() < 1e-4);
     }

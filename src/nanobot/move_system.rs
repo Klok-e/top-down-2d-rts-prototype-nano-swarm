@@ -89,7 +89,6 @@ pub(super) type ActiveWork = Or<(
     With<super::BuildProgress>,
     With<super::PlannedStructureProgress>,
     With<super::MaintenanceProgress>,
-    With<super::ChargerProgress>,
 )>;
 
 pub(super) type AssignedWork = Or<(
@@ -99,7 +98,6 @@ pub(super) type AssignedWork = Or<(
     With<super::BuildAssignment>,
     With<super::PlannedStructureClaim>,
     With<super::MaintenanceAssignment>,
-    With<super::ChargerAssignment>,
 )>;
 
 #[derive(Clone, Copy)]

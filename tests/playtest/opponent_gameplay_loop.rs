@@ -29,12 +29,12 @@ fn install_empty_reachability(app: &mut App) {
 }
 
 #[test]
-fn supported_opening_recharges_before_depletion() {
+fn uncovered_defenders_get_a_charger_that_is_built_stocked_and_charges_them() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{
-            Charge, Charger, ChargerAssignment, HaulerAssignment, MaintenancePlugin, PlannedKind,
-            PlannedStructure, PlannedStructureClaim,
+            Charge, Charger, HaulerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
+            PlannedStructureClaim,
         },
         resources::Stockpile,
     };
@@ -42,39 +42,39 @@ fn supported_opening_recharges_before_depletion() {
     let mut app = common::sim_app_with_charge_planned();
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins(MaintenancePlugin);
-    let owner = SwarmId::PLAYER;
     let home_cell = IVec2::new(0, -3);
     let home = common::cell_world_center(home_cell);
     let swarm = common::spawn_swarm_at(&mut app, home);
     install_empty_reachability(&mut app);
-    let charger_cell = IVec2::X;
     let opening_position = Vec2::new(ZONE_BLOCK_SIZE + 28.0, ZONE_BLOCK_SIZE / 2.0);
     let worker = common::spawn_worker_at(&mut app, opening_position - 90.0 * Vec2::Y);
-    let defender = common::spawn_defender_at(&mut app, opening_position);
     let source_position = opening_position + 148.0 * Vec2::X;
     let stockpile = common::spawn_owned_source(&mut app, swarm, source_position, 60, 60);
     let hauler = common::spawn_hauler_at(&mut app, source_position + 90.0 * Vec2::X);
 
-    let (low_threshold, charge) = {
+    let charge = {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.construction.work_ticks = 300;
         tuning.logistics.material_work_ticks = 24;
         tuning.logistics.bot_speed = 5.0;
         tuning.charge.drain_per_tick = 0.1;
         tuning.charge.pulse_interval_ticks = 120;
-        tuning.charge.per_pulse = 360.0;
         tuning.charge.max_charge = 360.0;
-        tuning.charge.low_threshold = 60.0;
-        (tuning.charge.low_threshold, Charge::with_tuning(&tuning))
+        Charge {
+            current: 200.0,
+            ..Charge::with_tuning(&tuning)
+        }
     };
-    *app.world_mut().get_mut::<Charge>(defender).unwrap() = Charge {
-        current: low_threshold + 100.0,
-        ..charge
-    };
-    for cell in [IVec2::ZERO, charger_cell] {
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, owner);
+    let defenders = common::spawn_uncovered_defenders(&mut app, opening_position);
+    for &defender in &defenders {
+        *app.world_mut().get_mut::<Charge>(defender).unwrap() = charge;
+    }
+    for cell in [IVec2::ZERO, IVec2::X] {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Build,
+            SwarmId::PLAYER,
+        );
     }
     let find_plan = |app: &mut App, except: Option<Entity>| {
         let world = app.world_mut();
@@ -90,34 +90,21 @@ fn supported_opening_recharges_before_depletion() {
             app.update();
             find_plan(&mut app, None)
         })
-        .expect("forecast must plan a reachable Charger before the Defender reaches low Charge");
-    assert!(app.world().get::<Charge>(defender).unwrap().current > low_threshold);
+        .expect("Defenders outside every Charger radius must plan a Charger");
 
     let mut was_empty_charger = false;
     let mut saw_worker_claim = false;
     let mut delivered = false;
-    let mut previous_charge = app.world().get::<Charge>(defender).unwrap().current;
+    let charges = |app: &App| {
+        defenders
+            .iter()
+            .map(|&defender| app.world().get::<Charge>(defender).unwrap().current)
+            .collect::<Vec<_>>()
+    };
+    let mut previous = charges(&app);
     for tick in 0..1800 {
         app.update();
         let world = app.world();
-        let charge = world.get::<Charge>(defender).unwrap();
-        assert!(
-            !charge.is_empty(),
-            "the Defender ran out of Charge at tick {tick}, Charger {:?}, plan {:?}, first delivery: {delivered}, rotation: {:?}, haul: {:?}",
-            world.get::<Charger>(plan),
-            world
-                .get::<PlannedStructure>(plan)
-                .map(PlannedStructure::available_work),
-            world.get::<ChargerAssignment>(defender),
-            world.get::<HaulerAssignment>(hauler),
-        );
-        let assignment = world.get::<ChargerAssignment>(defender);
-        if charge.current > low_threshold && charge.current <= previous_charge {
-            assert!(
-                assignment.is_none(),
-                "forecast sent a charged Defender to rotate"
-            );
-        }
         if let Some(charger) = world.get::<Charger>(plan) {
             was_empty_charger |= charger.amount == 0;
             delivered |=
@@ -131,446 +118,39 @@ fn supported_opening_recharges_before_depletion() {
         saw_worker_claim |= world
             .get::<PlannedStructureClaim>(worker)
             .is_some_and(|claim| claim.target == plan);
-        let current = charge.current;
-        let mineral_buffer = world.get::<Charger>(plan).map(|charger| charger.amount);
         assert!(
             find_plan(&mut app, Some(plan)).is_none(),
-            "duplicate Charger plan at tick {tick}, buffer {mineral_buffer:?}, Charge {previous_charge} -> {current}, delivered: {delivered}"
+            "duplicate Charger plan at tick {tick}, haul: {:?}",
+            app.world().get::<HaulerAssignment>(hauler),
         );
-        if current > previous_charge {
+        let current = charges(&app);
+        if current.iter().zip(&previous).any(|(now, then)| now > then) {
             assert!(saw_worker_claim && was_empty_charger && delivered);
+            let center = app
+                .world()
+                .get::<Transform>(plan)
+                .unwrap()
+                .translation
+                .truncate();
+            let radius = app.world().resource::<Tuning>().charge.charging_radius;
+            for (&defender, charge) in defenders.iter().zip(current) {
+                let position = app
+                    .world()
+                    .get::<Transform>(defender)
+                    .unwrap()
+                    .translation
+                    .truncate();
+                if position.distance(center) <= radius {
+                    assert_eq!(charge, 360.0, "one pulse charges every Defender in reach");
+                }
+            }
             return;
         }
-        previous_charge = current;
+        previous = current;
     }
     panic!(
-        "no recharge pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
+        "no charging pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
     );
-}
-
-#[test]
-fn defender_rotates_to_the_charger_that_can_pulse_before_depletion() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Charge, Charger, InteractionRegion},
-        navigation::{ConnectivityStatus, Navigation, RouteGoal},
-        terrain::RockFormation,
-    };
-
-    let mut app = common::sim_app_with_charge();
-    let owner = SwarmId::PLAYER;
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let detour = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
-    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
-    for (charger, x) in [(detour, 110.0), (direct, -380.0)] {
-        app.world_mut()
-            .get_mut::<Transform>(charger)
-            .unwrap()
-            .translation = Vec3::new(x, 256.0, 0.0);
-    }
-    app.world_mut().spawn((
-        Transform::from_xyz(0.0, 256.0, 0.0),
-        RockFormation::Rectangle {
-            half: Vec2::new(12.0, 680.0),
-        },
-    ));
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.logistics.bot_speed = 5.0;
-        tuning.charge.drain_per_tick = 0.002;
-        tuning.charge.pulse_interval_ticks = 12;
-    }
-    let start = Vec2::new(-80.0, 256.0);
-    let [detour_endpoint, direct_endpoint] = [detour, direct].map(|charger| {
-        let goal = RouteGoal::Interaction(InteractionRegion::structure(
-            app.world().get::<Transform>(charger).unwrap(),
-        ));
-        (0..60)
-            .find_map(|_| {
-                app.update();
-                let navigation = app.world().resource::<Navigation>();
-                match navigation.query_connectivity(start, goal) {
-                    ConnectivityStatus::Connected { endpoint } => Some(endpoint),
-                    ConnectivityStatus::Pending => None,
-                    ConnectivityStatus::Unreachable => panic!("both Chargers must be reachable"),
-                }
-            })
-            .expect("connectivity settles before admitting the Defender")
-    });
-    assert!(start.distance(detour_endpoint) < start.distance(direct_endpoint));
-
-    let defender = common::spawn_defender_at(&mut app, start);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.22;
-    let mut previous_charge = 0.22;
-    assert!(
-        (0..110).any(|_| {
-            app.update();
-            let charge = app.world().get::<Charge>(defender).unwrap().current;
-            let pulsed = charge > previous_charge;
-            previous_charge = charge;
-            pulsed
-        }),
-        "the Defender must receive its first pulse before running out of Charge"
-    );
-    assert!(app.world().get::<Charger>(direct).unwrap().amount < 100);
-    assert_eq!(app.world().get::<Charger>(detour).unwrap().amount, 100);
-
-    // When the faster Charger runs dry, the reachable detour still offers rescue.
-    app.world_mut().despawn(defender);
-    app.world_mut().get_mut::<Charger>(direct).unwrap().amount = 0;
-    let stranded = common::spawn_defender_at(&mut app, start);
-    app.world_mut().get_mut::<Charge>(stranded).unwrap().current = 0.0;
-    assert!(
-        (0..600).any(|_| {
-            app.update();
-            app.world().get::<Charge>(stranded).unwrap().current > 0.0
-        }),
-        "the depleted Defender must still be rescued by a stocked, reachable Charger"
-    );
-    assert!(app.world().get::<Charger>(detour).unwrap().amount < 100);
-}
-
-#[test]
-fn fresh_rotation_at_charger_starts_work_on_the_next_movement_tick() {
-    use bevy::ecs::system::RunSystemOnce;
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Charge, Charger, ChargerAssignment, DirectMovementComponent, InteractionRegion,
-        charger_service::ChargerService,
-    };
-
-    for initial_charge in [1.5, 2.5] {
-        let mut app = common::sim_app_with_charge();
-        let owner = SwarmId::PLAYER;
-        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        let charger = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::ZERO);
-        {
-            let mut tuning = app.world_mut().resource_mut::<Tuning>();
-            tuning.charge.low_threshold = 5.;
-            tuning.charge.drain_per_tick = 1.;
-            tuning.charge.pulse_interval_ticks = 1;
-            tuning.charge.material_per_pulse = 1;
-            tuning.charge.per_pulse = 10.;
-        }
-        app.update();
-        let region = InteractionRegion::structure(app.world().get::<Transform>(charger).unwrap());
-        let position = region.approach(common::cell_world_center(IVec2::ZERO) + Vec2::Y * 100.);
-        let defender = common::spawn_defender_at(&mut app, position);
-        app.world_mut().entity_mut(defender).insert(Charge {
-            current: initial_charge,
-            max: 10.,
-        });
-        let forecast = app
-            .world_mut()
-            .run_system_once(move |service: ChargerService, grid: Res<IntentGrid>| {
-                service.timely_defenders(owner, &grid, &[defender], || true)
-            })
-            .unwrap();
-        let stock = app.world().get::<Charger>(charger).unwrap().amount;
-
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<ChargerAssignment>(defender)
-                .unwrap()
-                .charger,
-            charger
-        );
-        assert!(
-            app.world()
-                .get::<DirectMovementComponent>(defender)
-                .is_some()
-        );
-        assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, stock);
-
-        app.update();
-        assert_eq!(app.world().get::<Charge>(defender).unwrap().current, 10.);
-        assert_eq!(
-            app.world().get::<Charger>(charger).unwrap().amount,
-            stock - 1
-        );
-        assert_eq!(forecast.contains(&defender), initial_charge > 2.);
-    }
-}
-
-#[test]
-fn defender_takes_the_known_route_while_charger_probes_keep_changing() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Charge, Charger, ChargerAssignment},
-        navigation_runtime::NavigationBudget,
-        terrain::RockFormation,
-    };
-
-    let mut app = common::sim_app_with_charge();
-    let owner = SwarmId::PLAYER;
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let direct = common::spawn_defended_charger(&mut app, swarm, owner, IVec2::NEG_X);
-    let detours = [IVec2::ZERO, IVec2::NEG_Y]
-        .map(|cell| common::spawn_defended_charger(&mut app, swarm, owner, cell));
-    for (charger, x, y) in [
-        (direct, -380.0, 25.0),
-        (detours[0], 110.0, 150.0),
-        (detours[1], 110.0, -100.0),
-    ] {
-        app.world_mut()
-            .get_mut::<Transform>(charger)
-            .unwrap()
-            .translation = Vec3::new(x, y, 0.0);
-    }
-    app.world_mut().spawn((
-        Transform::from_xyz(0.0, 25.0, 0.0),
-        RockFormation::Rectangle {
-            half: Vec2::new(12.0, 680.0),
-        },
-    ));
-    app.world_mut().resource_mut::<NavigationBudget>().0 = 1;
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .drain_per_tick = 0.0;
-    let defender = common::spawn_defender_at(&mut app, Vec2::new(-80.0, 25.0));
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.22;
-
-    for tick in 0..30 {
-        for (index, charger) in detours.into_iter().enumerate() {
-            app.world_mut().get_mut::<Charger>(charger).unwrap().amount =
-                u32::from(tick % 2 == index);
-        }
-        app.update();
-        let assignment = app.world().get::<ChargerAssignment>(defender);
-        if tick == 0 {
-            assert!(
-                assignment.is_none(),
-                "the first unresolved contender must be considered"
-            );
-        }
-        if let Some(assignment) = assignment {
-            assert_eq!(assignment.charger, direct);
-            return;
-        }
-    }
-    panic!("changing unsettled contenders must not keep extending the wait");
-}
-
-#[test]
-fn reachable_defender_recharges_while_priority_defender_is_sealed_off() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Charge, Charger, ChargerAssignment};
-
-    let mut app = common::sim_app_with_charge();
-    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let charger = common::spawn_defended_charger(&mut app, owner, SwarmId::PLAYER, IVec2::ZERO);
-    let sealed = common::cell_world_center(IVec2::NEG_X);
-    for (offset, half) in [
-        (Vec2::new(-60., 0.), Vec2::new(10., 70.)),
-        (Vec2::new(60., 0.), Vec2::new(10., 70.)),
-        (Vec2::new(0., -60.), Vec2::new(70., 10.)),
-        (Vec2::new(0., 60.), Vec2::new(70., 10.)),
-    ] {
-        common::spawn_rock_rectangle(&mut app, sealed + offset, half);
-    }
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.charge.drain_per_tick = 0.;
-        tuning.charge.pulse_interval_ticks = 4;
-        tuning.charge.per_pulse = 0.3;
-    }
-    let stranded = common::spawn_defender_at(&mut app, sealed);
-    let reachable = common::spawn_defender_at(
-        &mut app,
-        common::cell_world_center(IVec2::ZERO) + 100. * Vec2::Y,
-    );
-    for (defender, charge) in [(stranded, 0.1), (reachable, 0.2)] {
-        app.world_mut().get_mut::<Charge>(defender).unwrap().current = charge;
-    }
-
-    assert!(
-        (0..240).any(|_| {
-            app.update();
-            assert!(app.world().get::<ChargerAssignment>(stranded).is_none());
-            app.world().get::<Charge>(reachable).unwrap().current > 0.2
-        }),
-        "a living Defender with no route must not starve the reachable Defender of the only slot"
-    );
-    assert_eq!(app.world().get::<Charge>(stranded).unwrap().current, 0.1);
-    assert!(app.world().get::<Charger>(charger).unwrap().amount < 100);
-}
-
-#[test]
-fn charger_site_serves_more_defenders_and_receives_an_ordinary_delivery() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{
-            Charge, Charger, ChargerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
-        },
-        resources::Stockpile,
-    };
-
-    let mut app = common::sim_app_with_charge_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(MaintenancePlugin);
-    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let sparse = IVec2::new(-2, 0);
-    let crowded = IVec2::new(2, 0);
-    let mut sources = Vec::new();
-    for cell in [sparse, crowded] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-        let center = common::cell_world_center(cell);
-        common::spawn_worker_at(&mut app, center + 150.0 * Vec2::Y);
-        sources.push(common::spawn_owned_source(
-            &mut app,
-            owner,
-            center + 200.0 * Vec2::X,
-            40,
-            40,
-        ));
-        common::spawn_hauler_at(&mut app, center + 200.0 * Vec2::X + 100.0 * Vec2::Y);
-    }
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.construction.work_ticks = 45;
-        tuning.logistics.material_work_ticks = 4;
-        tuning.charge.max_charge = 360.0;
-        tuning.charge.per_pulse = 360.0;
-        tuning.charge.drain_per_tick = 0.1;
-        tuning.charge.low_threshold = 26.0;
-        tuning.charge.pulse_interval_ticks = 30;
-        tuning.charge.charger_capacity = 6;
-    }
-    let defenders = [
-        (sparse, 0.0, 52.0),
-        (crowded, -50.0, 54.0),
-        (crowded, 50.0, 54.0),
-        (crowded, -140.0, 360.0),
-        (crowded, -180.0, 360.0),
-        (sparse, 140.0, 360.0),
-    ]
-    .map(|(cell, offset, current)| {
-        let defender =
-            common::spawn_defender_at(&mut app, common::cell_world_center(cell) + offset * Vec2::Y);
-        *app.world_mut().get_mut::<Charge>(defender).unwrap() = Charge {
-            current,
-            max: 360.0,
-        };
-        defender
-    });
-
-    let plan = (0..150)
-        .find_map(|_| {
-            app.update();
-            let world = app.world_mut();
-            world
-                .query::<(Entity, &PlannedStructure)>()
-                .iter(world)
-                .find_map(|(entity, plan)| {
-                    (plan.kind == PlannedKind::Charger).then_some((entity, plan.cell))
-                })
-        })
-        .expect("both Defend cells have construction and mineral supply");
-    assert_eq!(
-        plan.1, crowded,
-        "the first Charger should serve the two nearby Defenders"
-    );
-
-    let mut previous = defenders[1..=2]
-        .iter()
-        .map(|&entity| app.world().get::<Charge>(entity).unwrap().current)
-        .collect::<Vec<_>>();
-    let mut recharged = [false; 2];
-    let mut used_chosen_site = [false; 2];
-    for _ in 0..600 {
-        app.update();
-        for (index, &entity) in defenders[1..=2].iter().enumerate() {
-            let current = app.world().get::<Charge>(entity).unwrap().current;
-            assert!(
-                current > 0.0,
-                "nearby Defender depleted before its first pulse"
-            );
-            used_chosen_site[index] |= app
-                .world()
-                .get::<ChargerAssignment>(entity)
-                .is_some_and(|assignment| assignment.charger == plan.0);
-            recharged[index] |= current > previous[index];
-            previous[index] = current;
-        }
-        if recharged.into_iter().all(|value| value) {
-            assert!(used_chosen_site.into_iter().all(|value| value));
-            assert!(app.world().get::<Charger>(plan.0).is_some());
-            assert!(app.world().get::<Stockpile>(sources[1]).unwrap().amount < 40);
-            return;
-        }
-    }
-    panic!("the chosen plan never supplied both Defenders");
-}
-
-#[test]
-fn charger_refill_in_transit_reserves_service_past_the_opening_grace() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Charge, Charger, HaulerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
-    };
-
-    let mut app = common::sim_app_with_charge_planned();
-    app.insert_resource(IntentGrid::new(32, 32))
-        .add_plugins(MaintenancePlugin);
-    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let cell = IVec2::ZERO;
-    let site = common::cell_world_center(cell);
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.construction.work_ticks = 45;
-        tuning.logistics.material_work_ticks = 4;
-        tuning.charge.charger_capacity = 8;
-    }
-    let plan = common::spawn_planned_charger_at_cell(&mut app, cell);
-    app.world_mut().entity_mut(plan).insert((
-        PlannedStructure::new(PlannedKind::Charger, cell).with_work_budget(45),
-        OwnerSwarm(owner),
-    ));
-    common::spawn_worker_at(&mut app, site + 100.0 * Vec2::Y);
-    let source = site + 5_000.0 * Vec2::X;
-    common::spawn_owned_source(&mut app, owner, source, 8, 8);
-    let hauler = common::spawn_hauler_at(&mut app, source + 90.0 * Vec2::Y);
-    let defender = common::spawn_defender_at(&mut app, site - 100.0 * Vec2::Y);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.60;
-
-    let mut completion_tick = None;
-    let mut offered_alternative = false;
-    for tick in 0..1_500 {
-        app.update();
-        if let Some(charger) = app.world().get::<Charger>(plan) {
-            let completed = *completion_tick.get_or_insert(tick);
-            if charger.amount > 0 {
-                assert!(
-                    offered_alternative && tick > completed + 780,
-                    "the delivery must outlast the initial grace"
-                );
-                return;
-            }
-            if !offered_alternative
-                && app
-                    .world()
-                    .get::<HaulerAssignment>(hauler)
-                    .is_some_and(|trip| trip.sink == plan)
-                && tick > completed + 120
-            {
-                common::spawn_charger_supply(&mut app, owner, site + 220.0 * Vec2::X);
-                offered_alternative = true;
-            }
-            let world = app.world_mut();
-            let duplicate = world
-                .query::<&PlannedStructure>()
-                .iter(world)
-                .any(|plan| plan.kind == PlannedKind::Charger);
-            assert!(
-                !duplicate,
-                "a progressing refill still reserves the work at tick {tick}"
-            );
-        }
-    }
-    panic!("the original Charger never received its shipment");
 }
 
 fn enemy_nanobots_remain(app: &mut App, enemy: SwarmId) -> bool {
@@ -606,7 +186,7 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
         ResourceKind::Minerals,
         2_000,
     );
-    common::spawn_defended_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
+    common::spawn_supplied_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
     install_empty_reachability(&mut app);
 
     let worker_start = common::cell_world_center(IVec2::new(0, 12));

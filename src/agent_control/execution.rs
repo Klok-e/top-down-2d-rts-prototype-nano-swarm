@@ -4,13 +4,12 @@ use bevy::prelude::*;
 
 use crate::{
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, ChargerAssignment,
-        ChargerProgress, ChargerPulseProgress, Commitment, DefenderAttackCooldown,
-        DefenderResponse, DirectMovementComponent, ExtractProgress, GatherAssignment,
-        HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure, SwarmId,
-        SwarmMember, VelocityComponent, WorkBlocked,
+        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
+        DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
+        GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
+        MaintenanceAssignment, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
+        Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -128,9 +127,6 @@ fn collect_nanobots(world: &mut World) -> serde_json::Value {
             let velocity = entity_ref.get::<VelocityComponent>();
             let commitment = entity_ref.get::<Commitment>();
             let response = entity_ref.get::<DefenderResponse>();
-            let charger_assignment = entity_ref.get::<ChargerAssignment>();
-            let charger_progress = entity_ref.get::<ChargerProgress>();
-            let charger_pulse_progress = entity_ref.get::<ChargerPulseProgress>();
             let defender_attack_cooldown = entity_ref.get::<DefenderAttackCooldown>();
             let cargo = entity_ref.get::<Cargo>();
             let gather_assignment = entity_ref.get::<GatherAssignment>();
@@ -173,15 +169,7 @@ fn collect_nanobots(world: &mut World) -> serde_json::Value {
                 "defender_response": response.map(|response| serde_json::json!({
                     "target_id": entity_id(response.target),
                 })),
-                "charger_assignment": charger_assignment.map(|assignment| serde_json::json!({
-                    "charger_id": entity_id(assignment.charger),
-                })),
-                "charger_progress": charger_progress.map(|progress| serde_json::json!({
-                    "charger_id": entity_id(progress.charger),
-                })),
-                "charger_pulse_progress": charger_pulse_progress.map(|progress| serde_json::json!({
-                    "ticks_elapsed": progress.ticks_elapsed,
-                })),
+                "within_charger_radius": entity_ref.contains::<crate::nanobot::WithinChargerRadius>(),
                 "defender_attack_cooldown": defender_attack_cooldown.map(|cooldown| serde_json::json!({
                     "ticks_remaining": cooldown.ticks_remaining,
                 })),

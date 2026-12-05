@@ -354,8 +354,7 @@ pub fn production_facility_auto_creation_system(
             if !sustained {
                 continue;
             }
-            let Some(budget) = supply.budget(swarm_entity, *swarm_id, &operational, &grid, &tuning)
-            else {
+            let Some(budget) = supply.budget(swarm_entity, *swarm_id, &operational, &tuning) else {
                 continue;
             };
             Some(budget)

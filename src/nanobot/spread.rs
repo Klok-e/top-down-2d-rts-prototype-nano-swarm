@@ -63,9 +63,9 @@ use crate::nanobot::components::{
 };
 use crate::nanobot::gather::world_to_cell;
 use crate::nanobot::{
-    Cargo, DefenderDisengagement, DefenderRout, ExtractProgress, GatherAssignment,
-    HaulerAssignment, HaulerLoading, MaintenanceAssignment, MaintenanceProgress,
-    PlannedStructureClaim, PlannedStructureProgress, ReturningToStockpile,
+    Cargo, DefenderRout, ExtractProgress, GatherAssignment, HaulerAssignment, HaulerLoading,
+    MaintenanceAssignment, MaintenanceProgress, PlannedStructureClaim, PlannedStructureProgress,
+    ReturningToStockpile,
 };
 use crate::reachability::SwarmReachabilityMap;
 
@@ -322,7 +322,6 @@ pub fn idle_spread_system(
         (
             With<Nanobot>,
             Without<DirectMovementComponent>,
-            Without<DefenderDisengagement>,
             Without<DefenderRout>,
         ),
     >,

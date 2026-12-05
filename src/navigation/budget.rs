@@ -333,7 +333,6 @@ impl Navigation {
         start: Vec2,
         region: crate::nanobot::InteractionRegion,
         costs: RouteCosts<'_>,
-        meter_probes: bool,
     ) -> RouteOutcome {
         let start_clear = self.async_point_clear(start).await;
         if start_clear && region.contains(start) {
@@ -343,19 +342,16 @@ impl Navigation {
             });
         }
         let mut probes = self
-            .interaction_probes(start, region, start_clear, meter_probes)
+            .interaction_probes(start, region, start_clear, false)
             .await;
         loop {
             WorkUnit::new().await;
             let Some(probe) = probes.next() else {
                 break;
             };
-            let task = self.resolve_interaction_probe(start, probe);
-            let endpoint = if meter_probes {
-                task.await
-            } else {
-                poll_with_budget(task, &mut || true).expect("unlimited interaction probe")
-            };
+            let endpoint =
+                poll_with_budget(self.resolve_interaction_probe(start, probe), &mut || true)
+                    .expect("unlimited interaction probe");
             let Some(endpoint) = endpoint else {
                 continue;
             };
@@ -371,7 +367,7 @@ impl Navigation {
         let paint = PaintCosts::default();
         let costs = RouteCosts::physical(&paint);
         let RouteGoal::Interaction(destination) = goal else {
-            return self.async_solve(start, goal, costs, false).await;
+            return self.async_solve(start, goal, costs).await;
         };
         let mut shortest = None::<Route>;
         for dropoff in destination.candidates(start) {
@@ -809,7 +805,6 @@ enum SearchKind {
     Movement { swarm: SwarmId, hauler: bool },
     Connectivity,
     PhysicalTravelEstimate,
-    ChargerRotation,
     ProspectiveDelivery(Obstacle),
     Construction(Arc<AccessCheck>, AccessPart),
 }
@@ -818,9 +813,7 @@ impl SearchKind {
     fn purpose(&self) -> RequestPurpose {
         match self {
             Self::Movement { .. } => RequestPurpose::Movement,
-            Self::Connectivity | Self::ChargerRotation | Self::ProspectiveDelivery(_) => {
-                RequestPurpose::Connectivity
-            }
+            Self::Connectivity | Self::ProspectiveDelivery(_) => RequestPurpose::Connectivity,
             Self::PhysicalTravelEstimate => RequestPurpose::PhysicalRoute,
             Self::Construction(..) => RequestPurpose::Construction,
         }
@@ -989,11 +982,6 @@ impl Navigation {
         footprint: Obstacle,
     ) -> RouteRequestId {
         self.request_background_route(start, goal, SearchKind::ProspectiveDelivery(footprint))
-    }
-
-    /// Estimate uncommitted physical travel on the background navigation budget.
-    pub(crate) fn request_physical_route(&self, start: Vec2, goal: RouteGoal) -> RouteRequestId {
-        self.request_background_route(start, goal, SearchKind::ChargerRotation)
     }
 
     fn request_background_route(
@@ -1254,24 +1242,13 @@ impl Navigation {
                                         hauler,
                                         traffic: traffic.as_ref(),
                                     },
-                                    false,
                                 )
                                 .await
                         }
                         SearchKind::Connectivity => snapshot.async_connectivity(start, goal).await,
                         SearchKind::PhysicalTravelEstimate => {
                             snapshot
-                                .async_solve(start, goal, RouteCosts::physical(&paint), false)
-                                .await
-                        }
-                        SearchKind::ChargerRotation => {
-                            snapshot
-                                .async_solve(
-                                    start,
-                                    goal,
-                                    RouteCosts::physical(&PaintCosts::default()),
-                                    true,
-                                )
+                                .async_solve(start, goal, RouteCosts::physical(&paint))
                                 .await
                         }
                         SearchKind::ProspectiveDelivery(_) => {
@@ -1514,84 +1491,6 @@ impl Navigation {
         }
     }
 
-    pub(crate) fn point_clear_with_budget(
-        &self,
-        point: Vec2,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
-        poll_with_budget(self.async_point_clear(point), allow_work)
-    }
-
-    pub(crate) fn segment_clear_with_budget(
-        &self,
-        from: Vec2,
-        to: Vec2,
-        allow_work: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ()> {
-        poll_with_budget(
-            async {
-                self.async_point_clear(from).await
-                    && self.async_point_clear(to).await
-                    && self.async_segment_clear(from, to).await
-            },
-            allow_work,
-        )
-    }
-
-    /// Reuse movement routing without making existing Corridor paint favor its own path.
-    /// Return no outcome when the caller's planning allowance is exhausted.
-    pub(crate) fn route_without_paint(
-        &self,
-        origin: Vec2,
-        goal: RouteGoal,
-        mut allow_work: impl FnMut() -> bool,
-    ) -> Option<RouteOutcome> {
-        let paint = PaintCosts::default();
-        let future = async {
-            if self.async_point_clear(origin).await {
-                return self
-                    .async_solve(origin, goal, RouteCosts::physical(&paint), true)
-                    .await;
-            }
-            for start in self.clear_origins_in_tile(origin).await {
-                WorkUnit::new().await;
-                if let RouteOutcome::Found(mut route) = self
-                    .async_solve(start, goal, RouteCosts::physical(&paint), true)
-                    .await
-                {
-                    route.waypoints.insert(0, start);
-                    return RouteOutcome::Found(route);
-                }
-            }
-            RouteOutcome::Unreachable
-        };
-        poll_with_budget(future, &mut allow_work).ok()
-    }
-
-    async fn clear_origins_in_tile(&self, origin: Vec2) -> Vec<Vec2> {
-        if !origin.is_finite() || !origin.cmpge(self.min).all() || !origin.cmplt(self.max).all() {
-            return Vec::new();
-        }
-        let tile = world_to_cell(origin);
-        let min = Self::cell(tile.as_vec2() * ZONE_BLOCK_SIZE);
-        let max = Self::cell((tile + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE);
-        let mut origins = Vec::new();
-        for y in min.y..=max.y {
-            for x in min.x..=max.x {
-                WorkUnit::new().await;
-                let point = Self::center(IVec2::new(x, y));
-                if world_to_cell(point) == tile && self.async_point_clear(point).await {
-                    origins.push(point);
-                }
-            }
-        }
-        origins.sort_by(|a, b| {
-            a.distance_squared(origin)
-                .total_cmp(&b.distance_squared(origin))
-        });
-        origins
-    }
-
     pub(super) fn solve(
         &self,
         start: Vec2,
@@ -1633,7 +1532,6 @@ impl Navigation {
                 hauler,
                 traffic: None
             },
-            false
         ));
         loop {
             if let (Poll::Ready(outcome), _) = poll_units(future.as_mut(), usize::MAX) {
@@ -1646,7 +1544,6 @@ impl Navigation {
         start: Vec2,
         goal: RouteGoal,
         costs: RouteCosts<'_>,
-        meter_probes: bool,
     ) -> RouteOutcome {
         match goal {
             RouteGoal::Point(end) => self.async_route_search(start, end, costs, false).await,
@@ -1655,8 +1552,7 @@ impl Navigation {
                     .await
             }
             RouteGoal::Interaction(region) => {
-                self.async_route_to_interaction(start, region, costs, meter_probes)
-                    .await
+                self.async_route_to_interaction(start, region, costs).await
             }
         }
     }

@@ -39,7 +39,7 @@ fn travel_from(app: &mut App, bot: Entity, goal: Vec2) {
 
 #[test]
 fn a_loaded_hauler_passes_a_defender_on_its_way_to_a_charger_without_retreating() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Charger, ChargerAssignment};
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Charger;
 
     let mut app = common::sim_app_with_movement();
     single_file_lane(&mut app, Vec2::ZERO);
@@ -61,10 +61,9 @@ fn a_loaded_hauler_passes_a_defender_on_its_way_to_a_charger_without_retreating(
         kind: ResourceKind::Minerals,
         amount: 7,
     });
-    app.world_mut().entity_mut(right).insert((
-        approach.movement_from(Vec2::new(504., 324.)),
-        ChargerAssignment { charger },
-    ));
+    app.world_mut()
+        .entity_mut(right)
+        .insert(approach.movement_from(Vec2::new(504., 324.)));
 
     let mut crossed = false;
     let mut previous = [position(&app, left), position(&app, right)];

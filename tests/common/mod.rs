@@ -269,11 +269,8 @@ pub fn sim_app_with_maintenance() -> App {
     app
 }
 
-/// `sim_app` + gather + haul + charge. The full sustain loop: Defenders drain,
-/// release responses, rotate through swarm-wide
-/// working Chargers, and re-enter current allocation. Haul is registered so a hauler
-/// can deliver to a charger (the logistics support half of the
-/// charge contract).
+/// `sim_app` + gather + haul + charge: Defenders drain, operational Chargers
+/// charge them within their radius, and Haulers stock Chargers.
 pub fn sim_app_with_charge() -> App {
     let mut app = sim_app_with_gather_haul();
     app.add_plugins(ChargePlugin);
@@ -304,13 +301,9 @@ pub fn sim_app_with_production_planned() -> App {
     app
 }
 
-/// `sim_app` + charge + planned structure. The issue #28
-/// flow: unmet low-Charge service need creates a Planned Charger, a
-/// Worker builds it, the completed charger then runs
-/// through the existing charge sustain loop (drain, health
-/// loss, rotation, arrive, work). Use this builder for any
-/// test that exercises the
-/// response -> plan -> build -> charge chain.
+/// `sim_app` + charge + planned structure: uncovered Defenders plan a Charger,
+/// a Worker builds it, and the completed Charger charges Defenders within its
+/// radius.
 pub fn sim_app_with_charge_planned() -> App {
     let mut app = sim_app();
     app.add_plugins(GatherPlugin);
@@ -553,16 +546,35 @@ pub fn spawn_defender_in_cell(app: &mut App, cell: IVec2) -> Entity {
     spawn_defender_at(app, cell_world_center(cell))
 }
 
-/// Spawn a player Defender at the low-Charge rotation threshold while it
-/// physically occupies `cell`.
-pub fn spawn_low_charge_defender_in_cell(app: &mut App, cell: IVec2) -> Entity {
-    let defender = spawn_defender_in_cell(app, cell);
-    app.world_mut()
-        .entity_mut(defender)
-        .get_mut::<Charge>()
-        .expect("Defender has Charge")
-        .current = Tuning::default().charge.low_threshold;
-    defender
+/// Spawn `count` Defenders of `swarm` around `center`, within a Charger radius
+/// of each other.
+pub fn spawn_defender_group(
+    app: &mut App,
+    swarm: SwarmId,
+    center: Vec2,
+    count: usize,
+) -> Vec<Entity> {
+    (0..count)
+        .map(|index| {
+            let offset = Vec2::from_angle(index as f32) * 40.0;
+            let defender = spawn_defender_at(app, center + offset);
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(SwarmMember::new(swarm));
+            defender
+        })
+        .collect()
+}
+
+/// Spawn enough player Defenders around `center` to justify a Charger plan
+/// when no Charger radius covers them.
+pub fn spawn_uncovered_defenders(app: &mut App, center: Vec2) -> Vec<Entity> {
+    let count = app
+        .world()
+        .resource::<Tuning>()
+        .charge
+        .charger_min_uncovered_defenders as usize;
+    spawn_defender_group(app, SwarmId::PLAYER, center, count)
 }
 
 /// Spawn a Hauler nanobot at `world_pos` with an idle commitment,
@@ -676,7 +688,7 @@ pub struct ChargerFixture {
 }
 
 /// Spawn a completed Charger from explicit supply and condition state.
-/// Ownership and Defend paint remain separate because both are scenario
+/// Ownership and Build paint remain separate because both are scenario
 /// decisions rather than intrinsic Charger construction.
 pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
     let mut charger = Charger::new(fixture.cell);
@@ -699,17 +711,17 @@ pub struct ProjectedChargerFixture {
     pub amount: u32,
     pub ticks_since_maintained: u32,
     pub owner: SwarmId,
-    pub defend_paint_owner: SwarmId,
+    pub build_paint_owner: SwarmId,
 }
 
-/// Spawn the owning Swarm, authored Defend paint, and completed Charger needed
+/// Spawn the owning Swarm, authored Build paint, and completed Charger needed
 /// for an actionable-projection scenario.
 pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) -> Entity {
     let owner = app.world_mut().spawn((Swarm {}, fixture.owner)).id();
     app.world_mut().resource_mut::<IntentGrid>().paint(
         fixture.cell,
-        IntentKind::Defend,
-        fixture.defend_paint_owner,
+        IntentKind::Build,
+        fixture.build_paint_owner,
     );
     let charger = spawn_charger(
         app,
@@ -740,14 +752,15 @@ pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2, amount: u32) -> 
     )
 }
 
-pub fn spawn_defended_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
+/// Spawn a stocked Charger owned by `swarm` on its owner's Build paint.
+pub fn spawn_supplied_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
     let charger = spawn_operational_charger_at(app, cell, 100);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
     app.world_mut()
         .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, owner);
+        .paint(cell, IntentKind::Build, owner);
     charger
 }
 

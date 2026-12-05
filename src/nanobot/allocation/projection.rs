@@ -2,15 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bevy::{ecs::entity::EntityHashMap, platform::collections::hash_map::Entry, prelude::*};
+use bevy::prelude::*;
 
 use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, OpportunityTarget};
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    Charger, ChargerAssignment, ChargerProgress, Health, Nanobot, NanobotType, OwnerSwarm,
-    PlannedStructure, ProductionFacility, Structure, SupportCondition, Swarm, SwarmId, SwarmMember,
-    cell_overlaps_circle, charger_can_serve_in_owned_zone,
+    Charger, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, SupportCondition, Swarm,
+    SwarmId, cell_overlaps_circle, charger_is_operational,
     logistics_leg::{Destination, DestinationRole},
 };
 use crate::resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole};
@@ -73,24 +72,6 @@ struct SinkSnapshot {
     destination: Destination,
 }
 
-/// A Defender's swarm, cell and active charger, which decide the chargers it serves.
-type MaintenanceState = (SwarmId, IVec2, Option<Entity>);
-
-/// Each live Defender's charger-relevant state as of the previous projection.
-#[derive(Default)]
-pub struct TrackedMaintenanceDefenders {
-    /// The state, and the pass parity it was last seen in.
-    by_entity: EntityHashMap<(MaintenanceState, bool)>,
-    parity: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DefenderMaintenanceSnapshot {
-    swarm: SwarmId,
-    cell: IVec2,
-    active_charger: Option<Entity>,
-}
-
 /// Consume independent projection dirtiness, include changed ECS work, then
 /// replace only affected allocation regions. This system is intentionally not
 /// registered by production plugins during foundation phase.
@@ -129,31 +110,10 @@ pub fn project_actionable_opportunities_system(
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
-    defenders: Query<
-        (
-            Entity,
-            Ref<NanobotType>,
-            Ref<SwarmMember>,
-            Option<Ref<Health>>,
-            Ref<Transform>,
-            Option<Ref<ChargerAssignment>>,
-            Option<Ref<ChargerProgress>>,
-        ),
-        With<Nanobot>,
-    >,
-    mut tracked_defenders: Local<TrackedMaintenanceDefenders>,
-    generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
-    mut previous_generation: Local<Option<u64>>,
     swarm_queries: (Query<&SwarmId>, Query<&SwarmId, With<Swarm>>),
     entities: Query<Entity>,
 ) {
     let (swarms, facility_swarms) = swarm_queries;
-    if let Some(generation) = generation.as_deref().map(|generation| generation.0)
-        && *previous_generation != Some(generation)
-    {
-        tracked_defenders.by_entity.clear();
-        *previous_generation = Some(generation);
-    }
     for cell in grid.drain_projection_dirty() {
         projection.invalidate_cell(cell);
         for (_, deposit, transform, _) in &deposits {
@@ -232,81 +192,6 @@ pub fn project_actionable_opportunities_system(
             ));
         }
     }
-
-    // Old and new states of Defenders that changed, appeared or left; they only mark
-    // cells dirty, so their order is free.
-    let mut changed_defenders = Vec::new();
-    let tracked = &mut *tracked_defenders;
-    tracked.parity = !tracked.parity;
-    let parity = tracked.parity;
-    let previously_tracked = tracked.by_entity.len();
-    let mut still_tracked = 0;
-    for (entity, kind, member, health, transform, assignment, progress) in &defenders {
-        if *kind != NanobotType::Defender
-            || health.as_ref().is_some_and(|health| health.current == 0)
-        {
-            continue;
-        }
-        let current = (
-            member.0,
-            crate::nanobot::world_to_cell(transform.translation.truncate()),
-            assignment
-                .as_ref()
-                .map(|assignment| assignment.charger)
-                .or_else(|| progress.as_ref().map(|progress| progress.charger)),
-        );
-        match tracked.by_entity.entry(entity) {
-            Entry::Occupied(mut slot) => {
-                still_tracked += 1;
-                let (previous, seen) = slot.get_mut();
-                if *previous != current {
-                    changed_defenders.push(*previous);
-                    changed_defenders.push(current);
-                    *previous = current;
-                }
-                *seen = parity;
-            }
-            Entry::Vacant(slot) => {
-                changed_defenders.push(current);
-                slot.insert((current, parity));
-            }
-        }
-    }
-    if still_tracked < previously_tracked {
-        tracked.by_entity.retain(|_, (previous, seen)| {
-            let live = *seen == parity;
-            if !live {
-                changed_defenders.push(*previous);
-            }
-            live
-        });
-    }
-    for defender in changed_defenders {
-        for (charger_entity, charger, owner, _) in &chargers {
-            let charger_swarm = owner
-                .as_deref()
-                .and_then(|owner| swarms.get(owner.0).ok())
-                .copied();
-            if charger_swarm == Some(defender.0)
-                && (defender.2 == Some(charger_entity)
-                    || (defender.1 - charger.cell).abs().max_element() <= 1)
-            {
-                projection.invalidate_cell(charger.cell);
-            }
-        }
-    }
-    // Charger work only asks whether any Defender serves it, so the order is free.
-    let maintenance_defenders = tracked
-        .by_entity
-        .values()
-        .map(
-            |((swarm, cell, active_charger), _)| DefenderMaintenanceSnapshot {
-                swarm: *swarm,
-                cell: *cell,
-                active_charger: *active_charger,
-            },
-        )
-        .collect::<Vec<_>>();
 
     let mut haul_sinks_changed = false;
     for (_, stockpile, transform, role, owner, condition, upkeep) in &stockpiles {
@@ -435,12 +320,10 @@ pub fn project_actionable_opportunities_system(
         project_maintenance_work(
             &tuning,
             region,
-            &grid,
             &structures,
             &facilities,
             &chargers,
             &stockpiles,
-            &maintenance_defenders,
             &swarms,
             &facility_swarms,
             &mut opportunities,
@@ -520,7 +403,6 @@ fn project_intent_work(
 fn project_maintenance_work(
     tuning: &crate::tuning::Tuning,
     region: AllocationRegion,
-    grid: &IntentGrid,
     structures: &Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
     facilities: &Query<(
         Entity,
@@ -543,7 +425,6 @@ fn project_maintenance_work(
         Option<Ref<SupportCondition>>,
         Option<Ref<SinkUpkeep>>,
     )>,
-    maintenance_defenders: &[DefenderMaintenanceSnapshot],
     swarms: &Query<&SwarmId>,
     facility_swarms: &Query<&SwarmId, With<Swarm>>,
     out: &mut Vec<ActionableOpportunity>,
@@ -561,13 +442,10 @@ fn project_maintenance_work(
         }
         if let Ok((_, charger, charger_owner, condition)) = chargers.get(entity)
             && !charger_requests_maintenance(
-                entity,
                 &charger,
                 charger_owner.as_deref(),
                 condition.as_deref(),
-                grid,
                 swarms,
-                maintenance_defenders,
             )
         {
             continue;
@@ -601,27 +479,17 @@ fn project_maintenance_work(
     }
 }
 
+/// An operational Charger asks for Maintenance while a friendly Defender
+/// stands within its radius.
 fn charger_requests_maintenance(
-    entity: Entity,
     charger: &Charger,
     owner: Option<&OwnerSwarm>,
     condition: Option<&SupportCondition>,
-    grid: &IntentGrid,
     swarms: &Query<&SwarmId>,
-    defenders: &[DefenderMaintenanceSnapshot],
 ) -> bool {
-    let Some(swarm) = owner.and_then(|owner| swarms.get(owner.0).ok()).copied() else {
-        return false;
-    };
-    if !charger_can_serve_in_owned_zone(charger, swarm, condition, grid) {
-        return false;
-    }
-
-    defenders.iter().any(|defender| {
-        defender.swarm == swarm
-            && (defender.active_charger == Some(entity)
-                || (defender.cell - charger.cell).abs().max_element() <= 1)
-    })
+    owner.is_some_and(|owner| swarms.contains(owner.0))
+        && charger.defender_in_radius
+        && charger_is_operational(charger, condition)
 }
 
 fn project_planned_work(

@@ -621,7 +621,7 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .world_mut()
         .resource_mut::<Tuning>()
         .charge
-        .material_per_pulse = 1000;
+        .minerals_per_full_charge = 40_000.0;
     common::spawn_defender_at(&mut mine.app, mine.center - Vec2::Y * 250.0);
     mine.advance(6);
 

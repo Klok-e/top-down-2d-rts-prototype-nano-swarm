@@ -53,8 +53,8 @@ pub enum PlannedKind {
     /// Completes into a [`ProductionFacility`]. The planner uses owned Build
     /// paint for recovery or expansion justified by funding and spare delivery.
     ProductionFacility,
-    /// Completes into a [`crate::nanobot::Charger`] when forecast Defender
-    /// demand calls for additional recharge capacity in owned Defend paint.
+    /// Completes into a [`crate::nanobot::Charger`] planned in owned Build paint
+    /// where its radius would cover Defenders that no Charger covers.
     Charger,
 }
 
@@ -86,8 +86,7 @@ impl PlannedKind {
     pub(crate) const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile | Self::ProductionFacility => IntentKind::Build,
-            Self::Charger => IntentKind::Defend,
+            Self::SinkStockpile | Self::ProductionFacility | Self::Charger => IntentKind::Build,
         }
     }
 

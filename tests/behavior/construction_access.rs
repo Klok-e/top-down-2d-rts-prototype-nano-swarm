@@ -3,8 +3,7 @@ use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId,
-        charger_auto_creation_system,
+        OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId, charger_auto_creation_system,
         construction_access::{CancelledSites, ConstructionAccess},
     },
     navigation::AccessStatus,
@@ -21,11 +20,14 @@ fn charger_plan(app: &mut App) -> Option<Vec2> {
         .map(|(_, transform)| transform.translation.truncate())
 }
 
+/// Spawn a Defender outside every Charger radius and let one such Defender
+/// justify a Charger plan.
 fn spawn_defender_with_charger_demand(app: &mut App, position: Vec2) -> Entity {
-    let low = app.world().resource::<Tuning>().charge.low_threshold;
-    let defender = common::spawn_defender_at(app, position);
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = low;
-    defender
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .charger_min_uncovered_defenders = 1;
+    common::spawn_defender_at(app, position)
 }
 
 #[test]
@@ -39,7 +41,7 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     // A full-height wall separates two friendly Stockpiles. The builder and
@@ -75,7 +77,7 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     // The sole passage connects enemy Stockpiles; no friendly endpoint depends on it.
@@ -138,7 +140,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             OwnerSwarm(wall_owner),
         ));
         let intent = match kind {
-            PlannedKind::Charger => IntentKind::Defend,
             PlannedKind::SourceStockpile => IntentKind::Gather,
             _ => IntentKind::Build,
         };
@@ -147,7 +148,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             .paint(IVec2::ZERO, intent, swarm);
         match kind {
             PlannedKind::Charger => {
-                common::spawn_charger_supply(&mut app, owner, Vec2::new(380.0, 385.0));
                 let defender = spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
                 app.world_mut()
                     .entity_mut(defender)
@@ -252,7 +252,7 @@ fn automatic_construction_considers_both_passages_when_another_plan_closes_one()
         spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::ZERO,
-            IntentKind::Defend,
+            IntentKind::Build,
             SwarmId::PLAYER,
         );
         // The wall has two 144-unit openings, at y=-108..36 and 180..324.
@@ -310,7 +310,7 @@ fn charger_demand_chooses_another_site_after_cancellation_without_layout_change(
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(256.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     common::spawn_charger_supply(&mut app, friendly, Vec2::new(430.0, 252.0));
@@ -380,7 +380,7 @@ fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passa
     spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::ZERO,
-        IntentKind::Defend,
+        IntentKind::Build,
         SwarmId::PLAYER,
     );
     let mut shapes = Vec::new();

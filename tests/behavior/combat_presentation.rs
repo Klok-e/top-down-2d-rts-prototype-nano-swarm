@@ -9,8 +9,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
         CombatIndicatorKind, CombatParticleKind, CombatVisualSnapshot, Health,
         NanobotPresentationPlugin, NanobotType, PlannedKind, PresentedNanobot, ResolvedCombatDeath,
         ResolvedCombatFact, ResolvedCombatHit, Structure, StructureCombatAppearance, StructureKind,
-        Swarm, SwarmId, SwarmMember, completed_visual_color, reconcile_combat_presentation_tuning,
-        swarm_presentation_color,
+        Swarm, SwarmId, SwarmMember, UNCHARGED_CORE_BRIGHTNESS, completed_visual_color,
+        reconcile_combat_presentation_tuning, swarm_presentation_color,
     },
     structure_sprites::{StructureSprites, StructureVisual},
     tuning::{PresentationTuning, Tuning},
@@ -902,14 +902,14 @@ fn health_arc_tracks_current_damage_band_and_fades_from_the_drawn_position() {
 }
 
 #[test]
-fn charge_core_scales_swarm_brightness_and_pulses_when_weakened() {
+fn charge_core_shows_swarm_colour_while_charged_and_dims_without_charge() {
     let mut app = presentation_app();
     let position = Vec2::new(-20.0, 40.0);
     let defender = common::spawn_defender_at(&mut app, position);
     app.world_mut().entity_mut(defender).insert((
         SwarmMember::new(OPPONENT),
         Charge {
-            current: 0.8,
+            current: 0.01,
             max: 1.0,
         },
     ));
@@ -932,17 +932,13 @@ fn charge_core_scales_swarm_brightness_and_pulses_when_weakened() {
         assert_abs_diff_eq!(actual.blue, strength * faction.blue, epsilon = 1e-5);
         strength
     };
-    assert_abs_diff_eq!(brightness(&app), 0.8, epsilon = 1e-5);
+    assert_abs_diff_eq!(brightness(&app), 1.0, epsilon = 1e-5);
 
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.0;
+    advance(&mut app, 10);
+    assert_abs_diff_eq!(brightness(&app), UNCHARGED_CORE_BRIGHTNESS, epsilon = 1e-5);
     advance(&mut app, 167);
-    let first = brightness(&app);
-    advance(&mut app, 167);
-    advance(&mut app, 166);
-    let half_cycle = brightness(&app);
-    assert!((0.299..=0.701).contains(&first));
-    assert!((0.299..=0.701).contains(&half_cycle));
-    assert!((first - half_cycle).abs() > 0.35);
+    assert_abs_diff_eq!(brightness(&app), UNCHARGED_CORE_BRIGHTNESS, epsilon = 1e-5);
 }
 
 #[test]

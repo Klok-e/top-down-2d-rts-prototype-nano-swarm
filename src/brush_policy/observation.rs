@@ -7,7 +7,7 @@ use crate::{
     nanobot::{NanobotType, SwarmId},
     navigation::Obstacle,
     reachability::SwarmReachabilityMap,
-    tuning::ChargeTuning,
+    tuning::Tuning,
 };
 
 /// One swarm's home and economy as a policy sees it.
@@ -36,7 +36,7 @@ pub struct BotState {
     pub health: u32,
     pub max_health: u32,
     pub charge: f32,
-    /// False while recharging, disengaged, or routing.
+    /// False while routing.
     pub available: bool,
 }
 
@@ -52,9 +52,8 @@ impl StructureKind {
     /// The owned intent that must cover the whole Building Footprint.
     pub fn placement_intent(self) -> IntentKind {
         match self {
-            Self::Facility | Self::Sink => IntentKind::Build,
+            Self::Facility | Self::Sink | Self::Charger => IntentKind::Build,
             Self::Source => IntentKind::Gather,
-            Self::Charger => IntentKind::Defend,
         }
     }
 }
@@ -94,5 +93,5 @@ pub struct Observation<'a> {
     pub bots: &'a [BotState],
     pub structures: &'a [StructureState],
     pub deposits: &'a [DepositState],
-    pub charge: &'a ChargeTuning,
+    pub tuning: &'a Tuning,
 }

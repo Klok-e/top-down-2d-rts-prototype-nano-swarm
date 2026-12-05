@@ -1,15 +1,14 @@
-//! Offscreen visual evidence for readable Defender combat and swarm-wide recharge.
-
-use std::collections::HashMap;
+//! Offscreen visual evidence for readable Defender combat and Charger radius
+//! charging.
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, ChargerAssignment, Commitment, DefenderResponse, Health, Nanobot,
-        NanobotType, OpponentSwarm, OwnerSwarm, StrategicController, Structure, StructureKind,
-        Swarm, SwarmId, SwarmMember, VelocityComponent,
+        ActiveChargerRadii, Charge, Charger, Commitment, Health, Nanobot, NanobotType,
+        OPERATIONAL_RING_ALPHA, OpponentSwarm, OwnerSwarm, StrategicController, Structure,
+        StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent, WithinChargerRadius,
     },
     terrain::RockFormation,
     ui::match_banner::MatchBannerRoot,
@@ -19,6 +18,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 use crate::harness::{TestContext, TestFlow, assert_rendered_zone_ownership, clear_intent};
 
 const CENTER_CELL: IVec2 = IVec2::new(0, 5);
+const PLAYER_CHARGER_CELL: IVec2 = IVec2::new(0, 6);
 const OPPONENT_CHARGER_CELL: IVec2 = IVec2::new(1, 5);
 
 #[derive(Component)]
@@ -40,7 +40,8 @@ fn swarm_entity(world: &mut World, id: SwarmId) -> Entity {
 }
 
 fn focus_camera(world: &mut World) {
-    let target = cell_center(CENTER_CELL);
+    // Frame the front and both Chargers.
+    let target = cell_center(CENTER_CELL) + Vec2::new(128.0, 150.0);
     let mut camera = world.query_filtered::<(&mut Transform, &mut Projection), With<Camera2d>>();
     for (mut transform, mut projection) in camera.iter_mut(world) {
         transform.translation.x = target.x;
@@ -110,8 +111,13 @@ fn setup_scene(world: &mut World) {
         .resource_mut::<IntentGrid>()
         .paint(CENTER_CELL, IntentKind::Defend, opponent_swarm_id);
     world.resource_mut::<IntentGrid>().paint(
+        PLAYER_CHARGER_CELL,
+        IntentKind::Build,
+        SwarmId::PLAYER,
+    );
+    world.resource_mut::<IntentGrid>().paint(
         OPPONENT_CHARGER_CELL,
-        IntentKind::Defend,
+        IntentKind::Build,
         opponent_swarm_id,
     );
 
@@ -129,7 +135,7 @@ fn setup_scene(world: &mut World) {
             world,
             center + offset,
             SwarmId::PLAYER,
-            if index < 2 { 0.5 } else { 1.0 },
+            if index < 2 { 0.0 } else { 1.0 },
         );
     }
     for (index, offset) in [
@@ -144,11 +150,11 @@ fn setup_scene(world: &mut World) {
             world,
             center + offset,
             opponent_swarm_id,
-            if index == 0 { 0.5 } else { 1.0 },
+            if index == 0 { 0.0 } else { 1.0 },
         );
     }
 
-    let mut player_charger = Charger::new(CENTER_CELL);
+    let mut player_charger = Charger::new(PLAYER_CHARGER_CELL);
     player_charger.amount = 60;
     world.spawn((
         player_charger,
@@ -159,7 +165,9 @@ fn setup_scene(world: &mut World) {
             custom_size: Some(Vec2::splat(54.0)),
             ..default()
         },
-        Transform::from_translation((center + Vec2::new(-132.0, 116.0)).extend(GAMEPLAY_SPRITE_Z)),
+        Transform::from_translation(
+            (cell_center(PLAYER_CHARGER_CELL) - Vec2::new(0.0, 200.0)).extend(GAMEPLAY_SPRITE_Z),
+        ),
     ));
     let mut opponent_charger = Charger::new(OPPONENT_CHARGER_CELL);
     opponent_charger.amount = 60;
@@ -174,84 +182,44 @@ fn setup_scene(world: &mut World) {
             ..default()
         },
         Transform::from_translation(
-            (opponent_charger_center + Vec2::new(-132.0, 116.0)).extend(GAMEPLAY_SPRITE_Z),
+            (opponent_charger_center - Vec2::new(200.0, 0.0)).extend(GAMEPLAY_SPRITE_Z),
         ),
     ));
 }
 
-fn assert_front_state(world: &mut World, require_rotation: bool) {
-    let mut player_responders = 0;
-    let mut opponent_responders = 0;
-    let mut charger_loads = HashMap::<Entity, usize>::new();
-    let mut living_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut rotating_by_swarm = HashMap::<SwarmId, u32>::new();
-    let mut low_charge = 0;
-    for (response, assignment, member, health, charge, transform) in world
-        .query_filtered::<(
-            Option<&DefenderResponse>,
-            Option<&ChargerAssignment>,
-            &SwarmMember,
-            &Health,
-            &Charge,
-            &Transform,
-        ), With<FeelDefender>>()
+fn assert_front_state(world: &mut World, require_radius_charging: bool) {
+    let mut living = 0;
+    let mut within_radius = Vec::new();
+    for (member, health, transform, within) in world
+        .query_filtered::<(&SwarmMember, &Health, &Transform, Has<WithinChargerRadius>), With<FeelDefender>>()
         .iter(world)
     {
         assert!(transform.translation.is_finite());
-        if health.current > 0 {
-            *living_by_swarm.entry(member.0).or_default() += 1;
-        }
-        if charge.needs_rotation(
-            &world
-                .resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
-                .charge,
-        ) {
-            low_charge += 1;
-        }
-        if response.is_some() {
-            if member.0 == SwarmId::PLAYER {
-                player_responders += 1;
-            }
-            if member.0 != SwarmId::PLAYER {
-                opponent_responders += 1;
-            }
-        }
-        if let Some(assignment) = assignment {
-            *charger_loads.entry(assignment.charger).or_default() += 1;
-            *rotating_by_swarm.entry(member.0).or_default() += 1;
-        }
         assert!(health.current <= health.max);
+        if health.current > 0 {
+            living += 1;
+        }
+        if within {
+            within_radius.push(member.0);
+        }
     }
-    let total_assignments = charger_loads.values().sum::<usize>();
-    for (charger, load) in charger_loads {
+    assert!(living > 0, "focused Defender scene must remain populated");
+    if require_radius_charging {
+        let operational_rings = world
+            .resource::<ActiveChargerRadii>()
+            .iter()
+            .filter(|ring| (ring.color.alpha() - OPERATIONAL_RING_ALPHA).abs() < 1e-4)
+            .count();
+        assert_eq!(
+            operational_rings, 2,
+            "both stocked Chargers on Build paint must show an operational radius"
+        );
         assert!(
-            load <= 3,
-            "charger {charger:?} exceeded its three-Defender service limit: {load}"
+            within_radius.contains(&SwarmId::PLAYER)
+                && within_radius.iter().any(|swarm| *swarm != SwarmId::PLAYER),
+            "each swarm must have a Defender within its Charger's radius: {within_radius:?}"
         );
     }
-    for (swarm, load) in rotating_by_swarm {
-        let living = living_by_swarm.get(&swarm).copied().unwrap_or_default();
-        let within_cap = match living {
-            0 => load == 0,
-            1 => load <= 1,
-            _ => load.saturating_mul(2) <= living,
-        };
-        assert!(
-            within_cap,
-            "swarm {swarm:?} exceeded its rotation allowance: {load} of {living} living"
-        );
-    }
-    if require_rotation {
-        assert!(
-            total_assignments > 0,
-            "focused Defender scene must show active Charge rotation; low={low_charge}, player_responders={player_responders}, opponent_responders={opponent_responders}"
-        );
-    }
-    let total_living = living_by_swarm.values().sum::<u32>();
-    assert!(
-        total_living > 0,
-        "focused Defender scene must remain populated"
-    );
 }
 
 pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
@@ -293,7 +261,7 @@ pub fn defender_combat_readability(ctx: &mut TestContext) -> TestFlow {
             ZoneOwnership::Overlap,
         );
         assert_front_state(ctx.world, true);
-        return TestFlow::Screenshot("defender_combat_rotation".to_string());
+        return TestFlow::Screenshot("defender_combat_charger_radius".to_string());
     }
     if ctx.frame < 300 {
         return TestFlow::Continue;

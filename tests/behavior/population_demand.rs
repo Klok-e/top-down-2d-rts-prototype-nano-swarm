@@ -2,10 +2,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress,
-        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, OwnerSwarm,
-        PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember, charge_upkeep,
-        defender_charger_work_system, gather_quota, gather_worker_slots, spending_capacity,
+        Charge, Charger, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas,
+        NanobotType, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmId,
+        SwarmMember, charge_upkeep, charger_pulse_system, defender_charge_drain_system,
+        gather_quota, gather_worker_slots, spending_capacity,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
@@ -211,30 +211,28 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.charge.max_charge = CYCLE_TICKS as f32;
         tuning.charge.drain_per_tick = 1.0;
-        tuning.charge.per_pulse = 11.0;
-        tuning.charge.material_per_pulse = 1;
+        // A pulse restores the ten ticks drained since the last one: one mineral.
+        tuning.charge.minerals_per_full_charge = 6.0;
         tuning.charge.pulse_interval_ticks = 10;
     }
-    app.add_systems(Update, defender_charger_work_system);
+    app.add_systems(
+        Update,
+        (defender_charge_drain_system, charger_pulse_system).chain(),
+    );
     let cell = IVec2::new(1, 0);
-    let charger = common::spawn_defended_charger(&mut app, swarm, SwarmId::PLAYER, cell);
+    let charger = common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, cell);
     let new_cell = IVec2::new(2, 0);
-    let new_charger = common::spawn_defended_charger(&mut app, swarm, SwarmId::PLAYER, new_cell);
+    let new_charger = common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, new_cell);
     app.world_mut()
         .get_mut::<Charger>(new_charger)
         .unwrap()
         .amount = 0;
     let defender =
         common::spawn_defender_at(&mut app, common::cell_world_center(cell) + Vec2::X * 68.0);
-    app.world_mut().entity_mut(defender).insert((
-        ChargerAssignment { charger },
-        ChargerProgress { charger },
-        ChargerPulseProgress::default(),
-        Charge {
-            current: 1.0,
-            max: 10_000.0,
-        },
-    ));
+    app.world_mut().entity_mut(defender).insert(Charge {
+        current: CYCLE_TICKS as f32,
+        max: CYCLE_TICKS as f32,
+    });
     // Idle Defenders raise upkeep far above what one Defender pulses.
     for _ in 0..10 {
         common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -277,22 +275,18 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
     }
     assert!(demand(&app) < upkeep / 2.0, "supplied for a whole cycle");
 
-    for cell in [cell, new_cell] {
-        app.world_mut().resource_mut::<IntentGrid>().erase(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
+    let set_paint_suspended = |app: &mut App, suspended| {
+        for charger in [charger, new_charger] {
+            app.world_mut()
+                .get_mut::<Structure>(charger)
+                .unwrap()
+                .paint_suspended = suspended;
+        }
+    };
+    set_paint_suspended(&mut app, true);
     app.update();
-    assert_eq!(demand(&app), upkeep, "no Charger in owned Defend paint");
-    for cell in [cell, new_cell] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
+    assert_eq!(demand(&app), upkeep, "no Charger in owned Build paint");
+    set_paint_suspended(&mut app, false);
     app.update();
     assert_eq!(demand(&app), upkeep, "unserved within the cycle");
     for _ in 0..CYCLE_TICKS {

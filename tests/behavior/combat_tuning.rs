@@ -1,13 +1,12 @@
 use approx::assert_abs_diff_eq;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, ChargerAssignment, ChargerProgress, ChargerPulseProgress,
-        DefenderAttackCooldown, EmptyChargeProgress, Health, Nanobot, NanobotBundle, NanobotType,
-        OwnerSwarm, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
-        defender_charge_drain_system, defender_charger_work_system, defender_combat_system,
-        defender_health_loss_when_empty_system, reconcile_charge_tuning, reconcile_combat_tuning,
+        Charge, Charger, ChargerPulseProgress, DefenderAttackCooldown, Health, Nanobot,
+        NanobotBundle, NanobotType, OwnerSwarm, ResolvedCombatFact, Structure, StructureKind,
+        Swarm, SwarmId, SwarmMember, WithinChargerRadius, charger_coverage_system,
+        charger_pulse_system, defender_charge_drain_system, defender_combat_system,
+        reconcile_charge_tuning, reconcile_combat_tuning,
     },
     resources::{ResourceKind, ResourceLedger},
     tuning::Tuning,
@@ -29,11 +28,14 @@ fn combat_edits_change_existing_defender_reach_damage_and_attack_cadence() {
     app.world_mut().spawn((
         NanobotBundle {
             nanobot_type: NanobotType::Defender,
-            swarm_member: top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmMember(SwarmId(1)),
+            swarm_member: SwarmMember(SwarmId(1)),
             ..default()
         },
         Transform::default(),
-        Charge::default(),
+        Charge {
+            current: 0.0,
+            max: 1.0,
+        },
     ));
     let old = app.world().resource::<Tuning>().clone();
     for _ in 0..old.combat.attack_interval_ticks {
@@ -84,15 +86,15 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
     new.combat.attack_interval_ticks = 60;
     new.charge.max_charge = 2.0;
     new.charge.pulse_interval_ticks = 300;
-    new.charge.per_pulse = 0.06;
-    new.charge.empty_damage_interval_ticks = 12;
     new.charge.charger_capacity = 10;
-    new.charge.max_defenders_per_charger = 1;
     let charger = world
-        .spawn(Charger {
-            amount: 90,
-            ..Charger::new(IVec2::ZERO)
-        })
+        .spawn((
+            Charger {
+                amount: 90,
+                ..Charger::new(IVec2::ZERO)
+            },
+            ChargerPulseProgress { ticks_elapsed: 75 },
+        ))
         .id();
     let living = world
         .spawn((
@@ -106,10 +108,6 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
                 max: 1.0,
             },
             DefenderAttackCooldown::new(20),
-            ChargerPulseProgress { ticks_elapsed: 75 },
-            EmptyChargeProgress { ticks_elapsed: 3 },
-            ChargerAssignment { charger },
-            ChargerProgress { charger },
         ))
         .id();
     let dead = world
@@ -149,61 +147,37 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
     );
     assert_eq!(
         world
-            .get::<ChargerPulseProgress>(living)
+            .get::<ChargerPulseProgress>(charger)
             .unwrap()
             .ticks_elapsed,
         150
-    );
-    assert_eq!(
-        world
-            .get::<EmptyChargeProgress>(living)
-            .unwrap()
-            .ticks_elapsed,
-        6
     );
     let buffer = world.get::<Charger>(charger).unwrap();
     assert_eq!(
         (buffer.amount, buffer.capacity, buffer.free_space()),
         (90, 10, 0)
     );
-    assert_eq!(
-        world.get::<ChargerAssignment>(living).unwrap().charger,
-        charger
-    );
-    assert_eq!(
-        world.get::<ChargerProgress>(living).unwrap().charger,
-        charger
-    );
 }
 
 #[test]
-fn supplied_charge_uses_edited_pulses_and_empty_damage_honors_one_tick_interval() {
+fn edited_pulse_interval_and_charge_cost_apply_and_empty_charge_never_damages() {
     let mut app = App::new();
     let mut tuning = Tuning::default();
     tuning.charge.drain_per_tick = 0.002;
     tuning.charge.pulse_interval_ticks = 2;
-    tuning.charge.per_pulse = 0.2;
-    tuning.charge.material_per_pulse = 7;
-    tuning.charge.empty_damage_interval_ticks = 1;
-    tuning.charge.empty_health_damage = 4;
+    tuning.charge.minerals_per_full_charge = 7.0;
     app.insert_resource(tuning)
-        .insert_resource(IntentGrid::new(4, 4))
         .init_resource::<ResourceLedger>()
         .add_systems(
             Update,
             (
                 defender_charge_drain_system,
-                defender_health_loss_when_empty_system,
-                defender_charger_work_system,
+                charger_pulse_system,
+                charger_coverage_system,
             )
                 .chain(),
         );
     let owner = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
     let charger = app
         .world_mut()
         .spawn((
@@ -233,9 +207,6 @@ fn supplied_charge_uses_edited_pulses_and_empty_damage_honors_one_tick_interval(
                 current: 0.5,
                 max: 1.0,
             },
-            ChargerAssignment { charger },
-            ChargerProgress { charger },
-            ChargerPulseProgress::default(),
         ))
         .id();
     let empty = app
@@ -245,6 +216,7 @@ fn supplied_charge_uses_edited_pulses_and_empty_damage_honors_one_tick_interval(
                 nanobot_type: NanobotType::Defender,
                 ..default()
             },
+            Transform::from_xyz(5_000.0, 0.0, 0.0),
             Charge {
                 current: 0.0,
                 max: 1.0,
@@ -259,19 +231,92 @@ fn supplied_charge_uses_edited_pulses_and_empty_damage_honors_one_tick_interval(
         epsilon = 1e-5
     );
     assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 20);
-    assert_eq!(app.world().get::<Health>(empty).unwrap().current, 96);
     app.update();
-    assert_abs_diff_eq!(
-        app.world().get::<Charge>(charging).unwrap().current,
-        0.696,
-        epsilon = 1e-5
+    assert_abs_diff_eq!(app.world().get::<Charge>(charging).unwrap().current, 1.0);
+    assert_eq!(
+        app.world().get::<Charger>(charger).unwrap().amount,
+        16,
+        "restoring 0.504 of a Charge at seven minerals each takes four whole minerals"
     );
-    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 13);
     assert_eq!(
         app.world()
             .resource::<ResourceLedger>()
             .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-        13
+        16
     );
-    assert_eq!(app.world().get::<Health>(empty).unwrap().current, 92);
+    assert_eq!(app.world().get::<Health>(empty).unwrap().current, 100);
+}
+
+/// Damage of the first hit `attacker` lands on a stationary `target` after
+/// both spawn 100 units apart in their own swarms.
+fn first_hit_damage(attacker_charge: f32, target: impl Bundle) -> u32 {
+    let mut app = App::new();
+    let mut tuning = Tuning::default();
+    tuning.combat.cadence_jitter = 0.0;
+    app.insert_resource(tuning)
+        .add_message::<ResolvedCombatFact>()
+        .add_systems(Update, defender_combat_system);
+    let victim = app
+        .world_mut()
+        .spawn((target, Transform::from_xyz(100.0, 0.0, 0.0)))
+        .id();
+    app.world_mut().spawn((
+        NanobotBundle {
+            nanobot_type: NanobotType::Defender,
+            swarm_member: SwarmMember(SwarmId(1)),
+            ..default()
+        },
+        Transform::default(),
+        Charge {
+            current: attacker_charge,
+            max: 1.0,
+        },
+    ));
+    for _ in 0..200 {
+        app.update();
+        let health = app.world().get::<Health>(victim).unwrap();
+        if health.current < health.max {
+            return health.max - health.current;
+        }
+    }
+    panic!("the attacker never hit");
+}
+
+fn defender_target(charge: f32) -> impl Bundle {
+    (
+        NanobotBundle {
+            nanobot_type: NanobotType::Defender,
+            ..default()
+        },
+        Charge {
+            current: charge,
+            max: 1.0,
+        },
+    )
+}
+
+#[test]
+fn any_charge_raises_attack_and_charge_and_charger_radius_raise_defense() {
+    let base_attack = Tuning::default().combat.base_attack;
+    let worker = || NanobotBundle::default();
+    assert_eq!(first_hit_damage(0.0, worker()), base_attack as u32);
+    assert_eq!(
+        first_hit_damage(0.001, worker()),
+        (base_attack * 1.5).round() as u32,
+        "the smallest Charge gives the full attack bonus"
+    );
+
+    let defense = |charge: f32, within_radius: bool| {
+        if within_radius {
+            first_hit_damage(0.0, (defender_target(charge), WithinChargerRadius))
+        } else {
+            first_hit_damage(0.0, defender_target(charge))
+        }
+    };
+    let expected = |defense: f32| (base_attack / (1.0 + defense / 10.0)).round() as u32;
+    let base_defense = Tuning::default().combat.base_defense;
+    assert_eq!(defense(0.0, false), expected(base_defense));
+    assert_eq!(defense(1.0, false), expected(base_defense * 1.5));
+    assert_eq!(defense(0.0, true), expected(base_defense * 1.5));
+    assert_eq!(defense(1.0, true), expected(base_defense * 2.0));
 }

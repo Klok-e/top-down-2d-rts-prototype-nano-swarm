@@ -10,7 +10,7 @@
 //! ProductionFacility, Charger, or the legacy `BuildSite`).
 //!
 //! Each test isolates one demand source -- Gather paint, Build
-//! paint, production demand, and low-Charge Charger service need -- and asserts
+//! paint, production demand, and Defenders outside every Charger radius -- and asserts
 //! that no completed structure of any kind appears without a
 //! Worker building a planned structure first. The last test
 //! covers the "scenario seed structures remain valid" half of
@@ -21,7 +21,7 @@ use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
-    nanobot::{Charge, Charger, PlannedStructure, ProductionFacility, SwarmId},
+    nanobot::{Charger, PlannedStructure, ProductionFacility, SwarmId},
     resources::Stockpile,
 };
 
@@ -38,7 +38,7 @@ enum DemandSource {
     GatherPaint,
     BuildPaint,
     ProductionDemand,
-    ChargerServiceNeed,
+    UncoveredDefenders,
 }
 
 impl DemandSource {
@@ -48,7 +48,7 @@ impl DemandSource {
             DemandSource::GatherPaint => "Gather paint",
             DemandSource::BuildPaint => "Build paint",
             DemandSource::ProductionDemand => "production demand",
-            DemandSource::ChargerServiceNeed => "low-Charge Charger service need",
+            DemandSource::UncoveredDefenders => "Defenders outside every Charger radius",
         }
     }
 }
@@ -314,26 +314,17 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
 }
 
 #[test]
-fn low_charge_need_does_not_instant_spawn_completed_charger() {
-    // Unserved low Charge plans a Charger, not a
+fn uncovered_defenders_do_not_instant_spawn_completed_charger() {
+    // Uncovered Defenders plan a Charger, not a
     // completed one. No other completed support structure
     // appears as a side effect.
     let mut app = common::sim_app_with_charge_planned();
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(0, 0);
     let cell_center = common::cell_world_center(cell);
-    paint_owned(&mut app, cell, IntentKind::Defend);
-    common::spawn_charger_supply(&mut app, swarm, cell_center + 220.0 * Vec2::X);
-    let _defender = {
-        let d = common::spawn_defender_at(&mut app, cell_center);
-        app.world_mut()
-            .entity_mut(d)
-            .get_mut::<Charge>()
-            .expect("Defender has Charge")
-            .current = Tuning::default().charge.low_threshold;
-        d
-    };
+    paint_owned(&mut app, cell, IntentKind::Build);
+    common::spawn_uncovered_defenders(&mut app, cell_center);
 
     for _ in 0..100 {
         app.update();
@@ -351,24 +342,24 @@ fn low_charge_need_does_not_instant_spawn_completed_charger() {
         chargers,
         0,
         "{} must not spawn a completed Charger; got {chargers}",
-        DemandSource::ChargerServiceNeed.name()
+        DemandSource::UncoveredDefenders.name()
     );
     assert_eq!(
         stockpiles,
-        1,
-        "{} must leave the supplied Stockpile count unchanged",
-        DemandSource::ChargerServiceNeed.name()
+        0,
+        "{} must not spawn a completed Stockpile",
+        DemandSource::UncoveredDefenders.name()
     );
     assert_eq!(
         facilities,
         0,
         "{} must not spawn a completed ProductionFacility",
-        DemandSource::ChargerServiceNeed.name()
+        DemandSource::UncoveredDefenders.name()
     );
     assert!(
         plans >= 1,
-        "{} should plan a Charger in the Defend cell; got {plans} plans",
-        DemandSource::ChargerServiceNeed.name()
+        "{} should plan a Charger in the Build cell; got {plans} plans",
+        DemandSource::UncoveredDefenders.name()
     );
 }
 
@@ -402,8 +393,8 @@ fn all_demand_sources_share_zero_completed_structures() {
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::ChargePlugin);
     let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     // Gather cell (with deposit + worker), Build cell
-    // (no swarm demand), and Defend cell (with an unserved
-    // low-Charge Defender). The test paints all three before the first
+    // (no swarm demand), and Defend cell (with Defenders no
+    // Charger covers). The test paints all three before the first
     // tick so every demand source has a chance to fire on
     // the same update.
     let gather_cell = IVec2::new(0, 0);
@@ -424,15 +415,7 @@ fn all_demand_sources_share_zero_completed_structures() {
     let defend_cell = IVec2::new(2, 0);
     let defend_center = common::cell_world_center(defend_cell);
     paint_owned(&mut app, defend_cell, IntentKind::Defend);
-    let _defender = {
-        let d = common::spawn_defender_at(&mut app, defend_center);
-        app.world_mut()
-            .entity_mut(d)
-            .get_mut::<Charge>()
-            .expect("Defender has Charge")
-            .current = Tuning::default().charge.low_threshold;
-        d
-    };
+    common::spawn_uncovered_defenders(&mut app, defend_center);
 
     for _ in 0..3 {
         app.update();
