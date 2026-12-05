@@ -97,8 +97,20 @@ A draining Defender buff. While a Defender has any Charge, it fights with bonus 
 _Avoid_: Ammo, mana, stamina
 
 **Charger**:
-A terminal consumer on owned Build paint that charges friendly Defenders within its radius, paying minerals from its finite local buffer in proportion to the Charge restored. While it is operational and supplied, Defenders within its radius also gain a defense bonus. It is planned where its radius would cover enough of the swarm's Defenders that no friendly radius covers, and receives Maintenance only while a friendly Defender is within its radius.
+A support structure on owned Build paint that charges friendly Defenders within its radius while powered, its Power Network paying minerals in proportion to the Charge restored. While it is operational and powered, Defenders within its radius also gain a defense bonus. It is planned where its radius would cover enough of the swarm's Defenders that no friendly radius covers, and receives Maintenance only while a friendly Defender is within its radius.
 _Avoid_: Charge stockpile, instant resupply, resource sink
+
+**Power Station**:
+A terminal consumer that Haulers stock with minerals and that powers its Power Network while it holds them. Each payment for Charge or a produced Nanobot comes from the network's station holding the most minerals, and fractions of a mineral carry over on that station.
+_Avoid_: Generator, battery
+
+**Power Line**:
+A one-cell structure that connects Power Network members. It never blocks movement, ages, or asks for Maintenance, and it does not count toward Swarm Elimination.
+_Avoid_: Cable, wire, conduit
+
+**Power Network**:
+A swarm's completed, operational Power Stations, Power Lines, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
+_Avoid_: Grid, power radius
 
 **Terminal Consumer**:
 An end-of-chain structure that only receives material and never serves as a hauler source. Production facilities and chargers are terminals; stockpiles are not, even when a sink stockpile is the source for the next leg.
@@ -109,7 +121,7 @@ A non-player swarm governed by the same intent, production, logistics, maintenan
 _Avoid_: Enemy AI faction, scripted attackers
 
 **Swarm Elimination**:
-A swarm's loss of all its completed structures, excluding Planned Structures. Any surviving Production Facility, Stockpile, or Charger prevents elimination regardless of production or recovery potential; surviving Nanobots do not.
+A swarm's loss of all its completed structures, excluding Planned Structures. Any surviving Production Facility, Stockpile, Charger, or Power Station prevents elimination regardless of production or recovery potential; surviving Nanobots do not.
 _Avoid_: Production Collapse, population wipeout, king unit death
 
 **Match Outcome**:
@@ -129,7 +141,7 @@ A stable, owner-scoped commitment to build one support structure at one location
 _Avoid_: Blueprint, ghost building, construction order
 
 **Building Footprint**:
-The visible world area reserved by a planned or completed support structure, identical for both forms and excluding overlap with other structures or Resource Deposits. Completed footprints block Nanobot movement; Planned Structures allow passage until clearing, and transient Nanobot occupancy is handled by clearing rather than placement exclusion.
+The visible world area reserved by a planned or completed support structure, identical for both forms and excluding overlap with other structures or Resource Deposits. Completed footprints block Nanobot movement, except a Power Line's; Planned Structures allow passage until clearing, and transient Nanobot occupancy is handled by clearing rather than placement exclusion.
 _Avoid_: Generic sprite size, unit collision
 
 **Structure Clearing**:

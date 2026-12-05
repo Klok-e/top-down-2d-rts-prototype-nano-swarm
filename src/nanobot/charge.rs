@@ -3,7 +3,7 @@
 //! Charge is a buff: a Defender with any Charge left fights with the charged
 //! attack and defense bonuses, and one at zero fights at base strength. Every
 //! pulse an operational Charger restores full Charge to each friendly Defender
-//! within its charging radius, paying minerals from its hauled buffer in
+//! within its charging radius, paying minerals from its power network in
 //! proportion to the Charge restored. Defenders inside that radius also get the
 //! Charger defense bonus. Defenders never travel to Chargers; Defend paint and
 //! Threats decide where they go.
@@ -15,68 +15,28 @@ use crate::nanobot::autonomy::NanobotType;
 use crate::nanobot::combat::damage_divisor;
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember};
 use crate::nanobot::maintenance::SupportCondition;
+use crate::nanobot::power::{PowerNetworks, PowerPayment, is_powered};
 use crate::nanobot::production::OwnerSwarm;
 use crate::nanobot::{CombatIdentity, charger_auto_creation_system, combat_key};
 use crate::resources::{ResourceKind, ResourceLedger};
 use crate::tuning::{ChargeTuning, Tuning, rescale_ticks};
 
 /// A support structure that restores Charge to its swarm's Defenders within
-/// its charging radius. Haulers stock its mineral buffer; freshly completed
-/// Chargers begin empty.
+/// its charging radius while its power network can pay.
 #[derive(Debug, Component, Clone, Copy)]
 #[require(ChargerPulseProgress)]
 pub struct Charger {
     pub cell: IVec2,
-    pub kind: ResourceKind,
-    pub amount: u32,
-    pub capacity: u32,
-    /// Part of a mineral already taken from `amount` and not yet spent on Charge.
-    pub mineral_credit: f32,
     /// A living friendly Defender stands within the charging radius.
     pub defender_in_radius: bool,
 }
 
 impl Charger {
-    /// Build a new empty charger in `cell` with default capacity.
     pub fn new(cell: IVec2) -> Self {
-        Self::with_tuning(cell, &Tuning::default())
-    }
-
-    pub fn with_tuning(cell: IVec2, tuning: &Tuning) -> Self {
         Self {
             cell,
-            kind: AUTO_CHARGER_KIND,
-            amount: 0,
-            capacity: tuning.charge.charger_capacity,
-            mineral_credit: 0.0,
             defender_in_radius: false,
         }
-    }
-
-    pub fn has_supply(&self) -> bool {
-        self.amount > 0
-    }
-
-    /// Free capacity for hauler delivery. Mirrors
-    /// [`crate::resources::Stockpile::free_space`] so the same hauler sink
-    /// selection can use both kinds interchangeably.
-    pub fn free_space(&self) -> u32 {
-        self.capacity.saturating_sub(self.amount)
-    }
-
-    /// Pay `minerals` of Charge cost from the credit left by earlier payments
-    /// and whole minerals from the buffer. Returns the whole minerals taken, or
-    /// `None`, leaving the Charger unchanged, when the buffer cannot pay.
-    pub fn pay(&mut self, minerals: f32) -> Option<u32> {
-        let owed = (minerals - self.mineral_credit).max(0.0);
-        let whole = owed.ceil();
-        if whole > self.amount as f32 {
-            return None;
-        }
-        let whole = whole as u32;
-        self.amount -= whole;
-        self.mineral_credit = (self.mineral_credit + whole as f32 - minerals).max(0.0);
-        Some(whole)
     }
 }
 
@@ -87,14 +47,15 @@ pub struct ChargerPulseProgress {
     pub ticks_elapsed: u16,
 }
 
-/// Default kind for an auto-created charger.
-pub const AUTO_CHARGER_KIND: ResourceKind = ResourceKind::Minerals;
-
 /// Whether a Charger can charge Defenders and lend its defense bonus: it is
 /// completed, standing, its Building Footprint is covered by its owner's Build
-/// paint, and it holds minerals.
-pub fn charger_is_operational(charger: &Charger, condition: Option<&SupportCondition>) -> bool {
-    charger.has_supply() && condition.is_some_and(SupportCondition::is_operational)
+/// paint, and its power network is powered.
+pub fn charger_is_operational(
+    charger: Entity,
+    condition: Option<&SupportCondition>,
+    networks: Option<&PowerNetworks>,
+) -> bool {
+    condition.is_some_and(SupportCondition::is_operational) && is_powered(networks, charger)
 }
 
 /// Defender Charge. Only Defenders carry it. `current` is in `[0, max]`; live
@@ -238,7 +199,7 @@ fn living_defenders<'a>(
 
 /// Every `pulse_interval_ticks`, each operational Charger restores full Charge
 /// to its swarm's Defenders within `charging_radius` whose Charge is below
-/// full, most depleted first, until its minerals cannot pay for the next one.
+/// full, most depleted first, until its network cannot pay for the next one.
 /// A Defender within several radii is full after the first, so later Chargers
 /// skip it.
 #[allow(clippy::type_complexity)]
@@ -246,7 +207,6 @@ pub fn charger_pulse_system(
     tuning: Res<Tuning>,
     mut chargers: Query<(
         Entity,
-        &mut Charger,
         &mut ChargerPulseProgress,
         &Transform,
         &OwnerSwarm,
@@ -266,19 +226,20 @@ pub fn charger_pulse_system(
         With<Nanobot>,
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
+    mut power: PowerPayment,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
 ) {
     let interval = tuning.charge.pulse_interval_ticks;
     let mut pulsing = Vec::new();
-    for (entity, charger, mut pulse, transform, owner, condition, identity) in &mut chargers {
+    for (entity, mut pulse, transform, owner, condition, identity) in &mut chargers {
         pulse.ticks_elapsed = pulse.ticks_elapsed.saturating_add(1);
         if pulse.ticks_elapsed < interval {
             continue;
         }
         pulse.ticks_elapsed = 0;
         if let Ok(&swarm) = swarms.get(owner.0)
-            && charger_is_operational(&charger, condition)
+            && condition.is_some_and(SupportCondition::is_operational)
         {
             pulsing.push((
                 combat_key(entity, identity),
@@ -310,15 +271,22 @@ pub fn charger_pulse_system(
                 (!charge.is_full()).then_some((charge.current, defender.key, defender.entity))
             })
             .collect::<Vec<_>>();
+        if in_radius.is_empty() {
+            continue;
+        }
+        if !power.is_powered(entity) {
+            power.short(entity);
+            continue;
+        }
         in_radius.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let (_, mut charger, ..) = chargers.get_mut(entity).expect("pulsing Charger exists");
         let mut restored = false;
         let mut spent = 0;
         for (_, _, defender) in in_radius {
             let mut charge = defenders.get_mut(defender).expect("living Defender").6;
-            let Some(minerals) =
-                charger.pay(charge.missing_share() * tuning.charge.minerals_per_full_charge)
-            else {
+            let Some(minerals) = power.pay(
+                entity,
+                charge.missing_share() * tuning.charge.minerals_per_full_charge,
+            ) else {
                 break;
             };
             spent += minerals;
@@ -326,7 +294,7 @@ pub fn charger_pulse_system(
             restored = true;
         }
         if spent > 0 {
-            ledger.consume_for_charge(swarm, charger.kind, spent);
+            ledger.consume_for_charge(swarm, ResourceKind::Minerals, spent);
         }
         if let Some(counters) = counters.as_deref_mut() {
             if spent > 0 {
@@ -347,6 +315,7 @@ pub fn charger_coverage_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     mut chargers: Query<(
+        Entity,
         &mut Charger,
         &Transform,
         &OwnerSwarm,
@@ -365,16 +334,17 @@ pub fn charger_coverage_system(
     >,
     marked: Query<Entity, With<WithinChargerRadius>>,
     swarms: Query<&SwarmId, With<Swarm>>,
+    networks: Option<Res<PowerNetworks>>,
 ) {
     let radius_squared = tuning.charge.charging_radius.powi(2);
     let living = living_defenders(defenders.iter());
     let mut supported = vec![false; living.len()];
-    for (mut charger, transform, owner, condition) in &mut chargers {
+    for (entity, mut charger, transform, owner, condition) in &mut chargers {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
         let center = transform.translation.truncate();
-        let operational = charger_is_operational(&charger, condition);
+        let operational = charger_is_operational(entity, condition, networks.as_deref());
         let mut any = false;
         for (index, defender) in living.iter().enumerate() {
             if defender.swarm == swarm
@@ -421,9 +391,7 @@ pub fn reconcile_charge_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
             charge.current = fraction * charge.max;
         }
     }
-    let pulse_changed = old.charge.pulse_interval_ticks != new.charge.pulse_interval_ticks;
-    let capacity_changed = old.charge.charger_capacity != new.charge.charger_capacity;
-    if pulse_changed {
+    if old.charge.pulse_interval_ticks != new.charge.pulse_interval_ticks {
         for mut pulse in world.query::<&mut ChargerPulseProgress>().iter_mut(world) {
             pulse.ticks_elapsed = rescale_ticks(
                 u32::from(pulse.ticks_elapsed),
@@ -432,11 +400,6 @@ pub fn reconcile_charge_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
             )
             .min(u32::from(new.charge.pulse_interval_ticks.saturating_sub(1)))
                 as u16;
-        }
-    }
-    if capacity_changed {
-        for mut charger in world.query::<&mut Charger>().iter_mut(world) {
-            charger.capacity = new.charge.charger_capacity;
         }
     }
 }
@@ -520,33 +483,5 @@ mod tests {
         let supported = defender_strength_multiplier(true, true, &tuning);
         assert_abs_diff_eq!(base, 1.0);
         assert!(base < charged && charged < supported);
-    }
-
-    #[test]
-    fn pay_takes_whole_minerals_and_carries_the_fraction() {
-        let mut charger = Charger::new(IVec2::ZERO);
-        charger.amount = 2;
-        assert_eq!(charger.pay(0.5), Some(1));
-        assert_eq!(charger.amount, 1);
-        assert_abs_diff_eq!(charger.mineral_credit, 0.5);
-        assert_eq!(charger.pay(0.25), Some(0));
-        assert_eq!(charger.amount, 1);
-        assert_abs_diff_eq!(charger.mineral_credit, 0.25);
-        assert_eq!(charger.pay(1.5), None, "1.25 owed needs two minerals");
-        assert_eq!(charger.amount, 1);
-        assert_abs_diff_eq!(charger.mineral_credit, 0.25);
-        assert_eq!(charger.pay(1.25), Some(1));
-        assert_eq!(charger.amount, 0);
-        assert_abs_diff_eq!(charger.mineral_credit, 0.0);
-    }
-
-    #[test]
-    fn charger_starts_empty_with_full_capacity() {
-        let tuning = Tuning::default();
-        let charger = Charger::new(IVec2::new(1, -1));
-        assert_eq!(charger.amount, 0);
-        assert_eq!(charger.capacity, tuning.charge.charger_capacity);
-        assert!(!charger.has_supply());
-        assert_eq!(charger.free_space(), tuning.charge.charger_capacity);
     }
 }

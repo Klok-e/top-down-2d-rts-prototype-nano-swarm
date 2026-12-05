@@ -15,9 +15,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
         MaintenanceProgress, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
         OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
         PlannedStructurePlugin, PlannedStructureProgress, PopulationDemand, PopulationDemandPlugin,
-        ProductionPlugin, RegionalAllocationPlugin, StrategicControllerPlugin, Structure, Swarm,
-        SwarmEliminationPlugin, SwarmEliminationState, SwarmId, SwarmMember, TerritorySnapshot,
-        nanobot_death_cleanup_system, world_to_cell,
+        PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, StrategicControllerPlugin,
+        Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState, SwarmId, SwarmMember,
+        TerritorySnapshot, nanobot_death_cleanup_system, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     scenario::spawn_selected_scenario,
@@ -74,6 +74,7 @@ fn default_headless_app() -> App {
         .add_plugins(ProductionPlugin)
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(ChargePlugin)
+        .add_plugins(PowerPlugin)
         .add_plugins(CombatPlugin)
         .add_plugins(StrategicControllerPlugin)
         .add_plugins(RegionalAllocationPlugin)
@@ -518,13 +519,6 @@ fn authored_charger_planning_and_maintenance_follow_defenders_in_radius() {
             .is_some(),
         "the authored Worker should complete the observed-need plan",
     );
-    {
-        let mut charger_entity = app.world_mut().entity_mut(planned_charger);
-        let mut charger = charger_entity
-            .get_mut::<Charger>()
-            .expect("completed plan is a Charger");
-        charger.amount = charger.capacity;
-    }
     app.world_mut()
         .entity_mut(planned_charger)
         .get_mut::<Structure>()
@@ -878,6 +872,62 @@ fn default_front_has_readable_combat_with_radius_charging() {
     assert!(!elimination.is_eliminated(SwarmId::PLAYER));
     assert!(!elimination.is_eliminated(SwarmId(1)));
     assert!(live_defenders(app.world_mut(), SwarmId::PLAYER) > 0);
+}
+
+#[test]
+fn each_swarm_starts_with_a_full_power_station_powering_its_home_facility() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        EDGE_NEIGHBOURS, PowerNetworks, PowerStation, footprint_cells,
+    };
+    let mut app = default_headless_app();
+    app.update();
+    let world = app.world_mut();
+    let stations = world
+        .query::<(Entity, &PowerStation, &OwnerSwarm, &Transform)>()
+        .iter(world)
+        .map(|(entity, station, owner, transform)| (entity, *station, owner.0, *transform))
+        .collect::<Vec<_>>();
+    assert_eq!(stations.len(), 2, "one starting station per swarm");
+    let tuning = world.resource::<Tuning>().clone();
+    for (station, state, owner, transform) in stations {
+        assert_eq!(state.amount, tuning.power.power_station_capacity);
+        let swarm = *world.get::<SwarmId>(owner).unwrap();
+        assert!(
+            world
+                .resource::<IntentGrid>()
+                .cell(world_to_cell(transform.translation.truncate()))
+                .unwrap()
+                .has_owned(IntentKind::Build, swarm),
+            "the station stands on its owner's authored Build paint"
+        );
+        let facility = world
+            .query::<(
+                Entity,
+                &OwnerSwarm,
+                &Transform,
+                &top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility,
+            )>()
+            .iter(world)
+            .find(|(_, facility_owner, ..)| facility_owner.0 == owner)
+            .map(|(entity, _, transform, _)| (entity, *transform))
+            .expect("each swarm has a home facility");
+        let facility_cells = footprint_cells(&facility.1).collect::<Vec<_>>();
+        assert!(
+            footprint_cells(&transform).any(|cell| EDGE_NEIGHBOURS
+                .iter()
+                .any(|step| facility_cells.contains(&(cell + *step)))),
+            "the station shares an edge with the home facility"
+        );
+        let networks = world.resource::<PowerNetworks>();
+        assert!(networks.is_powered(facility.0));
+        assert!(
+            networks
+                .network_of(facility.0)
+                .unwrap()
+                .stations
+                .contains(&station)
+        );
+    }
 }
 
 #[test]

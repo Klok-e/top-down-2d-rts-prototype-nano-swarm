@@ -10,8 +10,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         BUILDING_FOOTPRINT_PADDING, BUILDING_FOOTPRINT_RADIUS, Charge, ChargePlugin, Charger,
-        MaintenancePlugin, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim, Swarm,
-        SwarmId, SwarmMember, completed_visual_color, planned_visual_color,
+        MaintenancePlugin, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
+        PowerStation, Swarm, SwarmId, SwarmMember, completed_visual_color, planned_visual_color,
     },
     resources::{ResourceKind, ResourceLedger},
 };
@@ -126,7 +126,7 @@ fn fewer_uncovered_defenders_than_the_minimum_plan_no_charger() {
 fn defenders_within_a_built_chargers_radius_plan_no_charger() {
     let minimum = Tuning::default().charge.charger_min_uncovered_defenders as usize;
     let (mut app, swarm, cell) = uncovered_group(minimum);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 0);
+    let charger = common::spawn_operational_charger_at(&mut app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -352,11 +352,10 @@ fn a_completed_planned_charger_charges_defenders_within_its_radius() {
             break;
         }
     }
-    // Completed Chargers begin empty; stocking is covered below.
-    app.world_mut()
-        .get_mut::<Charger>(plan)
-        .expect("the plan completes into a Charger")
-        .amount = 20;
+    assert!(
+        app.world().get::<Charger>(plan).is_some(),
+        "the plan completes into a Charger"
+    );
     app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.1;
 
     for _ in 0..Tuning::default().charge.pulse_interval_ticks {
@@ -367,7 +366,6 @@ fn a_completed_planned_charger_charges_defenders_within_its_radius() {
         app.world().get::<Charge>(defender).unwrap().current,
         Tuning::default().charge.max_charge
     );
-    assert!(app.world().get::<Charger>(plan).unwrap().amount < 20);
 }
 
 #[test]
@@ -503,11 +501,6 @@ fn worker_builds_planned_charger_to_completion() {
         charger.cell, cell,
         "completed Charger must record the plan's cell"
     );
-    assert_eq!(charger.amount, 0, "completed Charger must start empty");
-    assert!(
-        !charger.has_supply(),
-        "empty completed Charger cannot supply charge"
-    );
     assert_eq!(
         world
             .resource::<ResourceLedger>()
@@ -537,19 +530,15 @@ fn worker_builds_planned_charger_to_completion() {
 }
 
 #[test]
-fn hauler_delivers_to_completed_planned_charger() {
-    // Acceptance: "Charger logistics support through
-    // physical resources remains intact after
-    // completion." A Hauler can deliver minerals to a
-    // completed Charger that was originally planned and
-    // built by a Worker. The logistics chain does not
-    // care whether the charger was seeded directly or
-    // promoted from a plan.
+fn hauler_delivers_to_a_completed_planned_power_station() {
+    // A Worker builds a planned Power Station, which completes empty, and a
+    // Hauler then stocks it like any terminal consumer.
     let mut app = build_app();
     let cell = IVec2::new(2, 0);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell_center = common::cell_world_center(cell);
-    let plan = common::spawn_planned_charger_at_cell(&mut app, cell);
+    let plan =
+        common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::PowerStation);
     app.world_mut().entity_mut(plan).insert(OwnerSwarm(swarm));
     let _worker = common::spawn_worker_at(&mut app, cell_center + Vec2::X * 68.0);
     // Terminal legs source only from same-swarm Sink stockpiles.
@@ -573,14 +562,13 @@ fn hauler_delivers_to_completed_planned_charger() {
         app.update();
     }
 
-    let world = app.world_mut();
-    let amount = {
-        let mut q = world.query::<&Charger>();
-        let charger = q.iter(world).next().expect("completed Charger must exist");
-        charger.amount
-    };
+    let amount = app
+        .world()
+        .get::<PowerStation>(plan)
+        .expect("the plan completes into a Power Station")
+        .amount;
     assert!(
         amount > 0,
-        "hauler must deliver minerals to initially empty completed Charger; got {amount}"
+        "hauler must deliver minerals to the initially empty Power Station; got {amount}"
     );
 }

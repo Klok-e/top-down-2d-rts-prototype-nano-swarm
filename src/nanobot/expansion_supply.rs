@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    Cargo, Charger, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-    Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
+    Cargo, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion, Nanobot,
+    NanobotType, OwnerSwarm, PowerStation, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
     SwarmMember, charge_upkeep, interaction::CandidateParts,
 };
 
@@ -138,11 +138,11 @@ pub struct ExpansionSupply<'w, 's> {
             Option<&'static SupportCondition>,
         ),
     >,
-    chargers: Query<
+    stations: Query<
         'w,
         's,
         (
-            &'static Charger,
+            &'static PowerStation,
             &'static Transform,
             &'static OwnerSwarm,
             Option<&'static SupportCondition>,
@@ -277,11 +277,11 @@ impl ExpansionSupply<'_, '_> {
         if charge > 0.0 {
             spending.push(charge);
         }
-        let chargers = self
-            .chargers
+        let stations = self
+            .stations
             .iter()
-            .filter_map(|(_, transform, charger_owner, condition)| {
-                (charger_owner.0 == owner && condition.is_none_or(SupportCondition::is_operational))
+            .filter_map(|(_, transform, station_owner, condition)| {
+                (station_owner.0 == owner && condition.is_none_or(SupportCondition::is_operational))
                     .then_some(transform)
             })
             .collect::<Vec<_>>();
@@ -302,10 +302,10 @@ impl ExpansionSupply<'_, '_> {
             if charge == 0.0 {
                 continue;
             }
-            // Until a Charger is available, reserve charge demand where the current economy can use it.
-            let mut connected = !source.spending.is_empty() && chargers.is_empty();
-            let mut pending = !source.pending_spending.is_empty() && chargers.is_empty();
-            for terminal in &chargers {
+            // Until a Power Station is available, reserve charge demand where the current economy can use it.
+            let mut connected = !source.spending.is_empty() && stations.is_empty();
+            let mut pending = !source.pending_spending.is_empty() && stations.is_empty();
+            for terminal in &stations {
                 match can_supply(&self.navigation, source, terminal) {
                     Some(true) => {
                         connected = true;

@@ -56,6 +56,11 @@ pub enum PlannedKind {
     /// Completes into a [`crate::nanobot::Charger`] planned in owned Build paint
     /// where its radius would cover Defenders that no Charger covers.
     Charger,
+    /// Completes into a [`crate::nanobot::PowerStation`] that powers its network.
+    PowerStation,
+    /// Completes into a [`crate::nanobot::PowerLine`] that connects network
+    /// members and never blocks movement.
+    PowerLine,
 }
 
 impl PlannedKind {
@@ -67,12 +72,14 @@ impl PlannedKind {
             PlannedKind::SinkStockpile => 1,
             PlannedKind::ProductionFacility => 2,
             PlannedKind::Charger => 3,
+            PlannedKind::PowerStation => 4,
+            PlannedKind::PowerLine => 5,
         }
     }
 
     /// Number of distinct planned kinds the foundation slice
     /// models.
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 6;
 
     /// Every planned kind in stable declaration order. Useful
     /// for tests and future "iterate every kind" loops.
@@ -81,12 +88,18 @@ impl PlannedKind {
         PlannedKind::SinkStockpile,
         PlannedKind::ProductionFacility,
         PlannedKind::Charger,
+        PlannedKind::PowerStation,
+        PlannedKind::PowerLine,
     ];
 
     pub(crate) const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile | Self::ProductionFacility | Self::Charger => IntentKind::Build,
+            Self::SinkStockpile
+            | Self::ProductionFacility
+            | Self::Charger
+            | Self::PowerStation
+            | Self::PowerLine => IntentKind::Build,
         }
     }
 
@@ -95,13 +108,23 @@ impl PlannedKind {
     pub const fn footprint_cells(self) -> u32 {
         match self {
             PlannedKind::ProductionFacility => 3,
-            PlannedKind::SourceStockpile | PlannedKind::SinkStockpile | PlannedKind::Charger => 1,
+            PlannedKind::SourceStockpile
+            | PlannedKind::SinkStockpile
+            | PlannedKind::Charger
+            | PlannedKind::PowerStation
+            | PlannedKind::PowerLine => 1,
         }
     }
 
     /// Half the side length of this kind's Building Footprint in world units.
     pub const fn footprint_half_extent(self) -> f32 {
         self.footprint_cells() as f32 * crate::navigation::CELL_WIDTH / 2.0
+    }
+
+    /// Whether the completed structure blocks movement and needs Structure
+    /// Clearing. Power Lines lie flat under traffic.
+    pub const fn blocks_movement(self) -> bool {
+        !matches!(self, PlannedKind::PowerLine)
     }
 
     /// The aligned whole-cell transform of this kind's footprint near `position`.
@@ -176,7 +199,7 @@ struct SinkDemandSite {
 /// [`super::sink_break_even_margin`]. A Sink pays while it does so for at least
 /// one own facility whose zone contains it; one that pays for none gets no
 /// Maintenance or new material and decays. A Planned Sink is still built.
-/// Chargers accept direct delivery and do not create Sink demand. Runs on the
+/// Chargers and power structures do not create Sink demand. Runs on the
 /// allocation cadence because it computes walking paths.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn sink_stockpile_demand_system(
@@ -205,7 +228,7 @@ pub fn sink_stockpile_demand_system(
         ),
         With<ProductionFacility>,
     >,
-    chargers: Query<(&Transform, Option<&OwnerSwarm>), With<crate::nanobot::Charger>>,
+    terminals: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
 ) {
@@ -254,11 +277,9 @@ pub fn sink_stockpile_demand_system(
             });
         }
     }
-    // Chargers are direct-delivery terminals fed by haulers;
-    // they deliberately do not create Sink Stockpile demand.
-    // They stay in the obstacle list above so facility-side
-    // sink plans cannot overlap them.
-    for (transform, _) in &chargers {
+    // Chargers and power structures create no Sink Stockpile demand. They
+    // stay in the obstacle list so facility-side sink plans cannot overlap them.
+    for transform in &terminals {
         obstacles.push(Obstacle::structure(transform));
     }
     demand_sites.sort_by_key(|site| (site.cell.x, site.cell.y, site.facility));
@@ -426,9 +447,11 @@ mod tests {
                 PlannedKind::SinkStockpile,
                 PlannedKind::ProductionFacility,
                 PlannedKind::Charger,
+                PlannedKind::PowerStation,
+                PlannedKind::PowerLine,
             ]
         );
-        assert_eq!(PlannedKind::COUNT, 4);
+        assert_eq!(PlannedKind::COUNT, 6);
         assert_eq!(PlannedKind::default(), PlannedKind::SourceStockpile);
         for (expected_index, kind) in PlannedKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), expected_index);

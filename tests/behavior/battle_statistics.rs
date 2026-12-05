@@ -878,7 +878,7 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
 fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
-            Cargo, Charger, OwnerSwarm, ProductionFacility, Structure, StructureKind,
+            Cargo, OwnerSwarm, PowerStation, ProductionFacility, Structure, StructureKind,
             structure_degradation_system,
         },
         resources::{ResourceKind, ResourceLedger},
@@ -901,9 +901,13 @@ fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
     let mut facility = ProductionFacility::new();
     facility.input_amount = 12;
     world.spawn((facility, owner));
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 7;
-    world.spawn((charger, owner));
+    world.spawn((
+        PowerStation {
+            amount: 7,
+            ..PowerStation::with_tuning(&Tuning::default())
+        },
+        owner,
+    ));
     world
         .resource_mut::<ResourceLedger>()
         .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 62);
@@ -1209,11 +1213,12 @@ fn battle_samples_record_the_gather_quota_inputs() {
         .spawn((facility, owner, Transform::from_xyz(-300.0, 0.0, 0.0)));
     advance(&mut app, 60);
 
-    // One facility at default tuning spends 40 minerals per 10 s cycle.
+    // One facility at default tuning spends 40 minerals and one of power per
+    // 10 s cycle.
     let tuning = Tuning::default();
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["spending_capacity"], 4.0);
-    assert_eq!(row["reserve_target"], 40);
+    assert!((row["spending_capacity"].as_f64().unwrap() - 4.1).abs() < 1e-5);
+    assert_eq!(row["reserve_target"], 41);
     // The stockpile is 600 units from the facility, a delivery longer than
     // the reserve horizon at default tuning, so it counts in part.
     let weighted = (30.0 * reserve_weight(&tuning, Some(600.0))).round() as u64;
@@ -1228,30 +1233,37 @@ fn battle_samples_record_the_gather_quota_inputs() {
 }
 
 #[test]
-fn charger_samples_count_operational_stocked_chargers_per_owner() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{OwnerSwarm, Structure};
+fn charger_samples_count_operational_powered_chargers_per_owner() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{OwnerSwarm, PowerPlugin, Structure};
 
     let mut app = common::minimal_app();
+    app.add_plugins(PowerPlugin);
     record_battle(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let charger = |app: &mut App, cell, amount, owner| {
-        let charger = common::spawn_operational_charger_at(app, cell, amount);
+    // A Charger with a station of `minerals` touching it from below, if any.
+    let charger = |app: &mut App, cell, minerals: Option<u32>, owner| {
+        let charger = common::spawn_operational_charger_at(app, cell);
         app.world_mut()
             .entity_mut(charger)
             .insert(OwnerSwarm(owner));
+        if let Some(minerals) = minerals {
+            let below = common::cell_world_center(cell) - Vec2::Y * 72.0;
+            common::spawn_power_station(app, owner, below, minerals);
+        }
         charger
     };
-    charger(&mut app, IVec2::ZERO, 5, player);
-    charger(&mut app, IVec2::X, 100, player);
-    charger(&mut app, IVec2::Y, 0, player);
-    let suspended = charger(&mut app, IVec2::NEG_Y, 100, player);
+    charger(&mut app, IVec2::ZERO, Some(5), player);
+    charger(&mut app, IVec2::X, Some(100), player);
+    charger(&mut app, IVec2::new(0, 2), Some(0), player);
+    charger(&mut app, IVec2::new(2, 2), None, player);
+    let suspended = charger(&mut app, IVec2::new(4, 0), Some(100), player);
     app.world_mut()
         .get_mut::<Structure>(suspended)
         .unwrap()
         .paint_suspended = true;
-    charger(&mut app, IVec2::ONE, 1, opponent);
+    charger(&mut app, IVec2::new(6, 6), Some(1), opponent);
 
     for _ in 0..61 {
         app.update();

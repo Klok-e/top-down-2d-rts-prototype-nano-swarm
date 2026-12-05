@@ -29,34 +29,38 @@ fn install_empty_reachability(app: &mut App) {
 }
 
 #[test]
-fn uncovered_defenders_get_a_charger_that_is_built_stocked_and_charges_them() {
+fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{
-            Charge, Charger, HaulerAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
-            PlannedStructureClaim,
+            Charge, Charger, MaintenancePlugin, PlannedKind, PlannedStructure, PowerLine,
+            PowerNetworks, PowerPlugin, PowerStation, configure_structure_paint, nav_cell_center,
         },
-        resources::Stockpile,
     };
 
     let mut app = common::sim_app_with_charge_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(MaintenancePlugin);
-    let home_cell = IVec2::new(0, -3);
-    let home = common::cell_world_center(home_cell);
+        .add_plugins((MaintenancePlugin, PowerPlugin));
+    configure_structure_paint(&mut app);
+    let home = common::cell_world_center(IVec2::new(0, -3));
     let swarm = common::spawn_swarm_at(&mut app, home);
     install_empty_reachability(&mut app);
-    let opening_position = Vec2::new(ZONE_BLOCK_SIZE + 28.0, ZONE_BLOCK_SIZE / 2.0);
-    let worker = common::spawn_worker_at(&mut app, opening_position - 90.0 * Vec2::Y);
-    let source_position = opening_position + 148.0 * Vec2::X;
-    let stockpile = common::spawn_owned_source(&mut app, swarm, source_position, 60, 60);
-    let hauler = common::spawn_hauler_at(&mut app, source_position + 90.0 * Vec2::X);
-
+    for cell in [IVec2::ZERO, IVec2::X] {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Build,
+            SwarmId::PLAYER,
+        );
+    }
+    let station = common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::ONE), 20);
+    let front = Vec2::new(ZONE_BLOCK_SIZE * 1.5, ZONE_BLOCK_SIZE / 2.0);
+    for offset in [Vec2::new(-200.0, -150.0), Vec2::new(-200.0, 150.0)] {
+        common::spawn_worker_at(&mut app, front + offset);
+    }
     let charge = {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.construction.work_ticks = 300;
         tuning.logistics.material_work_ticks = 24;
-        tuning.logistics.bot_speed = 5.0;
         tuning.charge.drain_per_tick = 0.1;
         tuning.charge.pulse_interval_ticks = 120;
         tuning.charge.max_charge = 360.0;
@@ -65,36 +69,38 @@ fn uncovered_defenders_get_a_charger_that_is_built_stocked_and_charges_them() {
             ..Charge::with_tuning(&tuning)
         }
     };
-    let defenders = common::spawn_uncovered_defenders(&mut app, opening_position);
+    let defenders = common::spawn_uncovered_defenders(&mut app, front);
     for &defender in &defenders {
         *app.world_mut().get_mut::<Charge>(defender).unwrap() = charge;
     }
-    for cell in [IVec2::ZERO, IVec2::X] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
-    }
-    let find_plan = |app: &mut App, except: Option<Entity>| {
+    let planned = |app: &mut App, kind: PlannedKind| {
         let world = app.world_mut();
         world
             .query::<(Entity, &PlannedStructure)>()
             .iter(world)
-            .find_map(|(entity, plan)| {
-                (Some(entity) != except && plan.kind == PlannedKind::Charger).then_some(entity)
-            })
+            .filter(|(_, plan)| plan.kind == kind)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>()
     };
-    let plan = (0..120)
+
+    let charger = (0..120)
         .find_map(|_| {
             app.update();
-            find_plan(&mut app, None)
+            planned(&mut app, PlannedKind::Charger).first().copied()
         })
         .expect("Defenders outside every Charger radius must plan a Charger");
+    let lines = (0..60)
+        .map(|_| {
+            app.update();
+            planned(&mut app, PlannedKind::PowerLine)
+        })
+        .find(|lines| !lines.is_empty())
+        .expect("a Charger no station powers must plan a line path");
+    assert!(
+        planned(&mut app, PlannedKind::PowerStation).is_empty(),
+        "a path to the stocked station exists, so no station is planned"
+    );
 
-    let mut was_empty_charger = false;
-    let mut saw_worker_claim = false;
-    let mut delivered = false;
     let charges = |app: &App| {
         defenders
             .iter()
@@ -102,54 +108,40 @@ fn uncovered_defenders_get_a_charger_that_is_built_stocked_and_charges_them() {
             .collect::<Vec<_>>()
     };
     let mut previous = charges(&app);
-    for tick in 0..1800 {
+    for tick in 0..4000 {
         app.update();
-        let world = app.world();
-        if let Some(charger) = world.get::<Charger>(plan) {
-            was_empty_charger |= charger.amount == 0;
-            delivered |=
-                charger.amount > 0 && world.get::<Stockpile>(stockpile).unwrap().amount < 60;
-        } else {
-            assert!(
-                world.get::<PlannedStructure>(plan).is_some(),
-                "the original plan was lost"
-            );
-        }
-        saw_worker_claim |= world
-            .get::<PlannedStructureClaim>(worker)
-            .is_some_and(|claim| claim.target == plan);
-        assert!(
-            find_plan(&mut app, Some(plan)).is_none(),
-            "duplicate Charger plan at tick {tick}, haul: {:?}",
-            app.world().get::<HaulerAssignment>(hauler),
-        );
         let current = charges(&app);
         if current.iter().zip(&previous).any(|(now, then)| now > then) {
-            assert!(saw_worker_claim && was_empty_charger && delivered);
-            let center = app
-                .world()
-                .get::<Transform>(plan)
-                .unwrap()
-                .translation
-                .truncate();
-            let radius = app.world().resource::<Tuning>().charge.charging_radius;
-            for (&defender, charge) in defenders.iter().zip(current) {
-                let position = app
-                    .world()
-                    .get::<Transform>(defender)
-                    .unwrap()
-                    .translation
-                    .truncate();
-                if position.distance(center) <= radius {
-                    assert_eq!(charge, 360.0, "one pulse charges every Defender in reach");
-                }
+            let world = app.world();
+            assert!(world.get::<Charger>(charger).is_some());
+            for &line in &lines {
+                assert!(
+                    world.get::<PowerLine>(line).is_some(),
+                    "every planned line was built before the first pulse"
+                );
             }
+            assert!(world.resource::<PowerNetworks>().is_powered(charger));
+            assert!(
+                world.get::<PowerStation>(station).unwrap().amount < 20,
+                "the station pays for the Charge"
+            );
+            assert_eq!(
+                planned(&mut app, PlannedKind::PowerLine).len(),
+                0,
+                "no lines were planned twice"
+            );
             return;
         }
+        assert_eq!(
+            planned(&mut app, PlannedKind::Charger).len(),
+            usize::from(app.world().get::<Charger>(charger).is_none()),
+            "duplicate Charger plan at tick {tick}"
+        );
         previous = current;
     }
     panic!(
-        "no charging pulse, completed empty Charger: {was_empty_charger}, delivered: {delivered}"
+        "no charging pulse; Charger built: {}",
+        app.world().get::<Charger>(charger).is_some()
     );
 }
 

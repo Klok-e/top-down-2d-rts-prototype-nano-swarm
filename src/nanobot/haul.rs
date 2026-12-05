@@ -2,7 +2,7 @@
 //!
 //! Haulers move large physical loads between logistics buffers:
 //! source stockpiles, sink stockpiles, and terminal consumers
-//! (production facilities / chargers). Deposits are worker-only
+//! (production facilities / stations). Deposits are worker-only
 //! sources under the tiered logistics model; legacy manual hauler
 //! assignments can still drain them defensively for tests.
 
@@ -15,9 +15,9 @@ use bevy::prelude::*;
 use crate::nanobot::{
     Cargo, InteractionRegion, LogisticsReservation, OwnerSwarm, ProductionFacility,
     SupportCondition,
-    charge::Charger,
     components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember},
     logistics_leg::{Destination, DestinationRole},
+    power::PowerStation,
 };
 use crate::navigation::{ConnectivityStatus, Navigation, RouteGoal};
 use crate::resources::{
@@ -79,7 +79,7 @@ pub fn hauler_arrive_source_system(
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: Query<(&Stockpile, &Transform)>,
-    chargers: Query<(&Charger, &Transform)>,
+    stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
 ) {
     for (entity, transform, assignment, reservation) in &haulers {
@@ -91,7 +91,7 @@ pub fn hauler_arrive_source_system(
             InteractionRegion::deposit(t, d.radius)
         } else if let Ok((_, t)) = stockpiles.get(assignment.source) {
             InteractionRegion::structure(t)
-        } else if let Ok((_, t)) = chargers.get(assignment.source) {
+        } else if let Ok((_, t)) = stations.get(assignment.source) {
             InteractionRegion::structure(t)
         } else {
             // Source entity disappeared; drop the assignment and
@@ -146,7 +146,7 @@ pub fn hauler_load_system(
     >,
     mut deposits: Query<(&mut ResourceDeposit, &Transform)>,
     mut source_stockpiles: Query<(&mut Stockpile, &Transform)>,
-    source_chargers: Query<(&Charger, &Transform)>,
+    source_stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
@@ -191,7 +191,7 @@ pub fn hauler_load_system(
             )
         } else {
             (
-                source_chargers
+                source_stations
                     .get(assignment.source)
                     .ok()
                     .map(|(_, target)| InteractionRegion::structure(target)),
@@ -286,7 +286,7 @@ pub fn hauler_load_system(
             continue;
         }
 
-        if source_chargers.get(assignment.source).is_ok() {
+        if source_stations.get(assignment.source).is_ok() {
             finish_reservation(reservation.as_deref_mut(), cargo.amount);
             transition_to_carrying(&mut commands, entity, cargo.amount);
             continue;
@@ -371,7 +371,7 @@ fn valid_destination_region(
         Option<&SinkUpkeep>,
     )>,
     facilities: &Query<(Entity, &ProductionFacility, &Transform, Option<&OwnerSwarm>)>,
-    chargers: &Query<(Entity, &Charger, &Transform, Option<&OwnerSwarm>)>,
+    stations: &Query<(Entity, &PowerStation, &Transform, Option<&OwnerSwarm>)>,
     swarms: &Query<&SwarmId, With<Swarm>>,
     conditions: &Query<&SupportCondition>,
     tuning: &Tuning,
@@ -404,17 +404,17 @@ fn valid_destination_region(
                 transform,
                 facility.claimable_capacity(tuning),
             )
-        } else if let Ok((_, charger, transform, owner)) = chargers.get(destination) {
+        } else if let Ok((_, station, transform, owner)) = stations.get(destination) {
             (
                 Destination {
-                    kind: charger.kind,
-                    role: DestinationRole::Charger,
-                    free_space: charger.free_space(),
+                    kind: station.kind,
+                    role: DestinationRole::PowerStation,
+                    free_space: station.free_space(),
                     owner: logistics_owner(owner, swarms),
                     accepts_fill: true,
                 },
                 transform,
-                charger.capacity,
+                station.capacity,
             )
         } else {
             return None;
@@ -458,7 +458,7 @@ pub fn hauler_reroute_system(
         Option<&SinkUpkeep>,
     )>,
     facilities: Query<(Entity, &ProductionFacility, &Transform, Option<&OwnerSwarm>)>,
-    chargers: Query<(Entity, &Charger, &Transform, Option<&OwnerSwarm>)>,
+    stations: Query<(Entity, &PowerStation, &Transform, Option<&OwnerSwarm>)>,
     conditions: Query<&SupportCondition>,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
@@ -500,7 +500,7 @@ pub fn hauler_reroute_system(
                 incoming,
                 &stockpiles,
                 &facilities,
-                &chargers,
+                &stations,
                 &swarms,
                 &conditions,
                 &tuning,
@@ -526,7 +526,7 @@ pub fn hauler_reroute_system(
             .iter()
             .map(|(e, ..)| e)
             .chain(facilities.iter().map(|(e, ..)| e))
-            .chain(chargers.iter().map(|(e, ..)| e))
+            .chain(stations.iter().map(|(e, ..)| e))
         {
             let is_stockpile = stockpiles.contains(candidate);
             let ordinary = (role != StockpileRole::Sink || !is_stockpile)
@@ -580,9 +580,9 @@ pub fn hauler_reroute_system(
                     .map(|(_, facility, ..)| facility.claimable_space(&tuning))
             })
             .or_else(|_| {
-                chargers
+                stations
                     .get(destination)
-                    .map(|(_, charger, ..)| charger.free_space())
+                    .map(|(_, station, ..)| station.free_space())
             })
             .unwrap_or_default();
         let claim = cargo.amount.min(
@@ -656,7 +656,7 @@ pub fn hauler_carry_assign_system(
         Option<&SinkUpkeep>,
     )>,
     facilities: Query<(Entity, &ProductionFacility, &Transform, Option<&OwnerSwarm>)>,
-    chargers: Query<(Entity, &Charger, &Transform, Option<&OwnerSwarm>)>,
+    stations: Query<(Entity, &PowerStation, &Transform, Option<&OwnerSwarm>)>,
     conditions: Query<&SupportCondition>,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
@@ -689,7 +689,7 @@ pub fn hauler_carry_assign_system(
             incoming,
             &stockpiles,
             &facilities,
-            &chargers,
+            &stations,
             &swarms,
             &conditions,
             &tuning,
@@ -744,7 +744,7 @@ pub fn hauler_delivery_system(
         &Transform,
         Option<&OwnerSwarm>,
     )>,
-    mut chargers: Query<(Entity, &mut Charger, &Transform, Option<&OwnerSwarm>)>,
+    mut stations: Query<(Entity, &mut PowerStation, &Transform, Option<&OwnerSwarm>)>,
     conditions: Query<&SupportCondition>,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
@@ -785,7 +785,7 @@ pub fn hauler_delivery_system(
             incoming,
             &stockpiles.as_readonly(),
             &facilities.as_readonly(),
-            &chargers.as_readonly(),
+            &stations.as_readonly(),
             &swarms,
             &conditions,
             &tuning,
@@ -819,9 +819,9 @@ pub fn hauler_delivery_system(
             let actual = transfer_limit.min(facility.input_free_space());
             facility.input_amount += actual;
             actual
-        } else if let Ok((_, mut charger, _, _)) = chargers.get_mut(assignment.sink) {
-            let actual = transfer_limit.min(charger.free_space());
-            charger.amount += actual;
+        } else if let Ok((_, mut station, _, _)) = stations.get_mut(assignment.sink) {
+            let actual = transfer_limit.min(station.free_space());
+            station.amount += actual;
             actual
         } else {
             0

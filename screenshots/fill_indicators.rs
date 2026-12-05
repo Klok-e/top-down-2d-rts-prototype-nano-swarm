@@ -6,8 +6,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, HaulerLoad, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD,
+        HaulerLoad, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PowerStation, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD,
         StrategicController, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
         completed_visual_color, planned_visual_color,
     },
@@ -236,9 +236,13 @@ fn spawn_planned(world: &mut World, pos: Vec2) -> Entity {
 }
 
 fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 25;
-    charger.capacity = 100;
+    let charger = PowerStation {
+        amount: 25,
+        capacity: 100,
+        ..PowerStation::with_tuning(
+            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
+        )
+    };
     let mut condition = Structure::new(StructureKind::Basic);
     condition.health = 60;
     world

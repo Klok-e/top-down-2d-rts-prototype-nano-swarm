@@ -2,10 +2,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas,
-        NanobotType, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmId,
-        SwarmMember, charge_upkeep, charger_pulse_system, defender_charge_drain_system,
-        gather_quota, gather_worker_slots, spending_capacity,
+        Charge, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType,
+        OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, Structure,
+        Swarm, SwarmId, SwarmMember, charge_upkeep, charger_pulse_system,
+        defender_charge_drain_system, gather_quota, gather_quota_system, gather_worker_slots,
+        power_network_system, spending_capacity,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
@@ -215,18 +216,27 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
         tuning.charge.minerals_per_full_charge = 6.0;
         tuning.charge.pulse_interval_ticks = 10;
     }
-    app.add_systems(
-        Update,
-        (defender_charge_drain_system, charger_pulse_system).chain(),
-    );
+    app.init_resource::<PowerNetworks>()
+        .add_systems(
+            FixedUpdate,
+            power_network_system.before(gather_quota_system),
+        )
+        .add_systems(
+            Update,
+            (defender_charge_drain_system, charger_pulse_system).chain(),
+        );
+    // Each Charger has its own Power Station touching it from below.
+    let powered_charger = |app: &mut App, cell: IVec2, minerals| {
+        let charger = common::spawn_supplied_charger(app, swarm, SwarmId::PLAYER, cell);
+        let below = common::cell_world_center(cell) - Vec2::Y * 72.0;
+        (
+            charger,
+            common::spawn_power_station(app, swarm, below, minerals),
+        )
+    };
     let cell = IVec2::new(1, 0);
-    let charger = common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, cell);
-    let new_cell = IVec2::new(2, 0);
-    let new_charger = common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, new_cell);
-    app.world_mut()
-        .get_mut::<Charger>(new_charger)
-        .unwrap()
-        .amount = 0;
+    let (charger, _) = powered_charger(&mut app, cell, 1_000);
+    let (new_charger, new_station) = powered_charger(&mut app, IVec2::new(2, 0), 0);
     let defender =
         common::spawn_defender_at(&mut app, common::cell_world_center(cell) + Vec2::X * 68.0);
     app.world_mut().entity_mut(defender).insert(Charge {
@@ -247,7 +257,7 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
     };
     let set_stock = |app: &mut App, amount| {
         app.world_mut()
-            .get_mut::<Charger>(new_charger)
+            .get_mut::<PowerStation>(new_station)
             .unwrap()
             .amount = amount;
         app.update();
@@ -261,19 +271,19 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
     let measured = demand(&app);
     assert!(
         measured > 0.0 && measured < upkeep / 2.0,
-        "a Charger awaiting its first delivery is not dry: {measured} against {upkeep}"
+        "a Charger awaiting its first power is not dry: {measured} against {upkeep}"
     );
 
     set_stock(&mut app, 5);
     assert!(demand(&app) < upkeep / 2.0);
     set_stock(&mut app, 0);
-    assert_eq!(demand(&app), upkeep, "a stocked Charger ran dry");
+    assert_eq!(demand(&app), upkeep, "a powered Charger lost its power");
 
     set_stock(&mut app, 5);
     for _ in 0..CYCLE_TICKS {
         app.update();
     }
-    assert!(demand(&app) < upkeep / 2.0, "supplied for a whole cycle");
+    assert!(demand(&app) < upkeep / 2.0, "powered for a whole cycle");
 
     let set_paint_suspended = |app: &mut App, suspended| {
         for charger in [charger, new_charger] {
@@ -300,7 +310,7 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
     app.world_mut().despawn(charger);
     app.world_mut().despawn(new_charger);
     app.update();
-    assert_eq!(demand(&app), upkeep, "no operational Charger");
+    assert_eq!(demand(&app), upkeep, "no powered Charger");
 }
 
 #[test]

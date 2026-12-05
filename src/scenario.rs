@@ -21,7 +21,7 @@ use crate::{
     },
     resources::{ResourceDeposit, ResourceKind},
     strategic_runtime::{ControllerTelemetry, DefaultController},
-    structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
+    structure_sprites::{POWER_STATION_TEXTURE, PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
 mod layout;
@@ -173,7 +173,7 @@ fn economy_initial_intents(
 
 fn spawn_player_scenario(
     commands: &mut Commands<'_, '_>,
-    facility_texture: &Handle<Image>,
+    textures: &HomeTextures,
     grid: &mut IntentGrid,
     reachability: &SwarmReachabilityMap,
     setup: LayoutSetup,
@@ -228,7 +228,7 @@ fn spawn_player_scenario(
     for cell in setup.neutral_deposits {
         spawn_deposit(commands, None, cell_origin(cell));
     }
-    spawn_production_facility(commands, swarm, facility_pos, facility_texture, tuning);
+    spawn_home_power(commands, swarm, facility_pos, -1.0, textures, tuning);
     Ok(())
 }
 
@@ -239,7 +239,7 @@ pub fn spawn_sandbox_resources(commands: &mut Commands<'_, '_>) {
 
 fn spawn_opponent_scenario(
     commands: &mut Commands<'_, '_>,
-    facility_texture: &Handle<Image>,
+    textures: &HomeTextures,
     grid: &mut IntentGrid,
     reachability: &SwarmReachabilityMap,
     opponent_swarm_id: SwarmId,
@@ -284,7 +284,7 @@ fn spawn_opponent_scenario(
     );
 
     spawn_deposit(commands, Some(opponent), deposit_pos);
-    spawn_production_facility(commands, opponent, facility_pos, facility_texture, tuning);
+    spawn_home_power(commands, opponent, facility_pos, 1.0, textures, tuning);
     Ok(())
 }
 
@@ -347,13 +347,44 @@ fn spawn_deposit(commands: &mut Commands<'_, '_>, owner: Option<Entity>, world_p
     }
 }
 
+struct HomeTextures {
+    facility: Handle<Image>,
+    power_station: Handle<Image>,
+}
+
+/// Spawn the home Production Facility and a full Power Station edge-adjacent
+/// to its footprint on the side `vertical` points to.
+fn spawn_home_power(
+    commands: &mut Commands<'_, '_>,
+    owner: Entity,
+    facility_pos: Vec2,
+    vertical: f32,
+    textures: &HomeTextures,
+    tuning: &crate::tuning::Tuning,
+) {
+    let facility =
+        spawn_production_facility(commands, owner, facility_pos, &textures.facility, tuning);
+    let station_offset = PlannedKind::ProductionFacility.footprint_half_extent()
+        + PlannedKind::PowerStation.footprint_half_extent();
+    let station = PlannedKind::PowerStation.footprint_transform(
+        (facility.translation.truncate() + Vec2::Y * vertical * station_offset)
+            .extend(GAMEPLAY_SPRITE_Z),
+    );
+    commands.spawn((
+        crate::nanobot::PowerStation::full(tuning),
+        OwnerSwarm(owner),
+        StructureVisual::completed(PlannedKind::PowerStation)
+            .components(textures.power_station.clone(), station),
+    ));
+}
+
 fn spawn_production_facility(
     commands: &mut Commands<'_, '_>,
     owner: Entity,
     world_pos: Vec2,
     texture: &Handle<Image>,
     tuning: &crate::tuning::Tuning,
-) {
+) -> Transform {
     let transform =
         PlannedKind::ProductionFacility.footprint_transform(world_pos.extend(GAMEPLAY_SPRITE_Z));
     commands.spawn((
@@ -363,6 +394,7 @@ fn spawn_production_facility(
         StructureVisual::completed(PlannedKind::ProductionFacility)
             .components(texture.clone(), transform),
     ));
+    transform
 }
 
 /// Authored setup and session policy stay together in the scenario definition.
@@ -489,21 +521,19 @@ pub fn spawn_selected_scenario(
         );
     }
     map::spawn_terrain_geometry(commands, terrain);
-    let facility_texture = assets
-        .map(|assets| assets.load(PRODUCTION_FACILITY_TEXTURE))
-        .unwrap_or_default();
-    spawn_player_scenario(
-        commands,
-        &facility_texture,
-        grid,
-        &reachability,
-        setup,
-        tuning,
-    )?;
+    let textures = HomeTextures {
+        facility: assets
+            .map(|assets| assets.load(PRODUCTION_FACILITY_TEXTURE))
+            .unwrap_or_default(),
+        power_station: assets
+            .map(|assets| assets.load(POWER_STATION_TEXTURE))
+            .unwrap_or_default(),
+    };
+    spawn_player_scenario(commands, &textures, grid, &reachability, setup, tuning)?;
     if scenario.definition().opponent {
         spawn_opponent_scenario(
             commands,
-            &facility_texture,
+            &textures,
             grid,
             &reachability,
             opponent.expect("opponent scenario allocated an opponent swarm"),

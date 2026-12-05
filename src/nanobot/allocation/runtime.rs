@@ -28,13 +28,12 @@ use crate::{
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MaterialWorkProgress,
         Nanobot, NanobotType, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
         ProductionFacility, RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering,
-        SupportCondition, SwarmId, SwarmMember, WorkerLoad,
-        charge::Charger,
-        gather_worker_slots,
+        SupportCondition, SwarmId, SwarmMember, WorkerLoad, gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
         },
+        power::PowerStation,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
@@ -215,7 +214,7 @@ struct BotSnapshot {
 pub struct AllocationInputs<'w, 's> {
     grid: Res<'w, crate::intent::IntentGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
-    chargers: Query<'w, 's, (&'static Charger, &'static Transform)>,
+    stations: Query<'w, 's, (&'static PowerStation, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
     travelling: TravellingWorkers<'w, 's>,
@@ -530,7 +529,7 @@ pub fn regional_allocation_acquisition_system(
     }
 
     let facilities = &terminal.facilities;
-    let chargers = &terminal.chargers;
+    let stations = &terminal.stations;
 
     let mut claim_counts = BTreeMap::new();
     for lease in &active_leases {
@@ -557,7 +556,7 @@ pub fn regional_allocation_acquisition_system(
             let Some(terminal_transform) = facilities
                 .get(sink)
                 .map(|(_, transform)| transform)
-                .or_else(|_| chargers.get(sink).map(|(_, transform)| transform))
+                .or_else(|_| stations.get(sink).map(|(_, transform)| transform))
                 .ok()
             else {
                 continue;
@@ -880,7 +879,7 @@ pub fn regional_allocation_acquisition_system(
                 rejected.map(|rejected| rejected.region),
                 &stockpiles,
                 facilities,
-                chargers,
+                stations,
                 &navigation,
                 &reserved_source,
                 &reserved_destination,
@@ -1031,7 +1030,7 @@ pub fn regional_allocation_acquisition_system(
             decision.opportunity
         };
         if let OpportunityTarget::Haul { sink, .. } = work.target
-            && (facilities.get(sink).is_ok() || chargers.get(sink).is_ok())
+            && (facilities.get(sink).is_ok() || stations.get(sink).is_ok())
         {
             terminal.ages.waiting.insert(sink, 0);
             terminal.ages.restart_route_waits.remove(&sink);
@@ -1163,7 +1162,7 @@ fn choose_terminal_logistics_work(
     rejected: Option<InteractionRegion>,
     stockpiles: &Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     facilities: &Query<(&ProductionFacility, &Transform)>,
-    chargers: &Query<(&Charger, &Transform)>,
+    stations: &Query<(&PowerStation, &Transform)>,
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
     reserved_destination: &BTreeMap<Entity, u32>,
@@ -1207,12 +1206,12 @@ fn choose_terminal_logistics_work(
                     },
                     transform,
                 )
-            } else if let Ok((charger, transform)) = chargers.get(sink) {
+            } else if let Ok((station, transform)) = stations.get(sink) {
                 (
                     PickupBuffer {
-                        role: DestinationRole::Charger,
-                        buffered: charger.amount,
-                        capacity: charger.capacity,
+                        role: DestinationRole::PowerStation,
+                        buffered: station.amount,
+                        capacity: station.capacity,
                     },
                     transform,
                 )

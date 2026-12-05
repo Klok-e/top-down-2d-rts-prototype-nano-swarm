@@ -48,11 +48,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
         DefenderEngagements, GatherPlugin, HaulPlugin, Health, LogisticsReservation,
         MaintenancePlugin, Nanobot, NanobotBundle, NanobotSimulationSet, NanobotType,
         NanobotVisual, OpponentSwarm, OwnerSwarm, PlannedStructure, PlannedStructurePlugin,
-        PopulationDemandPlugin, ProductionFacility, ProductionPlugin, RegionalAllocationPlugin,
-        ReturningToStockpile, SoftWorkSlots, Structure, StructureKind, Swarm,
-        SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent, bot_debug_circle_system,
-        defender_engagement_system, defender_retreat_system, idle_spread_system,
-        initialize_nanobot_type_components, move_velocity_system,
+        PopulationDemandPlugin, PowerLine, PowerStation, ProductionFacility, ProductionPlugin,
+        RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure, StructureKind,
+        Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
+        bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
+        idle_spread_system, initialize_nanobot_type_components, move_velocity_system,
         project_actionable_opportunities_system, separation_system, velocity_system,
         work_standing_system,
     },
@@ -683,16 +683,14 @@ pub fn spawn_sink_stockpile(app: &mut App, world_pos: Vec2, amount: u32, capacit
 /// condition have no defaults so tests that rely on either keep them visible.
 pub struct ChargerFixture {
     pub cell: IVec2,
-    pub amount: u32,
     pub ticks_since_maintained: u32,
 }
 
-/// Spawn a completed Charger from explicit supply and condition state.
+/// Spawn a completed Charger from explicit condition state.
 /// Ownership and Build paint remain separate because both are scenario
 /// decisions rather than intrinsic Charger construction.
 pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
-    let mut charger = Charger::new(fixture.cell);
-    charger.amount = fixture.amount;
+    let charger = Charger::new(fixture.cell);
     let mut condition = Structure::new(StructureKind::Basic);
     condition.ticks_since_maintained = fixture.ticks_since_maintained;
     app.world_mut()
@@ -708,7 +706,6 @@ pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
 /// as Maintenance work. Every validity input remains visible at the call site.
 pub struct ProjectedChargerFixture {
     pub cell: IVec2,
-    pub amount: u32,
     pub ticks_since_maintained: u32,
     pub owner: SwarmId,
     pub build_paint_owner: SwarmId,
@@ -727,7 +724,6 @@ pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) 
         app,
         ChargerFixture {
             cell: fixture.cell,
-            amount: fixture.amount,
             ticks_since_maintained: fixture.ticks_since_maintained,
         },
     );
@@ -737,24 +733,23 @@ pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) 
     charger
 }
 
-/// Spawn a completed, operational [`Charger`] in `cell` with the given
-/// `amount` of minerals. The charger lives at the cell's world centre, so
+/// Spawn a completed, operational [`Charger`] in `cell`. Without
+/// [`PowerPlugin`] it is powered. The charger lives at the cell's world centre, so
 /// tests that assert "the charger is in the cell" can compare the
 /// transform without doing the cell-to-world math themselves.
-pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2, amount: u32) -> Entity {
+pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2) -> Entity {
     spawn_charger(
         app,
         ChargerFixture {
             cell,
-            amount,
             ticks_since_maintained: 0,
         },
     )
 }
 
-/// Spawn a stocked Charger owned by `swarm` on its owner's Build paint.
+/// Spawn a Charger owned by `swarm` on its owner's Build paint.
 pub fn spawn_supplied_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
-    let charger = spawn_operational_charger_at(app, cell, 100);
+    let charger = spawn_operational_charger_at(app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -910,23 +905,11 @@ pub fn spawn_planned_production_facility_at_cell(app: &mut App, cell: IVec2) -> 
 /// colors against the same starting state the
 /// charger-auto-creation system produces.
 pub fn spawn_planned_charger_at_cell(app: &mut App, cell: IVec2) -> Entity {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{PLANNED_STRUCTURE_FOOTPRINT, PlannedKind, planned_visual_color},
-        structure_sprites::{StructureVisual, StructureVisualState},
-    };
-    let center = cell_world_center(cell);
-    let structure_sprites = app.world().resource::<StructureSprites>().clone();
-    let mut sprite = structure_sprites.sprite(PlannedKind::Charger, StructureVisualState::Planned);
-    sprite.color = planned_visual_color();
-    sprite.custom_size = Some(Vec2::splat(PLANNED_STRUCTURE_FOOTPRINT));
-    app.world_mut()
-        .spawn((
-            PlannedStructure::new(PlannedKind::Charger, cell),
-            sprite,
-            Transform::from_translation(center.extend(0.0)),
-            StructureVisual::planned(PlannedKind::Charger),
-        ))
-        .id()
+    spawn_planned_structure_of_kind_at_cell(
+        app,
+        cell,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Charger,
+    )
 }
 
 /// Spawn an [`OpponentSwarm`] at `world_pos` with `counts` of each nanobot type.
@@ -1083,6 +1066,12 @@ pub fn spawn_empty_completed_structure(
         PlannedKind::Charger => {
             entity.insert(Charger::new(IVec2::ZERO));
         }
+        PlannedKind::PowerStation => {
+            entity.insert(PowerStation::with_tuning(&Tuning::default()));
+        }
+        PlannedKind::PowerLine => {
+            entity.insert(PowerLine);
+        }
         PlannedKind::SourceStockpile | PlannedKind::SinkStockpile => {
             entity.insert((
                 Stockpile {
@@ -1100,4 +1089,36 @@ pub fn spawn_empty_completed_structure(
         }
     }
     entity.id()
+}
+
+/// Spawn a completed, standing Power Station owned by `owner` on the
+/// navigation cell holding `position`, with `amount` minerals.
+pub fn spawn_power_station(app: &mut App, owner: Entity, position: Vec2, amount: u32) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    let station = PowerStation {
+        amount,
+        ..PowerStation::with_tuning(app.world().resource::<Tuning>())
+    };
+    app.world_mut()
+        .spawn((
+            station,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Basic),
+            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
+        ))
+        .id()
+}
+
+/// Spawn a completed, standing Power Line owned by `owner` on the navigation
+/// cell holding `position`.
+pub fn spawn_power_line(app: &mut App, owner: Entity, position: Vec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    app.world_mut()
+        .spawn((
+            PowerLine,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Basic),
+            PlannedKind::PowerLine.footprint_transform(position.extend(0.0)),
+        ))
+        .id()
 }

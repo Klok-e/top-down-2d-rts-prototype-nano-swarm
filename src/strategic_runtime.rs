@@ -304,6 +304,8 @@ fn strategic_intent_system(
                     Some(PlannedKind::SourceStockpile) => StructureKind::Source,
                     Some(PlannedKind::SinkStockpile) => StructureKind::Sink,
                     Some(PlannedKind::Charger) => StructureKind::Charger,
+                    // The policy observes no power structures until it is retrained.
+                    Some(PlannedKind::PowerStation | PlannedKind::PowerLine) => return None,
                     None if facility.is_some() => StructureKind::Facility,
                     None if charger.is_some() => StructureKind::Charger,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
@@ -311,7 +313,7 @@ fn strategic_intent_system(
                     None => return None,
                 };
                 let operational = plan.is_none() && condition.is_none_or(Structure::is_operational);
-                let minerals = buffered_minerals(facility, stockpile, charger);
+                let minerals = buffered_minerals(facility, stockpile, None);
                 if operational {
                     *banked.entry(owner).or_default() += minerals;
                     let full_and_idle = facility.is_some_and(|facility| {

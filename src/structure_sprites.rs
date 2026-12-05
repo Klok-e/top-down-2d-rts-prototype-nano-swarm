@@ -6,6 +6,7 @@ use crate::nanobot::{
 use crate::navigation::STRUCTURE_SPRITE_SIZE;
 
 pub(crate) const PRODUCTION_FACILITY_TEXTURE: &str = "production_facility.png";
+pub(crate) const POWER_STATION_TEXTURE: &str = "power_station.png";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StructureVisualState {
@@ -34,7 +35,7 @@ impl StructureVisual {
         }
     }
 
-    pub(crate) fn components(
+    pub fn components(
         self,
         image: Handle<Image>,
         transform: Transform,
@@ -62,6 +63,8 @@ pub struct StructureSprites {
     pub charger: Handle<Image>,
     pub planned_production_facility: Handle<Image>,
     pub production_facility: Handle<Image>,
+    pub planned_power_station: Handle<Image>,
+    pub power_station: Handle<Image>,
 }
 
 impl StructureSprites {
@@ -75,6 +78,8 @@ impl StructureSprites {
             charger: asset_server.load("charger.png"),
             planned_production_facility: asset_server.load("planned_production_facility.png"),
             production_facility: asset_server.load(PRODUCTION_FACILITY_TEXTURE),
+            planned_power_station: asset_server.load("planned_power_station.png"),
+            power_station: asset_server.load(POWER_STATION_TEXTURE),
         }
     }
 
@@ -88,6 +93,8 @@ impl StructureSprites {
         charger: Handle<Image>,
         planned_production_facility: Handle<Image>,
         production_facility: Handle<Image>,
+        planned_power_station: Handle<Image>,
+        power_station: Handle<Image>,
     ) -> Self {
         Self {
             planned_source_stockpile,
@@ -98,11 +105,15 @@ impl StructureSprites {
             charger,
             planned_production_facility,
             production_facility,
+            planned_power_station,
+            power_station,
         }
     }
 
     pub fn from_single_handle(handle: Handle<Image>) -> Self {
         Self::from_handles(
+            handle.clone(),
+            handle.clone(),
             handle.clone(),
             handle.clone(),
             handle.clone(),
@@ -136,6 +147,14 @@ impl StructureSprites {
             (PlannedKind::ProductionFacility, StructureVisualState::Completed) => {
                 self.production_facility.clone()
             }
+            (PlannedKind::PowerStation, StructureVisualState::Planned) => {
+                self.planned_power_station.clone()
+            }
+            (PlannedKind::PowerStation, StructureVisualState::Completed) => {
+                self.power_station.clone()
+            }
+            // Power Lines are drawn procedurally between network members.
+            (PlannedKind::PowerLine, _) => Handle::default(),
         }
     }
 

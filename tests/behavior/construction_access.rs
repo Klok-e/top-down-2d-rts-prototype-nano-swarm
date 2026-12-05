@@ -120,9 +120,9 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
 
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherAssignment, PopulationDemandPlugin, ProductionPressure, SwarmMember,
-        production_facility_auto_creation_system, sink_stockpile_demand_system,
-        source_stockpile_demand_system,
+        GatherAssignment, PopulationDemandPlugin, ProductionPressure, Structure, StructureKind,
+        SwarmMember, power_auto_creation_system, production_facility_auto_creation_system,
+        sink_stockpile_demand_system, source_stockpile_demand_system,
     };
     for swarm in [SwarmId::PLAYER, SwarmId(2)] {
         let mut app = common::sim_app();
@@ -178,6 +178,15 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                     .init_resource::<ProductionPressure>()
                     .add_systems(Update, production_facility_auto_creation_system);
             }
+            PlannedKind::PowerStation => {
+                // A facility with no station plans one beside it.
+                let facility = common::spawn_facility_at(&mut app, owner, Vec2::splat(252.0));
+                app.world_mut()
+                    .entity_mut(facility)
+                    .insert(Structure::new(StructureKind::Basic));
+                app.add_systems(Update, power_auto_creation_system);
+            }
+            PlannedKind::PowerLine => unreachable!("Power Lines never block movement"),
         }
         // The only Worker is west of a full-height wall; all painted sites
         // and demand are east of it. Deferred search must settle without a plan.
@@ -238,6 +247,11 @@ fn charger_planner_waits_for_builder_access_for_both_swarms() {
 #[test]
 fn production_planner_waits_for_builder_access_for_both_swarms() {
     assert_planner_waits_for_builder(PlannedKind::ProductionFacility);
+}
+
+#[test]
+fn power_station_planner_waits_for_builder_access_for_both_swarms() {
+    assert_planner_waits_for_builder(PlannedKind::PowerStation);
 }
 
 #[test]

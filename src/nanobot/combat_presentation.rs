@@ -4,6 +4,7 @@ mod charger_radius;
 mod effects;
 mod heat;
 mod indicators;
+mod power_lines;
 mod render_anchor;
 mod shake;
 mod skirmish_end;
@@ -43,6 +44,10 @@ pub use heat::{BattleMarker, CombatHeat};
 use indicators::CombatIndicatorsPlugin;
 pub use indicators::{
     ActiveCombatIndicators, CombatIndicator, CombatIndicatorKind, UNCHARGED_CORE_BRIGHTNESS,
+};
+pub use power_lines::{
+    ActivePowerLines, PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, PowerLineSegment,
+    UNPOWERED_LINE_ALPHA,
 };
 pub use skirmish_end::{ActiveSkirmishRings, SkirmishRing};
 
@@ -442,6 +447,7 @@ impl Plugin for CombatPresentationPlugin {
                 shake::CombatShakePlugin,
                 skirmish_end::SkirmishEndPlugin,
                 charger_radius::ChargerRadiusPlugin,
+                power_lines::PowerLinesPlugin,
             ))
             .add_observer(capture_despawning_structure)
             .add_observer(report_noncombat_nanobot_death)

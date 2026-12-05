@@ -168,7 +168,6 @@ fn spawn_stale_projected_charger(app: &mut App) -> Entity {
         app,
         common::ProjectedChargerFixture {
             cell: IVec2::ZERO,
-            amount: 10,
             ticks_since_maintained: Tuning::default().maintenance.needs_threshold,
             owner: SwarmId::PLAYER,
             build_paint_owner: SwarmId::PLAYER,
@@ -364,8 +363,9 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
         .world_mut()
         .spawn((ProductionFacility::new(), OwnerSwarm(swarm)))
         .id();
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    for endpoint in [source, stocked_sink, empty_sink, unpaid_sink, charger] {
+    let station =
+        common::spawn_power_station(&mut app, swarm, common::cell_world_center(IVec2::ZERO), 0);
+    for endpoint in [source, stocked_sink, empty_sink, unpaid_sink] {
         app.world_mut()
             .entity_mut(endpoint)
             .insert(OwnerSwarm(swarm));
@@ -386,11 +386,11 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
     let mut expected = vec![
         (source, empty_sink),
         (source, facility),
-        (source, charger),
+        (source, station),
         (stocked_sink, facility),
-        (stocked_sink, charger),
+        (stocked_sink, station),
         (unpaid_sink, facility),
-        (unpaid_sink, charger),
+        (unpaid_sink, station),
     ];
     let mut actual = haul_pairs;
     expected.sort();

@@ -3,10 +3,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         Charge, Charger, ChargerPulseProgress, DefenderAttackCooldown, Health, Nanobot,
-        NanobotBundle, NanobotType, OwnerSwarm, ResolvedCombatFact, Structure, StructureKind,
-        Swarm, SwarmId, SwarmMember, WithinChargerRadius, charger_coverage_system,
-        charger_pulse_system, defender_charge_drain_system, defender_combat_system,
-        reconcile_charge_tuning, reconcile_combat_tuning,
+        NanobotBundle, NanobotType, OwnerSwarm, PowerNetworks, PowerStation, ResolvedCombatFact,
+        Structure, StructureKind, Swarm, SwarmId, SwarmMember, WithinChargerRadius,
+        charger_coverage_system, charger_pulse_system, defender_charge_drain_system,
+        defender_combat_system, power_network_system, reconcile_charge_tuning,
+        reconcile_combat_tuning, reconcile_power_tuning,
     },
     resources::{ResourceKind, ResourceLedger},
     tuning::Tuning,
@@ -78,7 +79,7 @@ fn combat_edits_change_existing_defender_reach_damage_and_attack_cadence() {
 }
 
 #[test]
-fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
+fn combat_charge_and_power_reconcile_preserve_life_progress_and_material_custody() {
     let mut world = World::new();
     let old = Tuning::default();
     let mut new = old.clone();
@@ -86,15 +87,18 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
     new.combat.attack_interval_ticks = 60;
     new.charge.max_charge = 2.0;
     new.charge.pulse_interval_ticks = 300;
-    new.charge.charger_capacity = 10;
+    new.power.power_station_capacity = 10;
     let charger = world
         .spawn((
-            Charger {
-                amount: 90,
-                ..Charger::new(IVec2::ZERO)
-            },
+            Charger::new(IVec2::ZERO),
             ChargerPulseProgress { ticks_elapsed: 75 },
         ))
+        .id();
+    let station = world
+        .spawn(PowerStation {
+            amount: 90,
+            ..PowerStation::with_tuning(&old)
+        })
         .id();
     let living = world
         .spawn((
@@ -131,6 +135,7 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
 
     reconcile_combat_tuning(&mut world, &old, &new);
     reconcile_charge_tuning(&mut world, &old, &new);
+    reconcile_power_tuning(&mut world, &old, &new);
 
     let health = world.get::<Health>(living).unwrap();
     assert_eq!((health.current, health.max), (50, 200));
@@ -152,7 +157,7 @@ fn combat_and_charge_reconcile_preserve_life_progress_and_material_custody() {
             .ticks_elapsed,
         150
     );
-    let buffer = world.get::<Charger>(charger).unwrap();
+    let buffer = world.get::<PowerStation>(station).unwrap();
     assert_eq!(
         (buffer.amount, buffer.capacity, buffer.free_space()),
         (90, 10, 0)
@@ -168,9 +173,11 @@ fn edited_pulse_interval_and_charge_cost_apply_and_empty_charge_never_damages() 
     tuning.charge.minerals_per_full_charge = 7.0;
     app.insert_resource(tuning)
         .init_resource::<ResourceLedger>()
+        .init_resource::<PowerNetworks>()
         .add_systems(
             Update,
             (
+                power_network_system,
                 defender_charge_drain_system,
                 charger_pulse_system,
                 charger_coverage_system,
@@ -178,16 +185,22 @@ fn edited_pulse_interval_and_charge_cost_apply_and_empty_charge_never_damages() 
                 .chain(),
         );
     let owner = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-    let charger = app
+    app.world_mut().spawn((
+        Charger::new(IVec2::ZERO),
+        OwnerSwarm(owner),
+        Structure::new(StructureKind::Basic),
+        Transform::default(),
+    ));
+    let station = app
         .world_mut()
         .spawn((
-            Charger {
+            PowerStation {
                 amount: 20,
-                ..Charger::new(IVec2::ZERO)
+                ..PowerStation::with_tuning(&Tuning::default())
             },
             OwnerSwarm(owner),
             Structure::new(StructureKind::Basic),
-            Transform::default(),
+            Transform::from_xyz(0.0, -64.0, 0.0),
         ))
         .id();
     app.world_mut().resource_mut::<ResourceLedger>().add_for(
@@ -230,11 +243,11 @@ fn edited_pulse_interval_and_charge_cost_apply_and_empty_charge_never_damages() 
         0.498,
         epsilon = 1e-5
     );
-    assert_eq!(app.world().get::<Charger>(charger).unwrap().amount, 20);
+    assert_eq!(app.world().get::<PowerStation>(station).unwrap().amount, 20);
     app.update();
     assert_abs_diff_eq!(app.world().get::<Charge>(charging).unwrap().current, 1.0);
     assert_eq!(
-        app.world().get::<Charger>(charger).unwrap().amount,
+        app.world().get::<PowerStation>(station).unwrap().amount,
         16,
         "restoring 0.504 of a Charge at seven minerals each takes four whole minerals"
     );

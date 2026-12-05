@@ -116,7 +116,6 @@ fn both_swarms_and_all_types_detour_around_completed_structure() {
                         &mut app,
                         common::ChargerFixture {
                             cell: IVec2::ZERO,
-                            amount: 0,
                             ticks_since_maintained: 0,
                         },
                     ),

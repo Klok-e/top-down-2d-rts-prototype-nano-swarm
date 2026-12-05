@@ -54,7 +54,7 @@ use crate::ZONE_BLOCK_SIZE;
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
-use crate::nanobot::{Charger, ProductionFacility};
+use crate::nanobot::{Charger, PowerLine, PowerStation, ProductionFacility};
 use crate::resources::Stockpile;
 
 use super::combat_presentation::{NonCombatDestruction, StructureCollapsed};
@@ -98,6 +98,24 @@ fn initialize_facility_condition(
 
 fn initialize_charger_condition(
     added: On<Add, Charger>,
+    mut commands: Commands,
+    conditions: Query<(), With<Structure>>,
+    tuning: Res<Tuning>,
+) {
+    attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
+}
+
+fn initialize_power_station_condition(
+    added: On<Add, PowerStation>,
+    mut commands: Commands,
+    conditions: Query<(), With<Structure>>,
+    tuning: Res<Tuning>,
+) {
+    attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
+}
+
+fn initialize_power_line_condition(
+    added: On<Add, PowerLine>,
     mut commands: Commands,
     conditions: Query<(), With<Structure>>,
     tuning: Res<Tuning>,
@@ -161,7 +179,11 @@ pub struct MaintenanceProgress {
 pub fn structure_degradation_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
-    mut structures: Query<(Entity, &mut Structure, Option<&crate::nanobot::OwnerSwarm>)>,
+    // Power Lines never age.
+    mut structures: Query<
+        (Entity, &mut Structure, Option<&crate::nanobot::OwnerSwarm>),
+        Without<PowerLine>,
+    >,
     swarms: Query<&crate::nanobot::SwarmId>,
     mut counters: Option<ResMut<BattleCounters>>,
     destruction: Option<Res<Messages<NonCombatDestruction>>>,
@@ -527,6 +549,8 @@ impl Plugin for MaintenancePlugin {
             .add_observer(initialize_stockpile_condition)
             .add_observer(initialize_facility_condition)
             .add_observer(initialize_charger_condition)
+            .add_observer(initialize_power_station_condition)
+            .add_observer(initialize_power_line_condition)
             .add_systems(
                 FixedUpdate,
                 (

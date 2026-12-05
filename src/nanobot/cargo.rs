@@ -156,7 +156,7 @@ pub fn reconcile_logistics_tuning(
         && old.logistics.sink_capacity == new.logistics.sink_capacity
         && old.production.input_capacity == new.production.input_capacity
         && old.production.cost_per_bot == new.production.cost_per_bot
-        && old.charge.charger_capacity == new.charge.charger_capacity
+        && old.power.power_station_capacity == new.power.power_station_capacity
     {
         return;
     }
@@ -174,8 +174,8 @@ pub fn reconcile_logistics_tuning(
     {
         free_capacity.insert(entity, facility.claimable_space(new));
     }
-    for (entity, charger) in world.query::<(Entity, &super::Charger)>().iter(world) {
-        free_capacity.insert(entity, charger.free_space());
+    for (entity, station) in world.query::<(Entity, &super::PowerStation)>().iter(world) {
+        free_capacity.insert(entity, station.free_space());
     }
     let mut reservations: Vec<_> = world
         .query::<(

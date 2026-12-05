@@ -170,16 +170,23 @@ fn owned_terminal_ignores_shared_sink_stockpile() {
 }
 
 #[test]
-fn startable_production_beats_nearer_ordinary_charger_refill() {
+fn startable_production_beats_nearer_ordinary_power_station_refill() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let half_capacity = app.world().resource::<Tuning>().charge.charger_capacity / 2;
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, half_capacity);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
+    let half_capacity = app
+        .world()
+        .resource::<Tuning>()
+        .power
+        .power_station_capacity
+        / 2;
+    common::spawn_power_station(
+        &mut app,
+        swarm,
+        common::cell_world_center(IVec2::ZERO),
+        half_capacity,
+    );
     let mut production = ProductionFacility::new();
     production.input_amount = 20;
     let facility = app
@@ -246,10 +253,11 @@ fn route_cost_breaks_equal_terminal_demand_ties() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let near = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(near).insert(OwnerSwarm(swarm));
-    let far = common::spawn_operational_charger_at(&mut app, IVec2::new(1, 0), 0);
-    app.world_mut().entity_mut(far).insert(OwnerSwarm(swarm));
+    let station_at = |app: &mut App, cell| {
+        common::spawn_power_station(app, swarm, common::cell_world_center(cell), 0)
+    };
+    let near = station_at(&mut app, IVec2::ZERO);
+    station_at(&mut app, IVec2::new(1, 0));
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
 
     wait_for_assignment(&mut app, hauler);
@@ -270,10 +278,9 @@ fn entity_id_breaks_fully_equal_terminal_ties() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let first = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(first).insert(OwnerSwarm(swarm));
-    let second = common::spawn_operational_charger_at(&mut app, IVec2::ZERO, 0);
-    app.world_mut().entity_mut(second).insert(OwnerSwarm(swarm));
+    let center = common::cell_world_center(IVec2::ZERO);
+    let first = common::spawn_power_station(&mut app, swarm, center, 0);
+    let second = common::spawn_power_station(&mut app, swarm, center, 0);
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
 
     wait_for_assignment(&mut app, hauler);

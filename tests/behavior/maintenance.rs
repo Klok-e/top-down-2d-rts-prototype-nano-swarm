@@ -446,7 +446,7 @@ fn unattended_valid_charger_rejects_worker_upkeep_and_degrades() {
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(cell, IntentKind::Build, SwarmId::PLAYER);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 20);
+    let charger = common::spawn_operational_charger_at(&mut app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -491,7 +491,7 @@ fn a_charger_suspended_by_erased_build_paint_is_inactive_and_degrades() {
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(cell, IntentKind::Build, SwarmId::PLAYER);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 20);
+    let charger = common::spawn_operational_charger_at(&mut app, cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));
@@ -560,7 +560,7 @@ fn a_defender_within_the_radius_brings_a_worker_to_a_stale_charger() {
         IntentKind::Build,
         SwarmId::PLAYER,
     );
-    let charger = common::spawn_operational_charger_at(&mut app, charger_cell, 20);
+    let charger = common::spawn_operational_charger_at(&mut app, charger_cell);
     app.world_mut()
         .entity_mut(charger)
         .insert(OwnerSwarm(swarm));

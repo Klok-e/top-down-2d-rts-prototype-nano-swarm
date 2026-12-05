@@ -161,11 +161,7 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     let charger = app
         .world_mut()
         .spawn((
-            Charger {
-                amount: 17,
-                capacity: 60,
-                ..Charger::new(IVec2::new(3, 4))
-            },
+            Charger::new(IVec2::new(3, 4)),
             Structure {
                 kind: StructureKind::Basic,
                 health: 64,
@@ -377,7 +373,16 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         serde_json::json!({"current": 64, "max": 100})
     );
     assert_eq!(by_id(charger)["maintenance_age_ticks"], 123);
-    assert_eq!(by_id(charger)["charger"]["amount"], 17);
+    assert_eq!(
+        by_id(charger)["charger"],
+        serde_json::json!({"cell": {"x": 3, "y": 4}, "defender_in_radius": false})
+    );
+    assert_eq!(by_id(charger)["kind"], "charger");
+    assert_eq!(
+        by_id(charger)["powered"],
+        true,
+        "without power simulation every member is powered"
+    );
     assert_eq!(by_id(stockpile)["stockpile"]["role"], "sink");
     assert_eq!(by_id(stockpile)["stockpile"]["amount"], 23);
     assert_eq!(by_id(facility)["owner"], 9);

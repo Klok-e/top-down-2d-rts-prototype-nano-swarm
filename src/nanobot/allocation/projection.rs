@@ -8,8 +8,8 @@ use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, Opport
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    Charger, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, SupportCondition, Swarm,
-    SwarmId, cell_overlaps_circle, charger_is_operational,
+    Charger, OwnerSwarm, PlannedStructure, PowerLine, PowerStation, ProductionFacility, Structure,
+    SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
 use crate::resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole};
@@ -88,7 +88,13 @@ pub fn project_actionable_opportunities_system(
     )>,
     mut removed_deposit_owners: RemovedComponents<OwnerSwarm>,
     planned: Query<(Entity, Ref<PlannedStructure>, Option<&OwnerSwarm>)>,
-    structures: Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
+    structures: Query<(
+        Entity,
+        Ref<Structure>,
+        Ref<Transform>,
+        Option<&OwnerSwarm>,
+        Has<PowerLine>,
+    )>,
     stockpiles: Query<(
         Entity,
         Ref<Stockpile>,
@@ -107,6 +113,13 @@ pub fn project_actionable_opportunities_system(
     chargers: Query<(
         Entity,
         Ref<Charger>,
+        Option<Ref<OwnerSwarm>>,
+        Option<Ref<SupportCondition>>,
+    )>,
+    stations: Query<(
+        Entity,
+        Ref<PowerStation>,
+        Ref<Transform>,
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
@@ -185,7 +198,7 @@ pub fn project_actionable_opportunities_system(
             projection.invalidate_cell(planned.cell);
         }
     }
-    for (_, structure, transform, _) in &structures {
+    for (_, structure, transform, ..) in &structures {
         if structure.is_changed() || transform.is_changed() {
             projection.invalidate_cell(crate::nanobot::world_to_cell(
                 transform.translation.truncate(),
@@ -225,6 +238,18 @@ pub fn project_actionable_opportunities_system(
                 .is_some_and(|condition| condition.is_changed())
         {
             projection.invalidate_cell(charger.cell);
+        }
+    }
+    for (_, station, transform, owner, condition) in &stations {
+        if station.is_changed()
+            || owner.as_ref().is_some_and(|owner| owner.is_changed())
+            || condition
+                .as_ref()
+                .is_some_and(|condition| condition.is_changed())
+        {
+            projection.invalidate_cell(crate::nanobot::world_to_cell(
+                transform.translation.truncate(),
+            ));
             haul_sinks_changed = true;
         }
     }
@@ -294,19 +319,19 @@ pub fn project_actionable_opportunities_system(
             }),
     );
     sinks.extend(
-        chargers
+        stations
             .iter()
-            .filter_map(|(entity, charger, owner, condition)| {
+            .filter_map(|(entity, station, _, owner, condition)| {
                 if condition.is_some_and(|condition| !condition.is_operational()) {
                     return None;
                 }
                 Some(SinkSnapshot {
                     entity,
                     destination: Destination {
-                        kind: charger.kind,
-                        free_space: charger.free_space(),
+                        kind: station.kind,
+                        free_space: station.free_space(),
                         owner: resolve_owner(owner.as_deref(), &swarms)?,
-                        role: DestinationRole::Charger,
+                        role: DestinationRole::PowerStation,
                         accepts_fill: true,
                     },
                 })
@@ -403,7 +428,13 @@ fn project_intent_work(
 fn project_maintenance_work(
     tuning: &crate::tuning::Tuning,
     region: AllocationRegion,
-    structures: &Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
+    structures: &Query<(
+        Entity,
+        Ref<Structure>,
+        Ref<Transform>,
+        Option<&OwnerSwarm>,
+        Has<PowerLine>,
+    )>,
     facilities: &Query<(
         Entity,
         Ref<ProductionFacility>,
@@ -429,8 +460,9 @@ fn project_maintenance_work(
     facility_swarms: &Query<&SwarmId, With<Swarm>>,
     out: &mut Vec<ActionableOpportunity>,
 ) {
-    for (entity, structure, transform, owner) in structures.iter() {
-        if !structure.needs_maintenance(tuning) {
+    for (entity, structure, transform, owner, line) in structures.iter() {
+        // Power Lines never ask for Maintenance.
+        if line || !structure.needs_maintenance(tuning) {
             continue;
         }
         // A Sink that repays its Maintenance for no facility is left to decay.
@@ -479,8 +511,9 @@ fn project_maintenance_work(
     }
 }
 
-/// An operational Charger asks for Maintenance while a friendly Defender
-/// stands within its radius.
+/// A standing Charger on its owner's Build paint asks for Maintenance while a
+/// friendly Defender stands within its radius, powered or not: power planning
+/// reconnects it.
 fn charger_requests_maintenance(
     charger: &Charger,
     owner: Option<&OwnerSwarm>,
@@ -489,7 +522,7 @@ fn charger_requests_maintenance(
 ) -> bool {
     owner.is_some_and(|owner| swarms.contains(owner.0))
         && charger.defender_in_radius
-        && charger_is_operational(charger, condition)
+        && condition.is_some_and(SupportCondition::is_operational)
 }
 
 fn project_planned_work(

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use super::{
     Charger, Commitment, DirectMovementComponent, InteractionRegion, Nanobot, NanobotType,
-    OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
+    OwnerSwarm, PowerLine, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
     placement::footprint_intent_cells,
@@ -31,10 +31,15 @@ pub enum StructureLifecycleSet {
     Commit,
 }
 
-pub(crate) fn configure_structure_paint(app: &mut App) {
+/// Paint coverage of completed structures is current after this set.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StructurePaintSet;
+
+pub fn configure_structure_paint(app: &mut App) {
     app.add_systems(
         FixedUpdate,
         reconcile_structure_paint_system
+            .in_set(StructurePaintSet)
             .after(super::NanobotSimulationSet::Movement)
             .after(crate::strategic_runtime::StrategicControllerSet)
             .before(super::RegionalAllocationSet::Project)
@@ -59,12 +64,15 @@ fn reconcile_structure_paint_system(
             Has<ProductionFacility>,
             Has<Charger>,
             Option<&StockpileRole>,
+            (Has<PowerStation>, Has<PowerLine>),
         ),
         Or<(
             With<PlannedStructure>,
             With<ProductionFacility>,
             With<Charger>,
             With<Stockpile>,
+            With<PowerStation>,
+            With<PowerLine>,
         )>,
     >,
     workers: Query<
@@ -83,8 +91,17 @@ fn reconcile_structure_paint_system(
     >,
 ) {
     let mut cancelled = HashSet::new();
-    for (entity, transform, owner, plan, condition, facility, charger, stockpile_role) in
-        &mut structures
+    for (
+        entity,
+        transform,
+        owner,
+        plan,
+        condition,
+        facility,
+        charger,
+        stockpile_role,
+        (station, line),
+    ) in &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
@@ -95,6 +112,10 @@ fn reconcile_structure_paint_system(
             PlannedKind::ProductionFacility
         } else if charger {
             PlannedKind::Charger
+        } else if station {
+            PlannedKind::PowerStation
+        } else if line {
+            PlannedKind::PowerLine
         } else if stockpile_role == Some(&StockpileRole::Sink) {
             PlannedKind::SinkStockpile
         } else {
@@ -280,6 +301,22 @@ pub fn clear_finished_structures_system(
             .and_then(|owner| swarms.get(owner.0).ok())
             .copied()
             .unwrap_or(SwarmId::PLAYER);
+        // Nothing has to clear a structure that never blocks movement.
+        if !plan.kind.blocks_movement() {
+            if let Some(counters) = counters.as_deref_mut() {
+                counters.record(swarm, BattleEvent::StructureBuilt);
+            }
+            promote_planned_to_completion(
+                &mut commands,
+                entity,
+                plan.kind,
+                *transform,
+                plan.cell,
+                &sprites,
+                &tuning,
+            );
+            continue;
+        }
         let shape = Obstacle::structure(transform);
         let occupied_now = occupants
             .iter()
@@ -519,6 +556,16 @@ impl PlannedStructure {
         }
         self.active_worker = None;
         self.assign_worker(commands, target, worker, worker_position, transform)
+    }
+
+    /// Keep the completed share of work under a new total work budget.
+    pub(crate) fn rescale_work(&mut self, budget: u32) {
+        if self.work_remaining > 0 {
+            self.work_remaining =
+                crate::tuning::rescale_ticks(self.work_remaining, self.work_budget, budget)
+                    .clamp(1, budget.max(1));
+        }
+        self.work_budget = budget;
     }
 
     /// Completed work and the plan's original total used by the progress display.
@@ -791,6 +838,12 @@ fn promote_planned_to_completion(
     commands
         .entity(planned_entity)
         .remove::<(PlannedStructure, StructureClearing)>();
+    if kind == PlannedKind::PowerLine {
+        commands
+            .entity(planned_entity)
+            .insert((PowerLine, Visibility::default()));
+        return;
+    }
     let visual = StructureVisual::completed(kind).components(
         structure_sprites.handle(kind, StructureVisualState::Completed),
         transform,
@@ -829,11 +882,17 @@ fn promote_planned_to_completion(
             commands.entity(planned_entity).insert((facility, visual));
         }
         PlannedKind::Charger => {
-            // Completed chargers begin empty. OwnerSwarm remains on the
-            // entity through Bevy component-merge semantics.
-            let charger = crate::nanobot::Charger::with_tuning(cell, tuning);
-            commands.entity(planned_entity).insert((charger, visual));
+            // OwnerSwarm remains on the entity through Bevy component-merge semantics.
+            commands
+                .entity(planned_entity)
+                .insert((crate::nanobot::Charger::new(cell), visual));
         }
+        PlannedKind::PowerStation => {
+            commands
+                .entity(planned_entity)
+                .insert((PowerStation::with_tuning(tuning), visual));
+        }
+        PlannedKind::PowerLine => unreachable!("handled above"),
     }
 }
 
@@ -855,18 +914,9 @@ pub fn reconcile_economy_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
     if old.construction.work_ticks != new.construction.work_ticks {
         let mut plans = world.query::<&mut PlannedStructure>();
         for mut plan in plans.iter_mut(world) {
-            let remaining = if plan.work_remaining == 0 {
-                0
-            } else {
-                crate::tuning::rescale_ticks(
-                    plan.work_remaining,
-                    plan.work_budget,
-                    new.construction.work_ticks,
-                )
-                .clamp(1, new.construction.work_ticks)
-            };
-            plan.work_budget = new.construction.work_ticks;
-            plan.work_remaining = remaining;
+            if plan.kind != PlannedKind::PowerLine {
+                plan.rescale_work(new.construction.work_ticks);
+            }
         }
     }
     super::production::reconcile_production_tuning(world, old, new);

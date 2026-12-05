@@ -103,19 +103,19 @@ fn scaled_pickup_pauses_when_displaced_and_keeps_material_custody() {
 #[test]
 fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Charger, ProductionFacility, SwarmId, SwarmMember,
+        PowerStation, ProductionFacility, SwarmId, SwarmMember,
     };
     #[derive(Clone, Copy, Debug)]
     enum DestinationKind {
         Stockpile,
         Facility,
-        Charger,
+        PowerStation,
     }
     for swarm in [SwarmId::PLAYER, SwarmId(1)] {
         for destination_kind in [
             DestinationKind::Stockpile,
             DestinationKind::Facility,
-            DestinationKind::Charger,
+            DestinationKind::PowerStation,
         ] {
             let mut app = common::sim_app_with_gather_haul();
             let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -125,7 +125,7 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                     common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 100),
                     StockpileRole::Source,
                 ),
-                DestinationKind::Facility | DestinationKind::Charger => (
+                DestinationKind::Facility | DestinationKind::PowerStation => (
                     common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 100),
                     StockpileRole::Sink,
                 ),
@@ -150,10 +150,12 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                         target_transform,
                     ))
                     .id(),
-                DestinationKind::Charger => app
+                DestinationKind::PowerStation => app
                     .world_mut()
                     .spawn((
-                        Charger::new(IVec2::ZERO),
+                        PowerStation::with_tuning(
+                            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
+                        ),
                         OwnerSwarm(owner),
                         target_transform,
                     ))
@@ -181,7 +183,9 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                         .unwrap()
                         .input_amount
                 }
-                DestinationKind::Charger => app.world().get::<Charger>(sink).unwrap().amount,
+                DestinationKind::PowerStation => {
+                    app.world().get::<PowerStation>(sink).unwrap().amount
+                }
             };
             for _ in 0..2_000 {
                 app.update();

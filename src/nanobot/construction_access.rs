@@ -2,7 +2,7 @@
 
 use super::{
     Charger, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-    ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
+    PowerLine, ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
 };
 use crate::{
     intent::{IntentGrid, IntentKind},
@@ -317,15 +317,18 @@ pub struct ConstructionAccess<'w, 's> {
             Option<&'static OwnerSwarm>,
             Option<&'static RockFormation>,
         ),
-        Or<(
-            With<RockFormation>,
-            With<ResourceDeposit>,
-            With<Structure>,
-            With<Stockpile>,
-            With<ProductionFacility>,
-            With<Charger>,
-            With<PlannedStructure>,
-        )>,
+        (
+            Or<(
+                With<RockFormation>,
+                With<ResourceDeposit>,
+                With<Structure>,
+                With<Stockpile>,
+                With<ProductionFacility>,
+                With<Charger>,
+                With<PlannedStructure>,
+            )>,
+            Without<PowerLine>,
+        ),
     >,
     swarms: Query<'w, 's, &'static SwarmId>,
     workers: Query<
@@ -345,6 +348,10 @@ impl ConstructionAccess<'_, '_> {
         AccessLayout::new(
             self.objects
                 .iter()
+                // Planned Power Lines, like built ones, never block movement.
+                .filter(|(_, _, _, planned, ..)| {
+                    planned.is_none_or(|plan| plan.kind.blocks_movement())
+                })
                 .map(
                     |(entity, transform, deposit, planned, owner, rock)| AccessObject {
                         entity,

@@ -539,7 +539,6 @@ fn defender_charge_upkeep_takes_its_share_of_replenishment() {
         &mut game.app,
         common::ChargerFixture {
             cell,
-            amount: 10,
             ticks_since_maintained: 0,
         },
     );

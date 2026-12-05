@@ -9,8 +9,8 @@ use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
     ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
     GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
-    ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember,
-    TerritorySnapshot, gather_worker_slots,
+    PowerNetworks, PowerStation, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm,
+    SwarmId, SwarmMember, TerritorySnapshot, gather_worker_slots, is_powered,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -48,8 +48,8 @@ pub struct GatherQuotas {
     swarms: BTreeMap<SwarmId, SwarmEconomy>,
     rates: BTreeMap<SwarmId, GatherRateHistory>,
     charge: BTreeMap<SwarmId, ChargeHistory>,
-    /// Chargers that have held minerals; the rest still await their first delivery.
-    stocked_chargers: BTreeSet<Entity>,
+    /// Chargers that have been powered; the rest still await their first power.
+    powered_chargers: BTreeSet<Entity>,
 }
 
 impl GatherQuotas {
@@ -114,7 +114,7 @@ impl GatherRateHistory {
     }
 }
 
-/// Minerals a swarm's Chargers spent on Charge over a trailing Charge cycle.
+/// Minerals a swarm's Power Stations spent on Charge over a trailing Charge cycle.
 #[derive(Debug, Default)]
 struct ChargeHistory {
     /// `(tick, cumulative pulse minerals)`, from the first pulse on.
@@ -124,9 +124,9 @@ struct ChargeHistory {
 
 impl ChargeHistory {
     /// Minerals per second to plan for recharging Defenders: what pulses
-    /// consumed over the window, or `upkeep` while that is unknown or Charger
-    /// supply limited it: the swarm had no operational Charger, or one that had
-    /// held minerals was empty.
+    /// consumed over the window, or `upkeep` while that is unknown or power
+    /// limited it: the swarm had no powered Charger, or one that had been
+    /// powered was not.
     fn demand(
         &mut self,
         tick: u64,
@@ -198,7 +198,8 @@ pub fn charge_upkeep(defenders: u32, tuning: &Tuning) -> f32 {
 pub fn spending_capacity(producing_facilities: u32, charge_demand: f32, tuning: &Tuning) -> f32 {
     let hz = crate::SIMULATION_HZ as f32;
     let production = &tuning.production;
-    let per_facility = production.cost_per_bot as f32 * hz / production.ticks_per_bot.max(1) as f32;
+    let per_bot = production.cost_per_bot as f32 + tuning.power.power_per_bot;
+    let per_facility = per_bot * hz / production.ticks_per_bot.max(1) as f32;
     producing_facilities as f32 * per_facility + charge_demand
 }
 
@@ -278,13 +279,19 @@ pub fn gather_quota_system(
             Option<&ProductionFacility>,
             Option<&Stockpile>,
             Option<&StockpileRole>,
-            Option<&Charger>,
+            (Has<Charger>, Has<PowerStation>),
         ),
         (
             Without<PlannedStructure>,
-            Or<(With<ProductionFacility>, With<Stockpile>, With<Charger>)>,
+            Or<(
+                With<ProductionFacility>,
+                With<Stockpile>,
+                With<Charger>,
+                With<PowerStation>,
+            )>,
         ),
     >,
+    networks: Option<Res<PowerNetworks>>,
 ) {
     quotas.tick += 1;
     let tick = quotas.tick;
@@ -343,7 +350,7 @@ pub fn gather_quota_system(
             condition.is_none_or(|condition| condition.is_operational())
         })
         .filter_map(
-            |(entity, owner, transform, _, facility, stockpile, role, charger)| {
+            |(entity, owner, transform, _, facility, stockpile, role, (charger, station))| {
                 let swarm = swarm_ids.get(owner.0).copied().ok()?;
                 Some((
                     entity,
@@ -353,20 +360,21 @@ pub fn gather_quota_system(
                     stockpile,
                     role,
                     charger,
+                    station,
                 ))
             },
         )
         .collect::<Vec<_>>();
-    // Where each swarm spends minerals: its facilities and Chargers.
+    // Where each swarm spends minerals: its facilities and Power Stations.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut producing = BTreeMap::<SwarmId, u32>::new();
-    // Absent for a swarm with no operational Charger.
+    // Absent for a swarm with no powered Charger.
     let mut any_charger_dry = BTreeMap::<SwarmId, bool>::new();
     quotas
-        .stocked_chargers
+        .powered_chargers
         .retain(|charger| structures.contains(*charger));
-    for &(entity, swarm, position, facility, _, _, charger) in &operational {
-        if facility.is_some() || charger.is_some() {
+    for &(entity, swarm, position, facility, _, _, charger, station) in &operational {
+        if facility.is_some() || station {
             consumers.entry(swarm).or_default().push(position);
         }
         if facility
@@ -374,18 +382,18 @@ pub fn gather_quota_system(
         {
             *producing.entry(swarm).or_default() += 1;
         }
-        if let Some(charger) = charger {
-            let dry = any_charger_dry.entry(swarm).or_default();
-            if charger.has_supply() {
-                quotas.stocked_chargers.insert(entity);
-            } else if quotas.stocked_chargers.contains(&entity) {
-                *dry = true;
+        if charger {
+            if is_powered(networks.as_deref(), entity) {
+                any_charger_dry.entry(swarm).or_default();
+                quotas.powered_chargers.insert(entity);
+            } else if quotas.powered_chargers.contains(&entity) {
+                any_charger_dry.insert(swarm, true);
             }
         }
     }
     let mut weighted_stock = BTreeMap::<SwarmId, f32>::new();
     let mut source_room = BTreeMap::<SwarmId, u32>::new();
-    for &(_, swarm, position, _, stockpile, role, _) in &operational {
+    for &(_, swarm, position, _, stockpile, role, ..) in &operational {
         let Some(stockpile) =
             stockpile.filter(|stockpile| stockpile.kind == ResourceKind::Minerals)
         else {
@@ -520,11 +528,11 @@ mod tests {
     }
 
     #[test]
-    fn spending_capacity_counts_production_and_charge_upkeep() {
+    fn spending_capacity_counts_production_power_and_charge_upkeep() {
         let tuning = Tuning::default();
         let hz = crate::SIMULATION_HZ as f32;
-        let facility =
-            tuning.production.cost_per_bot as f32 * hz / tuning.production.ticks_per_bot as f32;
+        let facility = (tuning.production.cost_per_bot as f32 + tuning.power.power_per_bot) * hz
+            / tuning.production.ticks_per_bot as f32;
         let defender = tuning.charge.drain_per_tick * hz / tuning.charge.max_charge
             * tuning.charge.minerals_per_full_charge;
         let spending = spending_capacity(2, charge_upkeep(3, &tuning), &tuning);

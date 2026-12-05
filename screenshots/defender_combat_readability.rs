@@ -7,8 +7,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         ActiveChargerRadii, Charge, Charger, Commitment, Health, Nanobot, NanobotType,
-        OPERATIONAL_RING_ALPHA, OpponentSwarm, OwnerSwarm, StrategicController, Structure,
-        StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent, WithinChargerRadius,
+        OPERATIONAL_RING_ALPHA, OpponentSwarm, OwnerSwarm, PowerStation, StrategicController,
+        Structure, StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent,
+        WithinChargerRadius,
     },
     terrain::RockFormation,
     ui::match_banner::MatchBannerRoot,
@@ -154,10 +155,10 @@ fn setup_scene(world: &mut World) {
         );
     }
 
-    let mut player_charger = Charger::new(PLAYER_CHARGER_CELL);
-    player_charger.amount = 60;
+    let player_charger_center = cell_center(PLAYER_CHARGER_CELL) - Vec2::new(0.0, 200.0);
+    spawn_power_station(world, player_swarm, player_charger_center + Vec2::Y * 64.0);
     world.spawn((
-        player_charger,
+        Charger::new(PLAYER_CHARGER_CELL),
         OwnerSwarm(player_swarm),
         Structure::new(StructureKind::Basic),
         Sprite {
@@ -165,15 +166,16 @@ fn setup_scene(world: &mut World) {
             custom_size: Some(Vec2::splat(54.0)),
             ..default()
         },
-        Transform::from_translation(
-            (cell_center(PLAYER_CHARGER_CELL) - Vec2::new(0.0, 200.0)).extend(GAMEPLAY_SPRITE_Z),
-        ),
+        Transform::from_translation(player_charger_center.extend(GAMEPLAY_SPRITE_Z)),
     ));
-    let mut opponent_charger = Charger::new(OPPONENT_CHARGER_CELL);
-    opponent_charger.amount = 60;
-    let opponent_charger_center = cell_center(OPPONENT_CHARGER_CELL);
+    let opponent_charger_center = cell_center(OPPONENT_CHARGER_CELL) - Vec2::new(200.0, 0.0);
+    spawn_power_station(
+        world,
+        opponent_swarm,
+        opponent_charger_center + Vec2::X * 64.0,
+    );
     world.spawn((
-        opponent_charger,
+        Charger::new(OPPONENT_CHARGER_CELL),
         OwnerSwarm(opponent_swarm),
         Structure::new(StructureKind::Basic),
         Sprite {
@@ -181,9 +183,25 @@ fn setup_scene(world: &mut World) {
             custom_size: Some(Vec2::splat(54.0)),
             ..default()
         },
-        Transform::from_translation(
-            (opponent_charger_center - Vec2::new(200.0, 0.0)).extend(GAMEPLAY_SPRITE_Z),
-        ),
+        Transform::from_translation(opponent_charger_center.extend(GAMEPLAY_SPRITE_Z)),
+    ));
+}
+
+/// A full Power Station touching a Charger, so the Charger is powered.
+fn spawn_power_station(world: &mut World, owner: Entity, position: Vec2) {
+    let station = PowerStation::full(
+        world.resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>(),
+    );
+    world.spawn((
+        station,
+        OwnerSwarm(owner),
+        Structure::new(StructureKind::Basic),
+        Sprite {
+            color: Color::srgb(0.95, 0.80, 0.25),
+            custom_size: Some(Vec2::splat(54.0)),
+            ..default()
+        },
+        Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
     ));
 }
 

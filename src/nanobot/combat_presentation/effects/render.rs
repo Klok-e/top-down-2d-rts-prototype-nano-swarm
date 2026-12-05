@@ -24,8 +24,8 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActiveSkirmishRings,
-    CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
+    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActivePowerLines,
+    ActiveSkirmishRings, CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
 };
@@ -34,6 +34,8 @@ const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
 const CHARGER_RING_THICKNESS: f32 = 4.0;
+const POWER_LINE_THICKNESS: f32 = 10.0;
+const PLANNED_POWER_LINE_THICKNESS: f32 = 6.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -79,6 +81,7 @@ struct EffectExtraction<'w, 's> {
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
     charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
+    power_lines: Extract<'w, 's, Res<'static, ActivePowerLines>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
@@ -98,6 +101,7 @@ fn extract_effect_sprites(
         indicators,
         rings,
         charger_radii,
+        power_lines,
         view,
         tuning,
         atlas_layouts,
@@ -115,6 +119,7 @@ fn extract_effect_sprites(
         && !draw_arcs
         && rings.iter().next().is_none()
         && charger_radii.iter().len() == 0
+        && power_lines.iter().len() == 0
     {
         return;
     }
@@ -182,6 +187,22 @@ fn extract_effect_sprites(
                 ring.color,
                 None,
                 Art::SoftRingSegment,
+            );
+        }
+
+        for segment in power_lines.iter() {
+            let along = segment.to - segment.from;
+            let thickness = if segment.planned {
+                PLANNED_POWER_LINE_THICKNESS
+            } else {
+                POWER_LINE_THICKNESS
+            };
+            batch.sized(
+                (segment.from + segment.to) / 2.0,
+                Vec2::new(along.length() + thickness / 2.0, thickness),
+                along.to_angle(),
+                segment.color,
+                Art::RingSegment,
             );
         }
 

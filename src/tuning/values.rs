@@ -9,10 +9,10 @@ use super::TuningField;
 const MAX_CHARGE_AMOUNT: f64 = 3_600.0;
 
 macro_rules! tuning_schema {
-    ($( $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),+] $(=> added [$($added:ident),+])?)? )*) => {
+    ($( $(#[$section_meta:meta])* $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),+] $(=> added [$($added:ident),+])?)? )*) => {
         #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
         #[serde(deny_unknown_fields)]
-        pub struct Tuning { $(pub $section: $section_type,)* }
+        pub struct Tuning { $($(#[$section_meta])* pub $section: $section_type,)* }
         $(
             tuning_schema!(@section $section_type { $($field: $ty,)* } $(ignore [$($retired),+] added [$($($added),+)?])?);
             impl Default for $section_type {
@@ -163,11 +163,17 @@ tuning_schema! {
         charged_defense_bonus: f32 = 0.5 => ("Charged defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
         charger_defense_bonus: f32 = 0.5 => ("Charger defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
         charging_radius: f32 = 360.0 => ("Charging radius", "world", 1.0, 8.0, 0.0, 1_000_000.0);
-        charger_capacity: u32 = 120 => ("Charger capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         charger_min_uncovered_defenders: u32 = 4 => ("Uncovered Defenders that plan a Charger", "", 1.0, 1.0, 1.0, 1_000_000.0);
     }
-    => ignore [per_pulse, material_per_pulse, weakened_threshold, weakened_strength_floor, low_threshold, empty_damage_interval_ticks, empty_health_damage, max_defenders_per_charger, delivery_allowance_ticks]
+    => ignore [per_pulse, material_per_pulse, weakened_threshold, weakened_strength_floor, low_threshold, empty_damage_interval_ticks, empty_health_damage, max_defenders_per_charger, delivery_allowance_ticks, charger_capacity]
     => added [minerals_per_full_charge, charged_attack_bonus, charged_defense_bonus, charger_defense_bonus, charging_radius, charger_min_uncovered_defenders]
+    // Balance files from before the power network have no power section.
+    #[serde(default)]
+    power: PowerTuning {
+        power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
+        power_line_materials: u32 = 5 => ("Power Line materials", "", 1.0, 1.0, 1.0, 1_000_000.0);
+    }
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

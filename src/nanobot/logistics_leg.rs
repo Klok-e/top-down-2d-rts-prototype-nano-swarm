@@ -6,7 +6,7 @@ use super::{Cargo, SwarmId};
 pub(super) enum DestinationRole {
     Stockpile(StockpileRole),
     ProductionFacility,
-    Charger,
+    PowerStation,
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +35,7 @@ impl Destination {
             DestinationRole::Stockpile(StockpileRole::Sink) => {
                 source_role == StockpileRole::Source && self.accepts_fill
             }
-            DestinationRole::ProductionFacility | DestinationRole::Charger => true,
+            DestinationRole::ProductionFacility | DestinationRole::PowerStation => true,
         };
         if valid_tier && source_owner.is_some_and(|owner| self.accepts(owner, source_kind)) {
             source_amount.min(self.free_space)
@@ -55,7 +55,7 @@ impl Destination {
             DestinationRole::Stockpile(role) => {
                 returning || (role == StockpileRole::Sink && self.accepts_fill)
             }
-            DestinationRole::ProductionFacility | DestinationRole::Charger => true,
+            DestinationRole::ProductionFacility | DestinationRole::PowerStation => true,
         };
         valid_tier
             && cargo.amount > 0
@@ -109,13 +109,13 @@ impl PickupBuffer {
             {
                 3
             }
-            // A Charger below half its buffer refills like a facility restart.
-            DestinationRole::Charger
+            // A Power Station below half its buffer refills like a facility restart.
+            DestinationRole::PowerStation
                 if self.buffered.saturating_add(incoming) < self.capacity / 2 =>
             {
                 3
             }
-            DestinationRole::Charger => 4,
+            DestinationRole::PowerStation => 4,
             DestinationRole::Stockpile(_) => 5,
             DestinationRole::ProductionFacility => 4,
         };
@@ -178,23 +178,23 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_charger_refills_like_a_facility_restart() {
-        let charger = |buffered| PickupBuffer {
-            role: DestinationRole::Charger,
+    fn a_dry_power_station_refills_like_a_facility_restart() {
+        let station = |buffered| PickupBuffer {
+            role: DestinationRole::PowerStation,
             buffered,
             capacity: 10,
         };
         assert_eq!(
-            urgency(&charger(0), 0),
+            urgency(&station(0), 0),
             3,
-            "an empty Charger charges nobody"
+            "an empty Power Station powers nothing"
         );
-        assert_eq!(urgency(&charger(4), 0), 3, "below half it is still dry");
-        assert_eq!(urgency(&charger(0), 10), 4, "a load on its way refills it");
+        assert_eq!(urgency(&station(4), 0), 3, "below half it is still dry");
+        assert_eq!(urgency(&station(0), 10), 4, "a load on its way refills it");
         assert_eq!(
-            urgency(&charger(6), 0),
+            urgency(&station(6), 0),
             4,
-            "a stocked Charger tops up as usual"
+            "a stocked Power Station tops up as usual"
         );
     }
 }

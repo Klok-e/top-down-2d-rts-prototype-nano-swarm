@@ -8,8 +8,8 @@ use crate::{
         DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
         GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
         MaintenanceAssignment, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
-        Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
+        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerLine, PowerStation,
+        ProductionFacility, Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -98,6 +98,8 @@ fn planned_kind(kind: PlannedKind) -> &'static str {
         PlannedKind::SinkStockpile => "sink_stockpile",
         PlannedKind::ProductionFacility => "production_facility",
         PlannedKind::Charger => "charger",
+        PlannedKind::PowerStation => "power_station",
+        PlannedKind::PowerLine => "power_line",
     }
 }
 
@@ -236,6 +238,8 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
         let mut query = world.query_filtered::<Entity, Or<(
             With<Structure>,
             With<Charger>,
+            With<PowerStation>,
+            With<PowerLine>,
             With<Stockpile>,
             With<ProductionFacility>,
             With<BuildSite>,
@@ -249,6 +253,8 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             let entity_ref = world.entity(entity);
             let structure = entity_ref.get::<Structure>();
             let charger = entity_ref.get::<Charger>();
+            let station = entity_ref.get::<PowerStation>();
+            let line = entity_ref.contains::<PowerLine>();
             let stockpile = entity_ref.get::<Stockpile>();
             let facility = entity_ref.get::<ProductionFacility>();
             let build_site = entity_ref.get::<BuildSite>();
@@ -256,6 +262,10 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             let owner = entity_ref.get::<OwnerSwarm>();
             let kind = if charger.is_some() {
                 "charger"
+            } else if station.is_some() {
+                "power_station"
+            } else if line {
+                "power_line"
             } else if stockpile.is_some() {
                 "stockpile"
             } else if facility.is_some() {
@@ -281,10 +291,25 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                 "maintenance_age_ticks": structure.map(|structure| structure.ticks_since_maintained),
                 "charger": charger.map(|charger| serde_json::json!({
                     "cell": cell(charger.cell),
-                    "kind": resource_kind(charger.kind),
-                    "amount": charger.amount,
-                    "capacity": charger.capacity,
+                    "defender_in_radius": charger.defender_in_radius,
                 })),
+                "power_station": station.map(|station| serde_json::json!({
+                    "kind": resource_kind(station.kind),
+                    "amount": station.amount,
+                    "capacity": station.capacity,
+                    "mineral_credit": station.mineral_credit,
+                })),
+                "powered": (charger.is_some()
+                    || station.is_some()
+                    || line
+                    || facility.is_some())
+                .then(|| {
+                    planned.is_none()
+                        && crate::nanobot::is_powered(
+                            world.get_resource::<crate::nanobot::PowerNetworks>(),
+                            entity,
+                        )
+                }),
                 "stockpile": stockpile.map(|stockpile| serde_json::json!({
                     "kind": resource_kind(stockpile.kind),
                     "amount": stockpile.amount,

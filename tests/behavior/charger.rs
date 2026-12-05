@@ -14,9 +14,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, Charge, Charger, Health, LogisticsReservation, NanobotBundle, NanobotPlugin,
-        NanobotType, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
-        WithinChargerRadius, charger_coverage_system, charger_pulse_system,
-        nanobot_death_cleanup_system,
+        NanobotType, OwnerSwarm, PowerNetworks, PowerShortfalls, PowerStation, Structure,
+        StructureKind, Swarm, SwarmId, SwarmMember, WithinChargerRadius, charger_coverage_system,
+        charger_pulse_system, nanobot_death_cleanup_system, power_network_system,
     },
     resources::{ResourceKind, ResourceLedger},
 };
@@ -37,7 +37,7 @@ fn read_charge(app: &App, defender: Entity) -> Option<f32> {
         .map(|c| c.current)
 }
 
-/// Pulse and coverage systems alone, pulsing every update.
+/// Power networks, pulse and coverage systems alone, pulsing every update.
 fn pulse_app() -> App {
     let mut app = App::new();
     let mut tuning = Tuning::default();
@@ -45,9 +45,16 @@ fn pulse_app() -> App {
     app.insert_resource(tuning)
         .init_resource::<ResourceLedger>()
         .init_resource::<BattleCounters>()
+        .init_resource::<PowerNetworks>()
+        .init_resource::<PowerShortfalls>()
         .add_systems(
             Update,
-            (charger_pulse_system, charger_coverage_system).chain(),
+            (
+                power_network_system,
+                charger_pulse_system,
+                charger_coverage_system,
+            )
+                .chain(),
         );
     app
 }
@@ -56,24 +63,41 @@ fn spawn_swarm(app: &mut App, id: SwarmId) -> Entity {
     app.world_mut().spawn((Swarm {}, id)).id()
 }
 
-/// An operational Charger owned by `swarm` holding `amount` minerals, with
-/// the same minerals on the swarm's ledger.
-fn spawn_stocked_charger(app: &mut App, swarm: Entity, position: Vec2, amount: u32) -> Entity {
+/// An operational Charger owned by `swarm`, powered by a Power Station
+/// touching it from below that holds `amount` minerals, with the same minerals
+/// on the swarm's ledger. Returns the Charger and the station.
+fn spawn_stocked_charger(
+    app: &mut App,
+    swarm: Entity,
+    position: Vec2,
+    amount: u32,
+) -> (Entity, Entity) {
     let id = *app.world().get::<SwarmId>(swarm).unwrap();
     app.world_mut()
         .resource_mut::<ResourceLedger>()
         .add_for(id, ResourceKind::Minerals, amount);
-    app.world_mut()
+    let charger = app
+        .world_mut()
         .spawn((
-            Charger {
-                amount,
-                ..Charger::new(IVec2::ZERO)
-            },
+            Charger::new(IVec2::ZERO),
             OwnerSwarm(swarm),
             Structure::new(StructureKind::Basic),
             Transform::from_translation(position.extend(0.0)),
         ))
-        .id()
+        .id();
+    let station = app
+        .world_mut()
+        .spawn((
+            PowerStation {
+                amount,
+                ..PowerStation::with_tuning(&Tuning::default())
+            },
+            OwnerSwarm(swarm),
+            Structure::new(StructureKind::Basic),
+            Transform::from_translation((position - Vec2::Y * 64.0).extend(0.0)),
+        ))
+        .id();
+    (charger, station)
 }
 
 fn spawn_defender(app: &mut App, swarm: SwarmId, position: Vec2, charge: f32) -> Entity {
@@ -93,8 +117,8 @@ fn spawn_defender(app: &mut App, swarm: SwarmId, position: Vec2, charge: f32) ->
         .id()
 }
 
-fn charger_amount(app: &App, charger: Entity) -> u32 {
-    app.world().get::<Charger>(charger).unwrap().amount
+fn station_amount(app: &App, station: Entity) -> u32 {
+    app.world().get::<PowerStation>(station).unwrap().amount
 }
 
 fn pulses_and_spending(app: &App, swarm: SwarmId) -> (u64, u64) {
@@ -108,7 +132,7 @@ fn one_pulse_restores_every_friendly_defender_within_the_radius() {
     let radius = Tuning::default().charge.charging_radius;
     let swarm = spawn_swarm(&mut app, SwarmId::PLAYER);
     spawn_swarm(&mut app, RIVAL);
-    let charger = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
+    let (_, station) = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
     let center = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::ZERO, 0.5);
     let edge = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::X * (radius - 1.0), 0.5);
     let outside = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::Y * (radius + 1.0), 0.5);
@@ -121,7 +145,7 @@ fn one_pulse_restores_every_friendly_defender_within_the_radius() {
     assert_eq!(read_charge(&app, outside), Some(0.5));
     assert_eq!(read_charge(&app, hostile), Some(0.5));
     assert_eq!(
-        charger_amount(&app, charger),
+        station_amount(&app, station),
         8,
         "two half Charges cost two minerals"
     );
@@ -138,15 +162,15 @@ fn one_pulse_restores_every_friendly_defender_within_the_radius() {
 fn overlapping_radii_charge_a_defender_once_per_pulse() {
     let mut app = pulse_app();
     let swarm = spawn_swarm(&mut app, SwarmId::PLAYER);
-    let first = spawn_stocked_charger(&mut app, swarm, Vec2::NEG_X * 50.0, 10);
-    let second = spawn_stocked_charger(&mut app, swarm, Vec2::X * 50.0, 10);
+    let (_, first) = spawn_stocked_charger(&mut app, swarm, Vec2::NEG_X * 300.0, 10);
+    let (_, second) = spawn_stocked_charger(&mut app, swarm, Vec2::X * 300.0, 10);
     let defender = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::ZERO, 0.0);
 
     app.update();
 
     assert_eq!(read_charge(&app, defender), Some(1.0));
     assert_eq!(
-        charger_amount(&app, first) + charger_amount(&app, second),
+        station_amount(&app, first) + station_amount(&app, second),
         18,
         "one full Charge costs two minerals however many radii cover the Defender"
     );
@@ -154,40 +178,46 @@ fn overlapping_radii_charge_a_defender_once_per_pulse() {
 }
 
 #[test]
-fn charge_costs_minerals_in_proportion_and_carries_fractions_on_the_charger() {
+fn charge_costs_minerals_in_proportion_and_carries_fractions_on_the_station() {
     let mut app = pulse_app();
     let swarm = spawn_swarm(&mut app, SwarmId::PLAYER);
-    let charger = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
+    let (_, station) = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
     let defender = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::ZERO, 0.75);
 
     app.update();
     assert_eq!(
-        charger_amount(&app, charger),
+        station_amount(&app, station),
         9,
         "half a mineral takes a whole one"
     );
     assert_abs_diff_eq!(
-        app.world().get::<Charger>(charger).unwrap().mineral_credit,
+        app.world()
+            .get::<PowerStation>(station)
+            .unwrap()
+            .mineral_credit,
         0.5
     );
 
     app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.75;
     app.update();
     assert_eq!(read_charge(&app, defender), Some(1.0));
-    assert_eq!(charger_amount(&app, charger), 9, "the carried half pays");
+    assert_eq!(station_amount(&app, station), 9, "the carried half pays");
     assert_abs_diff_eq!(
-        app.world().get::<Charger>(charger).unwrap().mineral_credit,
+        app.world()
+            .get::<PowerStation>(station)
+            .unwrap()
+            .mineral_credit,
         0.0
     );
     assert_eq!(pulses_and_spending(&app, SwarmId::PLAYER), (2, 1));
 }
 
 #[test]
-fn a_charger_that_cannot_pay_charges_nobody() {
+fn a_charger_whose_network_cannot_pay_charges_nobody() {
     let mut app = pulse_app();
     let swarm = spawn_swarm(&mut app, SwarmId::PLAYER);
-    let empty = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 0);
-    let short = spawn_stocked_charger(&mut app, swarm, Vec2::X * 2000.0, 1);
+    let (_, empty) = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 0);
+    let (_, short) = spawn_stocked_charger(&mut app, swarm, Vec2::X * 2000.0, 1);
     let beside_empty = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::ZERO, 0.0);
     let beside_short = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::X * 2000.0, 0.0);
 
@@ -195,9 +225,9 @@ fn a_charger_that_cannot_pay_charges_nobody() {
 
     assert_eq!(read_charge(&app, beside_empty), Some(0.0));
     assert_eq!(read_charge(&app, beside_short), Some(0.0));
-    assert_eq!(charger_amount(&app, empty), 0);
+    assert_eq!(station_amount(&app, empty), 0);
     assert_eq!(
-        charger_amount(&app, short),
+        station_amount(&app, short),
         1,
         "a full Charge needs two minerals"
     );
@@ -210,8 +240,8 @@ fn defenders_within_an_operational_friendly_radius_get_the_charger_bonus() {
     let radius = Tuning::default().charge.charging_radius;
     let swarm = spawn_swarm(&mut app, SwarmId::PLAYER);
     spawn_swarm(&mut app, RIVAL);
-    let stocked = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
-    let empty = spawn_stocked_charger(&mut app, swarm, Vec2::X * 2000.0, 0);
+    let (stocked, _) = spawn_stocked_charger(&mut app, swarm, Vec2::ZERO, 10);
+    let (empty, _) = spawn_stocked_charger(&mut app, swarm, Vec2::X * 2000.0, 0);
     let inside = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::Y * (radius - 1.0), 1.0);
     let outside = spawn_defender(&mut app, SwarmId::PLAYER, Vec2::Y * (radius + 1.0), 1.0);
     let hostile = spawn_defender(&mut app, RIVAL, Vec2::ZERO, 1.0);
@@ -223,7 +253,7 @@ fn defenders_within_an_operational_friendly_radius_get_the_charger_bonus() {
     assert!(marked(inside));
     assert!(!marked(outside));
     assert!(!marked(hostile), "an enemy Charger lends no bonus");
-    assert!(!marked(beside_empty), "an empty Charger lends no bonus");
+    assert!(!marked(beside_empty), "an unpowered Charger lends no bonus");
     let in_radius = |charger: Entity| {
         app.world()
             .get::<Charger>(charger)
@@ -265,7 +295,7 @@ fn charge_plugin_charges_defenders_within_a_supplied_chargers_radius() {
     let mut app = common::sim_app_with_charge();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::ZERO;
-    let charger = common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, cell);
+    common::spawn_supplied_charger(&mut app, swarm, SwarmId::PLAYER, cell);
     let defender = common::spawn_defender_at(
         &mut app,
         common::cell_world_center(cell) + Vec2::X * Tuning::default().charge.charging_radius * 0.5,
@@ -280,7 +310,6 @@ fn charge_plugin_charges_defenders_within_a_supplied_chargers_radius() {
         read_charge(&app, defender),
         Some(Tuning::default().charge.max_charge)
     );
-    assert!(charger_amount(&app, charger) < 100);
     assert!(
         app.world()
             .entity(defender)
@@ -354,7 +383,7 @@ fn defender_charge_drains_passively_when_idle() {
 }
 
 #[test]
-fn hauler_delivers_minerals_to_a_charger_with_free_space() {
+fn hauler_delivers_minerals_to_a_power_station_with_free_space() {
     let mut app = build_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source_pos = Vec2::new(108.0, 36.0);
@@ -365,21 +394,18 @@ fn hauler_delivers_minerals_to_a_charger_with_free_space() {
         grid.paint(cell, IntentKind::Build, SwarmId::PLAYER);
     }
     let source = common::spawn_sink_stockpile(&mut app, source_pos, 1000, 1000);
-    let charger = common::spawn_operational_charger_at(&mut app, cell, 0);
+    let station = common::spawn_power_station(&mut app, swarm, common::cell_world_center(cell), 0);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
     let _hauler = common::spawn_hauler_at(&mut app, source_pos + Vec2::X * 68.0);
     for _ in 0..4_000 {
         app.update();
     }
 
-    let c = app.world().entity(charger).get::<Charger>().unwrap();
+    let station = app.world().get::<PowerStation>(station).unwrap();
     assert!(
-        c.amount > 0,
-        "hauler must have delivered minerals to the charger; charger.amount = {}",
-        c.amount
+        station.amount > 0,
+        "hauler must have delivered minerals to the station; amount = {}",
+        station.amount
     );
     let s = app
         .world()

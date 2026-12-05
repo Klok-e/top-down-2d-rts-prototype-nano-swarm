@@ -4,8 +4,8 @@ use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
-        Cargo, Charger, DirectMovementComponent, HaulerAssignment, LogisticsReservation,
-        OwnerSwarm, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure,
+        Cargo, DirectMovementComponent, HaulerAssignment, LogisticsReservation, OwnerSwarm,
+        PowerStation, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure,
         StructureKind, SwarmId,
     },
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
@@ -384,16 +384,15 @@ fn hauler_unloads_into_facility_gradually() {
 }
 
 #[test]
-fn hauler_unloads_into_charger_gradually() {
+fn hauler_unloads_into_power_station_gradually() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 0;
+    let station = PowerStation::with_tuning(&Tuning::default());
     let sink = app
         .world_mut()
-        .spawn((charger, OwnerSwarm(swarm), Transform::default()))
+        .spawn((station, OwnerSwarm(swarm), Transform::default()))
         .id();
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(68.0, 0.0));
     let mut reservation = LogisticsReservation::new(source, sink, ResourceKind::Minerals, 10);
@@ -413,13 +412,24 @@ fn hauler_unloads_into_charger_gradually() {
 
     for _ in 0..500 {
         app.update();
-        if app.world().entity(sink).get::<Charger>().unwrap().amount > 0 {
+        if app
+            .world()
+            .entity(sink)
+            .get::<PowerStation>()
+            .unwrap()
+            .amount
+            > 0
+        {
             break;
         }
     }
 
     assert_eq!(
-        app.world().entity(sink).get::<Charger>().unwrap().amount,
+        app.world()
+            .entity(sink)
+            .get::<PowerStation>()
+            .unwrap()
+            .amount,
         Tuning::default().logistics.hauler_transfer_per_pulse,
     );
     assert_eq!(app.world().entity(hauler).get::<Cargo>().unwrap().amount, 9);

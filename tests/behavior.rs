@@ -66,6 +66,8 @@ mod physical_worker_gather;
 mod planned_structure;
 #[path = "behavior/population_demand.rs"]
 mod population_demand;
+#[path = "behavior/power.rs"]
+mod power;
 #[path = "behavior/production_facility.rs"]
 mod production_facility;
 #[path = "behavior/production_facility_planned.rs"]

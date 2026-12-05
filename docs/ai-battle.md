@@ -68,9 +68,9 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
-| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Chargers, and Nanobot cargo. |
+| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, and Nanobot cargo. |
 | `empty_charge_defenders` | Defenders without Charge at sample time. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus what its Charger pulses consumed over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously stocked Charger was last empty or the swarm last had no operational Charger. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus the power each produced Nanobot costs and what its Power Stations spent on Charge over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously powered Charger was last unpowered or the swarm last had no powered Charger. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
 | `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Charger (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
@@ -99,7 +99,7 @@ Charge support fields are recorded for each swarm.
 | `charger_plans_started`, `chargers_built` | Cumulative Charger plans created and Chargers completed. |
 | `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Build paint or failing final construction access validation. |
 | `charger_pulses` | Cumulative Charger pulses that restored Charge to at least one Defender. |
-| `chargers_supplied` | Completed, operational Chargers with a nonempty mineral buffer at sample time. |
+| `chargers_supplied` | Completed, operational, powered Chargers at sample time. |
 
 Strategic Controller fields are recorded for each swarm.
 

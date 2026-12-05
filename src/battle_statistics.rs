@@ -6,9 +6,9 @@ use crate::{
     ai_battle::AiBattleConfig,
     nanobot::{
         Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot,
-        NanobotType, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, Swarm,
-        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, charger_is_operational,
-        world_to_cell,
+        NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation, ProductionFacility,
+        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
+        charger_is_operational, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -621,24 +621,44 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         }
     }
     let mut structures = world.query_filtered::<(
+        Entity,
         &OwnerSwarm,
         Option<&Structure>,
         Option<&ProductionFacility>,
         Option<&Stockpile>,
-        Option<&Charger>,
+        Option<&PowerStation>,
+        Has<Charger>,
     ), (
         Without<PlannedStructure>,
-        Or<(With<ProductionFacility>, With<Stockpile>, With<Charger>)>,
+        Or<(
+            With<ProductionFacility>,
+            With<Stockpile>,
+            With<PowerStation>,
+            With<Charger>,
+        )>,
     )>();
-    for (owner, condition, facility, stockpile, charger) in structures.iter(world) {
+    let found = structures
+        .iter(world)
+        .map(
+            |(entity, owner, condition, facility, stockpile, station, charger)| {
+                (
+                    entity,
+                    owner.0,
+                    condition.copied(),
+                    buffered_minerals(facility, stockpile, station),
+                    charger,
+                )
+            },
+        )
+        .collect::<Vec<_>>();
+    let networks = world.get_resource::<PowerNetworks>();
+    for (entity, owner, condition, minerals, charger) in found {
         if condition.is_none_or(|condition| !condition.is_collapsed())
-            && let Ok(id) = owners.get(world, owner.0)
+            && let Ok(id) = owners.get(world, owner)
         {
             let swarm = swarms.entry(id.0).or_default();
-            swarm.unspent_minerals = swarm
-                .unspent_minerals
-                .saturating_add(buffered_minerals(facility, stockpile, charger));
-            if charger.is_some_and(|charger| charger_is_operational(charger, condition)) {
+            swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
+            if charger && charger_is_operational(entity, condition.as_ref(), networks) {
                 swarm.chargers_supplied += 1;
             }
         }

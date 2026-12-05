@@ -44,6 +44,7 @@ mod nanobot_presentation;
 mod navigation_geometry;
 mod opponent_gameplay_loop;
 mod physical_logistics;
+mod power_network;
 mod production_exits;
 mod regional_allocation;
 mod scenario_menu;
@@ -120,6 +121,7 @@ fn main() -> std::process::ExitCode {
         })
         .with_ignored_flag(true),
         Trial::test("default_map", || run(default_map::default_map)).with_ignored_flag(true),
+        Trial::test("power_network", || run(power_network::power_network)).with_ignored_flag(true),
         Trial::test("startup_formations", || {
             harness::run_screenshot_test_before_simulation(local_avoidance::startup_formations)
                 .map(|_| ())
@@ -210,10 +212,6 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("defender_combat_readability", || {
             run(defender_combat_readability::defender_combat_readability)
-        })
-        .with_ignored_flag(true),
-        Trial::test("exterior_defender_charging", || {
-            run(exterior_work::exterior_defender_charging)
         })
         .with_ignored_flag(true),
         Trial::test("exterior_work", || run(exterior_work::exterior_work)).with_ignored_flag(true),

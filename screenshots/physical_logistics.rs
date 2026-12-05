@@ -6,9 +6,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, Charger, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-        LogisticsReservation, MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm,
-        ProductionFacility, Swarm, SwarmId, SwarmMember,
+        Cargo, HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
+        MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility,
+        Swarm, SwarmId, SwarmMember,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     structure_overlay::{
@@ -185,7 +185,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
             (source, StructureOverlayKind::Stockpile),
             (sink, StructureOverlayKind::Stockpile),
             (facility, StructureOverlayKind::Facility),
-            (charger, StructureOverlayKind::Charger),
+            (charger, StructureOverlayKind::PowerStation),
             (worker, StructureOverlayKind::Worker),
             (hauler, StructureOverlayKind::Hauler),
         ],
@@ -238,9 +238,13 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
 }
 
 fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
-    let mut charger = Charger::new(IVec2::ZERO);
-    charger.amount = 5;
-    charger.capacity = 20;
+    let charger = PowerStation {
+        amount: 5,
+        capacity: 20,
+        ..PowerStation::with_tuning(
+            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
+        )
+    };
     world
         .spawn((
             charger,
@@ -303,7 +307,7 @@ fn assert_scene_indicators(world: &mut World) {
     for (_, kind, outgoing, incoming) in overlays {
         let reservation_entity = match kind {
             StructureOverlayKind::Stockpile => outgoing,
-            StructureOverlayKind::Facility | StructureOverlayKind::Charger => incoming,
+            StructureOverlayKind::Facility | StructureOverlayKind::PowerStation => incoming,
             _ => continue,
         };
         let entity = world.entity(reservation_entity);

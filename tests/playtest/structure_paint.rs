@@ -8,8 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Cargo, ClearingEvacuation, DirectMovementComponent, HaulerAssignment, HaulerLoading,
         InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
         MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure,
-        StructureClearing, Swarm, SwarmId, SwarmMember, construction_access::ConstructionAccess,
+        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
+        Structure, StructureClearing, Swarm, SwarmId, SwarmMember,
+        construction_access::ConstructionAccess,
     },
     reachability::SwarmReachabilityMap,
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
@@ -217,7 +218,7 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
 }
 
 #[test]
-fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
+fn charger_builds_beyond_cancelled_sites() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{Charger, MaintenancePlugin, construction_access::CancelledSites},
@@ -269,14 +270,12 @@ fn charger_builds_and_receives_supply_beyond_cancelled_sites() {
         if world
             .query::<(&Charger, &Transform)>()
             .iter(world)
-            .any(|(charger, transform)| {
-                charger.has_supply() && transform.translation.truncate() == destination
-            })
+            .any(|(_, transform)| transform.translation.truncate() == destination)
         {
             return;
         }
     }
-    panic!("the available site beyond the cancellations never received a mineral delivery");
+    panic!("the available site beyond the cancellations never got a Charger");
 }
 
 #[test]
@@ -300,6 +299,13 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
         .id();
+    // A full Power Station below the facility, clear of the erased edge.
+    let station = PowerStation::full(app.world().resource::<Tuning>());
+    app.world_mut().spawn((
+        station,
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(Vec3::new(972., 108., 0.)),
+    ));
 
     let region = InteractionRegion::structure(&transform);
     let worker = common::spawn_worker_at(

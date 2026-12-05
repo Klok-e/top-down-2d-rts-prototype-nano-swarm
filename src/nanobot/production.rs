@@ -44,6 +44,7 @@ use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::maintenance::SupportCondition;
 use crate::nanobot::planned::{PlannedKind, planned_visual_components};
+use crate::nanobot::power::PowerPayment;
 use crate::nanobot::{CombatIdentity, NanobotBundle, PlannedStructure, combat_key};
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
 use crate::structure_sprites::StructureSprites;
@@ -304,6 +305,8 @@ pub fn production_facility_auto_creation_system(
             With<ProductionFacility>,
             With<Stockpile>,
             With<crate::nanobot::Charger>,
+            With<crate::nanobot::PowerStation>,
+            With<crate::nanobot::PowerLine>,
         )>,
     >,
     planned_facilities: Query<(&PlannedStructure, &OwnerSwarm)>,
@@ -453,7 +456,11 @@ pub fn production_facility_pick_target_system(
         )>,
     )>,
     mut ledger: ResMut<ResourceLedger>,
-    (mut counters, mut starvation): (Option<ResMut<BattleCounters>>, MineralStarvationObservation),
+    (mut counters, mut starvation, mut power): (
+        Option<ResMut<BattleCounters>>,
+        MineralStarvationObservation,
+        PowerPayment,
+    ),
 ) {
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
@@ -515,6 +522,11 @@ pub fn production_facility_pick_target_system(
         let Some(kind) = target.filter(|_| facility.current_target.is_none()) else {
             continue;
         };
+        // An unpowered facility starts nothing; power planning reconnects it.
+        if !power.is_powered(entity) {
+            power.short(entity);
+            continue;
+        }
         if facility.input_amount < tuning.production.cost_per_bot {
             if streak.0 > 0 {
                 streak.0 = 0;
@@ -572,6 +584,7 @@ pub fn production_facility_work_system(
     nanobots: Query<&Transform, With<Nanobot>>,
     physical: crate::physical_world::PhysicalWorld,
     mut counters: Option<ResMut<BattleCounters>>,
+    (mut power, mut ledger): (PowerPayment, Option<ResMut<ResourceLedger>>),
 ) {
     use crate::navigation::{BODY_RADIUS, CELL_WIDTH, Obstacle};
     if let Some(generation) = generation.as_deref().map(|generation| generation.0)
@@ -584,7 +597,7 @@ pub fn production_facility_work_system(
     let mut occupied: Vec<_> = nanobots.iter().map(|t| t.translation.truncate()).collect();
     let geometry = physical.snapshot();
     let mut ready = Vec::new();
-    for (entity, mut facility, _, _, condition, identity, mut streak) in &mut facilities {
+    for (entity, mut facility, _, owner, condition, identity, mut streak) in &mut facilities {
         if condition.is_some_and(|c| !c.is_operational()) {
             if streak.0 > 0 {
                 streak.0 = 0;
@@ -594,14 +607,36 @@ pub fn production_facility_work_system(
         if facility.current_target.is_none() {
             continue;
         }
+        // Production runs only while powered.
+        if !power.is_powered(entity) {
+            power.short(entity);
+            continue;
+        }
         facility.progress = facility
             .progress
             .saturating_add(1)
             .min(tuning.production.ticks_per_bot);
-        if facility.progress == tuning.production.ticks_per_bot {
-            let finished = *facility.finished_at.get_or_insert(*tick);
-            ready.push((finished, combat_key(entity, identity), entity));
+        if facility.progress < tuning.production.ticks_per_bot {
+            continue;
         }
+        // A finished cycle pays its power once, waiting until the network can.
+        if facility.finished_at.is_none() {
+            let Some(paid) = power.pay(entity, tuning.power.power_per_bot) else {
+                continue;
+            };
+            if paid > 0
+                && let Ok(swarm) = swarms.get(owner.0).copied()
+            {
+                if let Some(ledger) = ledger.as_deref_mut() {
+                    ledger.consume_for(swarm, ResourceKind::Minerals, paid);
+                }
+                if let Some(counters) = counters.as_deref_mut() {
+                    counters.record(swarm, BattleEvent::Consumed(paid));
+                }
+            }
+        }
+        let finished = *facility.finished_at.get_or_insert(*tick);
+        ready.push((finished, combat_key(entity, identity), entity));
     }
     ready.sort_unstable_by_key(|(finished, key, entity)| (*finished, *key, entity.to_bits()));
     for (_, _, entity) in ready {

@@ -186,8 +186,12 @@ impl Tuning {
         if self.maintenance.needs_threshold > self.maintenance.buffer_ticks {
             return Err("Maintenance threshold must not exceed its buffer".into());
         }
-        if self.charge.minerals_per_full_charge > self.charge.charger_capacity as f32 {
-            return Err("Charger capacity must cover one full Charge".into());
+        let station_capacity = self.power.power_station_capacity as f32;
+        if self.charge.minerals_per_full_charge > station_capacity {
+            return Err("Power Station capacity must cover one full Charge".into());
+        }
+        if self.power.power_per_bot > station_capacity {
+            return Err("Power Station capacity must cover one produced nanobot".into());
         }
         if self.presentation.effects_far_zoom < self.presentation.effects_mid_zoom {
             return Err("Far combat effects zoom must be at or above mid zoom".into());
@@ -308,31 +312,32 @@ mod tests {
             "charge: (max_charge: {:?}, drain_per_tick: {:?}, pulse_interval_ticks: {}, \
              per_pulse: 0.03, material_per_pulse: 2, weakened_threshold: 0.3, \
              weakened_strength_floor: 0.4, low_threshold: 0.5, empty_damage_interval_ticks: 6, \
-             empty_health_damage: 1, charger_capacity: {}, max_defenders_per_charger: 3, \
+             empty_health_damage: 1, charger_capacity: 20, max_defenders_per_charger: 3, \
              delivery_allowance_ticks: 780),",
-            charge.max_charge,
-            charge.drain_per_tick,
-            charge.pulse_interval_ticks,
-            charge.charger_capacity
+            charge.max_charge, charge.drain_per_tick, charge.pulse_interval_ticks,
         );
         let start = new_tuning.find("charge: (").unwrap();
         let end = start + new_tuning[start..].find("),").unwrap() + 2;
         let mut old_tuning = new_tuning.clone();
         old_tuning.replace_range(start..end, &old_charge);
+        // Files from before the power network have no power section.
+        let start = old_tuning.find("power: (").unwrap();
+        let end = start + old_tuning[start..].find("),").unwrap() + 2;
+        old_tuning.replace_range(start..end, "");
         fs::write(store.path(), old_tuning).unwrap();
         let (_, loaded) = TuningStore::load(store.path()).unwrap();
         assert_eq!(current, loaded);
 
         let missing_kept_key = new_tuning
             .lines()
-            .filter(|line| !line.trim_start().starts_with("charger_capacity:"))
+            .filter(|line| !line.trim_start().starts_with("max_charge:"))
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(store.path(), missing_kept_key).unwrap();
         assert!(
             TuningStore::load(store.path())
                 .unwrap_err()
-                .contains("charger_capacity")
+                .contains("max_charge")
         );
     }
 

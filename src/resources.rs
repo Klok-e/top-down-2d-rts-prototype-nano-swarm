@@ -2,7 +2,7 @@
 //!
 //! The simulation owns resources as plain Rust data with no
 //! dependency on Bevy rendering or shader storage buffers. Future
-//! systems (production facilities, chargers, maintenance) read the
+//! systems (production facilities, Power Stations, maintenance) read the
 //! same [`ResourceLedger`] to decide whether the swarm can keep
 //! going.
 //!
@@ -16,7 +16,7 @@
 //!     [`ResourceKind`] so future systems (e.g. production) can ask
 //!     "how many minerals does the swarm have?" without scanning
 //!     every entity. It is updated whenever material enters or leaves
-//!     a physical buffer (stockpile, terminal hopper, or charger).
+//!     a physical buffer (stockpile, terminal hopper, or Power Station).
 
 use std::collections::HashMap;
 
@@ -152,7 +152,7 @@ impl SinkUpkeep {
 pub(crate) fn buffered_minerals(
     facility: Option<&crate::nanobot::ProductionFacility>,
     stockpile: Option<&Stockpile>,
-    charger: Option<&crate::nanobot::Charger>,
+    station: Option<&crate::nanobot::PowerStation>,
 ) -> u32 {
     facility
         .filter(|facility| facility.input_kind == ResourceKind::Minerals)
@@ -163,9 +163,9 @@ pub(crate) fn buffered_minerals(
                 .map_or(0, |stockpile| stockpile.amount),
         )
         .saturating_add(
-            charger
-                .filter(|charger| charger.kind == ResourceKind::Minerals)
-                .map_or(0, |charger| charger.amount),
+            station
+                .filter(|station| station.kind == ResourceKind::Minerals)
+                .map_or(0, |station| station.amount),
         )
 }
 
@@ -236,7 +236,7 @@ impl ResourceLedger {
         self.extracted_minerals.get(&swarm).copied().unwrap_or(0)
     }
 
-    /// Spend resources at a terminal: a production cycle or a Charger pulse.
+    /// Spend resources at a terminal: a production cycle or power for a produced nanobot.
     pub(crate) fn consume_for(
         &mut self,
         swarm: crate::nanobot::SwarmId,
@@ -249,7 +249,7 @@ impl ResourceLedger {
         }
     }
 
-    /// Spend resources on a Charger pulse.
+    /// Spend Power Station minerals on Charge.
     pub(crate) fn consume_for_charge(
         &mut self,
         swarm: crate::nanobot::SwarmId,
@@ -262,7 +262,7 @@ impl ResourceLedger {
         }
     }
 
-    /// Minerals the swarm's Charger pulses have consumed since the run began.
+    /// Minerals the swarm's Power Stations have spent on Charge since the run began.
     pub(crate) fn charge_minerals_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
         self.charge_minerals.get(&swarm).copied().unwrap_or(0)
     }

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use crate::{
     nanobot::{
-        Charger, OwnerSwarm, SupportCondition, SwarmId, charger_is_operational,
+        Charger, OwnerSwarm, PowerNetworks, SupportCondition, SwarmId, charger_is_operational,
         swarm_presentation_color,
     },
     tuning::Tuning,
@@ -46,7 +46,8 @@ impl Plugin for ChargerRadiusPlugin {
 
 fn collect_charger_radii(
     tuning: Res<Tuning>,
-    chargers: Query<(&Charger, &Transform, &OwnerSwarm, Option<&SupportCondition>)>,
+    chargers: Query<(Entity, &Transform, &OwnerSwarm, Option<&SupportCondition>), With<Charger>>,
+    networks: Option<Res<PowerNetworks>>,
     swarms: Query<&SwarmId>,
     mut radii: ResMut<ActiveChargerRadii>,
 ) {
@@ -55,11 +56,11 @@ fn collect_charger_radii(
     if radius <= 0.0 {
         return;
     }
-    for (charger, transform, owner, condition) in &chargers {
+    for (entity, transform, owner, condition) in &chargers {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
-        let alpha = if charger_is_operational(charger, condition) {
+        let alpha = if charger_is_operational(entity, condition, networks.as_deref()) {
             OPERATIONAL_RING_ALPHA
         } else {
             IDLE_RING_ALPHA
