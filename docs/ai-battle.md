@@ -99,6 +99,7 @@ Charge support fields are recorded for each swarm.
 | `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
 | `charger_plans_started`, `chargers_built` | Cumulative Charger plans created and Chargers completed. |
 | `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Defend paint or failing final construction access validation. |
+| `charger_site_reviews_decided`, `charger_site_reviews_pending` | Cumulative times a Charger planning review asked for the access of a ranked site and got an answer, or was left waiting for one. A review asks for its best site and moves on only past rejected ones; a review that ranks no site asks for none. |
 | `charger_pulses` | Cumulative recharge pulses that consumed minerals. |
 | `travelling_to_charge`, `charging_defenders` | Defenders with an assigned trip in progress or already charging at sample time. |
 | `chargers_supplied` | Completed, operational Chargers with owner Defend paint and a nonempty mineral buffer at sample time. |
@@ -114,6 +115,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 13. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 14. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.
