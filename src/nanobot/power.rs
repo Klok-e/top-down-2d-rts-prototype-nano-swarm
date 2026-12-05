@@ -471,14 +471,6 @@ pub fn reconcile_power_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
             station.capacity = new.power.power_station_capacity;
         }
     }
-    let line_work = super::power_planning::power_line_work_ticks(new);
-    if super::power_planning::power_line_work_ticks(old) != line_work {
-        for mut plan in world.query::<&mut PlannedStructure>().iter_mut(world) {
-            if plan.kind == super::PlannedKind::PowerLine {
-                plan.rescale_work(line_work);
-            }
-        }
-    }
 }
 
 /// Ordering point: networks are current for Charger pulses and production.

@@ -187,9 +187,12 @@ pub fn project_actionable_opportunities_system(
             );
         }
     }
+    let mut haul_sinks_changed = false;
     for (_, planned, _) in &planned {
         if planned.is_changed() {
             projection.invalidate_cell(planned.cell);
+            // Construction ticks do not change what a paid plan can receive.
+            haul_sinks_changed |= planned.mineral_cost() > 0 && !planned.construction_started();
         }
     }
     for (_, structure, transform, ..) in &structures {
@@ -200,7 +203,6 @@ pub fn project_actionable_opportunities_system(
         }
     }
 
-    let mut haul_sinks_changed = false;
     for (_, stockpile, transform, role, owner, condition, upkeep) in &stockpiles {
         if stockpile.is_changed()
             || transform.is_changed()
@@ -326,6 +328,23 @@ pub fn project_actionable_opportunities_system(
                         free_space: station.free_space(),
                         owner: resolve_owner(owner.as_deref(), &swarms)?,
                         role: DestinationRole::PowerStation,
+                        accepts_fill: true,
+                    },
+                })
+            }),
+    );
+    sinks.extend(
+        planned
+            .iter()
+            .filter(|(_, plan, _)| plan.minerals_needed() > 0)
+            .filter_map(|(entity, plan, owner)| {
+                Some(SinkSnapshot {
+                    entity,
+                    destination: Destination {
+                        kind: ResourceKind::Minerals,
+                        free_space: plan.minerals_needed(),
+                        owner: resolve_owner(owner, &swarms)?,
+                        role: DestinationRole::PlannedStructure,
                         accepts_fill: true,
                     },
                 })

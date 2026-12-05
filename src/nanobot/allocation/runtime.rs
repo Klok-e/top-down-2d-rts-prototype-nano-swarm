@@ -26,9 +26,11 @@ use crate::{
         Cargo, Commitment, DirectMovementComponent, ExtractProgress, GatherAssignment,
         GatherQuotas, HaulerAssignment, HaulerLoad, HaulerLoading, InteractionRegion,
         LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MaterialWorkProgress,
-        Nanobot, NanobotType, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
-        ProductionFacility, RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering,
-        SupportCondition, SwarmId, SwarmMember, WorkerLoad, gather_worker_slots,
+        Nanobot, NanobotType, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
+        RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering, SupportCondition,
+        SwarmId, SwarmMember, WorkerLoad,
+        gather::PlannedSites,
+        gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
@@ -378,7 +380,7 @@ fn hand_off_travelling_worker_jobs(
     candidates: &mut Vec<BotSnapshot>,
     travelling: &TravellingWorkers,
     structures: &Query<&Transform>,
-    planned: &mut Query<(Entity, &mut PlannedStructure, &Transform)>,
+    planned: &mut PlannedSites,
     navigation: &Navigation,
     now_tick: u64,
     lease_ttl: u64,
@@ -438,7 +440,7 @@ fn hand_off_travelling_worker_jobs(
                 .entity(holder)
                 .remove::<(MaintenanceAssignment, MaintenanceProgress)>();
         } else {
-            let Ok((_, mut plan, transform)) = planned.get_mut(structure) else {
+            let Ok((_, mut plan, transform, _)) = planned.get_mut(structure) else {
                 continue;
             };
             if !plan.hand_over_worker(commands, structure, bot.entity, bot.position, transform) {
@@ -507,7 +509,7 @@ pub fn regional_allocation_acquisition_system(
         )>,
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
-    mut planned: Query<(Entity, &mut PlannedStructure, &Transform)>,
+    mut planned: PlannedSites,
     structures: Query<&Transform>,
     stockpiles: Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     mut terminal: AllocationInputs,
@@ -557,6 +559,7 @@ pub fn regional_allocation_acquisition_system(
                 .get(sink)
                 .map(|(_, transform)| transform)
                 .or_else(|_| stations.get(sink).map(|(_, transform)| transform))
+                .or_else(|_| planned.get(sink).map(|(_, _, transform, _)| transform))
                 .ok()
             else {
                 continue;
@@ -596,7 +599,7 @@ pub fn regional_allocation_acquisition_system(
 
     let planned_workers = planned
         .iter_mut()
-        .map(|(entity, planned, _)| {
+        .map(|(entity, planned, ..)| {
             (
                 entity.to_bits(),
                 planned.active_worker().map(|worker| worker.to_bits()),
@@ -879,6 +882,7 @@ pub fn regional_allocation_acquisition_system(
                 &stockpiles,
                 facilities,
                 stations,
+                &planned,
                 &navigation,
                 &reserved_source,
                 &reserved_destination,
@@ -1029,7 +1033,7 @@ pub fn regional_allocation_acquisition_system(
             decision.opportunity
         };
         if let OpportunityTarget::Haul { sink, .. } = work.target
-            && (facilities.get(sink).is_ok() || stations.get(sink).is_ok())
+            && (facilities.contains(sink) || stations.contains(sink) || planned.contains(sink))
         {
             terminal.ages.waiting.insert(sink, 0);
             terminal.ages.restart_route_waits.remove(&sink);
@@ -1160,6 +1164,7 @@ fn choose_terminal_logistics_work(
     stockpiles: &Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     facilities: &Query<(&ProductionFacility, &Transform)>,
     stations: &Query<(&PowerStation, &Transform)>,
+    planned: &PlannedSites,
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
     reserved_destination: &BTreeMap<Entity, u32>,
@@ -1209,6 +1214,15 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PowerStation,
                         buffered: station.amount,
                         capacity: station.capacity,
+                    },
+                    transform,
+                )
+            } else if let Ok((_, plan, transform, _)) = planned.get(sink) {
+                (
+                    PickupBuffer {
+                        role: DestinationRole::PlannedStructure,
+                        buffered: plan.minerals(),
+                        capacity: plan.mineral_cost(),
                     },
                     transform,
                 )
@@ -1512,7 +1526,7 @@ fn assign_worker_work(
     bot: BotSnapshot,
     work: ActionableOpportunity,
     gather_approaches: &BTreeMap<Entity, GatherApproach>,
-    planned: &mut Query<(Entity, &mut PlannedStructure, &Transform)>,
+    planned: &mut PlannedSites,
     structures: &Query<&Transform>,
 ) -> bool {
     match work.target {
@@ -1526,7 +1540,7 @@ fn assign_worker_work(
             ));
         }
         OpportunityTarget::PlannedBuild { structure, .. } => {
-            let Ok((_, mut planned_state, transform)) = planned.get_mut(structure) else {
+            let Ok((_, mut planned_state, transform, _)) = planned.get_mut(structure) else {
                 return false;
             };
             if !planned_state.assign_worker(

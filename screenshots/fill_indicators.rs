@@ -99,6 +99,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
     let stockpile = spawn_stockpile(world, Vec2::new(150.0, 720.0));
     let facility = spawn_facility(world, Vec2::new(300.0, 720.0));
     let planned = spawn_planned(world, Vec2::new(800.0, 720.0));
+    let unpaid = spawn_unpaid_plan(world, Vec2::new(800.0, 560.0));
     let opponent_station = spawn_station(world, Vec2::new(645.0, 720.0));
     let player_station = spawn_station(world, Vec2::new(530.0, 720.0));
     let non_operational = spawn_non_operational_stockpile(world, Vec2::new(440.0, 720.0));
@@ -128,6 +129,12 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
         StructureVisual::planned(PlannedKind::Charger),
         opponent,
     );
+    insert_fixture_art(
+        world,
+        unpaid,
+        StructureVisual::planned(PlannedKind::PowerStation),
+        player,
+    );
     let maintenance_target = world
         .spawn((
             Structure::new(StructureKind::Basic),
@@ -141,6 +148,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
             stockpile,
             facility,
             planned,
+            unpaid,
             opponent_station,
             player_station,
             non_operational,
@@ -234,6 +242,14 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
 
 fn spawn_planned(world: &mut World, pos: Vec2) -> Entity {
     let planned = PlannedStructure::new(PlannedKind::Charger, IVec2::ONE).with_work_remaining(750);
+    world.spawn((planned, fixture_transform(pos))).id()
+}
+
+/// A plan still waiting for most of its Build Cost.
+fn spawn_unpaid_plan(world: &mut World, pos: Vec2) -> Entity {
+    let mut planned =
+        PlannedStructure::new(PlannedKind::PowerStation, IVec2::ONE).with_mineral_cost(10);
+    planned.receive_minerals(4);
     world.spawn((planned, fixture_transform(pos))).id()
 }
 

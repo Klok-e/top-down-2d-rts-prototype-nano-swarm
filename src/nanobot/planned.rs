@@ -103,6 +103,27 @@ impl PlannedKind {
         }
     }
 
+    /// Minerals that must be delivered before Workers start building this kind.
+    pub fn mineral_cost(self, tuning: &crate::tuning::Tuning) -> u32 {
+        let construction = &tuning.construction;
+        match self {
+            Self::SourceStockpile => construction.source_stockpile_cost,
+            Self::SinkStockpile => construction.sink_stockpile_cost,
+            Self::ProductionFacility => construction.production_facility_cost,
+            Self::Charger => construction.charger_cost,
+            Self::PowerStation => construction.power_station_cost,
+            Self::PowerLine => construction.power_line_cost,
+        }
+    }
+
+    /// Worker time one construction of this kind takes.
+    pub fn work_ticks(self, tuning: &crate::tuning::Tuning) -> u32 {
+        match self {
+            Self::PowerLine => tuning.power.power_line_work_ticks,
+            _ => tuning.construction.work_ticks,
+        }
+    }
+
     /// Whole cells along each side of this kind's Building Footprint, shared by
     /// planned, built, and authored starting structures.
     pub const fn footprint_cells(self) -> u32 {
@@ -379,8 +400,7 @@ pub fn sink_stockpile_demand_system(
         );
         newly_planned.push(placement_pos);
         let mut entity_commands = commands.spawn((
-            PlannedStructure::new(PlannedKind::SinkStockpile, placement_cell)
-                .with_work_budget(tuning.construction.work_ticks),
+            PlannedStructure::with_tuning(PlannedKind::SinkStockpile, placement_cell, &tuning),
             planned_visual_components(
                 PlannedKind::SinkStockpile,
                 &structure_sprites,
@@ -431,8 +451,9 @@ pub(crate) fn planned_visual_components(
 mod tests {
     //! Pure-helper unit tests. The end-to-end contracts
     //! (auto-creation, claim, reservation, progress,
-    //! completion, no-material-cost) are covered by
-    //! `tests/behavior/planned_structure.rs`. The
+    //! completion) are covered by
+    //! `tests/behavior/planned_structure.rs`, and Build Costs by
+    //! `tests/behavior/build_cost.rs`. The
     //! `PlannedKind` enum-shape contracts (default,
     //! `ALL`, stable indexes) live in
     //! `tests/behavior/sink_stockpile.rs` as part of the
@@ -484,6 +505,46 @@ mod tests {
         // still alive?".
         assert!(p.try_claim(Entity::PLACEHOLDER));
         assert!(!p.can_accept_worker());
+    }
+
+    #[test]
+    fn a_plan_offers_work_only_once_its_build_cost_has_arrived() {
+        let mut p = PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO).with_mineral_cost(10);
+        assert_eq!(p.available_work(), 0);
+        assert!(!p.can_accept_worker());
+        assert!(!p.try_claim(Entity::PLACEHOLDER));
+
+        assert_eq!(p.receive_minerals(6), 6);
+        assert_eq!(p.minerals_needed(), 4);
+        assert!(!p.can_accept_worker());
+
+        assert_eq!(
+            p.receive_minerals(9),
+            4,
+            "a plan takes no more than its cost"
+        );
+        assert!(p.is_paid());
+        assert!(p.can_accept_worker());
+        assert!(p.try_claim(Entity::PLACEHOLDER));
+    }
+
+    #[test]
+    fn a_plan_is_priced_and_timed_by_its_kind() {
+        let mut tuning = crate::tuning::Tuning::default();
+        tuning.construction.charger_cost = 7;
+        tuning.construction.power_line_cost = 1;
+        let charger = PlannedStructure::with_tuning(PlannedKind::Charger, IVec2::ZERO, &tuning);
+        let line = PlannedStructure::with_tuning(PlannedKind::PowerLine, IVec2::ZERO, &tuning);
+        assert_eq!(charger.mineral_cost(), 7);
+        assert_eq!(line.mineral_cost(), 1);
+        assert_eq!(
+            charger.construction_progress(),
+            (0, tuning.construction.work_ticks)
+        );
+        assert_eq!(
+            line.construction_progress(),
+            (0, tuning.power.power_line_work_ticks)
+        );
     }
 
     #[test]

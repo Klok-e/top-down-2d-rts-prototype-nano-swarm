@@ -48,7 +48,7 @@ mkdir -p .tmp &&
 
 `--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
-The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Chargers built, Power Stations built, Power Lines built, and Charger pulses. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Chargers built, Power Stations built, Power Lines built, Charger pulses, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 
 ## Recorded results
 
@@ -68,7 +68,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
-| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, and Nanobot cargo. |
+| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, planned structures, and Nanobot cargo. |
 | `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities that are producing or have unmet Population Demand, running continuously, plus the power each produced Nanobot costs and what its Power Stations spent on Charge over the trailing Charge cycle. Full charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously powered Charger was last unpowered or the swarm last had no powered Charger. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
 | `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Power Station (in full within `reserve_seconds`). |
@@ -101,6 +101,7 @@ Power and Charge fields are recorded for each swarm.
 | `power_stations_built`, `power_lines_built` | Cumulative Power Stations and Power Lines completed through construction, excluding scenario starting structures. |
 | `power_lines_lost` | Cumulative Power Lines destroyed. Power Lines are excluded from `structures_built` and `structures_lost`. |
 | `power_minerals_spent_on_charge`, `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for Charge and production respectively. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Both totals are included in `minerals_consumed`. |
+| `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
 | `powered_chargers`, `unpowered_chargers` | Counts of standing, completed Chargers by power state at sample time. |
 | `powered_production_facilities`, `unpowered_production_facilities` | Counts of standing, completed Production Facilities by power state at sample time. |
 | `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
@@ -114,6 +115,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 17. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 15. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

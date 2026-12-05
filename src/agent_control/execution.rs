@@ -339,6 +339,8 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                         "kind": planned_kind(planned.kind),
                         "completed_work": completed,
                         "total_work": total,
+                        "minerals": planned.minerals(),
+                        "mineral_cost": planned.mineral_cost(),
                         "active_worker_id": planned.active_worker().map(entity_id),
                     })
                 }),

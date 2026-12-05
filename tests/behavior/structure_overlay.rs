@@ -116,6 +116,40 @@ fn planned_overlay_bar_uses_build_progress() {
 }
 
 #[test]
+fn an_unpaid_plan_shows_its_build_cost_until_paid_then_its_progress() {
+    let mut app = build_app();
+    let planned = common::spawn_planned_structure_of_kind_at_cell(
+        &mut app,
+        IVec2::ZERO,
+        PlannedKind::Charger,
+    );
+    {
+        let mut state = app
+            .world_mut()
+            .get_mut::<PlannedStructure>(planned)
+            .unwrap();
+        *state = state.with_mineral_cost(10);
+        state.receive_minerals(4);
+    }
+
+    app.update();
+
+    let overlay = find_overlay_for(&mut app, planned);
+    assert_eq!(kind_of(&app, overlay), StructureOverlayKind::BuildCost);
+    assert_fill_fraction(&app, overlay, StructureOverlayKind::BuildCost, 0.4);
+
+    app.world_mut()
+        .get_mut::<PlannedStructure>(planned)
+        .unwrap()
+        .receive_minerals(6);
+    app.update();
+
+    let overlay = find_overlay_for(&mut app, planned);
+    assert_eq!(kind_of(&app, overlay), StructureOverlayKind::Planned);
+    assert_fill_fraction(&app, overlay, StructureOverlayKind::Planned, 0.0);
+}
+
+#[test]
 fn power_station_overlay_bar_uses_amount_over_capacity() {
     let mut app = build_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);

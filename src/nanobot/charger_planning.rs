@@ -263,8 +263,7 @@ pub fn charger_auto_creation_system(
             continue;
         };
         commands.spawn((
-            PlannedStructure::new(PlannedKind::Charger, site.cell)
-                .with_work_budget(tuning.construction.work_ticks),
+            PlannedStructure::with_tuning(PlannedKind::Charger, site.cell, &tuning),
             OwnerSwarm(owner),
             planned_visual_components(
                 PlannedKind::Charger,

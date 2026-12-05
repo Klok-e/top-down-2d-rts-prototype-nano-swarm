@@ -220,12 +220,15 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             Transform::from_xyz(-20.0, 50.0, 0.0),
         ))
         .id();
+    let mut charger_plan = PlannedStructure::new(PlannedKind::Charger, IVec2::new(6, -3))
+        .with_work_budget(40)
+        .with_work_remaining(11)
+        .with_mineral_cost(10);
+    charger_plan.receive_minerals(10);
     let planned = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::Charger, IVec2::new(6, -3))
-                .with_work_budget(40)
-                .with_work_remaining(11),
+            charger_plan,
             OwnerSwarm(opponent_swarm),
             Transform::from_xyz(60.0, -30.0, 0.0),
         ))
@@ -411,6 +414,8 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     assert_eq!(by_id(build_site)["build_site"]["required_materials"], 20);
     assert_eq!(by_id(planned)["planned_structure"]["completed_work"], 29);
     assert_eq!(by_id(planned)["planned_structure"]["total_work"], 40);
+    assert_eq!(by_id(planned)["planned_structure"]["minerals"], 10);
+    assert_eq!(by_id(planned)["planned_structure"]["mineral_cost"], 10);
     assert!(by_id(planned)["powered"].is_null());
     assert_eq!(
         by_id(line)["health"],

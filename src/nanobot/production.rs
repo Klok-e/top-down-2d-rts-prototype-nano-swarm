@@ -422,8 +422,7 @@ pub fn production_facility_auto_creation_system(
         access_layout.reserve(*swarm_id, footprint);
         obstacles.push(Obstacle::structure(&footprint));
         commands.spawn((
-            PlannedStructure::new(kind, build_cell)
-                .with_work_budget(tuning.construction.work_ticks),
+            PlannedStructure::with_tuning(kind, build_cell, &tuning),
             OwnerSwarm(swarm_entity),
             planned_visual_components(kind, &structure_sprites, placement_pos),
         ));

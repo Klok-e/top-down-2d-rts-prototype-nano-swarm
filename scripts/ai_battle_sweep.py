@@ -22,7 +22,7 @@ LAYOUTS = ("standard", "flanks")
 SWARMS = (0, 1)
 SWARM_FIELDS = (
     "elimination_seconds", "chargers_built", "power_stations_built", "power_lines_built",
-    "charger_pulses",
+    "charger_pulses", "construction_minerals_spent",
 )
 COLUMNS = (
     "layout", "seed", "status", "termination_reason", "outcome",

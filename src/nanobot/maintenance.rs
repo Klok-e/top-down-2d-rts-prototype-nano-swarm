@@ -54,8 +54,8 @@ use crate::ZONE_BLOCK_SIZE;
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
-use crate::nanobot::{Charger, OwnerSwarm, PowerLine, PowerStation, ProductionFacility, SwarmId};
-use crate::resources::{ResourceKind, ResourceLedger, Stockpile};
+use crate::nanobot::{Charger, PowerLine, PowerStation, ProductionFacility};
+use crate::resources::{Stockpile, forget_held_minerals};
 
 use super::combat_presentation::{NonCombatDestruction, StructureCollapsed};
 
@@ -131,46 +131,6 @@ fn initialize_power_line_condition(
         commands
             .entity(added.entity)
             .insert(Structure::with_tuning(kind, &tuning));
-    }
-}
-
-/// A structure buffer whose minerals count toward its swarm's ledger.
-trait HeldMinerals: Component {
-    fn held_minerals(&self) -> (ResourceKind, u32);
-}
-
-impl HeldMinerals for Stockpile {
-    fn held_minerals(&self) -> (ResourceKind, u32) {
-        (self.kind, self.amount)
-    }
-}
-
-impl HeldMinerals for ProductionFacility {
-    fn held_minerals(&self) -> (ResourceKind, u32) {
-        (self.input_kind, self.input_amount)
-    }
-}
-
-impl HeldMinerals for PowerStation {
-    fn held_minerals(&self) -> (ResourceKind, u32) {
-        (self.kind, self.amount)
-    }
-}
-
-/// Minerals inside a destroyed or collapsed structure are lost with it.
-fn forget_held_minerals<T: HeldMinerals>(
-    despawned: On<Despawn, T>,
-    structures: Query<(&T, &OwnerSwarm)>,
-    swarms: Query<&SwarmId>,
-    ledger: Option<ResMut<ResourceLedger>>,
-) {
-    let (Some(mut ledger), Ok((structure, owner))) = (ledger, structures.get(despawned.entity))
-    else {
-        return;
-    };
-    if let Ok(&swarm) = swarms.get(owner.0) {
-        let (kind, amount) = structure.held_minerals();
-        ledger.remove_for(swarm, kind, amount);
     }
 }
 

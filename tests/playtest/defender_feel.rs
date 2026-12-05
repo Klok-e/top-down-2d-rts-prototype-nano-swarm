@@ -233,6 +233,47 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
 }
 
 #[test]
+fn with_shipped_build_costs_each_swarm_pays_for_its_first_source_stockpile() {
+    use top_down_2d_rts_prototype_nano_swarm::resources::{Stockpile, StockpileRole};
+    let mut app = default_headless_app();
+    let (_, tuning) = TuningStore::load(TuningStore::default_path())
+        .expect("the authored economy uses the shipped balance");
+    assert!(
+        tuning.construction.source_stockpile_cost > 0,
+        "the shipped balance charges for Source Stockpiles"
+    );
+    app.insert_resource(tuning);
+    let fixed_step = app.world().resource::<Time<Fixed>>().timestep();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(fixed_step));
+
+    let has_source = |world: &mut World, swarm: SwarmId| {
+        world
+            .query::<(&Stockpile, &StockpileRole, &OwnerSwarm)>()
+            .iter(world)
+            .any(|(_, role, owner)| {
+                *role == StockpileRole::Source && world.get::<SwarmId>(owner.0) == Some(&swarm)
+            })
+    };
+    // Every swarm starts without a Stockpile, so its Workers must pay the
+    // first one's Build Cost with minerals they gather.
+    for _ in 0..3_600 {
+        app.update();
+        let world = app.world_mut();
+        if has_source(world, SwarmId::PLAYER) && has_source(world, SwarmId(1)) {
+            return;
+        }
+    }
+    let world = app.world_mut();
+    panic!(
+        "both swarms must build a Source Stockpile within a minute: player {}, opponent {}",
+        has_source(world, SwarmId::PLAYER),
+        has_source(world, SwarmId(1)),
+    );
+}
+
+#[test]
 fn authored_paint_edit_redistributes_the_full_unengaged_cohort_without_parking() {
     let mut app = common::sim_app();
     let original_cell = IVec2::ZERO;

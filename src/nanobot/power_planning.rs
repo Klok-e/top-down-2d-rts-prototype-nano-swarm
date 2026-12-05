@@ -484,21 +484,15 @@ fn first_accepted(
     SiteChoice::None
 }
 
-/// Work a Worker spends on a Power Line: as long as handling its materials.
-pub fn power_line_work_ticks(tuning: &Tuning) -> u32 {
-    tuning
-        .power
-        .power_line_materials
-        .saturating_mul(tuning.logistics.material_work_ticks)
-        .max(1)
-}
-
 fn spawn_line_plan(commands: &mut Commands, owner: Entity, cell: IVec2, tuning: &Tuning) {
     let transform =
         PlannedKind::PowerLine.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
     commands.spawn((
-        PlannedStructure::new(PlannedKind::PowerLine, world_to_cell(nav_cell_center(cell)))
-            .with_work_budget(power_line_work_ticks(tuning)),
+        PlannedStructure::with_tuning(
+            PlannedKind::PowerLine,
+            world_to_cell(nav_cell_center(cell)),
+            tuning,
+        ),
         OwnerSwarm(owner),
         transform,
         Visibility::default(),
@@ -516,8 +510,7 @@ fn spawn_station_plan(
 ) {
     let position = nav_cell_center(cell);
     commands.spawn((
-        PlannedStructure::new(PlannedKind::PowerStation, world_to_cell(position))
-            .with_work_budget(tuning.construction.work_ticks),
+        PlannedStructure::with_tuning(PlannedKind::PowerStation, world_to_cell(position), tuning),
         OwnerSwarm(owner),
         planned_visual_components(
             PlannedKind::PowerStation,

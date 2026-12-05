@@ -69,7 +69,7 @@ An intent zone that distributes available Defenders at equal density and support
 _Avoid_: Fighter group, combat squad, attack zone
 
 **Stockpile**:
-A local resource buffer automatically created where sustained material flow is needed. Source stockpiles stage gathered resources near deposits; sink stockpiles stage minerals for terminal consumers. Terminal buffers receive minerals only through physical hauler delivery.
+A local resource buffer automatically created where sustained material flow is needed. Source stockpiles stage gathered resources near deposits; sink stockpiles stage minerals for terminal consumers. Terminal buffers receive minerals only through physical delivery.
 _Avoid_: Deposit zone, global storage
 
 **Stockpile Capacity**:
@@ -113,7 +113,7 @@ A swarm's completed, operational Power Stations, Power Lines, Chargers and Produ
 _Avoid_: Grid, power radius
 
 **Terminal Consumer**:
-An end-of-chain structure that receives minerals and never serves as a Hauler pickup. Production Facilities and Power Stations are Terminal Consumers. Stockpiles feed later deliveries; Chargers draw power instead of receiving minerals.
+An end-of-chain structure that receives minerals and never serves as a Hauler pickup. Production Facilities, Power Stations, and Planned Structures awaiting their Build Cost are Terminal Consumers. Stockpiles feed later deliveries; Chargers draw power instead of receiving minerals.
 _Avoid_: Sink, consumer building, final destination
 
 **Opponent Swarm**:
@@ -139,6 +139,10 @@ _Avoid_: Manual assignment, hard quota, perfect allocation
 **Planned Structure**:
 A stable, owner-scoped commitment to build one support structure at one location, persisting when its triggering demand recedes. It remains traversable until clearing for completion and resolves by completion, destruction, or cancellation. Loss of the owning swarm's matching intent under any part of its Building Footprint cancels it, as does a failed final access check.
 _Avoid_: Blueprint, ghost building, construction order
+
+**Build Cost**:
+The minerals a Planned Structure must receive before Workers start building it, used up on completion and lost if the plan is cancelled or destroyed. Haulers deliver it, and Workers gathering beside a planned Source Stockpile pay its cost with what they gather.
+_Avoid_: Price, construction materials, refund
 
 **Building Footprint**:
 The visible world area reserved to a Planned Structure or its completed form, excluding other structures and Resource Deposits. It must be covered by the swarm's matching intent. Power Network members connect through shared footprint edges. Footprints block Nanobot movement from clearing onward; Power Lines stay traversable at every stage.

@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 15);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 15);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -875,11 +875,11 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
 }
 
 #[test]
-fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
+fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapses() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
-            Cargo, OwnerSwarm, PowerStation, ProductionFacility, Structure, StructureKind,
-            structure_degradation_system,
+            Cargo, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
+            Structure, StructureKind, structure_degradation_system,
         },
         resources::{ResourceKind, ResourceLedger},
         tuning::Tuning,
@@ -908,15 +908,18 @@ fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
         },
         owner,
     ));
+    let mut plan = PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO).with_mineral_cost(10);
+    plan.receive_minerals(6);
+    world.spawn((plan, owner));
     world
         .resource_mut::<ResourceLedger>()
-        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 62);
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 68);
 
     let columns = ["unspent_minerals"];
     for _ in 0..60 {
         app.update();
     }
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [62.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [68.0]);
 
     let world = app.world_mut();
     let maintenance = &world.resource::<Tuning>().maintenance;
@@ -932,7 +935,7 @@ fn battle_unspent_minerals_drop_when_a_stockpile_collapses() {
         app.update();
     }
     assert!(app.world().get_entity(stockpile).is_err());
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [22.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [28.0]);
 }
 
 fn advance(app: &mut App, ticks: usize) {
@@ -1006,7 +1009,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 15);
 }
 
 #[test]

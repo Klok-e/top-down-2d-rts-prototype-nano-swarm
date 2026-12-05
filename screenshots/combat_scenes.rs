@@ -57,6 +57,7 @@ struct SceneCapture {
     hits: MessageCursor<ResolvedCombatFact>,
     contact: Option<u64>,
     next_capture: usize,
+    awaiting_combat: bool,
     capture_prepared: bool,
     captured_casualties: bool,
     captured_skirmish_end: bool,
@@ -272,14 +273,21 @@ fn capture_scene(
 
         // Readback pumps full app updates. Freeze both simulation and animation
         // so every zoom sees the same battle state and the effects counted here.
+        // The pause takes effect after one more update, so combat visibility is
+        // judged only on the frozen state.
         if !world.resource::<Time<Virtual>>().is_paused() {
+            world.resource_mut::<Time<Virtual>>().pause();
+            state.awaiting_combat = true;
+            return TestFlow::Continue;
+        }
+        if state.awaiting_combat {
             if elapsed_ticks < capture_tick + CAPTURE_WAIT_TICKS
                 && !has_visible_combat(world, scene)
             {
+                world.resource_mut::<Time<Virtual>>().unpause();
                 return TestFlow::Continue;
             }
-            world.resource_mut::<Time<Virtual>>().pause();
-            return TestFlow::Continue;
+            state.awaiting_combat = false;
         }
 
         let suffix = if reduced { "_reduced" } else { "" };

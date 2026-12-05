@@ -324,6 +324,24 @@ mod tests {
         let start = old_tuning.find("power: (").unwrap();
         let end = start + old_tuning[start..].find("),").unwrap() + 2;
         old_tuning.replace_range(start..end, "");
+        // Nor build costs.
+        let build_costs = [
+            "source_stockpile_cost:",
+            "sink_stockpile_cost:",
+            "production_facility_cost:",
+            "charger_cost:",
+            "power_station_cost:",
+            "power_line_cost:",
+        ];
+        let old_tuning = old_tuning
+            .lines()
+            .filter(|line| {
+                !build_costs
+                    .iter()
+                    .any(|key| line.trim_start().starts_with(key))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         fs::write(store.path(), old_tuning).unwrap();
         let (_, loaded) = TuningStore::load(store.path()).unwrap();
         assert_eq!(current, loaded);
@@ -338,14 +356,14 @@ mod tests {
         assert_eq!(current, loaded);
         let missing_kept_power = previous_power
             .lines()
-            .filter(|line| !line.trim_start().starts_with("power_line_materials:"))
+            .filter(|line| !line.trim_start().starts_with("power_line_work_ticks:"))
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(store.path(), missing_kept_power).unwrap();
         assert!(
             TuningStore::load(store.path())
                 .unwrap_err()
-                .contains("power_line_materials")
+                .contains("power_line_work_ticks")
         );
 
         let missing_kept_key = new_tuning

@@ -55,6 +55,7 @@ pub struct BattleTotals {
     pub power_lines_lost: u64,
     pub power_minerals_spent_on_charge: u64,
     pub power_minerals_spent_on_production: u64,
+    pub construction_minerals_spent: u64,
     #[serde(skip)]
     unpowered_facility_ticks: u64,
     #[serde(default)]
@@ -75,6 +76,8 @@ pub enum BattleEvent {
     PowerLineLost,
     PowerSpentOnCharge(u32),
     PowerSpentOnProduction(u32),
+    /// Build Cost minerals a completed structure used up.
+    ConstructionSpent(u32),
     UnpoweredFacilityTick,
     ChargerPlanPaintCancelled,
     ChargerPlanAccessCancelled,
@@ -132,6 +135,10 @@ impl BattleCounters {
             }
             BattleEvent::PowerSpentOnProduction(amount) => {
                 total.power_minerals_spent_on_production += u64::from(amount);
+                total.minerals_consumed += u64::from(amount);
+            }
+            BattleEvent::ConstructionSpent(amount) => {
+                total.construction_minerals_spent += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
             }
             BattleEvent::UnpoweredFacilityTick => total.unpowered_facility_ticks += 1,
@@ -425,7 +432,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 17,
+                schema_version: 15,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -586,6 +593,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "power_lines_lost": c.power_lines_lost,
                 "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
                 "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
+                "construction_minerals_spent": c.construction_minerals_spent,
                 "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
                 "charger_plans_access_cancelled": c.charger_plans_access_cancelled,
                 "charger_pulses": c.charger_pulses,
@@ -673,6 +681,15 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                     swarm.unpowered_production_facilities += 1;
                 }
             }
+        }
+    }
+    for (owner, plan) in world
+        .query::<(&OwnerSwarm, &PlannedStructure)>()
+        .iter(world)
+    {
+        if let Ok(id) = owners.get(world, owner.0) {
+            let swarm = swarms.entry(id.0).or_default();
+            swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(plan.minerals());
         }
     }
     for (owner, kind, charge, cargo, health, in_radius) in world

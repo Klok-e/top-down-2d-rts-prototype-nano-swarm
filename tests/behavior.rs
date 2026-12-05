@@ -12,6 +12,8 @@ mod actionable_projection;
 mod automatic_construction_issue34;
 #[path = "behavior/brush_policy.rs"]
 mod brush_policy;
+#[path = "behavior/build_cost.rs"]
+mod build_cost;
 #[path = "behavior/charger.rs"]
 mod charger;
 #[path = "behavior/charger_planned.rs"]

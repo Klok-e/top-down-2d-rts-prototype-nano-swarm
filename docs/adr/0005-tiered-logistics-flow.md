@@ -1,6 +1,6 @@
 # Tiered logistics flow with terminal consumers
 
-[ADR 0055](0055-power-network-and-radius-charging.md) replaces Chargers as Terminal Consumers with Power Stations and revises their refill priority.
+[ADR 0055](0055-power-network-and-radius-charging.md) replaces Chargers as Terminal Consumers with Power Stations and revises their refill priority. [ADR 0056](0056-deliver-build-costs-before-construction.md) adds Planned Structures awaiting their Build Cost as Terminal Consumers, and lets gathering Workers pay a planned Source Stockpile's cost directly.
 
 The material chain has three directed legs — deposit → source stockpile (worker), source stockpile → sink stockpile (hauler), and sink stockpile → terminal (hauler). Production facilities and chargers are terminal consumers with local input buffers; both receive minerals only from same-swarm sink stockpiles. Workers and haulers transfer cargo gradually at both ends of movement. Sink stockpiles remain shared bidirectional staging nodes: sinks in leg 2, sources in leg 3.
 

@@ -438,18 +438,13 @@ fn completion_replaces_planned_with_stockpile() {
 }
 
 #[test]
-fn completion_does_not_consume_any_minerals() {
-    // Acceptance: "V1 build work consumes no minerals or other
-    // materials." The resource ledger must be empty across the
-    // full build: nothing was pulled from any stockpile and
-    // nothing was added to the swarm-wide totals.
+fn a_plan_without_a_build_cost_completes_without_minerals() {
+    // The default tuning sets no Build Cost, so the build needs no
+    // material source and leaves the resource ledger untouched.
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
     let _planned = common::spawn_planned_structure_at_cell(&mut app, cell);
-    // No stockpiles anywhere. The build must not require any
-    // material source; if it did, the build would block on an
-    // empty ledger and never complete.
     let _worker = common::spawn_worker_at(&mut app, center + Vec2::X * 68.0);
 
     let total_ticks = plan_completion_tick_budget() as usize;
@@ -458,24 +453,13 @@ fn completion_does_not_consume_any_minerals() {
     }
 
     let ledger = app.world().resource::<ResourceLedger>();
-    assert!(
-        ledger.is_empty(),
-        "V1 build must not touch the resource ledger"
-    );
-    assert_eq!(
-        ledger.total(ResourceKind::Minerals),
-        0,
-        "V1 build must not deposit any minerals"
-    );
-    // No Stockpile other than the completed one should exist
-    // (the build is the only source of material flow, and it
-    // does not move material in v1).
+    assert!(ledger.is_empty(), "a free build must not touch the ledger");
+    assert_eq!(ledger.total(ResourceKind::Minerals), 0);
     let world = app.world_mut();
     let mut q = world.query::<&Stockpile>();
-    let mut stockpiles = q.iter(world);
-    let stockpile_count = stockpiles.by_ref().count();
     assert_eq!(
-        stockpile_count, 1,
+        q.iter(world).count(),
+        1,
         "exactly one completed Stockpile must exist after the build"
     );
 }

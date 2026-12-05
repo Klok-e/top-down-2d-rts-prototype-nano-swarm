@@ -7,6 +7,8 @@ pub(super) enum DestinationRole {
     Stockpile(StockpileRole),
     ProductionFacility,
     PowerStation,
+    /// A Planned Structure awaiting its Build Cost.
+    PlannedStructure,
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +37,9 @@ impl Destination {
             DestinationRole::Stockpile(StockpileRole::Sink) => {
                 source_role == StockpileRole::Source && self.accepts_fill
             }
-            DestinationRole::ProductionFacility | DestinationRole::PowerStation => true,
+            DestinationRole::ProductionFacility
+            | DestinationRole::PowerStation
+            | DestinationRole::PlannedStructure => true,
         };
         if valid_tier && source_owner.is_some_and(|owner| self.accepts(owner, source_kind)) {
             source_amount.min(self.free_space)
@@ -55,7 +59,9 @@ impl Destination {
             DestinationRole::Stockpile(role) => {
                 returning || (role == StockpileRole::Sink && self.accepts_fill)
             }
-            DestinationRole::ProductionFacility | DestinationRole::PowerStation => true,
+            DestinationRole::ProductionFacility
+            | DestinationRole::PowerStation
+            | DestinationRole::PlannedStructure => true,
         };
         valid_tier
             && cargo.amount > 0
@@ -116,6 +122,9 @@ impl PickupBuffer {
                 3
             }
             DestinationRole::PowerStation => 4,
+            // The load that completes a Build Cost lets construction start.
+            DestinationRole::PlannedStructure if amount == unclaimed_space => 3,
+            DestinationRole::PlannedStructure => 4,
             DestinationRole::Stockpile(_) => 5,
             DestinationRole::ProductionFacility => 4,
         };
@@ -174,6 +183,26 @@ mod tests {
             urgency(&facility(0), 10),
             4,
             "a load already on its way funds the cycle"
+        );
+    }
+
+    #[test]
+    fn the_load_that_completes_a_build_cost_starts_construction() {
+        let site = |buffered| PickupBuffer {
+            role: DestinationRole::PlannedStructure,
+            buffered,
+            capacity: 25,
+        };
+        assert_eq!(
+            urgency(&site(0), 0),
+            4,
+            "a partial load leaves work waiting"
+        );
+        assert_eq!(urgency(&site(15), 0), 3, "the last load pays for the work");
+        assert_eq!(
+            urgency(&site(0), 15),
+            3,
+            "loads already on their way count toward the cost"
         );
     }
 

@@ -16,11 +16,12 @@
 //!     [`ResourceKind`] so future systems (e.g. production) can ask
 //!     "how many minerals does the swarm have?" without scanning
 //!     every entity. It is updated whenever material enters or leaves
-//!     a physical buffer (stockpile, terminal hopper, or Power Station).
+//!     a physical buffer (stockpile, terminal hopper, Power Station, or
+//!     Planned Structure).
 
 use std::collections::HashMap;
 
-use bevy::prelude::{Component, Resource};
+use bevy::prelude::{Component, Despawn, On, Query, ResMut, Resource};
 
 /// Kinds of resources the simulation knows about. The first
 /// implementation only models [`ResourceKind::Minerals`]; adding
@@ -167,6 +168,52 @@ pub(crate) fn buffered_minerals(
                 .filter(|station| station.kind == ResourceKind::Minerals)
                 .map_or(0, |station| station.amount),
         )
+}
+
+/// A buffer whose minerals count toward its owning swarm's ledger.
+pub(crate) trait HeldMinerals: Component {
+    fn held_minerals(&self) -> (ResourceKind, u32);
+}
+
+impl HeldMinerals for Stockpile {
+    fn held_minerals(&self) -> (ResourceKind, u32) {
+        (self.kind, self.amount)
+    }
+}
+
+impl HeldMinerals for crate::nanobot::ProductionFacility {
+    fn held_minerals(&self) -> (ResourceKind, u32) {
+        (self.input_kind, self.input_amount)
+    }
+}
+
+impl HeldMinerals for crate::nanobot::PowerStation {
+    fn held_minerals(&self) -> (ResourceKind, u32) {
+        (self.kind, self.amount)
+    }
+}
+
+impl HeldMinerals for crate::nanobot::PlannedStructure {
+    fn held_minerals(&self) -> (ResourceKind, u32) {
+        (ResourceKind::Minerals, self.minerals())
+    }
+}
+
+/// Minerals inside a destroyed, collapsed or cancelled structure are lost with it.
+pub(crate) fn forget_held_minerals<T: HeldMinerals>(
+    despawned: On<Despawn, T>,
+    structures: Query<(&T, &crate::nanobot::OwnerSwarm)>,
+    swarms: Query<&crate::nanobot::SwarmId>,
+    ledger: Option<ResMut<ResourceLedger>>,
+) {
+    let (Some(mut ledger), Ok((structure, owner))) = (ledger, structures.get(despawned.entity))
+    else {
+        return;
+    };
+    if let Ok(&swarm) = swarms.get(owner.0) {
+        let (kind, amount) = structure.held_minerals();
+        ledger.remove_for(swarm, kind, amount);
+    }
 }
 
 /// Resource totals partitioned by owning swarm.

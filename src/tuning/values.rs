@@ -117,10 +117,18 @@ tuning_schema! {
         reserve_seconds: f32 = 10.0 => ("Reserve target", "s of spending", 1.0, 1.0, 0.0, 3600.0);
         gather_rate_fallback: f32 = 0.3 => ("Gather rate per Worker before measurement", "/s", 1.0, 0.05, 0.01, 1_000.0);
     }
+    // Build costs default to free so balance files from before them keep free construction.
     construction: ConstructionTuning {
         work_ticks: u32 = 1500 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         max_health: u32 = 100 => ("Max health", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        source_stockpile_cost: u32 = 0 => ("Source Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        sink_stockpile_cost: u32 = 0 => ("Sink Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        production_facility_cost: u32 = 0 => ("Production Facility cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        charger_cost: u32 = 0 => ("Charger cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        power_station_cost: u32 = 0 => ("Power Station cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        power_line_cost: u32 = 0 => ("Power Line cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
     }
+    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, power_line_cost]
     logistics: LogisticsTuning {
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         hauler_carry_capacity: u32 = 20 => ("Hauler carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -172,7 +180,7 @@ tuning_schema! {
     power: PowerTuning {
         power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
-        power_line_materials: u32 = 5 => ("Power Line materials", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        power_line_work_ticks: u32 = 375 => ("Power Line work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         power_line_health: u32 = 100 => ("Power Line health", "", 1.0, 1.0, 1.0, 1_000_000.0);
     }
     => ignore [] => added [power_line_health]

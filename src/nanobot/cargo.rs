@@ -177,6 +177,12 @@ pub fn reconcile_logistics_tuning(
     for (entity, station) in world.query::<(Entity, &super::PowerStation)>().iter(world) {
         free_capacity.insert(entity, station.free_space());
     }
+    for (entity, plan) in world
+        .query::<(Entity, &super::PlannedStructure)>()
+        .iter(world)
+    {
+        free_capacity.insert(entity, plan.minerals_needed());
+    }
     let mut reservations: Vec<_> = world
         .query::<(
             Entity,

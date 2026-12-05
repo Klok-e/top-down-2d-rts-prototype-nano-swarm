@@ -27,7 +27,7 @@ A **Power Station** is a terminal consumer that Haulers stock with minerals. A *
 - Chargers and Production Facilities operate only while powered. Stockpiles need no power.
 - Charge costs `minerals_per_full_charge` (2) for a full Charge, in proportion to the Charge restored. A Production Facility spends `power_per_bot` (1) for each Nanobot it produces, on top of its own hauled input. A network pays from its station holding the most minerals, and fractions of a mineral carry over on the station.
 - Chargers hold no minerals. Haulers deliver to Power Stations instead, which refill at the urgency of a production restart below half their `power_station_capacity`.
-- Power Lines take `power_line_materials × material_work_ticks` of construction work and spend no minerals. They never block movement or age, but can take combat damage and receive Maintenance. Their health is set by `power_line_health`. Destroying a line unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
+- Power Lines take `power_line_work_ticks` of construction work and, under [ADR 0056](0056-deliver-build-costs-before-construction.md), a Build Cost like every other structure. They never block movement or age, but can take combat damage and receive Maintenance. Their health is set by `power_line_health`. Destroying a line unpowers every member that loses its connection. Power Lines do not count toward Swarm Elimination; Power Stations do.
 - Like other structures, a network member operates only while its swarm's Build paint covers its Building Footprint.
 - Each swarm starts with a stocked Power Station beside its home Production Facility.
 
