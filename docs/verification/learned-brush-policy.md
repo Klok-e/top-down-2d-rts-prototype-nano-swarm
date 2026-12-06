@@ -142,7 +142,7 @@ The interim check of update 170 against the start used seeds outside training an
 
 ## Open findings
 
-- A decision takes 2.7 to 2.9 ms per swarm in simulation-only AI Battles with the released policy and no training, so two decisions on one tick take about 6 ms of a 16.7 ms frame. The slowest whole tick was 11.8 ms over 7,200 ticks on Standard and 17.6 ms over 3,600 on Flanks, on a machine with other work running. With 12 training workers a decision takes 5 to 7 ms. Frame hitches in the rendered windowed game are unmeasured.
+- A decision takes 2.7 to 2.9 ms per swarm in simulation-only AI Battles with the #152 release and no training, so two decisions on one tick take about 6 ms of a 16.7 ms frame. The slowest whole tick was 11.8 ms over 7,200 ticks on Standard and 17.6 ms over 3,600 on Flanks, on a machine with other work running. With 12 training workers a decision takes 5 to 7 ms. Frame hitches in the rendered windowed game are unmeasured.
 - The exported model is 2.5 MB.
 - Candidate selection used seeds 700000 and up, so update 137's scores there are not an independent test. Update 260 has no evaluation outside training.
 
