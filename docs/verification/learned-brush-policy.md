@@ -1,6 +1,6 @@
 # Learned brush policy run log
 
-The released policy is self-play update 260, in `assets/policy/`. The maintainer accepted it after playing it in Standard, with the 90% finishing bar unmet and the fresh-seed comparison not run. The scripted controller and the recording and cloning tools behind the starting policy are in Git at `717e344`.
+The released policy is update 100 of the [#156 retrain](#retrain-for-the-151-balance-workretrain-156), in `assets/policy/`: the strongest snapshot of that run, trained for the #151 balance. It replaces the #152 release, self-play update 260, which the maintainer accepted after playing it in Standard, with the 90% finishing bar unmet and the fresh-seed comparison not run. The scripted controller and the recording and cloning tools behind the starting policy are in Git at `717e344`.
 
 Results, recipe changes and commands for training the [learned brush policy](../adr/0053-learned-brush-policy.md). Training files live in `training/`; the ignored `training/.work/` holds recordings, checkpoints, logs and pinned worker executables.
 
@@ -44,6 +44,9 @@ A match costs 1.5 to 1.7 ms per tick on an idle core and 2.7 to 3.0 ms with more
 | The observation includes whether the swarm acts first. | Side bias in the baseline. |
 | The PPO learning rate drops from 1e-4 to 5e-5 at update 137. | From update 65, after the pull toward the clone ended, every update reached the KL limit (0.025) with a clip fraction near 0.3; entropy rose from 6.8 to 12.5 and edits from 2.7 to the cap of 4. |
 | The edit penalty of 2e-5 starts at update 170, ramping over 40 updates. | Held-out matches met the strength bar at update 137. Edits sit at the cap (3.9 per decision) and 13 of 100 self-play matches reach the tick limit. |
+| One stop logit per decision replaces the per-slot stop logits and the limit of four edits ([ADR 0057](../adr/0057-let-the-brush-policy-choose-its-edit-count.md)). | With the cap, edits sat at 3.9 per decision, so the edit count barely varied and the penalty was a near-constant cost the value function absorbed. A geometric count varies, which lets the penalty select decisions with fewer edits. |
+| The observation drops enemy paint and adds the power network; retraining adapts the release by input name. | Issue #157, and Power Stations and Lines from ADR 0055. |
+| The edit penalty is 1e-4 from the start of retraining, ramping over 40 updates. | 2e-5 had no visible effect with the cap. At 1e-4, a policy making 3.9 edits per decision gives up about 0.45 of discounted return over a typical match of 1,400 decisions, against an outcome of plus or minus one. |
 
 ## Commands
 
@@ -54,12 +57,12 @@ Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent san
 | Self-play | `selfplay.py .work/ppo --start .work/clone.pt --workers 9 --lr 5e-5 --max-hours <total>`; rerun with a larger total to resume from `.work/ppo/state.pt`, written after every update |
 | Evaluate | `play.py <checkpoint> <checkpoint> --matches 100 --output .work/eval/<name>.jsonl`; rerun to continue |
 | Export | `export.py <checkpoint> <path>.onnx` |
-| Retrain | `retrain.py .work/retrain`; rerun to continue |
+| Retrain | `retrain.py .work/retrain-156`; rerun to continue. `--edit-penalty` defaults to 1e-4 |
 | Pipeline check | `check_pipeline.py` |
 
 ## Pipeline check
 
-`check_pipeline.py` passes: from a small untrained policy it self-plays, is killed with SIGKILL after two updates, resumes, exports, reloads identical weights from ONNX and retrains them, and the game loads and plays both models. It also checks that a Draw ends an episode with zero return while a cutoff bootstraps from the next value.
+`check_pipeline.py` passes: from a small untrained policy it self-plays, is killed with SIGKILL after two updates, resumes, exports, reloads identical weights from ONNX and retrains them, and the game loads and plays both models. It also checks that a Draw ends an episode with zero return while a cutoff bootstraps from the next value, and that a release adapted to another observation layout plays as before while the inputs it lacks are empty.
 
 ## Results
 
@@ -75,6 +78,12 @@ Run from `training/` with `.venv/bin/python`. GPU work runs inside the agent san
 | Update 137 | Itself | Flanks | 50 | 43 finished | |
 | Pilot clone | Itself | Standard | 8 | 7 finished | |
 | Pilot clone | Itself | Flanks | 8 | 6 finished | |
+| Retrain update 170, 4.2M decisions, held-out seeds from 800000 | Start of the retrain | Standard | 20 | 0.875 | 16, 1, 3 |
+| Retrain update 170 | Start of the retrain | Flanks | 20 | 0.850 | 17, 3, 0 |
+| Retrain update 100, 2.5M decisions, held-out seeds from 900000 | Retrain update 170 | Standard | 20 | 0.500 | 9, 9, 2 |
+| Retrain update 100 | Retrain update 170 | Flanks | 20 | 0.625 | 12, 7, 1 |
+| Retrain update 100, held-out seeds from 700000 | Start of the retrain | Standard | 100 | 0.925 | 89, 4, 7 |
+| Retrain update 100 | Start of the retrain | Flanks | 100 | 0.925 | 90, 5, 5 |
 
 The final clone trains on 168 matches for 8 epochs (held-out negative log-likelihood 3.32, down from 5.40 for the pilot on a different held-out set). Its first self-play rollout makes 2.6 edits per decision.
 
@@ -97,15 +106,39 @@ The run reached 3.4 million decisions in 5.0 hours. Update 137 is kept as `.work
 
 The penalty reached its full 2e-5 at update 209. Over the next 51 updates edits stayed at 3.86 to 3.96 per decision and self-play finishing at 78% to 92%, so the penalty had no visible effect. The in-training score against the paced controller was 1.00 on Standard (34 matches) and 0.97 on Flanks (46), on training seeds.
 
+### Retrain for the #151 balance, `.work/retrain-156`
+
+`retrain.py .work/retrain-156 --edit-penalty 1e-4` starts from the #152 release, update 260, adapted to the schema-2 observation. Inputs match by name, new inputs start at zero, and one stop logit's bias keeps 3.9 edits per decision. The run pins `config/balance.ron` from `4c4dc1b` and the worker `policy-worker-c298e7bc025dfcb0`, built at `a3bad48`. Trainer settings are the defaults recorded in `selfplay/settings.json`: 15 workers, a learning rate of 1e-4, and the penalty ramping to 1e-4 over the first 40 updates.
+
+| Updates | Training hours | Edits per decision | Self-play finished | Median ticks | Score against past snapshots (mean age in updates) | Elo against updates 1 to 40 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 to 40 | 0.5 | 3.58 | 100% | 23,192 | 0.58 (11) | 0 |
+| 41 to 80 | 1.0 | 2.51 | 99% | 34,647 | 0.65 (28) | 122 |
+| 81 to 120 | 1.7 | 1.33 | 90% | 48,034 | 0.77 (59) | 261 |
+| 121 to 160 | 2.3 | 1.58 | 98% | 54,629 | 0.65 (72) | 190 |
+| 161 to 200 | 2.9 | 1.29 | 100% | 36,072 | 0.54 (89) | 170 |
+| 201 to 240 | 3.5 | 1.40 | 100% | 25,644 | 0.37 (108) | −9 |
+| 241 to 283 | 4.2 | 1.17 | 98% | 28,611 | 0.39 (123) | 27 |
+
+The penalty took effect where 2e-5 had none: edits fell below two per decision by update 80, and matches grew longer as the policy changed how it claims ground ([balance notes](../research/balance-from-learned-play.md)).
+
+Strength peaked at updates 81 to 120 and fell back to the level of the first 40 updates after update 200. The Elo column is a Bradley–Terry fit over the training matches between the current policy and past snapshots, with each window as one player; with 20-update windows, updates 100 to 119 rate highest, 328 Elo above updates 0 to 19. After update 180 the current policy scored 0.26 against the snapshots of updates 80 to 119. Mirror matches are 70% of training matches and both seats learn in them, so 77 to 82% of training decisions came from mirror play, and each past snapshot contributed about 1%. The policy drifted toward play that beats its current self: mirror matches shortened from a median of 47,600 ticks to 28,200. The #152 run halved the learning rate to 5e-5 for a similar instability, but `retrain.py` starts at the trainer's default of 1e-4.
+
+A power cut hibernated the machine during update 179, after 2.5 training hours, and the hibernation image was lost. Rerunning the command resumed from `state.pt`; `POLICY_WORKER` kept the run's worker, since a resumed run otherwise builds one from the current worktree. The run was then restarted with `--hours 6`, and the maintainer stopped it at update 283, after 4.16 training hours, so `retrain.py` wrote no candidate.
+
+The release is update 100: its 20-update window rates highest, and it scored 0.56 against update 170 head to head. It was evaluated against the start like a `retrain.py` candidate, with 100 matches per layout on seeds from 700000, and scored 0.925 on both layouts while making 0.82 edits per decision on Standard and 0.80 on Flanks, where the start made 3.90 and 3.91. It was exported from `selfplay/past/update00100.pt` with the run's worker hello, so its manifest carries the pinned balance, which matches `config/balance.ron` and leaves the game without a balance-mismatch warning. The manifest records the update and settings under `training` and the evaluations under `outcomes`.
+
+The interim check of update 170 against the start used seeds outside training and outside the final evaluation. Update 170 made 0.43 and 0.63 edits per decision on Standard and Flanks, where the start made 3.89.
+
 ## State
 
-- Training stopped at update 260, with 6,389,338 decisions and 9.27 training hours in `training/.work/ppo/state.pt`.
-- Snapshots: `.work/clone.pt`, `.work/update137.pt`, `.work/prepenalty.pt` (update 170), `.work/update260.pt` and `.work/ppo/past/` every 10 updates. `.work/` is ignored by Git, so removing the worktree removes them.
-- `ppo/penalty_from` holds 169, the update from which the penalty ramp counts. A penalty started on a later resume continues from there unless the file is removed.
-- Worker executables pinned before update 260's release speak an older frame format. Leave `POLICY_WORKER` unset to build a current one.
-- The `clone_pull` settings recorded with update 260 are the trainer's `start_pull` settings.
-- Self-play and retraining apply the 2e-5 edit penalty by default; `--edit-penalty` changes it. At that size it had no visible effect on this run, so find an effective size at the next retraining.
-- Diagnose tick-limit matches and the ineffective penalty before extending this run unchanged. After a balance change, use `retrain.py`.
+- The #156 retrain stopped at update 283, with 6,955,754 decisions and 4.16 training hours, in `training/.work/retrain-156/selfplay/state.pt`. Its snapshots are in `selfplay/past/` every 10 updates; the release is `update00100.pt`.
+- The #152 run stopped at update 260 in `training/.work/ppo/state.pt`, with snapshots `.work/clone.pt`, `.work/update137.pt`, `.work/prepenalty.pt` (update 170), `.work/update260.pt` and `.work/ppo/past/`. They take the schema-1 observation, so only `retrain.py`, which adapts a released model, can continue from them.
+- `.work/` is ignored by Git, so removing the worktree removes all of these.
+- Workers pinned before `a3bad48` speak older frame formats. The #156 retrain's worker is `.work/bin/policy-worker-c298e7bc025dfcb0`; a resumed run builds a new worker unless `POLICY_WORKER` names the one it started with.
+- `penalty_from` in a run directory holds the update from which the penalty ramp counts. A penalty started on a later resume continues from there unless the file is removed.
+- Self-play and retraining apply an edit penalty of 1e-4 by default; `--edit-penalty` changes it. In the #156 retrain it cut edits from 3.9 to about 1.3 per decision within 100 updates.
+- After a balance change, retrain with `retrain.py --lr 5e-5` and release the strongest snapshot by head-to-head play rather than the last update. At 1e-4 the #156 retrain peaked by update 120 and then drifted.
 
 ## Open findings
 

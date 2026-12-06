@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_TICKS: u64 = 120;
+/// Long enough for both released controllers to edit: the policy chooses how
+/// many edits to make, and on this seed its first comes after 26 decisions.
+const MAX_TICKS: u64 = 1800;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A running battle process, its private runtime/config/working directories, and the control client.

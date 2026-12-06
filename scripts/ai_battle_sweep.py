@@ -122,7 +122,7 @@ def outcome_columns(stats):
     return row
 
 
-def run_battle(binary, base_env, layout, seed, max_ticks, tuning, output):
+def run_battle(binary, base_env, layout, seed, max_ticks, tuning, policy, output):
     name = f"{layout}-{seed}"
     directory = output / name
     log_path = directory / "process.log"
@@ -133,6 +133,7 @@ def run_battle(binary, base_env, layout, seed, max_ticks, tuning, output):
         str(binary), "--simulation-only", "--scenario", "ai-battle",
         "--layout", layout, "--seed", str(seed), "--max-ticks", str(max_ticks),
         "--tuning-file", str(tuning_copy),
+        *(["--policy", str(policy)] if policy else []),
     ]
     try:
         directory.mkdir()
@@ -180,6 +181,7 @@ def main():
     parser.add_argument("--seeds", type=parse_seeds, required=True, help="seeds or ranges, such as 11,42 or 1-6")
     parser.add_argument("--max-ticks", type=positive_int, required=True, help="fixed ticks per battle, 60 per second")
     parser.add_argument("--tuning-file", type=Path, default=ROOT / "config/balance.ron", help="balance configuration copied for each run")
+    parser.add_argument("--policy", type=Path, help="ONNX policy for both swarms instead of the released one")
     parser.add_argument("--jobs", type=positive_int, default=max(1, (os.cpu_count() or 1) // 4), help="parallel runs")
     parser.add_argument("--output", type=Path, required=True, help="new directory for results")
     args = parser.parse_args()
@@ -190,13 +192,14 @@ def main():
         tuning = args.tuning_file.read_bytes()
     except OSError as error:
         parser.error(f"cannot read tuning file: {error}")
+    policy = args.policy.resolve() if args.policy else None
 
     battles = list(itertools.product(args.layouts, args.seeds))
     rows = {}
     with cargo_launch(profile="release") as (binary, env), ThreadPoolExecutor(args.jobs) as executor:
         output.mkdir(parents=True)
         futures = {
-            executor.submit(run_battle, binary, env, *battle, args.max_ticks, tuning, output): battle
+            executor.submit(run_battle, binary, env, *battle, args.max_ticks, tuning, policy, output): battle
             for battle in battles
         }
         try:
