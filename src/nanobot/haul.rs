@@ -159,10 +159,10 @@ pub fn hauler_load_system(
             .map(|reservation| reservation.amount)
             .unwrap_or(tuning.logistics.hauler_carry_capacity)
             .min(tuning.logistics.hauler_carry_capacity);
-        let finish_reservation = |reservation: Option<&mut LogisticsReservation>, carried| {
+        let finish_reservation = |reservation: Option<&mut LogisticsReservation>, carried: u32| {
             if let Some(reservation) = reservation {
                 reservation.source_remaining = 0;
-                reservation.destination_remaining = carried;
+                reservation.destination_remaining = reservation.destination_remaining.min(carried);
             }
         };
         if !endpoint_is_operational(assignment.source, &conditions)
@@ -407,11 +407,7 @@ pub struct HaulDestinations<'w, 's> {
 }
 
 impl HaulDestinations<'_, '_> {
-    fn endpoint(
-        &self,
-        destination: Entity,
-        tuning: &Tuning,
-    ) -> Option<(Destination, &Transform, u32)> {
+    fn endpoint(&self, destination: Entity, tuning: &Tuning) -> Option<(Destination, &Transform)> {
         let owner = |owner| logistics_owner(owner, &self.swarms);
         if let Ok((_, stockpile, transform, role, stockpile_owner, upkeep)) =
             self.stockpiles.get(destination)
@@ -425,7 +421,6 @@ impl HaulDestinations<'_, '_> {
                     accepts_fill: SinkUpkeep::paid(upkeep),
                 },
                 transform,
-                stockpile.capacity,
             ))
         } else if let Ok((_, facility, transform, facility_owner)) =
             self.facilities.get(destination)
@@ -439,7 +434,6 @@ impl HaulDestinations<'_, '_> {
                     accepts_fill: true,
                 },
                 transform,
-                facility.claimable_capacity(tuning),
             ))
         } else if let Ok((_, station, transform, station_owner)) = self.stations.get(destination) {
             Some((
@@ -451,7 +445,6 @@ impl HaulDestinations<'_, '_> {
                     accepts_fill: true,
                 },
                 transform,
-                station.capacity,
             ))
         } else if let Ok((_, plan, transform, plan_owner)) = self.plans.get(destination) {
             Some((
@@ -463,15 +456,14 @@ impl HaulDestinations<'_, '_> {
                     accepts_fill: true,
                 },
                 transform,
-                plan.mineral_cost(),
             ))
         } else {
             None
         }
     }
 
-    /// Where a Hauler stands to unload `cargo` here, if the destination
-    /// can still take it after `incoming_claims`.
+    /// Where a Hauler stands to unload some of `cargo` here, if the
+    /// destination still has room after `incoming_claims`.
     fn region(
         &self,
         destination: Entity,
@@ -484,17 +476,9 @@ impl HaulDestinations<'_, '_> {
         if !endpoint_is_operational(destination, &self.conditions) {
             return None;
         }
-        let (endpoint, transform, capacity) = self.endpoint(destination, tuning)?;
+        let (endpoint, transform) = self.endpoint(destination, tuning)?;
         endpoint
-            .can_receive_load(
-                swarm,
-                Cargo {
-                    amount: cargo.amount.min(capacity),
-                    ..cargo
-                },
-                returning,
-                incoming_claims,
-            )
+            .can_receive_load(swarm, cargo, returning, incoming_claims)
             .then(|| InteractionRegion::structure(transform))
     }
 

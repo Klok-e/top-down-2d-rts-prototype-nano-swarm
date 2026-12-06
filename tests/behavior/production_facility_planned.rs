@@ -7,8 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, GatherPlugin, HaulPlugin, HaulerAssignment, InteractionRegion, LogisticsReservation,
-        Nanobot, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, SwarmId,
-        SwarmMember, completed_visual_color, planned_visual_color,
+        Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
+        SwarmId, SwarmMember, completed_visual_color, planned_visual_color,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     terrain::RockFormation,
@@ -1022,4 +1022,107 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
         game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
         far
     );
+}
+
+const SURPLUS_CYCLE_TICKS: u32 = 300;
+
+/// One facility with a large funded hopper, three Haulers and 40 minerals in
+/// its Source, with no demand to fill, so it produces from Mineral Surplus.
+fn surplus_economy() -> Expansion {
+    let mut game = Expansion::new(1000);
+    game.set_cycle_ticks(SURPLUS_CYCLE_TICKS);
+    {
+        let mut tuning = game.app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.hauler_transfer_per_pulse = 10;
+        tuning.logistics.material_work_ticks = 10;
+    }
+    game.app
+        .world_mut()
+        .get_mut::<Stockpile>(game.source)
+        .unwrap()
+        .amount = 40;
+    for y in [180.0, 320.0] {
+        common::spawn_hauler_at(&mut game.app, Vec2::new(300.0, y));
+    }
+    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+    game
+}
+
+/// Run `cycles` production cycles, banking `income` minerals in the Source
+/// after each without a Worker drop-off, so recent gathering never supplies
+/// expansion. Returns the first facility plan.
+fn bank_for(game: &mut Expansion, income: u32, cycles: u32) -> Option<Entity> {
+    for _ in 0..cycles {
+        game.advance(SURPLUS_CYCLE_TICKS);
+        game.app
+            .world_mut()
+            .get_mut::<Stockpile>(game.source)
+            .unwrap()
+            .amount += income;
+        if let Some(&plan) = production_plans(&mut game.app).first() {
+            return Some(plan);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_lasting_mineral_surplus_plans_a_facility_recent_gathering_could_not_supply() {
+    let mut game = surplus_economy();
+    // Each cycle spends 2 minerals while 3 arrive, so the surplus grows.
+    assert_eq!(bank_for(&mut game, 3, 12), None, "not yet 60 s of surplus");
+    let plan = bank_for(&mut game, 3, 12).expect("the lasting surplus warrants a facility");
+    assert_eq!(
+        game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
+        BUILD_CELL
+    );
+    assert!(game.facility().surplus_production);
+}
+
+#[test]
+fn a_lasting_mineral_surplus_plans_a_facility_while_every_hauler_is_busy() {
+    let mut game = surplus_economy();
+    // A costly cycle needs more Hauler time than the gaps between deliveries.
+    game.app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .cost_per_bot = 10;
+    // A Defender covers Population Demand, so the facility produces only from
+    // surplus and its empty hopper asks for no more Haulers.
+    common::spawn_defender_at(&mut game.app, Vec2::new(-300.0, 100.0));
+    // Half of the 1000-mineral hopper is empty and the Source holds plenty, so
+    // every Hauler shuttles loads across the map until the plan.
+    game.set_funding(game.facility, 500);
+    {
+        let mut source = game
+            .app
+            .world_mut()
+            .get_mut::<Stockpile>(game.source)
+            .unwrap();
+        source.capacity = 2000;
+        source.amount = 1000;
+    }
+    bank_for(&mut game, 12, 24).expect("the lasting surplus warrants a facility");
+    assert!(
+        game.facility().input_free_space() > 0,
+        "the hopper has room"
+    );
+    let world = game.app.world_mut();
+    let hauling = world
+        .query::<(&NanobotType, Has<HaulerAssignment>, Has<Cargo>)>()
+        .iter(world)
+        .filter(|(kind, ..)| **kind == NanobotType::Hauler)
+        .map(|(_, assigned, carrying)| assigned || carrying)
+        .collect::<Vec<_>>();
+    assert_eq!(hauling, [true; 3], "all three Haulers are still hauling");
+}
+
+#[test]
+fn a_shrinking_mineral_surplus_plans_no_facility() {
+    let mut game = surplus_economy();
+    // Each cycle spends 2 minerals while 1 arrives, so the surplus shrinks.
+    assert_eq!(bank_for(&mut game, 1, 24), None);
+    assert!(game.facility().surplus_production, "the surplus lasts");
 }

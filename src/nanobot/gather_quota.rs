@@ -8,9 +8,10 @@ use bevy::prelude::*;
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
     ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
-    GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
-    PowerNetworks, PowerStation, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm,
-    SwarmId, SwarmMember, TerritorySnapshot, gather_worker_slots, is_powered,
+    GatherAssignment, LogisticsReservation, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm,
+    PlannedStructure, PowerNetworks, PowerStation, ProductionFacility, ReturningToStockpile,
+    SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, gather_worker_slots,
+    is_powered,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -39,6 +40,27 @@ pub struct SwarmEconomy {
     /// Workers gathering now: travelling to, working at, or returning from a deposit.
     pub gathering_workers: u32,
     pub gather_quota: u32,
+    /// Minerals Terminal Consumers still await: unpaid Build Costs and room at
+    /// Production Facilities, delivery windows included, and Power Stations,
+    /// less what Haulers already carry to them.
+    pub awaited: u32,
+}
+
+impl SwarmEconomy {
+    /// Reserve stock beyond the Reserve Target and what Terminal Consumers
+    /// still await.
+    pub fn mineral_surplus(&self) -> u32 {
+        self.surplus_without(0)
+    }
+
+    /// The Mineral Surplus once Terminal Consumers stop awaiting `released`
+    /// of their minerals.
+    pub fn surplus_without(&self, released: u32) -> u32 {
+        self.reserve_stock.saturating_sub(
+            self.reserve_target
+                .saturating_add(self.awaited.saturating_sub(released)),
+        )
+    }
 }
 
 /// Per-swarm Gather Quotas, recomputed every fixed tick.
@@ -225,18 +247,20 @@ pub fn reserve_target(spending_capacity: f32, reserve_seconds: f32) -> u32 {
     (spending_capacity * reserve_seconds.max(0.0)).round() as u32
 }
 
-/// Workers needed for income to match spending and close the reserve gap over
-/// `reserve_seconds`, kept between `floor` and `ceiling`.
+/// Workers needed for income to match spending and close the gap to a
+/// `reserve_seconds` Reserve Target over `backlog_seconds`, kept between
+/// `floor` and `ceiling`.
 pub fn gather_quota(
     spending_capacity: f32,
     stock: u32,
     reserve_seconds: f32,
+    backlog_seconds: f32,
     gather_rate: f32,
     floor: u32,
     ceiling: u32,
 ) -> u32 {
     let target = reserve_target(spending_capacity, reserve_seconds);
-    let gap = (target as f32 - stock as f32) / reserve_seconds.max(1.0);
+    let gap = (target as f32 - stock as f32) / backlog_seconds.max(1.0);
     let needed = spending_capacity + gap;
     let wanted = if needed <= 0.0 {
         0
@@ -279,7 +303,7 @@ pub fn gather_quota_system(
             Option<&ProductionFacility>,
             Option<&Stockpile>,
             Option<&StockpileRole>,
-            (Has<Charger>, Has<PowerStation>),
+            (Has<Charger>, Option<&PowerStation>),
         ),
         (
             Without<PlannedStructure>,
@@ -292,6 +316,8 @@ pub fn gather_quota_system(
         ),
     >,
     networks: Option<Res<PowerNetworks>>,
+    plans: Query<(&PlannedStructure, &OwnerSwarm)>,
+    deliveries: Query<(&Cargo, &LogisticsReservation, &SwarmMember), With<Nanobot>>,
 ) {
     quotas.tick += 1;
     let tick = quotas.tick;
@@ -373,13 +399,25 @@ pub fn gather_quota_system(
     quotas
         .powered_chargers
         .retain(|charger| structures.contains(*charger));
-    for &(entity, swarm, position, facility, _, _, charger, station) in &operational {
-        if facility.is_some() || station {
-            consumers.entry(swarm).or_default().push(position);
+    // Minerals Terminal Consumers still await, which no surplus may spend.
+    let mut awaited = BTreeMap::<SwarmId, u32>::new();
+    for (plan, owner) in &plans {
+        if let Ok(swarm) = swarm_ids.get(owner.0) {
+            *awaited.entry(*swarm).or_default() += plan.minerals_needed();
         }
-        if facility
-            .is_some_and(|facility| facility.current_target.is_some() || facility.demand_waiting)
-        {
+    }
+    let mut terminals = BTreeSet::new();
+    for &(entity, swarm, position, facility, _, _, charger, station) in &operational {
+        if facility.is_some() || station.is_some() {
+            consumers.entry(swarm).or_default().push(position);
+            terminals.insert(entity);
+        }
+        let room = facility.map_or(0, |facility| facility.claimable_space(&tuning))
+            + station.map_or(0, PowerStation::free_space);
+        *awaited.entry(swarm).or_default() += room;
+        // Production from Mineral Surplus spends only what real demand
+        // leaves, so it never raises Spending Capacity.
+        if facility.is_some_and(ProductionFacility::serves_demand) {
             *producing.entry(swarm).or_default() += 1;
         }
         if charger {
@@ -389,6 +427,14 @@ pub fn gather_quota_system(
             } else if quotas.powered_chargers.contains(&entity) {
                 any_charger_dry.insert(swarm, true);
             }
+        }
+    }
+    // Cargo on its way to a Terminal Consumer already covers part of its room.
+    for (cargo, reservation, member) in &deliveries {
+        if terminals.contains(&reservation.destination) || plans.contains(reservation.destination) {
+            let swarm_awaits = awaited.entry(member.0).or_default();
+            *swarm_awaits =
+                swarm_awaits.saturating_sub(cargo.amount.min(reservation.destination_remaining));
         }
     }
     let mut weighted_stock = BTreeMap::<SwarmId, f32>::new();
@@ -488,6 +534,7 @@ pub fn gather_quota_system(
             spending,
             reserve_stock,
             reserve_seconds,
+            tuning.production.backlog_horizon_seconds,
             gather_rate,
             floor,
             ceiling,
@@ -502,6 +549,7 @@ pub fn gather_quota_system(
                 gather_rate,
                 gathering_workers,
                 gather_quota,
+                awaited: awaited.get(&swarm).copied().unwrap_or_default(),
             },
         );
     }
@@ -512,19 +560,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quota_covers_spending_and_closes_the_reserve_gap() {
-        // 2/s spending, 10 s reserve: target 20, stock 0 -> needs 2 + 2 = 4/s.
-        assert_eq!(gather_quota(2.0, 0, 10.0, 0.5, 1, 100), 8);
+    fn quota_covers_spending_and_closes_the_reserve_gap_over_the_backlog_horizon() {
+        // 2/s spending, 10 s reserve: target 20, stock 0. Closing the gap
+        // over 10 s needs 2 + 2 = 4/s; over 20 s, 2 + 1 = 3/s.
+        assert_eq!(gather_quota(2.0, 0, 10.0, 10.0, 0.5, 1, 100), 8);
+        assert_eq!(gather_quota(2.0, 0, 10.0, 20.0, 0.5, 1, 100), 6);
         // At the target only spending remains.
-        assert_eq!(gather_quota(2.0, 20, 10.0, 0.5, 1, 100), 4);
+        assert_eq!(gather_quota(2.0, 20, 10.0, 20.0, 0.5, 1, 100), 4);
     }
 
     #[test]
     fn quota_stays_between_one_per_deposit_and_the_ring_slots() {
-        assert_eq!(gather_quota(0.0, 0, 10.0, 0.5, 3, 27), 3);
-        assert_eq!(gather_quota(2.0, 500, 10.0, 0.5, 2, 18), 2);
-        assert_eq!(gather_quota(100.0, 0, 10.0, 0.5, 1, 9), 9);
-        assert_eq!(gather_quota(1.0, 0, 10.0, 0.5, 0, 0), 0);
+        assert_eq!(gather_quota(0.0, 0, 10.0, 30.0, 0.5, 3, 27), 3);
+        assert_eq!(gather_quota(2.0, 500, 10.0, 30.0, 0.5, 2, 18), 2);
+        assert_eq!(gather_quota(100.0, 0, 10.0, 30.0, 0.5, 1, 9), 9);
+        assert_eq!(gather_quota(1.0, 0, 10.0, 30.0, 0.5, 0, 0), 0);
     }
 
     #[test]

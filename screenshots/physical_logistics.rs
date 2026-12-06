@@ -390,13 +390,14 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
             let claim = fast_claim.unwrap();
             assert_eq!(claim.source, scene.fast_pickup);
             assert_eq!(claim.destination, scene.facility);
-            assert_eq!(claim.amount, 3);
+            // A full load, all of it claimed in the hopper and delivery window.
+            assert_eq!((claim.amount, claim.destination_remaining), (10, 10));
             assert_eq!(facility.input_amount, 2);
             assert_eq!(facility.current_target, None);
-            (RestartCapture::Carrying, "restart_refill_short_reserved")
+            (RestartCapture::Carrying, "restart_refill_reserved")
         }
         RestartCapture::Carrying
-            if fast_cargo == 3 && ctx.world.get::<HaulerLoading>(scene.fast_hauler).is_none() =>
+            if fast_cargo == 10 && ctx.world.get::<HaulerLoading>(scene.fast_hauler).is_none() =>
         {
             assert_eq!(facility.input_amount, 2);
             assert_eq!(
@@ -404,18 +405,18 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
                     .get::<Stockpile>(scene.fast_pickup)
                     .unwrap()
                     .amount,
-                7
+                0
             );
             assert_eq!(slow_cargo, 5);
-            (RestartCapture::Producing, "restart_refill_short_carrying")
+            (RestartCapture::Producing, "restart_refill_carrying")
         }
         RestartCapture::Producing
             if facility.current_target == Some(NanobotType::Defender)
                 && facility.progress >= 24 =>
         {
-            assert_eq!(fast_cargo, 0);
-            assert_eq!(slow_cargo, 5);
-            (RestartCapture::Finished, "restart_refill_short_producing")
+            assert!(fast_cargo < 10, "the near load funded the cycle");
+            assert_eq!(slow_cargo, 5, "before the far load arrived");
+            (RestartCapture::Finished, "restart_refill_producing")
         }
         RestartCapture::Finished => return TestFlow::Exit,
         _ => {

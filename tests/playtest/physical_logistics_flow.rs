@@ -953,7 +953,9 @@ fn add_restart_rock_wall(app: &mut App, half_height: f32) {
 
 #[test]
 fn a_detour_changes_which_pickup_funds_the_restart_first() {
-    let mut fixture = RestartRefill::new(0, RESTART_COST, RESTART_COST, Vec2::new(1800.0, 200.0));
+    // The slow claim stays far enough away that only the chosen refill can
+    // fund the restart.
+    let mut fixture = RestartRefill::new(0, RESTART_COST, RESTART_COST, Vec2::new(2400.0, 200.0));
     // The light pickup has a shorter straight-line round trip, but a rock
     // forces a long detour to reach it and carry its minerals back.
     add_restart_rock_wall(&mut fixture.app, 540.0);
@@ -992,9 +994,10 @@ fn a_detour_changes_which_pickup_funds_the_restart_first() {
             .get::<LogisticsReservation>(fixture.fast_hauler)
             .unwrap()
             .amount,
-        RESTART_COST,
+        2 * RESTART_COST,
+        "a restart refill takes a full load"
     );
-    assert_eq!(fixture.cycle_starts(285).len(), 1);
+    assert_eq!(fixture.cycle_starts(375).len(), 1);
     assert_eq!(
         stockpile_amount(&fixture.app, fixture.light_pickup),
         RESTART_COST
@@ -1007,9 +1010,9 @@ fn a_detour_changes_which_pickup_funds_the_restart_first() {
 
 #[test]
 fn a_restart_refill_dispatches_with_a_sealed_pickup_or_a_proven_advancement() {
-    for (wall_height, inbound, hopper, light_reachable, expected_amount) in [
-        (540.0, Vec2::new(1800.0, 200.0), 0, true, RESTART_COST),
-        (2100.0, Vec2::new(36.0, 125.0), 4, false, 2 * RESTART_COST),
+    for (wall_height, inbound, hopper, light_reachable) in [
+        (540.0, Vec2::new(1800.0, 200.0), 0, true),
+        (2100.0, Vec2::new(36.0, 125.0), 4, false),
     ] {
         let mut fixture = RestartRefill::new(hopper, RESTART_COST, RESTART_COST, inbound);
         add_restart_rock_wall(&mut fixture.app, wall_height);
@@ -1051,7 +1054,8 @@ fn a_restart_refill_dispatches_with_a_sealed_pickup_or_a_proven_advancement() {
                 .get::<LogisticsReservation>(fixture.fast_hauler)
                 .unwrap()
                 .amount,
-            expected_amount,
+            2 * RESTART_COST,
+            "a restart refill takes a full load"
         );
     }
 }
@@ -1213,7 +1217,7 @@ fn an_untimed_dispatch_defers_timing_a_second_refill_in_the_same_pass() {
 fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::InteractionRegion;
 
-    for (wall, expected_pickup) in [(false, 2 * RESTART_COST), (true, RESTART_COST)] {
+    for wall in [false, true] {
         let pickup_position = Vec2::new(-152.0, 36.0);
         let mut fixture =
             RestartRefill::new(2 * RESTART_COST, RESTART_COST - 1, 1, pickup_position);
@@ -1264,8 +1268,8 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
             .world()
             .get::<LogisticsReservation>(fixture.fast_hauler)
             .unwrap();
-        assert_eq!(claim.amount, expected_pickup, "rock wall present: {wall}");
-        assert_eq!(fixture.cycle_starts(247).len(), 2);
+        assert_eq!(claim.amount, 2 * RESTART_COST, "rock wall present: {wall}");
+        assert_eq!(fixture.cycle_starts(337).len(), 2);
         if wall {
             assert_eq!(
                 cargo_amount(&fixture.app, fixture.slow_hauler),
@@ -1367,52 +1371,7 @@ fn the_restart_can_use_minerals_from_two_individually_insufficient_unloads() {
 }
 
 #[test]
-fn a_short_pickup_restarts_production_earlier_than_the_usual_load() {
-    let starting_scene = || RestartRefill::new(3, 5, 0, Vec2::new(1800.0, 200.0));
-    let mut shorter = starting_scene();
-    let mut usual = starting_scene();
-    for fixture in [&mut shorter, &mut usual] {
-        fixture.return_defender_demand();
-        assert!(fixture.cycle_starts(20).is_empty());
-        assert_eq!(fixture.picked_source(), Some(fixture.full_pickup));
-        assert_eq!(cargo_amount(&fixture.app, fixture.fast_hauler), 0);
-    }
-    let short_claim = shorter
-        .app
-        .world()
-        .get::<LogisticsReservation>(shorter.fast_hauler)
-        .unwrap();
-    assert_eq!(
-        (
-            short_claim.amount,
-            short_claim.source_remaining,
-            short_claim.destination_remaining
-        ),
-        (2, 2, 2)
-    );
-    // Use the usual full load on the same trip before either pickup begins.
-    usual
-        .app
-        .world_mut()
-        .entity_mut(usual.fast_hauler)
-        .insert(LogisticsReservation::new(
-            usual.full_pickup,
-            usual.facility,
-            ResourceKind::Minerals,
-            2 * RESTART_COST,
-        ));
-
-    assert_eq!(shorter.cycle_starts(130).len(), 1);
-    assert!(usual.cycle_starts(130).is_empty());
-    assert_eq!(facility_amount(&shorter.app, shorter.facility), 0);
-    assert_eq!(cargo_amount(&shorter.app, shorter.fast_hauler), 0);
-    assert_eq!(stockpile_amount(&shorter.app, shorter.full_pickup), 8);
-    assert_eq!(cargo_amount(&shorter.app, shorter.slow_hauler), 5);
-    assert_eq!(usual.cycle_starts(160).len(), 1);
-}
-
-#[test]
-fn a_one_mineral_restart_refill_beats_nearer_sink_restocking() {
+fn a_restart_refill_beats_nearer_sink_restocking() {
     let mut fixture = RestartRefill::new(4, 5, 0, Vec2::new(1800.0, 200.0));
     let owner = *fixture
         .app
@@ -1427,51 +1386,18 @@ fn a_one_mineral_restart_refill_beats_nearer_sink_restocking() {
     let world = fixture.app.world();
     let assignment = world.get::<HaulerAssignment>(fixture.fast_hauler).unwrap();
     assert_eq!(assignment.sink, fixture.facility);
-    assert_eq!(
-        world.get::<LogisticsReservation>(fixture.fast_hauler),
-        Some(&LogisticsReservation::new(
-            fixture.full_pickup,
-            fixture.facility,
-            ResourceKind::Minerals,
-            1,
-        ))
-    );
-
-    assert!((1..=130).any(|_| !fixture.cycle_starts(1).is_empty()));
-    assert_eq!(stockpile_amount(&fixture.app, sink), 0);
-    assert_eq!(cargo_amount(&fixture.app, fixture.slow_hauler), 5);
-}
-
-#[test]
-fn a_short_pickup_funds_the_restart_with_part_of_a_larger_inbound_load() {
-    let mut fixture = RestartRefill::new(0, 7, 0, Vec2::new(590.0, 36.0));
-    fixture.return_defender_demand();
-    assert!(fixture.cycle_starts(20).is_empty());
-    let claim = fixture
-        .app
-        .world()
+    let claim = world
         .get::<LogisticsReservation>(fixture.fast_hauler)
         .unwrap();
-    let amount = claim.amount;
-    assert!((1..RESTART_COST).contains(&amount), "picked up {amount}");
-    assert_eq!(claim.source_remaining, amount);
-    assert_eq!(claim.destination_remaining, amount);
-
-    let restart_tick = (21..=240).find(|_| !fixture.cycle_starts(1).is_empty());
-    assert!(
-        restart_tick.is_some(),
-        "the {amount}-mineral refill did not fund the first cycle by tick 240"
-    );
-    let inbound_delivered = 7 - cargo_amount(&fixture.app, fixture.slow_hauler);
-    assert!(
-        (1..RESTART_COST).contains(&inbound_delivered),
-        "at tick {restart_tick:?}, the inbound trip delivered {inbound_delivered} and the {amount}-mineral refill carried {}",
-        cargo_amount(&fixture.app, fixture.fast_hauler),
-    );
     assert_eq!(
-        inbound_delivered + amount - cargo_amount(&fixture.app, fixture.fast_hauler),
-        RESTART_COST + facility_amount(&fixture.app, fixture.facility)
+        (claim.source, claim.amount, claim.source_remaining),
+        (fixture.full_pickup, 2 * RESTART_COST, 2 * RESTART_COST),
+        "a restart refill takes a full load"
     );
+
+    assert!((1..=300).any(|_| !fixture.cycle_starts(1).is_empty()));
+    assert_eq!(stockpile_amount(&fixture.app, sink), 0);
+    assert_eq!(cargo_amount(&fixture.app, fixture.slow_hauler), 5);
 }
 
 #[test]

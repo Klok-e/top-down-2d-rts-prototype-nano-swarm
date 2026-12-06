@@ -357,12 +357,14 @@ fn spending_capacity_raises_the_gather_quota() {
         spending,
         0,
         tuning.production.reserve_seconds,
+        tuning.production.backlog_horizon_seconds,
         tuning.production.gather_rate_fallback,
         1,
         gather_worker_slots(32.0),
     );
-    // 4/s spending plus a 40-mineral reserve gap closed over 10 s needs 8/s;
-    // at the 0.3/s fallback that is 27 gatherers, held to the deposit's ring.
+    // 4/s spending plus a 40-mineral reserve gap closed over the 30 s backlog
+    // horizon needs about 5.3/s; at the 0.3/s fallback that is 18 gatherers,
+    // held to the deposit's ring.
     assert_eq!(expected, 6);
     let economy = app
         .world()
@@ -557,6 +559,81 @@ fn construction_is_staffed_before_spare_gathering() {
     );
 }
 
+/// A swarm with a twelve-line Power Line route planned on Build paint, each
+/// line costing `cost` minerals and two seconds of building.
+fn power_line_route_app(cost: u32) -> (App, Entity) {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        PlannedKind, PlannedStructure, PopulationDemandPlugin,
+    };
+    let mut app = common::sim_app_with_gather_planned();
+    app.add_plugins(PopulationDemandPlugin);
+    let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    for x in 0..12 {
+        let cell = IVec2::new(x, 2);
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Build,
+            SwarmId::PLAYER,
+        );
+        let plan =
+            common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::PowerLine);
+        let mut entity = app.world_mut().entity_mut(plan);
+        entity.insert(OwnerSwarm(swarm));
+        let mut state = entity.get_mut::<PlannedStructure>().unwrap();
+        *state = state.with_mineral_cost(cost).with_work_budget(120);
+    }
+    (app, swarm)
+}
+
+fn desired(app: &App, kind: NanobotType) -> u32 {
+    app.world()
+        .resource::<PopulationDemand>()
+        .desired_for(SwarmId::PLAYER, kind)
+}
+
+#[test]
+fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() {
+    let (mut app, _) = power_line_route_app(0);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let gather_quota = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .map_or(0, |economy| economy.gather_quota);
+    // Twelve 2 s lines plus a 2 s walk to each take 48 s: two Workers clear
+    // them within the 30 s horizon.
+    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 2);
+}
+
+#[test]
+fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
+    let (mut app, swarm) = power_line_route_app(1);
+    common::spawn_owned_source(
+        &mut app,
+        swarm,
+        common::cell_world_center(IVec2::new(6, 4)),
+        100,
+        150,
+    );
+    for _ in 0..5 {
+        app.update();
+    }
+
+    assert!(
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+            .is_none(),
+        "no Haul Quota before delivery is measured"
+    );
+    // Twelve owed minerals fit in one full load, so one Hauler covers the
+    // route instead of one per plan.
+    assert_eq!(desired(&app, NanobotType::Hauler), 1);
+}
+
 #[test]
 fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
@@ -688,4 +765,34 @@ fn room_in_a_source_far_from_gathered_deposits_does_not_raise_the_quota() {
         economy.gather_quota, 2,
         "gatherers cannot drop off at the far Source, so its room does not count"
     );
+}
+
+#[test]
+fn owed_minerals_count_every_pickup_that_can_fill_a_terminal() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PopulationDemandPlugin;
+    let mut app = common::sim_app_with_gather_planned();
+    app.add_plugins(PopulationDemandPlugin);
+    let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    // An empty Power Station awaits 40 minerals, more than either pickup holds.
+    common::spawn_power_station(
+        &mut app,
+        swarm,
+        common::cell_world_center(IVec2::new(2, 0)),
+        0,
+    );
+    for x in [5, 7] {
+        common::spawn_owned_source(
+            &mut app,
+            swarm,
+            common::cell_world_center(IVec2::new(x, 0)),
+            20,
+            40,
+        );
+    }
+    for _ in 0..5 {
+        app.update();
+    }
+
+    // Before delivery is measured, each Hauler is credited one 20-mineral load.
+    assert_eq!(desired(&app, NanobotType::Hauler), 2);
 }

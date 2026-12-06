@@ -174,12 +174,16 @@ impl ExpansionSupply<'_, '_> {
         self.paths.begin(&self.navigation);
     }
 
+    /// Supply for one more facility. Under surplus pressure the stock banked in
+    /// every Stockpile stands in for recent Worker drop-offs, and every Hauler
+    /// counts as uncommitted.
     pub(super) fn budget(
         &self,
         owner: Entity,
         swarm: SwarmId,
         facilities: &[Transform],
         tuning: &Tuning,
+        surplus_pressure: bool,
     ) -> Option<SupplyBudget> {
         let history = self.history.as_ref()?;
         if !history.window_complete(owner) {
@@ -198,12 +202,19 @@ impl ExpansionSupply<'_, '_> {
             match *kind {
                 NanobotType::Defender => defenders += 1,
                 NanobotType::Hauler => {
-                    if let Some(time) = history
-                        .haulers
-                        .get(&(swarm, entity))
-                        .filter(|time| time.idle > 0)
-                    {
-                        haulers.push((transform.translation.truncate(), time.idle));
+                    // The Haul Quota leaves no spare Hauler time for another
+                    // facility; it adds Haulers once that facility raises
+                    // Spending Capacity.
+                    let idle = if surplus_pressure {
+                        WINDOW_TICKS as u32
+                    } else {
+                        history
+                            .haulers
+                            .get(&(swarm, entity))
+                            .map_or(0, |time| time.idle)
+                    };
+                    if idle > 0 {
+                        haulers.push((transform.translation.truncate(), idle));
                     }
                 }
                 NanobotType::Worker => {}
@@ -229,14 +240,19 @@ impl ExpansionSupply<'_, '_> {
             .iter()
             .filter_map(
                 |(entity, stockpile, transform, stockpile_owner, role, condition)| {
-                    let minerals = *history.replenishment.get(&(swarm, entity))? as f64;
+                    let minerals = if surplus_pressure {
+                        (stockpile.amount > 0).then_some(f64::from(stockpile.amount))?
+                    } else if role == Some(&StockpileRole::Sink) {
+                        return None;
+                    } else {
+                        *history.replenishment.get(&(swarm, entity))? as f64
+                    };
                     let load = carry.min(stockpile.capacity);
                     if load == 0 {
                         return None;
                     }
                     (stockpile_owner.0 == owner
                         && stockpile.kind == ResourceKind::Minerals
-                        && role != Some(&StockpileRole::Sink)
                         && condition.is_none_or(SupportCondition::is_operational))
                     .then_some((
                         entity.to_bits(),

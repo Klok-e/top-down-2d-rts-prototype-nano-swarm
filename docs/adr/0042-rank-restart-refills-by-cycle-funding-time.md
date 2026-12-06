@@ -4,6 +4,8 @@ status: accepted
 
 # Rank restart refills by time to fund a production cycle
 
+Haulers take a full load whenever the pickup holds one (#162), so a refill no longer shortens its load to fund the cycle sooner. The full load still earns production urgency when it brings the funding time forward.
+
 When demand returns to a Production Facility, it can use up its hopper before the first refill arrives, even with stocked pickups nearby. A cycle is funded once its full mineral cost is in the hopper. This refines production urgency in [ADR-0033](0033-economy-driven-gathering.md).
 
 Forecast when the first cycle that needs a refill is due and when enough minerals will be in the hopper to fund it. Account for the funded cycle in progress, the minerals in the hopper, and when inbound Haulers are expected to unload. Include travel to pickup, loading, travel to the facility, and the time to unload enough minerals. Use the parts of the trip still outstanding for each existing delivery. Track the cycle while demand stays unmet until its minerals are in the hopper. Run the timing forecast once outstanding demand will reach that cycle, including when demand grows during the cycles the hopper can already fund.

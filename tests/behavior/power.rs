@@ -9,13 +9,15 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActionableProjection, AllocationRegion, Charge, Charger, FundedProduction,
-        MaintenancePlugin, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind,
-        PlannedStructure, PopulationDemandPlugin, PowerLine, PowerNetworks, PowerPlugin,
-        PowerStation, ProductionFacility, ProductionPlugin, Structure, StructureClearing,
-        StructureKind, SwarmEliminationState, SwarmId, configure_structure_paint, nav_cell_center,
+        ActionableProjection, AllocationRegion, Cargo, Charge, Charger, FundedProduction,
+        HaulerAssignment, LogisticsReservation, MaintenancePlugin, Nanobot, NanobotType,
+        OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin,
+        PowerLine, PowerNetworks, PowerPlugin, PowerStation, ProductionFacility, ProductionPlugin,
+        Structure, StructureClearing, StructureKind, SwarmEliminationState, SwarmId,
+        configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
+    resources::{ResourceKind, StockpileRole},
     tuning::Tuning,
 };
 
@@ -831,4 +833,123 @@ fn power_stations_keep_a_swarm_alive_and_power_lines_do_not() {
             survives
         );
     }
+}
+
+#[test]
+fn only_a_powered_facility_turns_mineral_surplus_into_defenders() {
+    // Without Build paint rules, so unpainted structures stay operational and
+    // no painted tile asks for Defenders.
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+        PowerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    // Long enough that the Source beside the facility counts in full.
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .reserve_seconds = 60.0;
+    let tuning = app.world().resource::<Tuning>().clone();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let facility = facility(&mut app, swarm, IVec2::new(2, 2));
+    {
+        let mut state = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap();
+        state.input_amount = state.input_capacity;
+    }
+    // No Power Station yet, so the facility is unpowered.
+    common::spawn_owned_source(&mut app, swarm, nav_cell_center(IVec2::new(2, 5)), 300, 300);
+
+    for _ in 0..5 {
+        app.update();
+    }
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(!powered(&app, facility));
+    assert!(!state.surplus_production);
+    assert_eq!(
+        state.claimable_capacity(&tuning),
+        state.input_capacity,
+        "no delivery window for minerals it cannot use"
+    );
+
+    station(
+        &mut app,
+        swarm,
+        IVec2::new(4, 2),
+        tuning.power.power_station_capacity,
+    );
+    app.update();
+    app.update();
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(state.surplus_production);
+    assert_eq!(state.current_target, Some(NanobotType::Defender));
+}
+
+#[test]
+fn a_hauler_waiting_on_an_unpowered_facility_restocks_its_power_station() {
+    // Without Build paint rules, so unpainted structures stay operational.
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+        PowerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    for x in 6..8 {
+        assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+            IVec2::new(x, 6),
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        ));
+    }
+    // A funded facility whose only Power Station has run dry.
+    let facility = facility(&mut app, swarm, IVec2::new(2, 2));
+    {
+        let mut state = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap();
+        state.input_amount = state.input_capacity;
+    }
+    let station = station(&mut app, swarm, IVec2::new(4, 2), 0);
+    // A Hauler that brought a load for the facility's delivery window and
+    // waits beside it for hopper room.
+    let pickup =
+        common::spawn_owned_source(&mut app, swarm, nav_cell_center(IVec2::new(2, 8)), 0, 40);
+    let hauler = common::spawn_hauler_at(&mut app, nav_cell_center(IVec2::new(2, 4)));
+    let mut claim = LogisticsReservation::new(pickup, facility, ResourceKind::Minerals, 10);
+    claim.source_remaining = 0;
+    app.world_mut().entity_mut(hauler).insert((
+        HaulerAssignment {
+            source: pickup,
+            sink: facility,
+            pickup_role: StockpileRole::Source,
+        },
+        Cargo {
+            kind: ResourceKind::Minerals,
+            amount: 10,
+        },
+        claim,
+    ));
+
+    for _ in 0..600 {
+        app.update();
+    }
+
+    assert!(
+        app.world().get::<PowerStation>(station).unwrap().amount > 0,
+        "the load restocked the station"
+    );
+    assert!(powered(&app, facility));
+    assert_eq!(
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target,
+        Some(NanobotType::Defender),
+        "production resumed"
+    );
 }
