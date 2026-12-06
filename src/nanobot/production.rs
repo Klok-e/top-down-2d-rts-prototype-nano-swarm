@@ -1,8 +1,9 @@
 //! Demand-driven production facilities.
 //!
 //! Production facilities consume delivered resources and fill typed workload
-//! shortages. Expansion requires sustained funded output and spare delivery
-//! capacity. Swarms without an operational facility can plan a replacement.
+//! shortages, then turn any Mineral Surplus into Defenders. Expansion requires
+//! sustained funded output and spare delivery capacity. Swarms without an
+//! operational facility can plan a replacement.
 //!
 //! ## State machine
 //!
@@ -10,7 +11,8 @@
 //!
 //! ```text
 //!   Idle (no current_target)
-//!      -> pick the greatest relative typed shortage
+//!      -> pick the greatest relative typed shortage, or a surplus
+//!         Defender once every shortage is covered
 //!      -> try consume material from the facility hopper
 //!      -> on success: Working (current_target set, progress=0)
 //!      -> on failure: remain Idle
@@ -33,7 +35,7 @@
 
 use crate::navigation::{AccessStatus, Obstacle};
 use crate::tuning::Tuning;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 
@@ -51,10 +53,19 @@ use crate::structure_sprites::StructureSprites;
 
 use super::expansion_supply::{ExpansionHistory, ExpansionSupply, observe_expansion_supply};
 
-/// How long each swarm has needed a recovery facility.
+/// How long each swarm has needed a recovery facility, and how its Mineral
+/// Surplus has held while every facility kept producing.
 #[derive(Debug, Default, Resource)]
 pub struct ProductionPressure {
     ticks_by_swarm: HashMap<SwarmId, u32>,
+    surplus_by_swarm: HashMap<SwarmId, SurplusWindow>,
+}
+
+/// Once-a-second Mineral Surplus samples over the surplus pressure window.
+#[derive(Debug, Default)]
+struct SurplusWindow {
+    ticks: u32,
+    samples: VecDeque<u32>,
 }
 
 impl ProductionPressure {
@@ -69,6 +80,52 @@ impl ProductionPressure {
             self.ticks_by_swarm.insert(swarm, ticks);
         }
     }
+
+    /// Record one tick of `surplus` and report whether it has lasted
+    /// `window_ticks` without shrinking, which shows income keeps up with
+    /// every facility. A tick without surplus, or with a facility that is not
+    /// producing, starts the window over.
+    fn observe_surplus(
+        &mut self,
+        swarm: SwarmId,
+        surplus: u32,
+        all_producing: bool,
+        window_ticks: u32,
+    ) -> bool {
+        if surplus == 0 || !all_producing {
+            self.surplus_by_swarm.remove(&swarm);
+            return false;
+        }
+        let hz = crate::SIMULATION_HZ as u32;
+        let window = self.surplus_by_swarm.entry(swarm).or_default();
+        if window.ticks.is_multiple_of(hz) {
+            window.samples.push_back(surplus);
+            let kept = (window_ticks / hz).max(1) as usize;
+            while window.samples.len() > kept {
+                window.samples.pop_front();
+            }
+        }
+        window.ticks = window.ticks.saturating_add(1);
+        window.ticks >= window_ticks && surplus_held(&window.samples)
+    }
+
+    fn forget_surplus(&mut self, swarm: SwarmId) {
+        self.surplus_by_swarm.remove(&swarm);
+    }
+}
+
+/// Whether the latest quarter of `samples` averages at least the earliest
+/// quarter, so single Hauler pickups do not decide it.
+fn surplus_held(samples: &VecDeque<u32>) -> bool {
+    let quarter = (samples.len() / 4).max(1);
+    let earliest: u64 = samples.iter().take(quarter).map(|&s| u64::from(s)).sum();
+    let latest: u64 = samples
+        .iter()
+        .rev()
+        .take(quarter)
+        .map(|&s| u64::from(s))
+        .sum();
+    latest >= earliest
 }
 
 /// Marker for a [`crate::nanobot::Swarm`] that is driven by
@@ -141,6 +198,10 @@ pub struct ProductionFacility {
     /// Type currently being produced, or `None` if the facility
     /// is idle and waiting to pick its next target.
     pub current_target: Option<NanobotType>,
+    /// The facility turns Mineral Surplus into Defenders: its cycle, if any,
+    /// fills no Population Demand. Kept between cycles, so the delivery window
+    /// stays open while the next surplus cycle waits for its minerals.
+    pub surplus_production: bool,
     /// Resource kind the input hopper accepts. Always
     /// [`ResourceKind::Minerals`] in the first implementation;
     /// kept as a field so the hauler sink matcher can pair it
@@ -188,6 +249,7 @@ impl ProductionFacility {
             finished_at: None,
             waiting_for_power_since: None,
             current_target: None,
+            surplus_production: false,
             input_kind: ResourceKind::Minerals,
             input_amount: 0,
             input_capacity: tuning.production.input_capacity,
@@ -202,6 +264,12 @@ impl ProductionFacility {
         self.current_target.is_some() && self.progress < ticks_per_bot
     }
 
+    /// Whether the facility produces, or waits to produce, for Population
+    /// Demand, rather than idling or producing only from Mineral Surplus.
+    pub fn serves_demand(&self) -> bool {
+        self.demand_waiting || self.current_target.is_some() && !self.surplus_production
+    }
+
     /// Free capacity in the input hopper for hauler delivery.
     /// Mirrors [`crate::resources::Stockpile::free_space`] and
     /// [`crate::nanobot::Charger::free_space`] so the hauler
@@ -211,18 +279,27 @@ impl ProductionFacility {
         self.input_capacity.saturating_sub(self.input_amount)
     }
 
-    /// Hopper capacity haulers may claim. While the facility is producing or
-    /// its swarm still wants nanobots, its delivery window ([`Self::queued_space`],
-    /// at least one production cycle) is added: Haulers holding that claim
-    /// travel or wait while cycles drain the hopper, so the next load is
-    /// already on its way when the hopper empties.
+    /// Hopper capacity haulers may claim: the hopper plus the delivery window.
     pub fn claimable_capacity(&self, tuning: &Tuning) -> u32 {
-        let queued = if self.current_target.is_some() || self.demand_waiting {
+        self.input_capacity
+            .saturating_add(self.delivery_window(tuning))
+    }
+
+    /// Space beyond the hopper Haulers may claim ([`Self::queued_space`], at
+    /// least one production cycle) while the facility is producing, its swarm
+    /// still wants nanobots, or it turns Mineral Surplus into Defenders:
+    /// Haulers holding that claim travel or wait while cycles drain the
+    /// hopper, so the next load is already on its way when the hopper empties.
+    pub fn delivery_window(&self, tuning: &Tuning) -> u32 {
+        if self.holds_delivery_window() {
             self.queued_space.max(tuning.production.cost_per_bot)
         } else {
             0
-        };
-        self.input_capacity.saturating_add(queued)
+        }
+    }
+
+    fn holds_delivery_window(&self) -> bool {
+        self.current_target.is_some() || self.demand_waiting || self.surplus_production
     }
 
     /// Unfilled part of [`Self::claimable_capacity`]. Unloading still moves
@@ -288,7 +365,9 @@ pub fn count_swarm_nanobots_by_type(
     counts
 }
 
-/// Plan a facility when unmet Population Demand justifies recovery or supplied expansion.
+/// Plan a facility when unmet Population Demand justifies recovery or supplied
+/// expansion, or when a lasting Mineral Surplus shows income outruns every
+/// facility. That surplus stands in for recent gathering as the supply.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn production_facility_auto_creation_system(
     mut commands: Commands,
@@ -321,7 +400,10 @@ pub fn production_facility_auto_creation_system(
     planned_facilities: Query<(&PlannedStructure, &OwnerSwarm)>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
+    quotas: Option<Res<crate::nanobot::GatherQuotas>>,
 ) {
+    let surplus_window =
+        (tuning.production.surplus_pressure_seconds.max(0.0) * crate::SIMULATION_HZ as f32) as u32;
     supply.begin_search();
     let mut placement = None;
     let kind = PlannedKind::ProductionFacility;
@@ -343,13 +425,31 @@ pub fn production_facility_auto_creation_system(
             }
         }
 
-        if pending || !population_demand.has_shortage(*swarm_id, &counts) {
+        let surplus = quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(*swarm_id))
+            .map_or(0, |economy| economy.mineral_surplus());
+        let shortage = population_demand.has_shortage(*swarm_id, &counts);
+        // Facilities with no demand and no surplus to produce have no streak
+        // to keep.
+        if pending || !shortage && surplus == 0 {
             pressure.set_ticks(*swarm_id, 0);
+            pressure.forget_surplus(*swarm_id);
             for (_, _, owner, _, mut streak) in &mut facilities {
                 if owned(owner) && streak.0 > 0 {
                     streak.0 = 0;
                 }
             }
+            continue;
+        }
+        let surplus_pressure = pressure.observe_surplus(
+            *swarm_id,
+            surplus,
+            !operational.is_empty() && sustained,
+            surplus_window,
+        );
+        if !shortage && !surplus_pressure {
+            pressure.set_ticks(*swarm_id, 0);
             continue;
         }
 
@@ -366,7 +466,13 @@ pub fn production_facility_auto_creation_system(
             if !sustained {
                 continue;
             }
-            let Some(budget) = supply.budget(swarm_entity, *swarm_id, &operational, &tuning) else {
+            let Some(budget) = supply.budget(
+                swarm_entity,
+                *swarm_id,
+                &operational,
+                &tuning,
+                surplus_pressure,
+            ) else {
                 continue;
             };
             Some(budget)
@@ -427,6 +533,7 @@ pub fn production_facility_auto_creation_system(
             planned_visual_components(kind, &structure_sprites, placement_pos),
         ));
         pressure.set_ticks(*swarm_id, 0);
+        pressure.forget_surplus(*swarm_id);
         for (_, _, owner, _, mut streak) in &mut facilities {
             if owned(owner) && streak.0 > 0 {
                 streak.0 = 0;
@@ -438,7 +545,8 @@ pub fn production_facility_auto_creation_system(
 /// Pick the next production target for every funded idle facility. Production
 /// never scans stockpiles: the input hopper
 /// is the only buffer it consumes from, so the three-leg chain
-/// cannot be bypassed.
+/// cannot be bypassed. Once every type's Population Demand is covered, a
+/// facility turns a whole Defender's worth of Mineral Surplus into a Defender.
 ///
 /// Counts are scoped to the explicit owner so opponent and player populations
 /// cannot leak into each other's shortage calculation.
@@ -446,7 +554,7 @@ pub fn production_facility_auto_creation_system(
 /// Issue #38 / ADR-0004: counts now match the per-swarm
 /// `SwarmId` rather than walking the swarm's `Children`,
 /// because nanobots are top-level entities.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn production_facility_pick_target_system(
     tuning: Res<Tuning>,
     population_demand: Res<crate::nanobot::PopulationDemand>,
@@ -469,7 +577,13 @@ pub fn production_facility_pick_target_system(
         MineralStarvationObservation,
         PowerPayment,
     ),
+    quotas: Option<Res<crate::nanobot::GatherQuotas>>,
 ) {
+    // A surplus Defender draws its cycle's cost and its power from stock.
+    let surplus_cost =
+        tuning.production.cost_per_bot + tuning.power.power_per_bot.max(0.0).ceil() as u32;
+    // Surplus set aside this tick by delivery windows opened and cycles started.
+    let mut surplus_spent = HashMap::<SwarmId, u32>::new();
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
         available_by_swarm.insert(
@@ -527,7 +641,36 @@ pub fn production_facility_pick_target_system(
         if facility.demand_waiting != target.is_some() {
             facility.demand_waiting = target.is_some();
         }
-        let Some(kind) = target.filter(|_| facility.current_target.is_none()) else {
+        if facility.current_target.is_some() {
+            continue;
+        }
+        let spent = surplus_spent.entry(owner_id).or_default();
+        // The surplus already sets aside the window this facility holds for
+        // its next surplus cycle; stopping would free that window.
+        let held = if facility.surplus_production {
+            facility.delivery_window(&tuning)
+        } else {
+            0
+        };
+        let surplus = quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(owner_id))
+            .map_or(0, |economy| economy.surplus_without(held))
+            .saturating_sub(*spent);
+        let from_surplus = target.is_none() && surplus >= surplus_cost;
+        if facility.surplus_production != from_surplus {
+            facility.surplus_production = from_surplus;
+            // Opening the window sets its room aside, so other facilities do
+            // not count on the same surplus.
+            if from_surplus {
+                *spent += facility.delivery_window(&tuning);
+            }
+        }
+        let Some(kind) = target.or(from_surplus.then_some(NanobotType::Defender)) else {
+            // An idle facility breaks its run of funded starts.
+            if streak.0 > 0 {
+                streak.0 = 0;
+            }
             continue;
         };
         // An unpowered facility starts nothing; power planning reconnects it.
@@ -535,18 +678,26 @@ pub fn production_facility_pick_target_system(
             if streak.0 > 0 {
                 streak.0 = 0;
             }
-            power.short(entity);
+            if !from_surplus {
+                power.short(entity);
+            }
             continue;
         }
         if facility.input_amount < tuning.production.cost_per_bot {
             if streak.0 > 0 {
                 streak.0 = 0;
             }
-            if let Some(counters) = counters.as_deref_mut() {
-                counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
+            // Surplus production is optional, so waiting for it starves nothing.
+            if !from_surplus {
+                if let Some(counters) = counters.as_deref_mut() {
+                    counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
+                }
+                starvation.mark_stall(entity, owner_id, &facility, tuning.production.cost_per_bot);
             }
-            starvation.mark_stall(entity, owner_id, &facility, tuning.production.cost_per_bot);
             continue;
+        }
+        if from_surplus {
+            *spent += surplus_cost;
         }
         facility.input_amount -= tuning.production.cost_per_bot;
         ledger.consume_for(
@@ -947,7 +1098,7 @@ pub fn facility_delivery_window_system(
     let mut claimed: Option<HashMap<Entity, u32>> = None;
     for (entity, mut facility, transform, owner, condition) in &mut facilities {
         if condition.is_some_and(|condition| !condition.is_operational())
-            || (facility.current_target.is_none() && !facility.demand_waiting)
+            || !facility.holds_delivery_window()
         {
             continue;
         }

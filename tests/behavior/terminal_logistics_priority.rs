@@ -169,8 +169,12 @@ fn owned_terminal_ignores_shared_sink_stockpile() {
     assert_eq!(assignment.sink, facility);
 }
 
-#[test]
-fn startable_production_beats_nearer_ordinary_power_station_refill() {
+/// Where a Hauler first delivers when a Production Facility 20 minerals short
+/// of its next cycle competes with a nearer Power Station at half its buffer.
+/// Returns the chosen terminal, the facility and the station.
+fn facility_or_nearer_station(
+    configure: impl FnOnce(&mut ProductionFacility),
+) -> (Entity, Entity, Entity) {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
@@ -181,7 +185,7 @@ fn startable_production_beats_nearer_ordinary_power_station_refill() {
         .power
         .power_station_capacity
         / 2;
-    common::spawn_power_station(
+    let station = common::spawn_power_station(
         &mut app,
         swarm,
         common::cell_world_center(IVec2::ZERO),
@@ -189,6 +193,7 @@ fn startable_production_beats_nearer_ordinary_power_station_refill() {
     );
     let mut production = ProductionFacility::new();
     production.input_amount = 20;
+    configure(&mut production);
     let facility = app
         .world_mut()
         .spawn((
@@ -201,14 +206,22 @@ fn startable_production_beats_nearer_ordinary_power_station_refill() {
 
     wait_for_assignment(&mut app, hauler);
 
-    assert_eq!(
-        app.world()
-            .entity(hauler)
-            .get::<HaulerAssignment>()
-            .unwrap()
-            .sink,
-        facility
-    );
+    let chosen = app.world().get::<HaulerAssignment>(hauler).unwrap().sink;
+    (chosen, facility, station)
+}
+
+#[test]
+fn startable_production_beats_nearer_ordinary_power_station_refill() {
+    let (chosen, facility, _) =
+        facility_or_nearer_station(|facility| facility.demand_waiting = true);
+    assert_eq!(chosen, facility);
+}
+
+#[test]
+fn a_surplus_cycle_refill_is_never_startable_production() {
+    let (chosen, _, station) =
+        facility_or_nearer_station(|facility| facility.surplus_production = true);
+    assert_eq!(chosen, station, "the nearer ordinary refill wins");
 }
 
 #[test]

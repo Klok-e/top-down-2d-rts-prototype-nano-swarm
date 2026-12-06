@@ -1023,3 +1023,67 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
         far
     );
 }
+
+const SURPLUS_CYCLE_TICKS: u32 = 300;
+
+/// One facility with a large funded hopper, three Haulers and 40 minerals in
+/// its Source, with no demand to fill, so it produces from Mineral Surplus.
+fn surplus_economy() -> Expansion {
+    let mut game = Expansion::new(1000);
+    game.set_cycle_ticks(SURPLUS_CYCLE_TICKS);
+    {
+        let mut tuning = game.app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.hauler_transfer_per_pulse = 10;
+        tuning.logistics.material_work_ticks = 10;
+    }
+    game.app
+        .world_mut()
+        .get_mut::<Stockpile>(game.source)
+        .unwrap()
+        .amount = 40;
+    for y in [180.0, 320.0] {
+        common::spawn_hauler_at(&mut game.app, Vec2::new(300.0, y));
+    }
+    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+    game
+}
+
+/// Run `cycles` production cycles, banking `income` minerals in the Source
+/// after each without a Worker drop-off, so recent gathering never supplies
+/// expansion. Returns the first facility plan.
+fn bank_for(game: &mut Expansion, income: u32, cycles: u32) -> Option<Entity> {
+    for _ in 0..cycles {
+        game.advance(SURPLUS_CYCLE_TICKS);
+        game.app
+            .world_mut()
+            .get_mut::<Stockpile>(game.source)
+            .unwrap()
+            .amount += income;
+        if let Some(&plan) = production_plans(&mut game.app).first() {
+            return Some(plan);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_lasting_mineral_surplus_plans_a_facility_recent_gathering_could_not_supply() {
+    let mut game = surplus_economy();
+    // Each cycle spends 2 minerals while 3 arrive, so the surplus grows.
+    assert_eq!(bank_for(&mut game, 3, 12), None, "not yet 60 s of surplus");
+    let plan = bank_for(&mut game, 3, 12).expect("the lasting surplus warrants a facility");
+    assert_eq!(
+        game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
+        BUILD_CELL
+    );
+    assert!(game.facility().surplus_production);
+}
+
+#[test]
+fn a_shrinking_mineral_surplus_plans_no_facility() {
+    let mut game = surplus_economy();
+    // Each cycle spends 2 minerals while 1 arrives, so the surplus shrinks.
+    assert_eq!(bank_for(&mut game, 1, 24), None);
+    assert!(game.facility().surplus_production, "the surplus lasts");
+}

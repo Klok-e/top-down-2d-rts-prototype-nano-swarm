@@ -80,6 +80,9 @@ pub(super) struct PickupBuffer {
     pub role: DestinationRole,
     pub buffered: u32,
     pub capacity: u32,
+    /// False for a Production Facility that idles or produces only from
+    /// Mineral Surplus: its refills never rank urgent.
+    pub serves_demand: bool,
 }
 
 pub(super) struct PickupQuote {
@@ -111,7 +114,8 @@ impl PickupBuffer {
             // output sooner, so they rank as ordinary refill and a starving
             // facility elsewhere outranks them.
             DestinationRole::ProductionFacility
-                if self.buffered.saturating_add(incoming) < production_cost
+                if self.serves_demand
+                    && self.buffered.saturating_add(incoming) < production_cost
                     && self.buffered.saturating_add(incoming).saturating_add(drop)
                         >= production_cost =>
             {
@@ -162,6 +166,7 @@ mod tests {
             role: DestinationRole::ProductionFacility,
             buffered,
             capacity: 25,
+            serves_demand: true,
         }
     }
 
@@ -187,6 +192,15 @@ mod tests {
             4,
             "a load already on its way funds the cycle"
         );
+        let surplus_only = PickupBuffer {
+            serves_demand: false,
+            ..facility(0)
+        };
+        assert_eq!(
+            urgency(&surplus_only, 0),
+            4,
+            "a cycle for Mineral Surplus is never urgent"
+        );
     }
 
     #[test]
@@ -195,6 +209,7 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered,
             capacity: 25,
+            serves_demand: true,
         };
         assert_eq!(
             urgency(&site(0), 0),
@@ -215,6 +230,7 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered: 0,
             capacity: 1,
+            serves_demand: true,
         };
         let quote = site.quote(100, 0, 0, 10, 5);
         assert_eq!((quote.load, quote.drop), (10, 1));
@@ -234,6 +250,7 @@ mod tests {
             role: DestinationRole::PowerStation,
             buffered,
             capacity: 10,
+            serves_demand: true,
         };
         assert_eq!(
             urgency(&station(0), 0),

@@ -1202,6 +1202,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::ProductionFacility,
                         buffered: facility.input_amount,
                         capacity: facility.claimable_capacity(tuning),
+                        serves_demand: facility.serves_demand(),
                     },
                     transform,
                 )
@@ -1211,6 +1212,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PowerStation,
                         buffered: station.amount,
                         capacity: station.capacity,
+                        serves_demand: true,
                     },
                     transform,
                 )
@@ -1220,6 +1222,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PlannedStructure,
                         buffered: plan.minerals(),
                         capacity: plan.mineral_cost(),
+                        serves_demand: true,
                     },
                     transform,
                 )
@@ -1229,6 +1232,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::Stockpile(StockpileRole::Sink),
                         buffered: stockpile.amount,
                         capacity: stockpile.capacity,
+                        serves_demand: true,
                     },
                     transform,
                 )

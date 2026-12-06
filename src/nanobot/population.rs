@@ -143,6 +143,7 @@ pub fn population_demand_system(
     haul_quotas: Res<HaulQuotas>,
     stockpiles: Query<&Stockpile>,
     structures: Query<&super::Structure>,
+    facilities: Query<&super::ProductionFacility>,
 ) {
     demand.desired.clear();
     let mut backlogs = HashMap::<SwarmId, Backlog>::new();
@@ -179,9 +180,14 @@ pub fn population_demand_system(
                     // Stockpile-to-stockpile legs only move stored minerals,
                     // so they justify no Haulers beyond the Haul Quota;
                     // counting them turned banked minerals into Hauler
-                    // production.
+                    // production. Neither does a facility's room while it
+                    // idles or produces only from Mineral Surplus.
                     OpportunityTarget::Haul { source, sink, .. } => {
-                        if stockpiles.contains(sink) {
+                        if stockpiles.contains(sink)
+                            || facilities
+                                .get(sink)
+                                .is_ok_and(|facility| !facility.serves_demand())
+                        {
                             continue;
                         }
                         let owed = backlog.owed.entry(sink).or_default();

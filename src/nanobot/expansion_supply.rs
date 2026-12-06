@@ -174,12 +174,16 @@ impl ExpansionSupply<'_, '_> {
         self.paths.begin(&self.navigation);
     }
 
+    /// Supply for one more facility. Under surplus pressure the banked stock in
+    /// every Stockpile stands in for recent gathering, so only Hauler time and
+    /// routes limit it.
     pub(super) fn budget(
         &self,
         owner: Entity,
         swarm: SwarmId,
         facilities: &[Transform],
         tuning: &Tuning,
+        surplus_pressure: bool,
     ) -> Option<SupplyBudget> {
         let history = self.history.as_ref()?;
         if !history.window_complete(owner) {
@@ -224,19 +228,25 @@ impl ExpansionSupply<'_, '_> {
         ) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
+        let total_spending = expansion * facilities.len() as f64 + charge;
         let mut sources = self
             .stockpiles
             .iter()
             .filter_map(
                 |(entity, stockpile, transform, stockpile_owner, role, condition)| {
-                    let minerals = *history.replenishment.get(&(swarm, entity))? as f64;
+                    let minerals = if surplus_pressure {
+                        (stockpile.amount > 0).then_some(total_spending + expansion)?
+                    } else if role == Some(&StockpileRole::Sink) {
+                        return None;
+                    } else {
+                        *history.replenishment.get(&(swarm, entity))? as f64
+                    };
                     let load = carry.min(stockpile.capacity);
                     if load == 0 {
                         return None;
                     }
                     (stockpile_owner.0 == owner
                         && stockpile.kind == ResourceKind::Minerals
-                        && role != Some(&StockpileRole::Sink)
                         && condition.is_none_or(SupportCondition::is_operational))
                     .then_some((
                         entity.to_bits(),
@@ -255,7 +265,6 @@ impl ExpansionSupply<'_, '_> {
                 },
             )
             .collect::<Vec<_>>();
-        let total_spending = expansion * facilities.len() as f64 + charge;
         if !covers(
             sources.iter().map(|(_, source)| source.minerals).sum(),
             total_spending + expansion,
