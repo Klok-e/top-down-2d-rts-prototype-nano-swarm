@@ -174,9 +174,8 @@ impl ExpansionSupply<'_, '_> {
         self.paths.begin(&self.navigation);
     }
 
-    /// Supply for one more facility. Under surplus pressure the banked stock in
-    /// every Stockpile stands in for recent gathering, so only Hauler time and
-    /// routes limit it.
+    /// Supply for one more facility. Under surplus pressure the stock banked in
+    /// every Stockpile stands in for recent Worker drop-offs.
     pub(super) fn budget(
         &self,
         owner: Entity,
@@ -228,14 +227,13 @@ impl ExpansionSupply<'_, '_> {
         ) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
-        let total_spending = expansion * facilities.len() as f64 + charge;
         let mut sources = self
             .stockpiles
             .iter()
             .filter_map(
                 |(entity, stockpile, transform, stockpile_owner, role, condition)| {
                     let minerals = if surplus_pressure {
-                        (stockpile.amount > 0).then_some(total_spending + expansion)?
+                        (stockpile.amount > 0).then_some(f64::from(stockpile.amount))?
                     } else if role == Some(&StockpileRole::Sink) {
                         return None;
                     } else {
@@ -265,6 +263,7 @@ impl ExpansionSupply<'_, '_> {
                 },
             )
             .collect::<Vec<_>>();
+        let total_spending = expansion * facilities.len() as f64 + charge;
         if !covers(
             sources.iter().map(|(_, source)| source.minerals).sum(),
             total_spending + expansion,

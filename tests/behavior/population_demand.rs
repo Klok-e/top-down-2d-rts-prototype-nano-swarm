@@ -766,3 +766,33 @@ fn room_in_a_source_far_from_gathered_deposits_does_not_raise_the_quota() {
         "gatherers cannot drop off at the far Source, so its room does not count"
     );
 }
+
+#[test]
+fn owed_minerals_count_every_pickup_that_can_fill_a_terminal() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PopulationDemandPlugin;
+    let mut app = common::sim_app_with_gather_planned();
+    app.add_plugins(PopulationDemandPlugin);
+    let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    // An empty Power Station awaits 40 minerals, more than either pickup holds.
+    common::spawn_power_station(
+        &mut app,
+        swarm,
+        common::cell_world_center(IVec2::new(2, 0)),
+        0,
+    );
+    for x in [5, 7] {
+        common::spawn_owned_source(
+            &mut app,
+            swarm,
+            common::cell_world_center(IVec2::new(x, 0)),
+            20,
+            40,
+        );
+    }
+    for _ in 0..5 {
+        app.update();
+    }
+
+    // Before delivery is measured, each Hauler is credited one 20-mineral load.
+    assert_eq!(desired(&app, NanobotType::Hauler), 2);
+}

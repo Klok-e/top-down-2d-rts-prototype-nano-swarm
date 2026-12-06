@@ -114,16 +114,23 @@ pub fn backlog_haulers(owed: u32, haul_rate: Option<f32>, tuning: &crate::tuning
 struct Backlog {
     work_ticks: u64,
     jobs: u32,
-    /// Room each Terminal Consumer awaits, counted once however many pickups
-    /// could fill it.
-    owed: HashMap<Entity, u32>,
-    /// Stock at the pickups that could fill it.
+    /// Room each Terminal Consumer awaits, and the pickups that could fill it.
+    owed: HashMap<Entity, (u32, HashSet<Entity>)>,
+    /// Stock at each of those pickups.
     stock: HashMap<Entity, u32>,
 }
 
 impl Backlog {
+    /// Each Terminal Consumer's room, capped by the stock at its own pickups,
+    /// and all of it by the stock at every pickup.
     fn owed_minerals(&self) -> u32 {
-        let owed = self.owed.values().sum::<u32>();
+        let owed = self
+            .owed
+            .values()
+            .map(|(room, pickups)| {
+                (*room).min(pickups.iter().map(|pickup| self.stock[pickup]).sum())
+            })
+            .sum::<u32>();
         owed.min(self.stock.values().sum())
     }
 }
@@ -144,6 +151,8 @@ pub fn population_demand_system(
     stockpiles: Query<&Stockpile>,
     structures: Query<&super::Structure>,
     facilities: Query<&super::ProductionFacility>,
+    stations: Query<&super::PowerStation>,
+    plans: Query<&super::PlannedStructure>,
 ) {
     demand.desired.clear();
     let mut backlogs = HashMap::<SwarmId, Backlog>::new();
@@ -190,11 +199,26 @@ pub fn population_demand_system(
                         {
                             continue;
                         }
-                        let owed = backlog.owed.entry(sink).or_default();
-                        *owed = (*owed).max(opportunity.available_work);
-                        if let Ok(pickup) = stockpiles.get(source) {
-                            backlog.stock.insert(source, pickup.amount);
-                        }
+                        let Ok(pickup) = stockpiles.get(source) else {
+                            continue;
+                        };
+                        backlog.stock.insert(source, pickup.amount);
+                        let (_, pickups) = backlog.owed.entry(sink).or_insert_with(|| {
+                            let room = facilities
+                                .get(sink)
+                                .map(|facility| facility.claimable_space(&tuning))
+                                .or_else(|_| {
+                                    stations.get(sink).map(super::PowerStation::free_space)
+                                })
+                                .or_else(|_| {
+                                    plans
+                                        .get(sink)
+                                        .map(super::PlannedStructure::minerals_needed)
+                                })
+                                .unwrap_or(opportunity.available_work);
+                            (room, HashSet::new())
+                        });
+                        pickups.insert(source);
                     }
                 }
             }

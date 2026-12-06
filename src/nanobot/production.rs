@@ -415,6 +415,7 @@ pub fn production_facility_auto_creation_system(
         let mut counts = count_swarm_nanobots_by_type(*swarm_id, &nanobots);
         let mut operational = Vec::new();
         let mut sustained = true;
+        let mut surplus_producing = false;
         for (facility, transform, owner, condition, streak) in &mut facilities {
             if owned(owner) && condition.is_none_or(SupportCondition::is_operational) {
                 operational.push(*transform);
@@ -422,6 +423,7 @@ pub fn production_facility_auto_creation_system(
                     *counts.entry(kind).or_default() += 1;
                 }
                 sustained &= streak.is_sustained();
+                surplus_producing |= facility.surplus_production;
             }
         }
 
@@ -431,8 +433,9 @@ pub fn production_facility_auto_creation_system(
             .map_or(0, |economy| economy.mineral_surplus());
         let shortage = population_demand.has_shortage(*swarm_id, &counts);
         // Facilities with no demand and no surplus to produce have no streak
-        // to keep.
-        if pending || !shortage && surplus == 0 {
+        // to keep. A facility's own delivery window can take up the whole
+        // surplus while it still produces from it.
+        if pending || !shortage && surplus == 0 && !surplus_producing {
             pressure.set_ticks(*swarm_id, 0);
             pressure.forget_surplus(*swarm_id);
             for (_, _, owner, _, mut streak) in &mut facilities {
@@ -657,7 +660,7 @@ pub fn production_facility_pick_target_system(
             .and_then(|quotas| quotas.economy(owner_id))
             .map_or(0, |economy| economy.surplus_without(held))
             .saturating_sub(*spent);
-        let from_surplus = target.is_none() && surplus >= surplus_cost;
+        let from_surplus = target.is_none() && surplus >= surplus_cost && power.is_powered(entity);
         if facility.surplus_production != from_surplus {
             facility.surplus_production = from_surplus;
             // Opening the window sets its room aside, so other facilities do
@@ -678,9 +681,7 @@ pub fn production_facility_pick_target_system(
             if streak.0 > 0 {
                 streak.0 = 0;
             }
-            if !from_surplus {
-                power.short(entity);
-            }
+            power.short(entity);
             continue;
         }
         if facility.input_amount < tuning.production.cost_per_bot {

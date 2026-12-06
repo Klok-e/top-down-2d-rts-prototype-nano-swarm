@@ -832,3 +832,56 @@ fn power_stations_keep_a_swarm_alive_and_power_lines_do_not() {
         );
     }
 }
+
+#[test]
+fn only_a_powered_facility_turns_mineral_surplus_into_defenders() {
+    // Without Build paint rules, so unpainted structures stay operational and
+    // no painted tile asks for Defenders.
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+        PowerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    // Long enough that the Source beside the facility counts in full.
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .reserve_seconds = 60.0;
+    let tuning = app.world().resource::<Tuning>().clone();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let facility = facility(&mut app, swarm, IVec2::new(2, 2));
+    {
+        let mut state = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap();
+        state.input_amount = state.input_capacity;
+    }
+    // No Power Station yet, so the facility is unpowered.
+    common::spawn_owned_source(&mut app, swarm, nav_cell_center(IVec2::new(2, 5)), 300, 300);
+
+    for _ in 0..5 {
+        app.update();
+    }
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(!powered(&app, facility));
+    assert!(!state.surplus_production);
+    assert_eq!(
+        state.claimable_capacity(&tuning),
+        state.input_capacity,
+        "no delivery window for minerals it cannot use"
+    );
+
+    station(
+        &mut app,
+        swarm,
+        IVec2::new(4, 2),
+        tuning.power.power_station_capacity,
+    );
+    app.update();
+    app.update();
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(state.surplus_production);
+    assert_eq!(state.current_target, Some(NanobotType::Defender));
+}

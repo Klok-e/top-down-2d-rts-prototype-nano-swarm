@@ -671,3 +671,42 @@ fn a_surplus_for_one_facility_draws_one_facility_and_keeps_it() {
         assert_eq!(in_surplus_production(&app), drawn);
     }
 }
+
+#[test]
+fn producing_from_a_surplus_its_own_window_takes_up_keeps_the_funded_streak() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::FundedProduction;
+
+    // Five cycles in the hopper; from the third start on, the facility's
+    // hopper room and delivery window take up the whole surplus, yet it
+    // keeps producing from the surplus its own window sets aside.
+    let (mut app, facility, _) = covered_demand_with_stock(0, 220);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .input_capacity = 200;
+    {
+        let mut state = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap();
+        state.input_capacity = 200;
+        state.input_amount = 200;
+    }
+    let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
+    for _ in 0..3 * ticks_per_bot + 50 {
+        app.update();
+    }
+
+    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 3);
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(state.surplus_production);
+    assert_eq!(state.current_target, Some(NanobotType::Defender));
+    assert_eq!(economy(&app).mineral_surplus(), 0);
+    assert!(
+        app.world()
+            .get::<FundedProduction>(facility)
+            .unwrap()
+            .is_sustained(),
+        "four back-to-back starts"
+    );
+}
