@@ -225,18 +225,20 @@ pub fn reserve_target(spending_capacity: f32, reserve_seconds: f32) -> u32 {
     (spending_capacity * reserve_seconds.max(0.0)).round() as u32
 }
 
-/// Workers needed for income to match spending and close the reserve gap over
-/// `reserve_seconds`, kept between `floor` and `ceiling`.
+/// Workers needed for income to match spending and close the gap to a
+/// `reserve_seconds` Reserve Target over `backlog_seconds`, kept between
+/// `floor` and `ceiling`.
 pub fn gather_quota(
     spending_capacity: f32,
     stock: u32,
     reserve_seconds: f32,
+    backlog_seconds: f32,
     gather_rate: f32,
     floor: u32,
     ceiling: u32,
 ) -> u32 {
     let target = reserve_target(spending_capacity, reserve_seconds);
-    let gap = (target as f32 - stock as f32) / reserve_seconds.max(1.0);
+    let gap = (target as f32 - stock as f32) / backlog_seconds.max(1.0);
     let needed = spending_capacity + gap;
     let wanted = if needed <= 0.0 {
         0
@@ -488,6 +490,7 @@ pub fn gather_quota_system(
             spending,
             reserve_stock,
             reserve_seconds,
+            tuning.production.backlog_horizon_seconds,
             gather_rate,
             floor,
             ceiling,
@@ -512,19 +515,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quota_covers_spending_and_closes_the_reserve_gap() {
-        // 2/s spending, 10 s reserve: target 20, stock 0 -> needs 2 + 2 = 4/s.
-        assert_eq!(gather_quota(2.0, 0, 10.0, 0.5, 1, 100), 8);
+    fn quota_covers_spending_and_closes_the_reserve_gap_over_the_backlog_horizon() {
+        // 2/s spending, 10 s reserve: target 20, stock 0. Closing the gap
+        // over 10 s needs 2 + 2 = 4/s; over 20 s, 2 + 1 = 3/s.
+        assert_eq!(gather_quota(2.0, 0, 10.0, 10.0, 0.5, 1, 100), 8);
+        assert_eq!(gather_quota(2.0, 0, 10.0, 20.0, 0.5, 1, 100), 6);
         // At the target only spending remains.
-        assert_eq!(gather_quota(2.0, 20, 10.0, 0.5, 1, 100), 4);
+        assert_eq!(gather_quota(2.0, 20, 10.0, 20.0, 0.5, 1, 100), 4);
     }
 
     #[test]
     fn quota_stays_between_one_per_deposit_and_the_ring_slots() {
-        assert_eq!(gather_quota(0.0, 0, 10.0, 0.5, 3, 27), 3);
-        assert_eq!(gather_quota(2.0, 500, 10.0, 0.5, 2, 18), 2);
-        assert_eq!(gather_quota(100.0, 0, 10.0, 0.5, 1, 9), 9);
-        assert_eq!(gather_quota(1.0, 0, 10.0, 0.5, 0, 0), 0);
+        assert_eq!(gather_quota(0.0, 0, 10.0, 30.0, 0.5, 3, 27), 3);
+        assert_eq!(gather_quota(2.0, 500, 10.0, 30.0, 0.5, 2, 18), 2);
+        assert_eq!(gather_quota(100.0, 0, 10.0, 30.0, 0.5, 1, 9), 9);
+        assert_eq!(gather_quota(1.0, 0, 10.0, 30.0, 0.5, 0, 0), 0);
     }
 
     #[test]

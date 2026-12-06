@@ -151,6 +151,21 @@ impl Structure {
     pub fn is_operational(&self) -> bool {
         self.health >= SUPPORT_OPERATIONAL_HEALTH_THRESHOLD && !self.paint_suspended
     }
+
+    /// Worker ticks its Maintenance takes: whole visits, enough to restore
+    /// its missing health and at least one.
+    pub fn maintenance_work_ticks(&self, tuning: &Tuning) -> u32 {
+        let maintenance = &tuning.maintenance;
+        let restored_per_visit = maintenance
+            .health_per_tick
+            .saturating_mul(maintenance.work_ticks)
+            .max(1);
+        let missing = self.kind.max_health(tuning).saturating_sub(self.health);
+        missing
+            .div_ceil(restored_per_visit)
+            .max(1)
+            .saturating_mul(maintenance.work_ticks)
+    }
 }
 
 /// Marks a Worker as committed to maintaining a specific
@@ -587,6 +602,23 @@ mod tests {
     //! `tests/maintenance_behavior.rs`.
 
     use super::*;
+
+    #[test]
+    fn maintenance_work_counts_whole_visits_for_missing_health() {
+        let tuning = Tuning::default();
+        let visit = tuning.maintenance.work_ticks;
+        let restored = tuning.maintenance.health_per_tick * visit;
+        let mut structure = Structure::new(StructureKind::Basic);
+        assert_eq!(
+            structure.maintenance_work_ticks(&tuning),
+            visit,
+            "an aging structure at full health needs one visit"
+        );
+        structure.health = StructureKind::Basic
+            .max_health(&tuning)
+            .saturating_sub(restored + 1);
+        assert_eq!(structure.maintenance_work_ticks(&tuning), 2 * visit);
+    }
 
     #[test]
     fn maintenance_buffer_is_longer_than_work_duration() {

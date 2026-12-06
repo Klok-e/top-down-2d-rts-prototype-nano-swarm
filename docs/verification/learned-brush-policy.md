@@ -1,6 +1,6 @@
 # Learned brush policy run log
 
-The released policy is update 100 of the [#156 retrain](#retrain-for-the-151-balance-workretrain-156), in `assets/policy/`: the strongest snapshot of that run, trained for the #151 balance. The maintainer accepted it after playing it in Standard. It replaces the #152 release, self-play update 260, which the maintainer accepted the same way, with the 90% finishing bar unmet and the fresh-seed comparison not run. The scripted controller and the recording and cloning tools behind the starting policy are in Git at `717e344`.
+The released policy is update 100 of the [#156 retrain](#retrain-for-the-151-balance-workretrain-156), in `assets/policy/`: the strongest snapshot of that run, trained for the #151 balance. The maintainer accepted it after playing it in Standard. Its manifest's `balance` was later re-pinned without retraining, at the maintainer's choice, to the balance that sizes the Work Backlog by time (#163), so the policy plays those rules untrained. It replaces the #152 release, self-play update 260, which the maintainer accepted the same way, with the 90% finishing bar unmet and the fresh-seed comparison not run. The scripted controller and the recording and cloning tools behind the starting policy are in Git at `717e344`.
 
 Results, recipe changes and commands for training the [learned brush policy](../adr/0053-learned-brush-policy.md). Training files live in `training/`; the ignored `training/.work/` holds recordings, checkpoints, logs and pinned worker executables.
 
