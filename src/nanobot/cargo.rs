@@ -74,6 +74,13 @@ impl LogisticsReservation {
             destination_remaining: amount,
         }
     }
+
+    /// Claim only `drop` of the moved amount at the destination; the rest of
+    /// the load goes on to the next destination with room.
+    pub const fn with_drop(mut self, drop: u32) -> Self {
+        self.destination_remaining = drop;
+        self
+    }
 }
 
 /// Remove dead nanobots after settling physical cargo ownership.
@@ -206,9 +213,11 @@ pub fn reconcile_logistics_tuning(
         (*carried == 0, *carried == 0 && *spare, entity.to_bits())
     });
     for (entity, mut reservation, carried, kind, spare) in reservations {
-        let carry_capacity = match kind {
-            Some(super::NanobotType::Worker) => new.logistics.worker_carry_capacity,
-            _ => new.logistics.hauler_carry_capacity,
+        let worker = kind == Some(super::NanobotType::Worker);
+        let carry_capacity = if worker {
+            new.logistics.worker_carry_capacity
+        } else {
+            new.logistics.hauler_carry_capacity
         };
         let available = free_capacity.entry(reservation.destination).or_default();
         let pickup = reservation
@@ -220,11 +229,21 @@ pub fn reconcile_logistics_tuning(
             } else {
                 0
             }
-        } else {
+        } else if worker {
             carried.saturating_add(pickup).min(*available)
+        } else {
+            // A Hauler's full load claims only its first drop.
+            carried
+                .saturating_add(pickup)
+                .min(reservation.destination_remaining)
+                .min(*available)
         };
         *available = available.saturating_sub(claimed);
-        reservation.source_remaining = pickup.min(claimed.saturating_sub(carried));
+        reservation.source_remaining = if worker || claimed == 0 {
+            pickup.min(claimed.saturating_sub(carried))
+        } else {
+            pickup
+        };
         reservation.destination_remaining = claimed;
         reservation.amount = carried.saturating_add(reservation.source_remaining);
         let mut bot = world.entity_mut(entity);
