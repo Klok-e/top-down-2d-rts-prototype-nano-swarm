@@ -223,6 +223,10 @@ pub struct ProductionFacility {
     /// The owner swarm still has unmet Population Demand, so the next funded
     /// cycle starts as soon as the hopper holds its cost. Lets haulers claim queued space even while the facility idles.
     pub demand_waiting: bool,
+    /// The facility's power network can run it. Kept by
+    /// [`production_facility_pick_target_system`]; true without power
+    /// simulation.
+    pub powered: bool,
     /// Space beyond the hopper Haulers may claim while the facility is busy:
     /// what it consumes during one delivery's lead time, in whole Hauler
     /// loads. Kept by [`facility_delivery_window_system`]; 0 until first
@@ -254,6 +258,7 @@ impl ProductionFacility {
             input_amount: 0,
             input_capacity: tuning.production.input_capacity,
             demand_waiting: false,
+            powered: true,
             queued_space: 0,
             measured_lead_ticks: None,
         }
@@ -286,8 +291,8 @@ impl ProductionFacility {
     }
 
     /// Space beyond the hopper Haulers may claim ([`Self::queued_space`], at
-    /// least one production cycle) while the facility is producing, its swarm
-    /// still wants nanobots, or it turns Mineral Surplus into Defenders:
+    /// least one production cycle) while the facility is powered and producing,
+    /// its swarm still wants nanobots, or it turns Mineral Surplus into Defenders:
     /// Haulers holding that claim travel or wait while cycles drain the
     /// hopper, so the next load is already on its way when the hopper empties.
     pub fn delivery_window(&self, tuning: &Tuning) -> u32 {
@@ -298,8 +303,12 @@ impl ProductionFacility {
         }
     }
 
+    /// An unpowered facility consumes nothing, so Haulers waiting on its
+    /// window would wait for room that never comes, while the Power Station
+    /// that could restart it waits for them.
     fn holds_delivery_window(&self) -> bool {
-        self.current_target.is_some() || self.demand_waiting || self.surplus_production
+        self.powered
+            && (self.current_target.is_some() || self.demand_waiting || self.surplus_production)
     }
 
     /// Unfilled part of [`Self::claimable_capacity`]. Unloading still moves
@@ -641,6 +650,10 @@ pub fn production_facility_pick_target_system(
             restart.update(&tuning, &facility, missing);
         }
         // Write only on change so haul projection is not invalidated every tick.
+        let powered = power.is_powered(entity);
+        if facility.powered != powered {
+            facility.powered = powered;
+        }
         if facility.demand_waiting != target.is_some() {
             facility.demand_waiting = target.is_some();
         }
@@ -660,7 +673,7 @@ pub fn production_facility_pick_target_system(
             .and_then(|quotas| quotas.economy(owner_id))
             .map_or(0, |economy| economy.surplus_without(held))
             .saturating_sub(*spent);
-        let from_surplus = target.is_none() && surplus >= surplus_cost && power.is_powered(entity);
+        let from_surplus = target.is_none() && surplus >= surplus_cost && powered;
         if facility.surplus_production != from_surplus {
             facility.surplus_production = from_surplus;
             // Opening the window sets its room aside, so other facilities do
@@ -677,7 +690,7 @@ pub fn production_facility_pick_target_system(
             continue;
         };
         // An unpowered facility starts nothing; power planning reconnects it.
-        if !power.is_powered(entity) {
+        if !powered {
             if streak.0 > 0 {
                 streak.0 = 0;
             }

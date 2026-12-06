@@ -4,7 +4,7 @@ status: accepted
 
 # Require funded production and spare delivery for expansion
 
-[ADR 0059](0059-turn-mineral-surplus-into-defenders-and-expansion.md) adds a second kind of Production Pressure: a Mineral Surplus that holds while every facility keeps producing. Under it, banked stock replaces recent Worker drop-offs in the replenishment check, and covered demand no longer clears the funded production streaks while facilities produce from the surplus.
+[ADR 0059](0059-turn-mineral-surplus-into-defenders-and-expansion.md) adds a second kind of Production Pressure: a Mineral Surplus that holds while every facility keeps producing. Under it, banked stock replaces recent Worker drop-offs in the replenishment check, every Hauler counts as uncommitted, and covered demand no longer clears the funded production streaks while facilities produce from the surplus.
 
 A facility can spend a single delivery and appear busy while its mineral supply is intermittent. A new facility commits Worker time and competes for the same deliveries. Adding capacity requires evidence that the installed facilities are fully used and that a viable site can be supplied.
 

@@ -175,7 +175,8 @@ impl ExpansionSupply<'_, '_> {
     }
 
     /// Supply for one more facility. Under surplus pressure the stock banked in
-    /// every Stockpile stands in for recent Worker drop-offs.
+    /// every Stockpile stands in for recent Worker drop-offs, and every Hauler
+    /// counts as uncommitted.
     pub(super) fn budget(
         &self,
         owner: Entity,
@@ -201,12 +202,19 @@ impl ExpansionSupply<'_, '_> {
             match *kind {
                 NanobotType::Defender => defenders += 1,
                 NanobotType::Hauler => {
-                    if let Some(time) = history
-                        .haulers
-                        .get(&(swarm, entity))
-                        .filter(|time| time.idle > 0)
-                    {
-                        haulers.push((transform.translation.truncate(), time.idle));
+                    // The Haul Quota leaves no spare Hauler time for another
+                    // facility; it adds Haulers once that facility raises
+                    // Spending Capacity.
+                    let idle = if surplus_pressure {
+                        WINDOW_TICKS as u32
+                    } else {
+                        history
+                            .haulers
+                            .get(&(swarm, entity))
+                            .map_or(0, |time| time.idle)
+                    };
+                    if idle > 0 {
+                        haulers.push((transform.translation.truncate(), idle));
                     }
                 }
                 NanobotType::Worker => {}

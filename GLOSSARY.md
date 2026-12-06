@@ -249,9 +249,9 @@ The number of Haulers a swarm wants so they can deliver the minerals it has to i
 _Avoid_: Hauler cap, haul demand
 
 **Production Pressure**:
-Evidence that unmet Population Demand, or a Mineral Surplus that holds steady while every Production Facility produces, warrants another facility. It comes from sustained funded production and spare delivery capacity, or from a swarm's need to recover when no Production Facility is operational.
+Evidence that unmet Population Demand, or a Mineral Surplus that holds steady while every Production Facility produces, warrants another facility. It comes from sustained funded production and enough supply for one more facility, or from a swarm's need to recover when no Production Facility is operational.
 _Avoid_: Build-zone size, instantaneous deficit
 
 **Production Facility**:
-A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand, turning Mineral Surplus into Defenders once that demand is covered. While producing, or while demand or Mineral Surplus awaits it, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle, and those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
+A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand, turning Mineral Surplus into Defenders once that demand is covered. While powered and producing, or powered while demand or Mineral Surplus awaits it, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle, and those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
 _Avoid_: Barracks, factory queue, manual spawner
