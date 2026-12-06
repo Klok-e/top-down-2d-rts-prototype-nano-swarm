@@ -87,7 +87,7 @@ class Worker:
 
     def reply(self, choices):
         """Send edits for each seat of the last decision, in order."""
-        self.send(b"".join(struct.pack(f"<B{len(c)}H", len(c), *c) for c in choices))
+        self.send(b"".join(struct.pack(f"<H{len(c)}H", len(c), *c) for c in choices))
 
     def frames(self):
         """Read what is available and yield complete frames."""

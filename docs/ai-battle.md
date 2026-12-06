@@ -46,7 +46,7 @@ mkdir -p .tmp &&
   python3 scripts/ai_battle_sweep.py --layouts standard,flanks --seeds 11,42 --max-ticks 7200 --jobs 4 --output "$run_dir/results"
 ```
 
-`--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
+`--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--policy PATH` gives both swarms that ONNX policy instead of the released one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
 The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Chargers built, Power Stations built, Power Lines built, Charger pulses, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 

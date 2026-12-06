@@ -46,7 +46,7 @@ class SweepTests(unittest.TestCase):
     def test_early_exit_becomes_a_failed_row_in_the_summaries(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            row = sweep.run_battle("/bin/false", dict(os.environ), "standard", 11, 60, b"", output)
+            row = sweep.run_battle("/bin/false", dict(os.environ), "standard", 11, 60, b"", None, output)
             self.assertEqual(row["status"], "failed")
             self.assertIn("status 1", row["error"])
             self.assertTrue((output / row["log"]).is_file())
@@ -54,6 +54,23 @@ class SweepTests(unittest.TestCase):
             with (output / "summary.csv").open() as file:
                 self.assertEqual(next(csv.DictReader(file))["log"], row["log"])
             self.assertIn("| failed |", (output / "summary.md").read_text())
+
+    def test_a_selected_policy_reaches_the_game(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = root / "game"
+            game.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/arguments"\nexit 1\n')
+            game.chmod(0o755)
+            policy = root / "policy.onnx"
+            for selected in (policy, None):
+                output = root / f"output-{selected is not None}"
+                output.mkdir()
+                sweep.run_battle(str(game), dict(os.environ), "standard", 11, 60, b"", selected, output)
+                arguments = (root / "arguments").read_text().splitlines()
+                if selected:
+                    self.assertEqual(arguments[arguments.index("--policy") + 1], str(policy))
+                else:
+                    self.assertNotIn("--policy", arguments)
 
     def test_summaries_take_power_construction_totals_from_the_last_sample(self):
         stats = {

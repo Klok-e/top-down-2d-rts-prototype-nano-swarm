@@ -8,7 +8,7 @@
 //! start     layout u8, seed u64, max ticks u32
 //! decision  1 u8, tick u32, seats u8, then per seat:
 //!           swarm u8, input [u8; INPUT_BYTES]
-//! reply     per seat of the decision: edit count u8, edits [u16]
+//! reply     per seat of the decision: edit count u16, edits [u16]
 //! end       2 u8, JSON match result
 //! ```
 
@@ -23,8 +23,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bevy::{app::App, time::TimeUpdateStrategy};
 
 use super::{
-    BrushAction, CELLS, DECISION_PERIOD_TICKS, EDITS_PER_DECISION, INPUT_BYTES, PLANES, SCALARS,
-    SCHEMA_VERSION, SIDE, gameplay_balance,
+    BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE,
+    gameplay_balance,
 };
 use crate::{
     Presentation,
@@ -79,7 +79,6 @@ fn hello(tuning: &Tuning) -> serde_json::Value {
         "planes": PLANES,
         "scalars": SCALARS,
         "input_bytes": INPUT_BYTES,
-        "edits_per_decision": EDITS_PER_DECISION,
         "decision_period_ticks": DECISION_PERIOD_TICKS,
         "code_revision": env!("NANO_SWARM_CODE_REVISION"),
         "dirty_worktree": env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
@@ -248,9 +247,10 @@ impl FrameDriver {
         let mut reply = reply.as_slice();
         let mut choices = Vec::with_capacity(decisions.len());
         for _ in &decisions {
-            let (&edits, rest) = reply.split_first().context("the reply is too short")?;
-            let edits = usize::from(edits);
-            ensure!(edits <= EDITS_PER_DECISION, "the reply has {edits} edits");
+            let (edits, rest) = reply
+                .split_first_chunk::<2>()
+                .context("the reply is too short")?;
+            let edits = usize::from(u16::from_le_bytes(*edits));
             ensure!(rest.len() >= 2 * edits, "the reply is too short");
             let (actions, rest) = rest.split_at(2 * edits);
             reply = rest;

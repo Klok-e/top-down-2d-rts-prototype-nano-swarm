@@ -13,10 +13,11 @@ import sys
 import time
 
 import numpy as np
+import torch
 
 import checkpoint
-from export import load_release, release
-from model import BrushPolicy
+from export import adapt, load_release, release
+from model import SIDE, BrushPolicy
 from selfplay import Settings, Track, finish
 from worker import ROOT, WORK, Match, Pool
 
@@ -40,6 +41,26 @@ def check_targets():
     assert len(drawn[0]) == 3 and len(cut[0]) == 2, "a cutoff keeps its last step only as a bootstrap"
     assert drawn[2][-1] == 0.0, "a Draw's last return is zero"
     assert abs(cut[2][-1] - settings.gamma * 0.5) < 1e-6, "a cutoff's last return is the next value"
+
+
+def check_adapt(hello):
+    """A release adapted to another layout plays as before while its retired inputs are empty."""
+    planes, scalars = hello["planes"], hello["scalars"]
+    old_planes, old_scalars = ["Retired", *reversed(planes)], [*scalars[1:], "Retired", scalars[0]]
+    manifest = {"schema": hello["schema"] - 1, "observation": {"planes": old_planes, "scalars": old_scalars}}
+    old = BrushPolicy(len(old_planes), len(old_scalars), [16, 24, 32], [1, 1, 1])
+    for parameter in old.parameters():
+        torch.nn.init.normal_(parameter, std=0.05)  # nonzero everywhere, so a wrong mapping shows
+    stored = dict(old.state_dict(), **{"stop.weight": torch.randn(4, 32), "stop.bias": torch.randn(4)})
+    new = BrushPolicy(len(planes), len(scalars), [16, 24, 32], [1, 1, 1])
+    new.load_state_dict(adapt(stored, manifest, hello))
+    board, values = torch.rand(1, len(planes), SIDE, SIDE), torch.rand(1, len(scalars))
+    old_board = torch.stack([board[0, planes.index(n)] if n in planes else torch.zeros(SIDE, SIDE) for n in old_planes])
+    old_values = torch.tensor([[values[0, scalars.index(n)] if n in scalars else 0.0 for n in old_scalars]])
+    with torch.no_grad():
+        ours, theirs = new(board, values), old(old_board[None], old_values)
+    assert torch.allclose(ours[0], theirs[0], atol=1e-5) and torch.allclose(ours[2], theirs[2], atol=1e-5)
+    assert torch.allclose(torch.sigmoid(ours[1]), torch.tensor([1 / 4.9])), "the stop keeps a capped release's edit rate"
 
 
 def check_termination():
@@ -71,6 +92,7 @@ def main():
     directory.mkdir(parents=True)
     check_targets()
     hello = check_termination()
+    check_adapt(hello)
 
     start = directory / "start.pt"
     model = BrushPolicy(len(hello["planes"]), len(hello["scalars"]), [16, 24, 32], [1, 1, 1])

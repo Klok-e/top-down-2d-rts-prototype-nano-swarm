@@ -1,5 +1,5 @@
 {
- "schema": 1,
+ "schema": 2,
  "balance": {
   "autonomy": {
    "gather_weight": 1,
@@ -11,19 +11,15 @@
    "terminal_fairness_promotion_ticks": 8
   },
   "charge": {
-   "charger_capacity": 20,
-   "delivery_allowance_ticks": 2700,
+   "charged_attack_bonus": 0.5,
+   "charged_defense_bonus": 0.5,
+   "charger_defense_bonus": 0.5,
+   "charger_min_uncovered_defenders": 4,
+   "charging_radius": 360.0,
    "drain_per_tick": 0.10000000149011612,
-   "empty_damage_interval_ticks": 6,
-   "empty_health_damage": 1,
-   "low_threshold": 60.0,
-   "material_per_pulse": 2,
    "max_charge": 540.0,
-   "max_defenders_per_charger": 10,
-   "per_pulse": 540.0,
-   "pulse_interval_ticks": 120,
-   "weakened_strength_floor": 0.4000000059604645,
-   "weakened_threshold": 30.0
+   "minerals_per_full_charge": 2.0,
+   "pulse_interval_ticks": 120
   },
   "combat": {
    "attack_interval_ticks": 40,
@@ -43,7 +39,13 @@
    "structure_damage_factor": 0.25
   },
   "construction": {
+   "charger_cost": 10,
    "max_health": 100,
+   "power_line_cost": 1,
+   "power_station_cost": 10,
+   "production_facility_cost": 20,
+   "sink_stockpile_cost": 5,
+   "source_stockpile_cost": 5,
    "work_ticks": 300
   },
   "logistics": {
@@ -70,6 +72,12 @@
    "needs_threshold": 1800,
    "work_ticks": 30
   },
+  "power": {
+   "power_line_health": 100,
+   "power_line_work_ticks": 120,
+   "power_per_bot": 1.0,
+   "power_station_capacity": 40
+  },
   "production": {
    "cost_per_bot": 5,
    "gather_rate_fallback": 0.30000001192092896,
@@ -79,7 +87,7 @@
    "ticks_per_bot": 120
   }
  },
- "code_revision": "8ee5a5eb6d52cb7a6969062730e742e53b46f543",
+ "code_revision": "a3bad4800d9c9c66edcd5fe9982c7a6bd619714f",
  "dirty_worktree": false,
  "observation": {
   "planes": [
@@ -100,9 +108,12 @@
    "OwnSource",
    "OwnSink",
    "OwnCharger",
+   "OwnStation",
+   "OwnLine",
    "OwnPlan",
    "OwnMinerals",
    "OwnCondition",
+   "OwnUnpowered",
    "NeedsGather",
    "NeedsBuild",
    "NeedsDefend",
@@ -110,9 +121,12 @@
    "HostileSource",
    "HostileSink",
    "HostileCharger",
+   "HostileStation",
+   "HostileLine",
    "HostilePlan",
    "HostileMinerals",
    "HostileCondition",
+   "HostileUnpowered",
    "OwnWorkers",
    "OwnHaulers",
    "OwnDefenders",
@@ -122,10 +136,6 @@
    "HostileHaulers",
    "HostileDefenders",
    "HostileCharge",
-   "HostileGather",
-   "HostileBuild",
-   "HostileDefend",
-   "HostileCorridor",
    "PastOwnDefenders",
    "PastHostileDefenders",
    "RecentPaint",
@@ -145,6 +155,9 @@
    "OwnSources",
    "OwnSinks",
    "OwnChargers",
+   "OwnStations",
+   "OwnLines",
+   "OwnPower",
    "OwnPlans",
    "OwnTiles",
    "HostileWorkers",
@@ -159,8 +172,10 @@
    "HostileSources",
    "HostileSinks",
    "HostileChargers",
+   "HostileStations",
+   "HostileLines",
+   "HostilePower",
    "HostilePlans",
-   "HostileTiles",
    "WorkerDemand",
    "HaulerDemand",
    "DefenderDemand",
@@ -172,12 +187,11 @@
  "actions": {
   "kinds": 4,
   "cells": 841,
-  "edits_per_decision": 4,
   "decision_period_ticks": 30
  },
  "network": {
-  "planes": 47,
-  "scalars": 35,
+  "planes": 49,
+  "scalars": 40,
   "widths": [
    32,
    64,
@@ -188,17 +202,19 @@
    1,
    2
   ],
-  "parameters": 616937
+  "parameters": 617862
  },
  "training": {
   "stage": "selfplay",
-  "update": 260,
+  "update": 100,
+  "decisions": 2457870,
+  "hours": 1.3354498636610959,
   "settings": {
-   "workers": 12,
+   "workers": 15,
    "rollout": 24576,
    "minibatch": 1024,
    "epochs": 3,
-   "lr": 5e-05,
+   "lr": 0.0001,
    "gamma": 0.9997,
    "lam": 0.99,
    "clip": 0.2,
@@ -206,16 +222,126 @@
    "entropy": 0.0,
    "max_kl": 0.03,
    "hold_updates": 4,
-   "clone_pull": 0.5,
-   "clone_pull_updates": 60,
-   "edit_penalty": 2e-05,
+   "start_pull": 0.5,
+   "start_pull_updates": 60,
+   "edit_penalty": 0.0001,
    "edit_penalty_ramp": 40,
    "latest_share": 0.7,
-   "eval_share": 0.08,
    "snapshot_every": 10,
    "max_ticks": 108000,
    "seed": 1
-  }
+  },
+  "trained_from": "8ee5a5eb6d52cb7a6969062730e742e53b46f543",
+  "selected": "the highest-rated 20-update window by Bradley-Terry ratings of training matches; 0.56 head to head against update 170"
  },
- "outcomes": {}
+ "outcomes": {
+  "against_released": {
+   "standard": {
+    "matches": 100,
+    "score": 0.925,
+    "wins": 89,
+    "losses": 4,
+    "draws": 0,
+    "cutoffs": 7,
+    "both_deliver_and_damage": 99,
+    "median_ticks": 44309,
+    "update00100": {
+     "minerals_consumed": 2408.5,
+     "effective_damage_nanobots": 24750.0,
+     "effective_damage_structures": 999.5,
+     "structures_built": 10.0,
+     "births": 329.5,
+     "edits_per_1000_decisions": 819.7119920638771
+    },
+    "released": {
+     "minerals_consumed": 1511.5,
+     "effective_damage_nanobots": 22686.0,
+     "effective_damage_structures": 0.0,
+     "structures_built": 8.0,
+     "births": 238.5,
+     "edits_per_1000_decisions": 3896.884316992037
+    }
+   },
+   "flanks": {
+    "matches": 100,
+    "score": 0.925,
+    "wins": 90,
+    "losses": 5,
+    "draws": 0,
+    "cutoffs": 5,
+    "both_deliver_and_damage": 100,
+    "median_ticks": 40557,
+    "update00100": {
+     "minerals_consumed": 1989.0,
+     "effective_damage_nanobots": 19050.0,
+     "effective_damage_structures": 841.5,
+     "structures_built": 9.0,
+     "births": 288.0,
+     "edits_per_1000_decisions": 801.4753845606461
+    },
+    "released": {
+     "minerals_consumed": 1177.5,
+     "effective_damage_nanobots": 17294.0,
+     "effective_damage_structures": 0.0,
+     "structures_built": 9.0,
+     "births": 183.0,
+     "edits_per_1000_decisions": 3905.025083909532
+    }
+   }
+  },
+  "against_update00170": {
+   "standard": {
+    "matches": 20,
+    "score": 0.5,
+    "wins": 9,
+    "losses": 9,
+    "draws": 0,
+    "cutoffs": 2,
+    "both_deliver_and_damage": 20,
+    "median_ticks": 57090,
+    "update00100": {
+     "minerals_consumed": 3098.0,
+     "effective_damage_nanobots": 37838.0,
+     "effective_damage_structures": 3.5,
+     "structures_built": 10.0,
+     "births": 408.0,
+     "edits_per_1000_decisions": 1192.3281575001208
+    },
+    "update00170": {
+     "minerals_consumed": 2443.0,
+     "effective_damage_nanobots": 32630.5,
+     "effective_damage_structures": 40.0,
+     "structures_built": 9.0,
+     "births": 383.5,
+     "edits_per_1000_decisions": 1152.8080104484109
+    }
+   },
+   "flanks": {
+    "matches": 20,
+    "score": 0.625,
+    "wins": 12,
+    "losses": 7,
+    "draws": 0,
+    "cutoffs": 1,
+    "both_deliver_and_damage": 20,
+    "median_ticks": 53339,
+    "update00100": {
+     "minerals_consumed": 2780.0,
+     "effective_damage_nanobots": 34991.0,
+     "effective_damage_structures": 200.0,
+     "structures_built": 9.0,
+     "births": 388.0,
+     "edits_per_1000_decisions": 1292.22484547842
+    },
+    "update00170": {
+     "minerals_consumed": 2558.0,
+     "effective_damage_nanobots": 34722.0,
+     "effective_damage_structures": 57.0,
+     "structures_built": 9.5,
+     "births": 363.5,
+     "edits_per_1000_decisions": 1293.736902140754
+    }
+   }
+  }
+ }
 }

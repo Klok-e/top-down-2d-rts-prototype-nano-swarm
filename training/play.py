@@ -32,12 +32,12 @@ class Brain:
         batch = torch.from_numpy(np.concatenate([raw, np.repeat(raw[:1], target - size, 0)])).cuda()
         board, scalars = split_input(batch, self.planes)
         with torch.autocast("cuda", torch.float16):
-            edits, stops, values = self.model(board, scalars)
+            edits, stop, values = self.model(board, scalars)
         edits = masked(edits, legal_edits(batch))
-        actions = sample(edits, stops.float())
+        actions = sample(edits, stop)
         if not with_values:
             return actions[:size].cpu().numpy(), None, None
-        log_probs, _, _ = sequence_log_probs(edits, stops, actions)
+        log_probs, _ = sequence_log_probs(edits, stop, actions)
         return (
             actions[:size].cpu().numpy(),
             log_probs.sum(1)[:size].cpu().numpy(),

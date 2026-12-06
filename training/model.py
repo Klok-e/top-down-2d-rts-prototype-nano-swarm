@@ -16,7 +16,6 @@ MIOPEN.mkdir(parents=True, exist_ok=True)
 SIDE = 29
 CELLS = SIDE * SIDE
 KINDS = 4
-EDITS = 4
 CELL_ACTIONS = KINDS * CELLS
 STOP = CELL_ACTIONS
 PAD = 32
@@ -56,7 +55,7 @@ class BrushPolicy(nn.Module):
         self.up_a = nn.ConvTranspose2d(b, a, 2, stride=2)
         self.blend_a = nn.Sequential(*[Block(a) for _ in range(blocks[0])])
         self.edit = nn.Conv2d(a, KINDS, 1)
-        self.stop = nn.Linear(c, EDITS)
+        self.stop = nn.Linear(c, 1)
         self.value = nn.Sequential(nn.Linear(c, 64), nn.ReLU(), nn.Linear(64, 1))
         for layer in (self.edit, self.stop):
             nn.init.normal_(layer.weight, std=0.01)
@@ -76,10 +75,10 @@ class BrushPolicy(nn.Module):
         return F.relu(a), pooled
 
     def forward(self, planes, scalars):
-        """Edit logits by kind and cell, one stop logit per edit slot, and the expected outcome."""
+        """Edit logits by kind and cell, the decision's stop logit, and the expected outcome."""
         a, pooled = self.features(planes, scalars)
         edits = self.edit(a)[:, :, :SIDE, :SIDE].flatten(1)
-        return edits, self.stop(pooled), self.value(pooled).squeeze(1)
+        return edits, self.stop(pooled).squeeze(1), self.value(pooled).squeeze(1)
 
 
 def full_batches(order, size):
@@ -104,52 +103,59 @@ def masked(edits, legal):
     return edits.float().masked_fill(~legal, -torch.inf)
 
 
-def sequence_log_probs(edits, stops, actions):
-    """Log-probability and entropy of edit sequences.
+def remaining_edits(edits, actions):
+    """Per draw of `actions`, its action and the log-probabilities of the legal edits not yet chosen.
 
-    Each slot draws from the legal edits not yet chosen and that slot's stop
-    logit. `actions` is `[batch, EDITS]` holding edits, then STOP and -1 after it.
-    Returns per-slot log-probabilities (zero where unused), entropies and a used mask.
+    `actions` is `[batch, draws]` holding edits, then STOP unless the legal edits
+    ran out, then -1.
     """
-    batch = edits.shape[0]
-    base = edits
-    total = torch.logsumexp(base, 1)
-    log_probs, entropies, used = [], [], []
-    logits = base
-    for slot in range(EDITS):
-        action = actions[:, slot]
+    rows = torch.arange(edits.shape[0], device=edits.device)
+    for draw in range(actions.shape[1]):
+        action = actions[:, draw]
+        # A row with no legal edit left has no draw here; keep its softmax finite.
+        open_ = torch.isfinite(edits).any(1, keepdim=True)
+        yield action, F.log_softmax(torch.where(open_, edits, 0.0), 1)
+        blank = torch.zeros_like(edits, dtype=torch.bool)
+        blank[rows, action.clamp(0, CELL_ACTIONS - 1)] = (action >= 0) & (action != STOP)
+        edits = edits.masked_fill(blank, -torch.inf)
+
+
+def sequence_log_probs(edits, stop, actions):
+    """Per-draw log-probabilities and entropies of edit sequences, zero where unused.
+
+    Every draw stops with probability sigmoid(stop) and otherwise takes one of the
+    legal edits not yet chosen, so a decision's edit count is geometric.
+    """
+    stop = stop.float()
+    log_stop, log_go = F.logsigmoid(stop), F.logsigmoid(-stop)
+    stop_entropy = -(log_stop.exp() * log_stop + log_go.exp() * log_go)
+    log_probs, entropies = [], []
+    for action, log in remaining_edits(edits, actions):
         live = action >= 0
-        stop = stops[:, slot].float()
-        full = torch.cat([logits, stop[:, None]], 1)
-        log = F.log_softmax(full, 1)
-        picked = log.gather(1, action.clamp(min=0)[:, None]).squeeze(1)
-        log_probs.append(torch.where(live, picked, 0))
-        entropy = -(log.exp() * log.masked_fill(log == -torch.inf, 0)).sum(1)
-        entropies.append(torch.where(live, entropy, 0))
-        used.append(live)
-        chosen = live & (action < STOP)
-        blank = torch.zeros_like(logits, dtype=torch.bool)
-        blank[torch.arange(batch, device=logits.device), action.clamp(0, CELL_ACTIONS - 1)] = chosen
-        logits = logits.masked_fill(blank, -torch.inf)
-    return torch.stack(log_probs, 1), torch.stack(entropies, 1), torch.stack(used, 1)
+        picked = log.gather(1, action.clamp(0, CELL_ACTIONS - 1)[:, None]).squeeze(1)
+        log_probs.append(torch.where(live, torch.where(action == STOP, log_stop, log_go + picked), 0.0))
+        edit_entropy = -(log.exp() * log.masked_fill(log == -torch.inf, 0)).sum(1)
+        entropies.append(torch.where(live, stop_entropy + log_go.exp() * edit_entropy, 0.0))
+    return torch.stack(log_probs, 1), torch.stack(entropies, 1)
 
 
 @torch.no_grad()
-def sample(edits, stops, generator=None):
-    """Draw edit sequences with the Gumbel trick; returns actions in `sequence_log_probs` form."""
-    noise = -torch.log(-torch.log(torch.rand(edits.shape, device=edits.device, generator=generator).clamp(1e-9, 1 - 1e-7)))
+def sample(edits, stop, generator=None):
+    """Draw edit sequences in `sequence_log_probs` form, the edits by the Gumbel trick."""
     batch = edits.shape[0]
-    actions = torch.full((batch, EDITS), -1, dtype=torch.long, device=edits.device)
-    live = torch.ones(batch, dtype=torch.bool, device=edits.device)
+    rows = torch.arange(batch, device=edits.device)
+    stop_chance = torch.sigmoid(stop.float())
     logits = edits.clone()
-    for slot in range(EDITS):
-        if slot:
-            noise = -torch.log(-torch.log(torch.rand(edits.shape, device=edits.device, generator=generator).clamp(1e-9, 1 - 1e-7)))
-        stop_noise = -torch.log(-torch.log(torch.rand(batch, 1, device=edits.device, generator=generator).clamp(1e-9, 1 - 1e-7)))
-        full = torch.cat([logits + noise, stops[:, slot : slot + 1].float() + stop_noise], 1)
-        action = full.argmax(1)
-        actions[:, slot] = torch.where(live, action, -1)
-        live = live & (action != STOP)
-        chosen = action.clamp(max=CELL_ACTIONS - 1)
-        logits[torch.arange(batch, device=edits.device), chosen] = -torch.inf
-    return actions
+    live = torch.isfinite(logits).any(1)
+    draws = []
+    while live.any():
+        uniform = torch.rand(edits.shape, device=edits.device, generator=generator)
+        pick = (logits - torch.log(-torch.log(uniform.clamp(1e-9, 1 - 1e-7)))).argmax(1)
+        stops = torch.rand(batch, device=edits.device, generator=generator) < stop_chance
+        draws.append(torch.where(live, torch.where(stops, STOP, pick), -1))
+        chosen = live & ~stops
+        logits[rows[chosen], pick[chosen]] = -torch.inf
+        live = chosen & torch.isfinite(logits).any(1)
+    if not draws:
+        return torch.full((batch, 1), -1, dtype=torch.long, device=edits.device)
+    return torch.stack(draws, 1)

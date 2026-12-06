@@ -4,6 +4,8 @@ status: accepted
 
 # Replace the scripted Strategic Controller with a learned brush policy
 
+[ADR 0057](0057-let-the-brush-policy-choose-its-edit-count.md) removes the limit of four edits per decision, leaves enemy paint out of the observation, and adds the power network to it.
+
 The scripted Strategic Controller encodes strategy as rules that need hand-tuning whenever economy or combat balance changes. The goal is an opponent that is credible for a novice, plays through the player's brush, and adapts to new balance by playing itself instead of having its rules rewritten. It plays Standard's Opponent Swarm and both sides of AI Battle.
 
 ## Decision
