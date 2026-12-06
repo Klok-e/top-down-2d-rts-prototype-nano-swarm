@@ -1,4 +1,4 @@
-//! Planned Production Facility behavior under population demand.
+//! Planned Production Facility behavior: recovery and expansion under saturation.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
@@ -6,9 +6,9 @@ use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, GatherPlugin, HaulPlugin, HaulerAssignment, InteractionRegion, LogisticsReservation,
-        Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
-        SwarmId, SwarmMember, completed_visual_color, planned_visual_color,
+        Cargo, FundedProduction, GatherPlugin, HaulPlugin, HaulerAssignment, InteractionRegion,
+        LogisticsReservation, Nanobot, OwnerSwarm, PlannedKind, PlannedStructure,
+        ProductionFacility, SwarmId, SwarmMember, completed_visual_color, planned_visual_color,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     terrain::RockFormation,
@@ -137,6 +137,7 @@ struct Expansion {
     app: App,
     owner: Entity,
     facility: Entity,
+    funding: u32,
     source: Entity,
     hauler: Entity,
     worker: Entity,
@@ -157,8 +158,12 @@ impl Expansion {
             tuning.logistics.hauler_transfer_per_pulse = 100;
             tuning.logistics.material_work_ticks = 200;
             tuning.charge.drain_per_tick = 0.0;
+            // Four back-to-back starts saturate a facility.
+            tuning.production.saturation_seconds = 4.5;
         }
         let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        // The hopper fills when the test starts production: a funded
+        // facility spends Spare Production at once.
         let facility = common::spawn_facility_at(&mut app, owner, Vec2::new(-396.0, 252.0));
         {
             let mut state = app
@@ -166,7 +171,7 @@ impl Expansion {
                 .get_mut::<ProductionFacility>(facility)
                 .unwrap();
             state.input_capacity = funding;
-            state.input_amount = funding;
+            state.input_amount = 0;
         }
         let source = common::spawn_owned_source(&mut app, owner, Vec2::new(396.0, 252.0), 0, 100);
         let hauler = common::spawn_hauler_at(&mut app, Vec2::new(300.0, 252.0));
@@ -176,10 +181,15 @@ impl Expansion {
             app,
             owner,
             facility,
+            funding,
             source,
             hauler,
             worker,
         }
+    }
+
+    fn start(&mut self) {
+        self.set_funding(self.facility, self.funding);
     }
 
     fn advance(&mut self, ticks: u32) {
@@ -223,6 +233,7 @@ impl Expansion {
     fn demand(&mut self) {
         paint(&mut self.app, BUILD_CELL, IntentKind::Build);
         self.paint_defend(SwarmId::PLAYER, -2..=0);
+        self.start();
     }
 
     fn paint_defend(&mut self, swarm: SwarmId, rows: std::ops::RangeInclusive<i32>) {
@@ -458,25 +469,19 @@ fn an_exit_block_restarts_the_funded_streak() {
 }
 
 #[test]
-fn funded_output_covers_remaining_demand_and_later_demand_needs_fresh_cycles() {
+fn spare_production_saturates_a_facility_with_no_demand_to_fill() {
     let mut game = Expansion::new(100);
     game.observe_supply(80);
+    // Build paint alone asks for one Defender, so later cycles spend Spare
+    // Production.
     paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    for x in -3..=3 {
-        paint(&mut game.app, IVec2::new(x, -1), IntentKind::Defend);
-    }
+    game.start();
     game.advance(3 * CYCLE_TICKS + 10);
     assert_eq!(game.births(), 3);
     assert!(
-        game.facility().current_target.is_some(),
-        "the fourth Nanobot is already funded"
+        game.facility().spare_production,
+        "the fourth Defender fills no demand"
     );
-    game.assert_no_plan();
-
-    game.paint_defend(SwarmId::PLAYER, -2..=0);
-    game.advance(4 * CYCLE_TICKS - 10);
-    assert_eq!(game.births(), 7);
-    game.assert_no_plan();
     game.place_one(game.owner);
 }
 
@@ -496,18 +501,10 @@ fn expansion_requires_a_complete_window_even_after_the_fourth_start() {
 }
 
 #[test]
-fn worker_dropoffs_expire_while_the_minerals_remain_in_storage() {
+fn worker_dropoffs_expire_after_the_window() {
     let mut game = Expansion::new(100);
     game.dropoff(game.source, 80);
     game.advance(WINDOW_TICKS);
-    assert_eq!(
-        game.app
-            .world()
-            .get::<Stockpile>(game.source)
-            .unwrap()
-            .amount,
-        80
-    );
     game.demand();
     game.advance(3 * CYCLE_TICKS + 30);
     assert!(game.births() >= 3);
@@ -518,9 +515,10 @@ fn worker_dropoffs_expire_while_the_minerals_remain_in_storage() {
 #[test]
 fn existing_facilities_take_their_full_share_of_replenishment() {
     let mut game = Expansion::new(100);
-    game.add_facility(Vec2::new(-684.0, 252.0), 80);
+    let second = game.add_facility(Vec2::new(-684.0, 252.0), 0);
     game.observe_supply(70);
     game.demand();
+    game.set_funding(second, 80);
     game.advance(3 * CYCLE_TICKS + 20);
     assert_eq!(game.births(), 6);
     game.assert_no_plan();
@@ -557,7 +555,7 @@ fn defender_charge_upkeep_takes_its_share_of_replenishment() {
 }
 
 #[test]
-fn ample_source_income_does_not_replace_idle_hauler_time() {
+fn a_busy_hauler_still_counts_toward_expansion() {
     let mut game = Expansion::new(100);
     let far_pickup = game.add_source(Vec2::new(-2280.0, 1536.0), game.owner);
     game.app
@@ -594,7 +592,9 @@ fn ample_source_income_does_not_replace_idle_hauler_time() {
             .get::<HaulerAssignment>(game.hauler)
             .is_some()
     );
-    game.assert_no_plan();
+    // The Haul Quota adds Haulers once the new facility raises Spending
+    // Capacity, so Haulers busy now do not hold expansion back.
+    game.place_one(game.owner);
 }
 
 #[test]
@@ -655,6 +655,7 @@ fn a_long_haul_needs_both_travel_legs_and_the_search_tries_other_sites() {
     game.empty_source(game.source);
     game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
     game.paint_defend(SwarmId::PLAYER, -2..=0);
+    game.start();
     game.advance(3 * CYCLE_TICKS + 30);
     assert_eq!(game.births(), 3);
     game.assert_no_plan();
@@ -933,6 +934,18 @@ fn cancelled_expansion_earns_fresh_cycles_and_retains_recent_supply_evidence() {
     game.demand();
     game.advance(3 * CYCLE_TICKS);
     let first = game.place_one(game.owner);
+    game.advance(CYCLE_TICKS);
+    assert!(game.app.world().get::<PlannedStructure>(first).is_some());
+    assert!(game.facility().current_target.is_some());
+    assert_eq!(
+        game.app
+            .world()
+            .get::<FundedProduction>(game.facility)
+            .unwrap()
+            .starts(),
+        0,
+        "a pending plan keeps the funded streak cleared"
+    );
     let spot = game
         .app
         .world()
@@ -1016,6 +1029,7 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
     game.paint_defend(SwarmId::PLAYER, -2..=0);
     game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
     game.put(BUILD_CELL, IntentKind::Build, SwarmId::PLAYER, true);
+    game.start();
     game.advance(3 * CYCLE_TICKS);
     let plan = game.place_one(game.owner);
     assert_eq!(
@@ -1024,105 +1038,75 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
     );
 }
 
-const SURPLUS_CYCLE_TICKS: u32 = 300;
-
-/// One facility with a large funded hopper, three Haulers and 40 minerals in
-/// its Source, with no demand to fill, so it produces from Mineral Surplus.
-fn surplus_economy() -> Expansion {
-    let mut game = Expansion::new(1000);
-    game.set_cycle_ticks(SURPLUS_CYCLE_TICKS);
+/// Paint Gather on a deposit beside the Source and give the Source room for
+/// five more loads. Workers extract `per_pulse` minerals per pulse there, too
+/// slowly to drop off a load within these tests.
+fn gather_beside_the_source(game: &mut Expansion, per_pulse: u32) {
     {
         let mut tuning = game.app.world_mut().resource_mut::<Tuning>();
-        tuning.logistics.hauler_carry_capacity = 10;
-        tuning.logistics.hauler_transfer_per_pulse = 10;
-        tuning.logistics.material_work_ticks = 10;
+        tuning.logistics.worker_extract_per_pulse = per_pulse;
+        tuning.production.gather_rate_fallback = per_pulse as f32
+            * top_down_2d_rts_prototype_nano_swarm::SIMULATION_HZ as f32
+            / tuning.logistics.material_work_ticks as f32;
     }
     game.app
         .world_mut()
         .get_mut::<Stockpile>(game.source)
         .unwrap()
-        .amount = 40;
-    for y in [180.0, 320.0] {
-        common::spawn_hauler_at(&mut game.app, Vec2::new(300.0, y));
-    }
-    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    game
+        .capacity = 500;
+    let source = game
+        .app
+        .world()
+        .get::<Transform>(game.source)
+        .unwrap()
+        .translation
+        .truncate();
+    common::spawn_deposit(
+        &mut game.app,
+        common::DepositFixture {
+            world_pos: source - 144.0 * Vec2::Y,
+            amount: 100_000,
+            capacity: 100_000,
+            radius: 32.0,
+        },
+    );
+    paint(&mut game.app, IVec2::ZERO, IntentKind::Gather);
 }
 
-/// Run `cycles` production cycles, banking `income` minerals in the Source
-/// after each without a Worker drop-off, so recent gathering never supplies
-/// expansion. Returns the first facility plan.
-fn bank_for(game: &mut Expansion, income: u32, cycles: u32) -> Option<Entity> {
-    for _ in 0..cycles {
-        game.advance(SURPLUS_CYCLE_TICKS);
-        game.app
-            .world_mut()
-            .get_mut::<Stockpile>(game.source)
-            .unwrap()
-            .amount += income;
-        if let Some(&plan) = production_plans(&mut game.app).first() {
-            return Some(plan);
+#[test]
+fn free_work_positions_supply_an_expansion_without_recent_gathering() {
+    for gathered in [false, true] {
+        let mut game = Expansion::new(100);
+        paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+        if gathered {
+            gather_beside_the_source(&mut game, 10);
+        }
+        game.start();
+        game.advance(WINDOW_TICKS);
+        assert!(game.births() >= 4, "the facility is saturated");
+        if gathered {
+            let plan = game.place_one(game.owner);
+            assert_eq!(
+                game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
+                BUILD_CELL
+            );
+        } else {
+            game.advance(150);
+            game.assert_no_plan();
         }
     }
-    None
 }
 
 #[test]
-fn a_lasting_mineral_surplus_plans_a_facility_recent_gathering_could_not_supply() {
-    let mut game = surplus_economy();
-    // Each cycle spends 2 minerals while 3 arrive, so the surplus grows.
-    assert_eq!(bank_for(&mut game, 3, 12), None, "not yet 60 s of surplus");
-    let plan = bank_for(&mut game, 3, 12).expect("the lasting surplus warrants a facility");
-    assert_eq!(
-        game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
-        BUILD_CELL
-    );
-    assert!(game.facility().surplus_production);
-}
-
-#[test]
-fn a_lasting_mineral_surplus_plans_a_facility_while_every_hauler_is_busy() {
-    let mut game = surplus_economy();
-    // A costly cycle needs more Hauler time than the gaps between deliveries.
-    game.app
-        .world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .cost_per_bot = 10;
-    // A Defender covers Population Demand, so the facility produces only from
-    // surplus and its empty hopper asks for no more Haulers.
-    common::spawn_defender_at(&mut game.app, Vec2::new(-300.0, 100.0));
-    // Half of the 1000-mineral hopper is empty and the Source holds plenty, so
-    // every Hauler shuttles loads across the map until the plan.
-    game.set_funding(game.facility, 500);
-    {
-        let mut source = game
-            .app
-            .world_mut()
-            .get_mut::<Stockpile>(game.source)
-            .unwrap();
-        source.capacity = 2000;
-        source.amount = 1000;
-    }
-    bank_for(&mut game, 12, 24).expect("the lasting surplus warrants a facility");
-    assert!(
-        game.facility().input_free_space() > 0,
-        "the hopper has room"
-    );
-    let world = game.app.world_mut();
-    let hauling = world
-        .query::<(&NanobotType, Has<HaulerAssignment>, Has<Cargo>)>()
-        .iter(world)
-        .filter(|(kind, ..)| **kind == NanobotType::Hauler)
-        .map(|(_, assigned, carrying)| assigned || carrying)
-        .collect::<Vec<_>>();
-    assert_eq!(hauling, [true; 3], "all three Haulers are still hauling");
-}
-
-#[test]
-fn a_shrinking_mineral_surplus_plans_no_facility() {
-    let mut game = surplus_economy();
-    // Each cycle spends 2 minerals while 1 arrives, so the surplus shrinks.
-    assert_eq!(bank_for(&mut game, 1, 24), None);
-    assert!(game.facility().surplus_production, "the surplus lasts");
+fn deposits_too_slow_to_supply_a_facility_plan_none() {
+    let mut game = Expansion::new(100);
+    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+    // At 0.3 minerals per Worker-second, the deposit's free Work Positions
+    // bring in about 30 minerals per 20 s, short of the facility running and
+    // one more.
+    gather_beside_the_source(&mut game, 1);
+    game.start();
+    game.advance(WINDOW_TICKS + 150);
+    assert!(game.births() >= 4, "the facility is saturated");
+    game.assert_no_plan();
 }

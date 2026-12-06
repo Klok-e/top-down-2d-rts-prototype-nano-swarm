@@ -454,6 +454,22 @@ impl PowerPayment<'_, '_> {
         paid
     }
 
+    /// Whether `member`'s network has Power Stations and every one holds at
+    /// least half its capacity. Without power simulation, every member's does.
+    pub fn stations_half_full(&self, member: Entity) -> bool {
+        let Some(networks) = self.networks.as_deref() else {
+            return true;
+        };
+        networks.network_of(member).is_some_and(|network| {
+            !network.stations.is_empty()
+                && network.stations.iter().all(|&station| {
+                    self.stations
+                        .get(station)
+                        .is_ok_and(|station| 2 * station.amount >= station.capacity)
+                })
+        })
+    }
+
     /// Record that `member` needed power its network could not provide.
     pub fn short(&mut self, member: Entity) {
         note_shortfall(

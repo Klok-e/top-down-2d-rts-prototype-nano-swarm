@@ -206,6 +206,7 @@ pub(crate) fn allocation_tick_due(due: Res<AllocationTickDue>) -> bool {
 struct BotSnapshot {
     entity: Entity,
     position: Vec2,
+    cell: IVec2,
     region: AllocationRegion,
     swarm: SwarmId,
     kind: NanobotType,
@@ -614,12 +615,13 @@ pub fn regional_allocation_acquisition_system(
             if *commitment != Commitment::Idle {
                 return None;
             }
+            let position = transform.translation.truncate();
+            let cell = crate::nanobot::world_to_cell(position);
             let bot = BotSnapshot {
                 entity,
-                position: transform.translation.truncate(),
-                region: AllocationRegion::for_cell(crate::nanobot::world_to_cell(
-                    transform.translation.truncate(),
-                )),
+                position,
+                cell,
+                region: AllocationRegion::for_cell(cell),
                 swarm: swarm.0,
                 kind: *kind,
             };
@@ -1430,6 +1432,7 @@ fn allocation_candidate(bot: BotSnapshot) -> AllocationCandidate {
     AllocationCandidate {
         entity_bits: bot.entity.to_bits(),
         region: bot.region,
+        cell: bot.cell,
         owner: Some(bot.swarm),
         eligibility,
     }

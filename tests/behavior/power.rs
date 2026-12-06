@@ -401,7 +401,7 @@ fn the_older_finished_facility_gets_the_last_available_power() {
 }
 
 #[test]
-fn power_loss_and_failed_payment_break_sustained_production() {
+fn power_loss_and_failed_payment_break_the_funded_streak() {
     for remaining in [0, 1] {
         let mut app = production_app();
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -422,22 +422,19 @@ fn power_loss_and_failed_payment_break_sustained_production() {
             .get_mut::<ProductionFacility>(facility)
             .unwrap()
             .input_amount = 1000;
-        let sustained = |app: &App| {
+        let starts = |app: &App| {
             app.world()
                 .get::<FundedProduction>(facility)
                 .unwrap()
-                .is_sustained()
+                .starts()
         };
         for _ in 0..100 {
             app.update();
-            if sustained(&app) {
+            if starts(&app) >= 4 {
                 break;
             }
         }
-        assert!(
-            sustained(&app),
-            "four consecutive starts establish sustained production"
-        );
+        assert!(starts(&app) >= 4, "a run of funded starts");
         app.world_mut()
             .get_mut::<PowerStation>(station)
             .unwrap()
@@ -447,7 +444,7 @@ fn power_loss_and_failed_payment_break_sustained_production() {
             .unwrap()
             .progress = 7;
         app.update();
-        assert!(!sustained(&app), "power stock: {remaining}");
+        assert_eq!(starts(&app), 0, "power stock: {remaining}");
     }
 }
 
@@ -836,7 +833,37 @@ fn power_stations_keep_a_swarm_alive_and_power_lines_do_not() {
 }
 
 #[test]
-fn only_a_powered_facility_turns_mineral_surplus_into_defenders() {
+fn spending_capacity_counts_an_unpowered_facility() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{GatherQuotas, spending_capacity};
+
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+        PowerPlugin,
+        PopulationDemandPlugin,
+        ProductionPlugin,
+    ));
+    let tuning = app.world().resource::<Tuning>().clone();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    // No Power Station, so the facility is unpowered.
+    let facility = facility(&mut app, swarm, IVec2::new(2, 2));
+    app.update();
+    app.update();
+
+    assert!(!powered(&app, facility));
+    let economy = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .unwrap();
+    assert!(
+        (economy.spending_capacity - spending_capacity(1, economy.charge_demand, &tuning)).abs()
+            < 1e-4,
+        "{economy:?}"
+    );
+}
+
+#[test]
+fn spare_production_waits_for_power_and_a_half_full_power_station() {
     // Without Build paint rules, so unpainted structures stay operational and
     // no painted tile asks for Defenders.
     let mut app = common::sim_app_with_charge_planned();
@@ -845,11 +872,6 @@ fn only_a_powered_facility_turns_mineral_surplus_into_defenders() {
         PopulationDemandPlugin,
         ProductionPlugin,
     ));
-    // Long enough that the Source beside the facility counts in full.
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .reserve_seconds = 60.0;
     let tuning = app.world().resource::<Tuning>().clone();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let facility = facility(&mut app, swarm, IVec2::new(2, 2));
@@ -860,32 +882,38 @@ fn only_a_powered_facility_turns_mineral_surplus_into_defenders() {
             .unwrap();
         state.input_amount = state.input_capacity;
     }
-    // No Power Station yet, so the facility is unpowered.
-    common::spawn_owned_source(&mut app, swarm, nav_cell_center(IVec2::new(2, 5)), 300, 300);
+    let spare = |app: &App| {
+        let state = app.world().get::<ProductionFacility>(facility).unwrap();
+        (
+            state.spare_production,
+            state.current_target,
+            state.claimable_capacity(&tuning) > state.input_capacity,
+        )
+    };
 
+    // No Power Station yet, so the facility is unpowered.
     for _ in 0..5 {
         app.update();
     }
-    let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert!(!powered(&app, facility));
-    assert!(!state.surplus_production);
-    assert_eq!(
-        state.claimable_capacity(&tuning),
-        state.input_capacity,
-        "no delivery window for minerals it cannot use"
-    );
+    assert_eq!(spare(&app), (false, None, false), "nothing to power it");
 
-    station(
-        &mut app,
-        swarm,
-        IVec2::new(4, 2),
-        tuning.power.power_station_capacity,
-    );
+    // A station just short of half full powers the network but keeps its
+    // minerals, and Haulers take their loads to it rather than the facility.
+    let half = tuning.power.power_station_capacity / 2;
+    let station = station(&mut app, swarm, IVec2::new(4, 2), half - 1);
     app.update();
     app.update();
-    let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(state.surplus_production);
-    assert_eq!(state.current_target, Some(NanobotType::Defender));
+    assert!(powered(&app, facility));
+    assert_eq!(spare(&app), (false, None, false), "the station comes first");
+
+    app.world_mut()
+        .get_mut::<PowerStation>(station)
+        .unwrap()
+        .amount = half;
+    app.update();
+    app.update();
+    assert_eq!(spare(&app), (true, Some(NanobotType::Defender), true));
 }
 
 #[test]

@@ -190,7 +190,7 @@ pub fn population_demand_system(
                     // so they justify no Haulers beyond the Haul Quota;
                     // counting them turned banked minerals into Hauler
                     // production. Neither does a facility's room while it
-                    // idles or produces only from Mineral Surplus.
+                    // idles or spends Spare Production.
                     OpportunityTarget::Haul { source, sink, .. } => {
                         if stockpiles.contains(sink)
                             || facilities

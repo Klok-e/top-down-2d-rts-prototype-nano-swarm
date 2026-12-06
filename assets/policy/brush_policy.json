@@ -86,7 +86,7 @@
    "input_capacity": 10,
    "pressure_ticks": 60,
    "reserve_seconds": 10.0,
-   "surplus_pressure_seconds": 60.0,
+   "saturation_seconds": 60.0,
    "ticks_per_bot": 120
   }
  },

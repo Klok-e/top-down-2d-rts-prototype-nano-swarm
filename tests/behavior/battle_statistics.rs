@@ -657,32 +657,28 @@ fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
 }
 
 #[test]
-fn waiting_for_mineral_surplus_is_not_mineral_starvation() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{ProductionFacility, production_facility_pick_target_system},
-        tuning::Tuning,
+fn waiting_for_spare_production_minerals_is_not_mineral_starvation() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        ProductionFacility, production_facility_pick_target_system,
     };
 
     let mut app = common::sim_app_with_population_demand();
     app.insert_resource(IntentGrid::new(32, 32));
     record_battle(&mut app);
     app.add_systems(FixedUpdate, production_facility_pick_target_system);
-    // Long enough that the Stockpile beside the facility counts in full.
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .reserve_seconds = 60.0;
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 2500.0, &[]);
     let facility = common::spawn_facility_with_hopper(&mut app, player, Vec2::splat(256.0), 0);
-    common::spawn_owned_source(&mut app, player, Vec2::new(472.0, 256.0), 300, 300);
 
     for _ in 0..60 {
         app.update();
     }
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(state.surplus_production, "the surplus covers a Defender");
+    assert!(
+        state.spare_production,
+        "covered demand leaves Spare Production"
+    );
     assert_eq!(state.current_target, None, "but the hopper is empty");
     assert_eq!(
         latest_stat_columns(&mut app, 0, &["mineral_starved_facility_seconds"]),

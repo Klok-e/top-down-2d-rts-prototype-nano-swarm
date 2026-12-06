@@ -218,9 +218,9 @@ fn startable_production_beats_nearer_ordinary_power_station_refill() {
 }
 
 #[test]
-fn a_surplus_cycle_refill_is_never_startable_production() {
+fn a_spare_production_refill_is_never_startable_production() {
     let (chosen, _, station) =
-        facility_or_nearer_station(|facility| facility.surplus_production = true);
+        facility_or_nearer_station(|facility| facility.spare_production = true);
     assert_eq!(chosen, station, "the nearer ordinary refill wins");
 }
 

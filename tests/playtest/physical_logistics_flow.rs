@@ -772,6 +772,10 @@ struct RestartRefill {
     light_pickup: Entity,
     full_pickup: Entity,
     facility: Entity,
+    /// Minerals the hopper holds when demand returns. They arrive with the
+    /// demand: a facility whose demand is covered would spend a whole cycle
+    /// of them on Spare Production first.
+    hopper: u32,
 }
 
 impl RestartRefill {
@@ -793,7 +797,7 @@ impl RestartRefill {
         }
         let facility_pos = Vec2::new(36.0, 36.0);
         let owner = common::spawn_swarm_at(&mut app, facility_pos);
-        let facility = common::spawn_facility_with_hopper(&mut app, owner, facility_pos, hopper);
+        let facility = common::spawn_facility_with_hopper(&mut app, owner, facility_pos, 0);
         let slow_hauler = common::spawn_hauler_at(&mut app, slow_position);
         let fast_hauler = common::spawn_hauler_at(&mut app, Vec2::new(36.0, -120.0));
         app.update();
@@ -839,12 +843,22 @@ impl RestartRefill {
             light_pickup,
             full_pickup,
             facility,
+            hopper,
         }
+    }
+
+    fn fill_hopper(&mut self) {
+        self.app
+            .world_mut()
+            .get_mut::<ProductionFacility>(self.facility)
+            .unwrap()
+            .input_amount = self.hopper;
     }
 
     fn return_defender_demand(&mut self) {
         use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
 
+        self.fill_hopper();
         let mut grid = self.app.world_mut().resource_mut::<IntentGrid>();
         for y in 0..3 {
             for x in 0..4 {
@@ -1297,6 +1311,7 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
         .world_mut()
         .entity_mut(fixture.fast_hauler)
         .insert(Commitment::Working);
+    fixture.fill_hopper();
     for x in 0..4 {
         assert!(fixture.app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 0),

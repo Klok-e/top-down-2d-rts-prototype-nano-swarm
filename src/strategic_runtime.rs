@@ -337,10 +337,10 @@ fn strategic_intent_system(
                     if station.is_none() {
                         *banked.entry(owner).or_default() += minerals;
                     }
-                    // Surplus production shows as idle, as covered demand
+                    // Spare Production shows as idle, as covered demand
                     // with minerals to spare did when the policy trained.
                     let full_and_idle = facility.is_some_and(|facility| {
-                        facility.surplus_production
+                        facility.spare_production
                             || facility.current_target.is_none()
                                 && facility.finished_at.is_none()
                                 && facility.input_amount >= facility.input_capacity

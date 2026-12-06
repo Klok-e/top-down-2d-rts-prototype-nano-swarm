@@ -80,8 +80,8 @@ pub(super) struct PickupBuffer {
     pub role: DestinationRole,
     pub buffered: u32,
     pub capacity: u32,
-    /// False for a Production Facility that idles or produces only from
-    /// Mineral Surplus: its refills never rank urgent.
+    /// False for a Production Facility that idles or spends Spare Production:
+    /// its refills never rank urgent.
     pub serves_demand: bool,
 }
 
@@ -192,14 +192,14 @@ mod tests {
             4,
             "a load already on its way funds the cycle"
         );
-        let surplus_only = PickupBuffer {
+        let spare_only = PickupBuffer {
             serves_demand: false,
             ..facility(0)
         };
         assert_eq!(
-            urgency(&surplus_only, 0),
+            urgency(&spare_only, 0),
             4,
-            "a cycle for Mineral Surplus is never urgent"
+            "a Spare Production cycle is never urgent"
         );
     }
 

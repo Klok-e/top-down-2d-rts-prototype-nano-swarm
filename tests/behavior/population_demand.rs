@@ -315,8 +315,11 @@ fn charge_demand_follows_pulses_unless_supply_was_limited() {
 
 #[test]
 fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
-    let (mut app, _, source) = gather_quota_app();
+    let (mut app, swarm, source) = gather_quota_app();
     app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    // A Power Station keeps the stock reachable for a consumer once the
+    // facility is gone.
+    common::spawn_power_station(&mut app, swarm, Vec2::new(2_000.0, 2_200.0), 0);
     let half_window = HAUL_WINDOW_TICKS / 2;
     let haul = |app: &App| {
         app.world()
@@ -326,12 +329,15 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     for _ in 0..half_window {
         app.update();
     }
-    for mut facility in app
+    // Every operational facility spends at its full rate, so spending stops
+    // only when the facility does.
+    let facilities = app
         .world_mut()
-        .query::<&mut ProductionFacility>()
-        .iter_mut(app.world_mut())
-    {
-        facility.current_target = None;
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .iter(app.world())
+        .collect::<Vec<_>>();
+    for facility in facilities {
+        app.world_mut().despawn(facility);
     }
     for _ in 0..=half_window + 10 {
         app.update();
@@ -441,6 +447,165 @@ fn gatherers_are_capped_by_full_loads_of_source_room() {
         economy.gather_quota, 2,
         "one gatherer per deposit plus one full load of Source room"
     );
+}
+
+#[test]
+fn income_headroom_counts_free_work_positions_up_to_full_loads_of_source_room() {
+    let (mut app, _, source) = gather_quota_app();
+    let deposit = app
+        .world_mut()
+        .query_filtered::<Entity, With<ResourceDeposit>>()
+        .single(app.world())
+        .unwrap();
+    let tuning = app.world().resource::<Tuning>().clone();
+    let rate = tuning.production.gather_rate_fallback;
+    let headroom = |app: &App| {
+        let quotas = app.world().resource::<GatherQuotas>();
+        let swarm = quotas.economy(SwarmId::PLAYER).unwrap().income_headroom;
+        let at_source = quotas.income_headroom_at(source);
+        assert!((swarm - at_source).abs() < 1e-4, "{swarm} {at_source}");
+        swarm
+    };
+    app.update();
+    let slots = gather_worker_slots(32.0);
+    assert!((headroom(&app) - slots as f32 * rate).abs() < 1e-4);
+
+    let worker = common::spawn_worker_at(&mut app, Vec2::ZERO);
+    app.world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(IVec2::ZERO, deposit));
+    app.update();
+    assert!(
+        (headroom(&app) - (slots - 1) as f32 * rate).abs() < 1e-4,
+        "a Worker holds one Work Position"
+    );
+
+    app.world_mut()
+        .get_mut::<Stockpile>(source)
+        .unwrap()
+        .capacity = tuning.logistics.worker_carry_capacity;
+    app.update();
+    assert!(
+        (headroom(&app) - rate).abs() < 1e-4,
+        "the Source takes one more full load"
+    );
+}
+
+#[test]
+fn income_headroom_fills_each_source_stockpile_up_to_its_own_room() {
+    let (mut app, swarm, source) = gather_quota_app();
+    let tuning = app.world().resource::<Tuning>().clone();
+    let carry = tuning.logistics.worker_carry_capacity;
+    let rate = tuning.production.gather_rate_fallback;
+    app.world_mut()
+        .get_mut::<Stockpile>(source)
+        .unwrap()
+        .capacity = carry;
+    let roomy = common::spawn_stockpile(&mut app, Vec2::new(300.0, 32.0), 0, 2 * carry);
+    let full = common::spawn_stockpile(&mut app, Vec2::new(-250.0, 32.0), 100, 100);
+    for stockpile in [roomy, full] {
+        app.world_mut()
+            .entity_mut(stockpile)
+            .insert(OwnerSwarm(swarm));
+    }
+    app.update();
+
+    let quotas = app.world().resource::<GatherQuotas>();
+    assert!((quotas.income_headroom_at(source) - rate).abs() < 1e-4);
+    assert!((quotas.income_headroom_at(roomy) - 2.0 * rate).abs() < 1e-4);
+    assert_eq!(
+        quotas.income_headroom_at(full),
+        0.0,
+        "a full Source takes none"
+    );
+    let economy = quotas.economy(SwarmId::PLAYER).unwrap();
+    assert!((economy.income_headroom - 3.0 * rate).abs() < 1e-4);
+}
+
+#[test]
+fn a_source_stockpile_beside_two_deposits_shares_its_room_between_them() {
+    let (mut app, _, source) = gather_quota_app();
+    let tuning = app.world().resource::<Tuning>().clone();
+    let rate = tuning.production.gather_rate_fallback;
+    app.world_mut()
+        .get_mut::<Stockpile>(source)
+        .unwrap()
+        .capacity = 2 * tuning.logistics.worker_carry_capacity;
+    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+        IVec2::new(0, 1),
+        IntentKind::Gather,
+        SwarmId::PLAYER,
+    ));
+    app.world_mut().spawn((
+        ResourceDeposit {
+            kind: ResourceKind::Minerals,
+            amount: 1_000,
+            capacity: 1_000,
+            radius: 32.0,
+        },
+        Transform::from_xyz(32.0, 560.0, 0.0),
+    ));
+    app.update();
+
+    let quotas = app.world().resource::<GatherQuotas>();
+    assert!(
+        (quotas.income_headroom_at(source) - 2.0 * rate).abs() < 1e-4,
+        "two loads of room, whichever deposit fills them"
+    );
+    let economy = quotas.economy(SwarmId::PLAYER).unwrap();
+    assert!((economy.income_headroom - 2.0 * rate).abs() < 1e-4);
+}
+
+#[test]
+fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
+    let (mut app, swarm, own) = gather_quota_app();
+    let tuning = app.world().resource::<Tuning>().clone();
+    let carry = tuning.logistics.worker_carry_capacity;
+    let rate = tuning.production.gather_rate_fallback;
+    // A second deposit with room for three Workers, two of them taken.
+    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+        IVec2::new(0, 1),
+        IntentKind::Gather,
+        SwarmId::PLAYER,
+    ));
+    let scarce = app
+        .world_mut()
+        .spawn((
+            ResourceDeposit {
+                kind: ResourceKind::Minerals,
+                amount: 1_000,
+                capacity: 1_000,
+                radius: 1.0,
+            },
+            Transform::from_xyz(32.0, 700.0, 0.0),
+        ))
+        .id();
+    assert_eq!(gather_worker_slots(1.0), 3);
+    for _ in 0..2 {
+        let worker = common::spawn_worker_at(&mut app, Vec2::new(32.0, 700.0));
+        app.world_mut()
+            .entity_mut(worker)
+            .insert(GatherAssignment::new(IVec2::new(0, 1), scarce));
+    }
+    // The first Source is beside the scarce deposit only; the second, beside
+    // both deposits. Each takes one load.
+    {
+        let mut source = app.world_mut().entity_mut(own);
+        source.get_mut::<Transform>().unwrap().translation = Vec3::new(32.0, 1_000.0, 0.0);
+        source.get_mut::<Stockpile>().unwrap().capacity = carry;
+    }
+    let shared = common::spawn_stockpile(&mut app, Vec2::new(32.0, 366.0), 0, carry);
+    app.world_mut().entity_mut(shared).insert(OwnerSwarm(swarm));
+    app.update();
+
+    let quotas = app.world().resource::<GatherQuotas>();
+    let economy = quotas.economy(SwarmId::PLAYER).unwrap();
+    assert!(
+        (economy.income_headroom - 2.0 * rate).abs() < 1e-4,
+        "both Sources fill a load: {economy:?}"
+    );
+    assert!((quotas.income_headroom_at(own) - rate).abs() < 1e-4);
+    assert!((quotas.income_headroom_at(shared) - rate).abs() < 1e-4);
 }
 
 #[test]

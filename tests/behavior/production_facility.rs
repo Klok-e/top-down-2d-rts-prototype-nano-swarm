@@ -206,12 +206,11 @@ fn funded_cycles_count_as_coverage_for_other_facilities() {
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         2,
     );
-    assert_eq!(
-        app.world()
-            .get::<ProductionFacility>(idle)
-            .unwrap()
-            .current_target,
-        None
+    let idle = app.world().get::<ProductionFacility>(idle).unwrap();
+    assert!(!idle.demand_waiting, "the funded cycle covers the demand");
+    assert!(
+        idle.spare_production && !idle.serves_demand(),
+        "so the other facility spends Spare Production"
     );
 }
 
@@ -278,10 +277,11 @@ fn starved_facility_with_unmet_demand_offers_a_queued_cycle_to_haulers() {
     app.update();
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert!(state.spare_production);
     assert_eq!(
         state.claimable_space(&tuning),
-        state.input_capacity,
-        "covered demand withdraws the queued cycle",
+        state.input_capacity + tuning.production.cost_per_bot,
+        "covered demand keeps the queued cycle for Spare Production",
     );
 }
 
@@ -520,22 +520,18 @@ fn delivery_window_follows_measured_delivery_time_once_a_hauler_arrives() {
 }
 
 /// A swarm whose Population Demand is covered, with a facility holding
-/// `hopper` minerals and `stock` beside it in a Source Stockpile. No Hauler
-/// moves that stock, so production draws only on the hopper.
-fn covered_demand_with_stock(hopper: u32, stock: u32) -> (App, Entity, Entity) {
+/// `hopper` minerals and no stock anywhere else.
+fn covered_demand(hopper: u32) -> (App, Entity) {
     let mut app = common::sim_app_with_production();
     app.init_resource::<BattleCounters>();
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        // Produced Defenders need no Charge, so they add no spending.
-        tuning.charge.drain_per_tick = 0.0;
-        // Long enough that the Stockpile beside the facility counts in full.
-        tuning.production.reserve_seconds = 60.0;
-    }
+    // Produced Defenders need no Charge, so they add no spending.
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .drain_per_tick = 0.0;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, hopper);
-    let source = common::spawn_owned_source(&mut app, swarm, Vec2::X * 216.0, stock, stock);
-    (app, facility, source)
+    (app, facility)
 }
 
 fn economy(app: &App) -> top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmEconomy {
@@ -554,81 +550,62 @@ fn nanobots_of(app: &mut App, kind: NanobotType) -> usize {
         .count()
 }
 
-/// What real demand sizes: Spending Capacity, Reserve Target, Gather Quota,
-/// Haul Quota and Hauler demand.
-fn real_demand_sizing(app: &App) -> (f32, u32, u32, u32, u32) {
-    let economy = economy(app);
-    let haul_quota = app
-        .world()
-        .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HaulQuotas>()
-        .economy(SwarmId::PLAYER)
-        .map_or(0, |economy| economy.haul_quota);
-    let hauler_demand = app
-        .world()
-        .resource::<PopulationDemand>()
-        .desired_for(SwarmId::PLAYER, NanobotType::Hauler);
-    (
-        economy.spending_capacity,
-        economy.reserve_target,
-        economy.gather_quota,
-        haul_quota,
-        hauler_demand,
-    )
-}
-
 #[test]
-fn covered_demand_turns_the_mineral_surplus_into_defenders() {
-    // A surplus Defender takes a 40-mineral cycle and 1 mineral of power.
-    let (mut app, facility, source) = covered_demand_with_stock(80, 100);
+fn covered_demand_spends_spare_production_on_defenders_without_banked_stock() {
+    // Two cycles in the hopper and nothing banked anywhere.
+    let (mut app, facility) = covered_demand(80);
 
-    app.update();
-    let idle = real_demand_sizing(&app);
     app.update();
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert!(state.surplus_production);
+    assert!(state.spare_production);
     assert!(!state.serves_demand());
-    assert_eq!(
-        real_demand_sizing(&app),
-        idle,
-        "surplus production leaves what real demand sizes unchanged"
-    );
 
     let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
     for _ in 0..3 * ticks_per_bot {
         app.update();
     }
 
-    // Each start raises the hopper room the surplus sets aside, and the third
-    // would leave the Stockpile short of refilling the hopper.
     assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 2);
     assert_eq!(nanobots_of(&mut app, NanobotType::Worker), 0);
     assert_eq!(nanobots_of(&mut app, NanobotType::Hauler), 0);
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.current_target, None);
-    assert!(!state.surplus_production);
     assert_eq!(state.input_amount, 0);
-    assert_eq!(
-        app.world()
-            .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
-            .unwrap()
-            .amount,
-        100
+    assert!(
+        state.spare_production,
+        "it waits for its next cycle's minerals"
     );
-    let economy = economy(&app);
-    assert_eq!((economy.reserve_stock, economy.awaited), (100, 80));
-    assert_eq!(economy.mineral_surplus(), 20);
 }
 
 #[test]
-fn real_demand_lets_a_surplus_cycle_finish_and_takes_the_next_one() {
-    let (mut app, facility, _) = covered_demand_with_stock(80, 200);
+fn spending_capacity_counts_a_facility_whose_demand_is_covered() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::spending_capacity;
+
+    let (mut app, _) = covered_demand(0);
+    app.update();
+
+    let tuning = app.world().resource::<Tuning>().clone();
+    let full_rate = spending_capacity(1, 0.0, &tuning);
+    let economy = economy(&app);
+    assert!(
+        (economy.spending_capacity - full_rate).abs() < 1e-4,
+        "{economy:?}"
+    );
+    assert_eq!(
+        economy.reserve_target,
+        (full_rate * tuning.production.reserve_seconds).round() as u32
+    );
+}
+
+#[test]
+fn real_demand_lets_a_spare_cycle_finish_and_takes_the_next_one() {
+    let (mut app, facility) = covered_demand(80);
     app.update();
     assert!(
         app.world()
             .get::<ProductionFacility>(facility)
             .unwrap()
-            .surplus_production
+            .spare_production
     );
 
     add_gather_work(&mut app, IVec2::new(-3, 0));
@@ -640,7 +617,7 @@ fn real_demand_lets_a_surplus_cycle_finish_and_takes_the_next_one() {
     assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 1);
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert!(state.current_target.is_some());
-    assert!(!state.surplus_production);
+    assert!(!state.spare_production);
     assert!(
         state.serves_demand(),
         "the next cycle fills Population Demand"
@@ -648,38 +625,11 @@ fn real_demand_lets_a_surplus_cycle_finish_and_takes_the_next_one() {
 }
 
 #[test]
-fn a_surplus_for_one_facility_draws_one_facility_and_keeps_it() {
-    // Two empty hoppers await 160 minerals, leaving a surplus of 60: one
-    // surplus Defender, but not a second facility's delivery window.
-    let (mut app, first, _) = covered_demand_with_stock(0, 220);
-    let owner = *app.world().get::<OwnerSwarm>(first).unwrap();
-    let second = common::spawn_facility_with_hopper(&mut app, owner.0, Vec2::X * -216.0, 0);
-    let in_surplus_production = |app: &App| {
-        [first, second].map(|facility| {
-            app.world()
-                .get::<ProductionFacility>(facility)
-                .unwrap()
-                .surplus_production
-        })
-    };
-
-    app.update();
-    let drawn = in_surplus_production(&app);
-    assert_eq!(drawn.iter().filter(|&&drawn| drawn).count(), 1);
-    for _ in 0..30 {
-        app.update();
-        assert_eq!(in_surplus_production(&app), drawn);
-    }
-}
-
-#[test]
-fn producing_from_a_surplus_its_own_window_takes_up_keeps_the_funded_streak() {
+fn spare_production_keeps_the_funded_streak() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::FundedProduction;
 
-    // Five cycles in the hopper; from the third start on, the facility's
-    // hopper room and delivery window take up the whole surplus, yet it
-    // keeps producing from the surplus its own window sets aside.
-    let (mut app, facility, _) = covered_demand_with_stock(0, 220);
+    // Five cycles in the hopper and no demand to fill.
+    let (mut app, facility) = covered_demand(0);
     app.world_mut()
         .resource_mut::<Tuning>()
         .production
@@ -698,15 +648,12 @@ fn producing_from_a_surplus_its_own_window_takes_up_keeps_the_funded_streak() {
     }
 
     assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 3);
-    let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(state.surplus_production);
-    assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert_eq!(economy(&app).mineral_surplus(), 0);
-    assert!(
+    assert_eq!(
         app.world()
             .get::<FundedProduction>(facility)
             .unwrap()
-            .is_sustained(),
+            .starts(),
+        4,
         "four back-to-back starts"
     );
 }

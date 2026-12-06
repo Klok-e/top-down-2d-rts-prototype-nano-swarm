@@ -23,6 +23,8 @@ pub const HAUL_WINDOW_TICKS: u64 = 20 * TICKS_PER_SECOND;
 /// One swarm's hauling as the Haul Quota saw it at the end of the last window.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HaulEconomy {
+    /// Income over the window: minerals per second Workers gathered.
+    pub income: f32,
     /// Mean Spending Capacity over the same window as the delivery rate.
     pub spending_capacity: f32,
     /// Minerals per second there are to deliver: income plus stock above the
@@ -336,6 +338,7 @@ pub fn haul_quota_system(
             .guard
             .update(tick, sample, haulers, &tuning.logistics);
         window.economy = Some(HaulEconomy {
+            income,
             spending_capacity,
             target_flow,
             delivered_rate: sample.delivered_rate,

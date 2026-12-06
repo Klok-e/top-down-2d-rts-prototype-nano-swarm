@@ -1,5 +1,7 @@
 # Regional intent allocation
 
+[ADR 0060](0060-rank-worker-jobs-by-distance-before-job-type.md) ranks a Worker's open jobs by distance in intent cells before job type.
+
 Nanobot work allocation uses dirty-region projection from persistent Intent Zones into actionable opportunities, deterministic fixed spatial buckets, and regional category-capacity leases. General acquisition runs at 10 Hz with same-tick invalidation of changed work; regional pull budgets provide Global Intent Awareness, while nanobots make bounded local choices and claim exact Soft Work Slots only when committing to a target. Defender staging and Threat response use the same regional authority but react on the next fixed simulation step as defined by [ADR 0025](./0025-defender-engagement.md). This deliberately replaces per-nanobot global intent scans: approximate local decisions preserve Dumb Autonomy while making 5,000 nanobots feasible.
 
 ## Consequences

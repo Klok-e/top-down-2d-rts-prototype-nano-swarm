@@ -106,8 +106,8 @@ fn main() -> std::process::ExitCode {
             run(match_banner::hud_attack_and_wipeout)
         })
         .with_ignored_flag(true),
-        Trial::test("hud_surplus_production", || {
-            run(match_banner::hud_surplus_production)
+        Trial::test("hud_spare_production", || {
+            run(match_banner::hud_spare_production)
         })
         .with_ignored_flag(true),
         Trial::test("scenario_menu", || run(scenario_menu::scenario_menu)).with_ignored_flag(true),

@@ -143,6 +143,8 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `screenshot.capture` | optional `name` | Absolute path, dimensions, and capture clocks |
 | `process.shutdown` | none | Requests a clean successful `AppExit` |
 
+Each swarm in a `state.get` result holds an `economy` object with its Income, Spending Capacity, Reserve Target and reserve stock, and its Gather and Haul Quota figures. The Haul Quota's figures, `income` included, are null until its first 20-second window ends.
+
 Valid intents are `gather`, `build`, `defend`, and `corridor`. Stable button IDs are `intent.gather`, `intent.build`, `intent.defend`, and `intent.corridor`.
 
 Player-action commands are rejected after Victory, Defeat, or Draw. State, camera, screenshot, wait, hello, and shutdown remain available for terminal-state inspection. With the scenario menu closed, `button match.dismiss` hides the visible result banner so you can inspect the completed match. It returns `button_unavailable` when the banner is hidden or the menu is open.

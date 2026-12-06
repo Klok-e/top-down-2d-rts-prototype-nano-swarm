@@ -116,6 +116,7 @@ fn local_choice_obeys_region_candidate_owner_and_category_bounds() {
     let bot = AllocationCandidate {
         entity_bits: 7,
         region: region(0, 0),
+        cell: IVec2::ZERO,
         owner: None,
         eligibility: CategoryEligibility::only(OpportunityCategory::Haul),
     };
@@ -156,6 +157,7 @@ fn bounded_choice_falls_back_from_full_exact_claims_within_runtime_limit() {
     let bot = AllocationCandidate {
         entity_bits: 7,
         region: region(0, 0),
+        cell: IVec2::ZERO,
         owner: None,
         eligibility: CategoryEligibility::only(OpportunityCategory::Haul),
     };
@@ -184,6 +186,80 @@ fn bounded_choice_falls_back_from_full_exact_claims_within_runtime_limit() {
     assert_eq!(examined_by_adapter, RUNTIME_MAX_CANDIDATES);
 }
 
+/// The job a Worker at the origin cell takes when Gather and Maintenance
+/// work wait at the given cells of its own region.
+fn worker_choice(gather: IVec2, maintenance: IVec2) -> OpportunityCategory {
+    let opportunity = |category, target, cell| ActionableOpportunity {
+        region: region(0, 0),
+        category,
+        target,
+        cell,
+        owner: None,
+        available_work: 1,
+    };
+    let work = [
+        opportunity(
+            OpportunityCategory::Maintenance,
+            OpportunityTarget::Maintenance {
+                structure: Entity::from_bits(1),
+            },
+            maintenance,
+        ),
+        opportunity(
+            OpportunityCategory::Gather,
+            OpportunityTarget::Gather {
+                deposit: Entity::from_bits(2),
+                cell: gather,
+            },
+            gather,
+        ),
+    ];
+    let pull = outward_pull_budget(
+        region(0, 0),
+        2,
+        &[RegionalPressure {
+            region: region(0, 0),
+            categories: CategoryValues::new([1, 0, 1, 0]),
+        }],
+        0,
+    );
+    let worker = AllocationCandidate {
+        entity_bits: 7,
+        region: region(0, 0),
+        cell: IVec2::ZERO,
+        owner: None,
+        eligibility: CategoryEligibility::worker(),
+    };
+    choose_bounded_candidate(
+        worker,
+        pull,
+        [(region(0, 0), work.as_slice())],
+        CandidateBounds {
+            max_regions: 1,
+            max_candidates: RUNTIME_MAX_CANDIDATES,
+        },
+    )
+    .expect("both jobs are open to a Worker")
+    .opportunity
+    .category
+}
+
+#[test]
+fn a_worker_takes_nearer_work_before_a_higher_ranked_job_farther_away() {
+    assert_eq!(
+        worker_choice(IVec2::new(1, 0), IVec2::new(0, 3)),
+        OpportunityCategory::Gather
+    );
+}
+
+#[test]
+fn job_type_orders_work_at_the_same_distance() {
+    assert_eq!(
+        worker_choice(IVec2::new(1, 0), IVec2::new(0, 1)),
+        OpportunityCategory::Maintenance
+    );
+}
+
 #[test]
 fn reassignment_burst_uses_percentage_with_a_small_floor() {
     let policy = ReassignmentPolicy {
@@ -203,12 +279,14 @@ fn regional_pass_uses_stable_bot_order_and_reassignment_limit() {
         AllocationCandidate {
             entity_bits: 9,
             region: region(0, 0),
+            cell: IVec2::ZERO,
             owner: None,
             eligibility: CategoryEligibility::all(),
         },
         AllocationCandidate {
             entity_bits: 2,
             region: region(0, 0),
+            cell: IVec2::ZERO,
             owner: None,
             eligibility: CategoryEligibility::all(),
         },

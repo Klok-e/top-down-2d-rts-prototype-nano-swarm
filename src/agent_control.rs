@@ -30,8 +30,9 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        Health, MatchOutcome, Nanobot, NanobotType, OpponentSwarm, OwnerSwarm, PopulationDemand,
-        ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
+        GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotType, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
+        SwarmId, SwarmMember,
     },
     perf::RecordedHitches,
     reachability::SwarmReachabilityMap,
@@ -1065,6 +1066,26 @@ fn collect_agent_state(
             .collect::<Vec<_>>()
     };
     let ledger = world.get_resource::<ResourceLedger>().cloned();
+    let gather = world.get_resource::<GatherQuotas>();
+    let haul = world.get_resource::<HaulQuotas>();
+    let economy = |id| {
+        let gather = gather.and_then(|quotas| quotas.economy(id));
+        let haul = haul.and_then(|quotas| quotas.economy(id));
+        serde_json::json!({
+            "income": haul.map(|haul| haul.income),
+            "spending_capacity": gather.map(|gather| gather.spending_capacity),
+            "charge_demand": gather.map(|gather| gather.charge_demand),
+            "reserve_target": gather.map(|gather| gather.reserve_target),
+            "reserve_stock": gather.map(|gather| gather.reserve_stock),
+            "gather_rate": gather.map(|gather| gather.gather_rate),
+            "gathering_workers": gather.map(|gather| gather.gathering_workers),
+            "gather_quota": gather.map(|gather| gather.gather_quota),
+            "income_headroom": gather.map(|gather| gather.income_headroom),
+            "haul_quota": haul.map(|haul| haul.haul_quota),
+            "haul_rate": haul.map(|haul| haul.haul_rate),
+            "delivered_rate": haul.map(|haul| haul.delivered_rate),
+        })
+    };
     let demand = world
         .get_resource::<PopulationDemand>()
         .map(|demand| {
@@ -1144,6 +1165,7 @@ fn collect_agent_state(
                     .map(|ledger| ledger.total_for(id, ResourceKind::Minerals))
                     .unwrap_or_default(),
                 "facilities": { "total": facility_count, "active": active_facilities },
+                "economy": economy(id),
             })
         })
         .collect::<Vec<_>>();

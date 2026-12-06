@@ -6,7 +6,7 @@
 
 use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
-use bevy::prelude::Resource;
+use bevy::prelude::{IVec2, Resource};
 
 use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory};
 use crate::nanobot::SwarmId;
@@ -250,6 +250,8 @@ impl CategoryEligibility {
 pub struct AllocationCandidate {
     pub entity_bits: u64,
     pub region: AllocationRegion,
+    /// Intent cell the bot stands in.
+    pub cell: IVec2,
     pub owner: Option<SwarmId>,
     pub eligibility: CategoryEligibility,
 }
@@ -316,11 +318,10 @@ where
     }
 
     let mut examined = 0;
-    let mut best: Option<((usize, usize, u64, usize), ActionableOpportunity)> = None;
+    let mut best: Option<((u32, usize, usize, usize), ActionableOpportunity)> = None;
     let mut regions_examined = 0;
-    for (region, opportunities) in ordered_regions.into_iter().take(bounds.max_regions) {
+    for (_, opportunities) in ordered_regions.into_iter().take(bounds.max_regions) {
         regions_examined += 1;
-        let distance = region_distance(bot.region, region);
         for opportunity in opportunities {
             if examined == bounds.max_candidates {
                 break;
@@ -335,10 +336,12 @@ where
             let Some(claims) = claim_count(*opportunity) else {
                 continue;
             };
+            // Nearer work first, so a Worker stays at its own site while
+            // work remains there; job type breaks ties in distance.
             let score = (
+                bot.cell.x.abs_diff(opportunity.cell.x) + bot.cell.y.abs_diff(opportunity.cell.y),
                 category_priority(opportunity.category),
                 claims,
-                u64::from(distance),
                 examined,
             );
             if best.as_ref().is_none_or(|(current, _)| score < *current) {

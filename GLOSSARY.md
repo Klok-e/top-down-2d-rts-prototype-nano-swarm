@@ -225,17 +225,17 @@ _Avoid_: Temporary demand, transient demand, work queue
 The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves its greatest relative shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
 _Avoid_: Population cap, unit quota
 
+**Income**:
+The minerals per second a swarm's Workers gather from Resource Deposits.
+_Avoid_: Mineral production, mining rate
+
 **Spending Capacity**:
-The mineral rate a swarm would spend if its active or needed Production Facilities produced continuously, including their power costs, and its Power Stations kept paying for Charge at their recent rate. Full Charge upkeep counts when the recent rate is unavailable or limited by Charger power, and production from Mineral Surplus never counts.
+The mineral rate a swarm would spend if every operational Production Facility produced continuously, including its power costs, and its Power Stations kept paying for Charge at their recent rate. Full Charge upkeep counts when the recent rate is unavailable or limited by Charger power.
 _Avoid_: Expenditure, consumption rate, burn rate
 
 **Reserve Target**:
 The stockpiled minerals a swarm aims to hold: a tuned number of seconds of its Spending Capacity. Only Source and Sink Stockpiles count toward it, each by how soon its minerals could reach the nearest Production Facility or Power Station: in full within the reserve horizon, in part beyond it. Minerals in Terminal Consumers or cargo are already committed.
 _Avoid_: Mineral reserve, bank, buffer target
-
-**Mineral Surplus**:
-Stockpiled minerals beyond a swarm's Reserve Target and what its Terminal Consumers still await. Once every Nanobot Type's Population Demand is covered, Production Facilities turn it into Defenders.
-_Avoid_: Leftover minerals, excess stock, bank
 
 **Gather Quota**:
 The number of Workers a swarm needs for gathering to cover its Spending Capacity and close the gap to its Reserve Target. It includes one Worker per eligible Gather-painted Resource Deposit, with additional quota limited by Work Positions and Source Stockpile room.
@@ -244,14 +244,18 @@ _Avoid_: Gather demand, worker cap
 **Spare Gathering**:
 Gathering done by existing Workers available after the swarm has staffed quota gathering, construction, and Maintenance.
 
+**Spare Production**:
+Production Facility time that no Population Demand needs. A facility spends it on Defenders, starting each only while every Power Station on its Power Network is at least half full.
+_Avoid_: Surplus production, overproduction
+
 **Haul Quota**:
 The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the most Haulers whose addition raised delivery only in small steps, and only while further additions keep raising delivery on average. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
 _Avoid_: Hauler cap, haul demand
 
 **Production Pressure**:
-Evidence that unmet Population Demand, or a Mineral Surplus that holds steady while every Production Facility produces, warrants another facility. It comes from sustained funded production and enough supply for one more facility, or from a swarm's need to recover when no Production Facility is operational.
+Evidence that a swarm can run another Production Facility: every operational facility has produced without a break for a tuned time while its Gather-painted Resource Deposits have room for the Workers one more facility needs, or no facility is operational and the swarm must recover.
 _Avoid_: Build-zone size, instantaneous deficit
 
 **Production Facility**:
-A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand, turning Mineral Surplus into Defenders once that demand is covered. While powered and producing, or powered while demand or Mineral Surplus awaits it, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle, and those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
+A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand, spending Spare Production on Defenders once that demand is covered. While powered and either producing or waiting to produce for Population Demand or Spare Production, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle, and those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
 _Avoid_: Barracks, factory queue, manual spawner
