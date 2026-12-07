@@ -41,15 +41,35 @@ impl PopulationDemand {
         })
     }
 
-    /// Return the type with the greatest shortage relative to its own demand.
-    /// Equal ratios prefer the larger missing count, then stable type order.
-    pub(crate) fn most_underfilled_type(
+    /// Return the type production serves next: the greatest shortage relative
+    /// to its own demand among Workers and Haulers, and the Defender shortage
+    /// only once both are covered. Defender demand grows with painted Swarm
+    /// Tiles and is seldom met, so ranking Defenders with the types that
+    /// gather and deliver left facilities waiting for minerals.
+    pub(crate) fn production_target(
         &self,
         swarm: SwarmId,
         covered: &HashMap<NanobotType, u32>,
     ) -> Option<NanobotType> {
+        [
+            &[NanobotType::Worker, NanobotType::Hauler][..],
+            &[NanobotType::Defender],
+        ]
+        .into_iter()
+        .find_map(|kinds| self.greatest_relative_shortage(swarm, covered, kinds))
+    }
+
+    /// The type in `kinds` with the greatest shortage relative to its own
+    /// demand. Equal ratios prefer the larger missing count, then the order of
+    /// `kinds`.
+    fn greatest_relative_shortage(
+        &self,
+        swarm: SwarmId,
+        covered: &HashMap<NanobotType, u32>,
+        kinds: &[NanobotType],
+    ) -> Option<NanobotType> {
         let mut best: Option<(u32, u32, NanobotType)> = None;
-        for kind in NanobotType::ALL {
+        for &kind in kinds {
             let desired = self.desired_for(swarm, kind);
             let available = covered.get(&kind).copied().unwrap_or_default();
             let missing = desired.saturating_sub(available);
@@ -302,20 +322,41 @@ mod tests {
 
     #[test]
     fn completely_unstaffed_small_role_beats_partially_staffed_large_role() {
-        let demand = demand_for(&[
-            (NanobotType::Worker, 10),
-            (NanobotType::Hauler, 2),
-            (NanobotType::Defender, 2),
-        ]);
-        let covered = HashMap::from([
-            (NanobotType::Worker, 5),
-            (NanobotType::Hauler, 1),
-            (NanobotType::Defender, 0),
-        ]);
+        let demand = demand_for(&[(NanobotType::Worker, 10), (NanobotType::Hauler, 2)]);
+        let covered = HashMap::from([(NanobotType::Worker, 5), (NanobotType::Hauler, 0)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
+            demand.production_target(SwarmId::PLAYER, &covered),
+            Some(NanobotType::Hauler),
+        );
+    }
+
+    #[test]
+    fn worker_and_hauler_shortages_come_before_a_greater_defender_shortage() {
+        let demand = demand_for(&[
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 5),
+            (NanobotType::Defender, 300),
+        ]);
+        let covered = HashMap::from([
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 4),
+            (NanobotType::Defender, 60),
+        ]);
+        assert_eq!(
+            demand.production_target(SwarmId::PLAYER, &covered),
+            Some(NanobotType::Hauler),
+        );
+
+        let covered = HashMap::from([
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 7),
+            (NanobotType::Defender, 60),
+        ]);
+        assert_eq!(
+            demand.production_target(SwarmId::PLAYER, &covered),
             Some(NanobotType::Defender),
+            "Defenders once Workers and Haulers are covered, excess Haulers included",
         );
     }
 
@@ -325,7 +366,7 @@ mod tests {
         let covered = HashMap::from([(NanobotType::Worker, 5), (NanobotType::Hauler, 2)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
+            demand.production_target(SwarmId::PLAYER, &covered),
             Some(NanobotType::Worker),
         );
     }
@@ -335,7 +376,7 @@ mod tests {
         let demand = demand_for(&[(NanobotType::Worker, 2), (NanobotType::Hauler, 2)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &HashMap::new()),
+            demand.production_target(SwarmId::PLAYER, &HashMap::new()),
             Some(NanobotType::Worker),
         );
     }
@@ -378,9 +419,6 @@ mod tests {
         let demand = demand_for(&[(NanobotType::Worker, 1)]);
         let covered = HashMap::from([(NanobotType::Worker, 1)]);
 
-        assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
-            None,
-        );
+        assert_eq!(demand.production_target(SwarmId::PLAYER, &covered), None,);
     }
 }

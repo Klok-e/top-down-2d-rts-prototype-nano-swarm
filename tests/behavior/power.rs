@@ -17,7 +17,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
-    resources::{ResourceKind, StockpileRole},
+    resources::{ResourceKind, ResourceLedger, StockpileRole},
     tuning::Tuning,
 };
 
@@ -906,6 +906,13 @@ fn spare_production_waits_for_power_and_a_half_full_power_station() {
     app.update();
     assert!(powered(&app, facility));
     assert_eq!(spare(&app), (false, None, false), "the station comes first");
+    assert_eq!(
+        app.world()
+            .resource::<ResourceLedger>()
+            .mineral_starved_facility_ticks_for(SwarmId::PLAYER),
+        0,
+        "waiting for the station is not mineral starvation"
+    );
 
     app.world_mut()
         .get_mut::<PowerStation>(station)

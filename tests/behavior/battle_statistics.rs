@@ -595,9 +595,12 @@ fn battle_samples_distinguish_painted_deposits_that_yield_minerals() {
 
 #[test]
 fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Charge, OwnerSwarm, PopulationDemand, ProductionFacility, SwarmMember,
-        production_facility_pick_target_system,
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{
+            Charge, OwnerSwarm, PopulationDemand, ProductionFacility, SwarmMember,
+            production_facility_pick_target_system,
+        },
+        resources::ResourceLedger,
     };
 
     let mut app = common::sim_app_with_population_demand();
@@ -654,12 +657,21 @@ fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
     assert!((player_sample[0] - 1.0).abs() < 1e-6, "{player_sample:?}");
     assert_eq!(player_sample[1], 1.0);
     assert_eq!(latest_stat_columns(&mut app, 1, &fields), [0.0, 0.0]);
+    let ledger = app.world().resource::<ResourceLedger>();
+    assert_eq!(
+        ledger.mineral_starved_facility_ticks_for(SwarmId::PLAYER),
+        60,
+        "the Haul Quota sees the stalls the statistics count"
+    );
+    let opponent = *app.world().get::<SwarmId>(opponent).unwrap();
+    assert_eq!(ledger.mineral_starved_facility_ticks_for(opponent), 0);
 }
 
 #[test]
 fn waiting_for_spare_production_minerals_is_not_mineral_starvation() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        ProductionFacility, production_facility_pick_target_system,
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{ProductionFacility, production_facility_pick_target_system},
+        resources::ResourceLedger,
     };
 
     let mut app = common::sim_app_with_population_demand();
@@ -683,6 +695,12 @@ fn waiting_for_spare_production_minerals_is_not_mineral_starvation() {
     assert_eq!(
         latest_stat_columns(&mut app, 0, &["mineral_starved_facility_seconds"]),
         [0.0]
+    );
+    assert_eq!(
+        app.world()
+            .resource::<ResourceLedger>()
+            .mineral_starved_facility_ticks_for(SwarmId::PLAYER),
+        0
     );
 }
 

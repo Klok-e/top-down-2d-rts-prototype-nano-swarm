@@ -8,7 +8,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         defender_charge_drain_system, gather_quota, gather_quota_system, gather_worker_slots,
         power_network_system, spending_capacity,
     },
-    resources::{ResourceDeposit, ResourceKind, Stockpile},
+    resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     tuning::Tuning,
 };
 
@@ -492,6 +492,97 @@ fn income_headroom_counts_free_work_positions_up_to_full_loads_of_source_room() 
 }
 
 #[test]
+fn a_deposit_that_turned_a_worker_away_adds_no_income_headroom_for_the_rate_window() {
+    /// The Gather Quota's rate window at 60 ticks per second.
+    const RATE_WINDOW_TICKS: usize = 20 * 60;
+    let (mut app, _, source) = gather_quota_app();
+    let deposit = app
+        .world_mut()
+        .query_filtered::<Entity, With<ResourceDeposit>>()
+        .single(app.world())
+        .unwrap();
+    let headroom = |app: &App| {
+        let quotas = app.world().resource::<GatherQuotas>();
+        (
+            quotas.economy(SwarmId::PLAYER).unwrap().income_headroom,
+            quotas.income_headroom_at(source),
+        )
+    };
+    app.update();
+    let open = headroom(&app);
+    assert!(open.0 > 0.0, "{open:?}");
+
+    app.world_mut()
+        .resource_mut::<GatherQuotas>()
+        .record_turned_away(SwarmId::PLAYER, deposit);
+    for _ in 1..RATE_WINDOW_TICKS {
+        app.update();
+        assert_eq!(headroom(&app), (0.0, 0.0));
+    }
+    app.update();
+    assert_eq!(
+        headroom(&app),
+        open,
+        "the deposit's free Work Positions count again after the window"
+    );
+}
+
+#[test]
+fn a_worker_turned_away_from_a_full_ring_takes_its_deposit_out_of_income_headroom() {
+    use std::f32::consts::TAU;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Commitment, InteractionRegion, RejectedWorkGoal, STOP_THRESHOLD},
+        navigation::BODY_RADIUS,
+    };
+    let (mut app, _, source) = gather_quota_app();
+    let (deposit, transform) = {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(Entity, &Transform), With<ResourceDeposit>>()
+            .single(world)
+            .map(|(entity, transform)| (entity, *transform))
+            .unwrap()
+    };
+    let center = transform.translation.truncate();
+    // Standing bodies on every Work Position of the ring.
+    let work_position_distance = 32.0 + BODY_RADIUS + STOP_THRESHOLD;
+    for step in 0..6 {
+        let blocker = common::spawn_hauler_at(
+            &mut app,
+            center + Vec2::from_angle(step as f32 * TAU / 6.0) * work_position_distance,
+        );
+        app.world_mut()
+            .entity_mut(blocker)
+            .insert(Commitment::Working);
+    }
+    let start = center + Vec2::splat(300.0);
+    let worker = common::spawn_worker_at(&mut app, start);
+    let region = InteractionRegion::deposit(&transform, 32.0).within_cell(IVec2::ZERO);
+    app.world_mut().entity_mut(worker).insert((
+        Commitment::Working,
+        GatherAssignment::new(IVec2::ZERO, deposit),
+        region.movement_from(start),
+    ));
+    let mut turned_away = false;
+    for _ in 0..600 {
+        app.update();
+        if app.world().get::<RejectedWorkGoal>(worker).is_some() {
+            turned_away = true;
+            break;
+        }
+    }
+    assert!(turned_away, "the Worker must find no open Work Position");
+    app.update();
+
+    let quotas = app.world().resource::<GatherQuotas>();
+    assert_eq!(
+        quotas.economy(SwarmId::PLAYER).unwrap().income_headroom,
+        0.0
+    );
+    assert_eq!(quotas.income_headroom_at(source), 0.0);
+}
+
+#[test]
 fn income_headroom_fills_each_source_stockpile_up_to_its_own_room() {
     let (mut app, swarm, source) = gather_quota_app();
     let tuning = app.world().resource::<Tuning>().clone();
@@ -799,6 +890,21 @@ fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
     assert_eq!(desired(&app, NanobotType::Hauler), 1);
 }
 
+/// Paint Defend on rows 1 to 3 of the default grid: 24 Swarm Tiles keep
+/// Defender demand above what one facility produces during these tests, so it
+/// never runs out of demand.
+fn paint_defend_rows(app: &mut App) {
+    for x in -4..4 {
+        for y in 1..4 {
+            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+                IVec2::new(x, y),
+                IntentKind::Defend,
+                SwarmId::PLAYER,
+            ));
+        }
+    }
+}
+
 #[test]
 fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
@@ -807,15 +913,7 @@ fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
 
     let mut app = common::sim_app_with_production();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    // Twenty Defend cells keep Defender demand well above what one facility
-    // produces during the test, so it never goes idle.
-    for x in 0..20 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 2),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
+    paint_defend_rows(&mut app);
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
     // Stock far above the Reserve Target, so there is flow to deliver.
     let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
@@ -863,6 +961,125 @@ fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
         hauler_demand(&app),
         expected,
         "the Haul Quota, not pickup trips, sizes Hauler demand"
+    );
+}
+
+#[test]
+fn a_facility_starved_beside_banked_stock_makes_the_haul_window_delivery_short() {
+    let delivery_short = |stock: u32| {
+        let mut app = common::sim_app_with_production();
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        paint_defend_rows(&mut app);
+        // Defenders are wanted, and no Hauler fills the empty hopper.
+        common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
+        let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), stock, 1_000);
+        app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
+        for _ in 0..HAUL_WINDOW_TICKS * 3 / 2 {
+            app.update();
+        }
+        assert!(
+            app.world()
+                .resource::<ResourceLedger>()
+                .mineral_starved_facility_ticks_for(SwarmId::PLAYER)
+                > 0
+        );
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+            .expect("a window has finished")
+            .delivery_short
+    };
+
+    assert!(delivery_short(1_000), "stock above the Reserve Target");
+    assert!(!delivery_short(0), "nothing banked to deliver");
+}
+
+#[test]
+fn a_window_in_which_the_facility_is_fed_again_is_not_delivery_short() {
+    let mut app = common::sim_app_with_production();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_defend_rows(&mut app);
+    let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
+    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
+    let economy = |app: &App| {
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+    };
+    while economy(&app).is_none() {
+        app.update();
+    }
+    let starved = economy(&app);
+    assert!(starved.unwrap().delivery_short, "the empty hopper's window");
+
+    while economy(&app) == starved {
+        common::fill_facility_input(&mut app, facility);
+        app.update();
+    }
+    assert!(
+        !economy(&app).unwrap().delivery_short,
+        "the earlier window's stalls do not carry over"
+    );
+}
+
+#[test]
+fn the_first_failed_trial_in_a_delivery_short_window_allows_another_step() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Cargo;
+
+    let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .ticks_per_bot = 120;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_defend_rows(&mut app);
+    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
+    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
+    let spawn_busy_haulers = |app: &mut App, count: usize| {
+        for i in 0..count {
+            let hauler = common::spawn_hauler_at(app, Vec2::new(600.0 + 20.0 * i as f32, -600.0));
+            app.world_mut()
+                .entity_mut(hauler)
+                .insert(Cargo::empty(ResourceKind::Minerals));
+        }
+    };
+    let economy = |app: &App| {
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+    };
+    spawn_busy_haulers(&mut app, 8);
+    // The reference window: the facility consumes at its full rate.
+    while economy(&app).is_none() {
+        common::fill_facility_input(&mut app, facility);
+        app.update();
+    }
+    // The trial window: four more Haulers while the hopper is refilled only
+    // every six cycles' time, so delivery falls, the added Haulers fail their
+    // trial, and the facility loses cycles waiting.
+    spawn_busy_haulers(&mut app, 4);
+    let reference = economy(&app).unwrap();
+    for tick in 0.. {
+        if tick % 720 == 0 {
+            common::fill_facility_input(&mut app, facility);
+        }
+        app.update();
+        if economy(&app) != Some(reference) {
+            break;
+        }
+    }
+
+    let trial = economy(&app).unwrap();
+    assert!(
+        0.0 < trial.delivered_rate && trial.delivered_rate < reference.delivered_rate,
+        "{trial:?}"
+    );
+    assert!(trial.delivery_short, "{trial:?}");
+    assert!(
+        trial.haul_quota > trial.haulers,
+        "judgement restarts from every Hauler present, so demand may add more: {trial:?}"
     );
 }
 

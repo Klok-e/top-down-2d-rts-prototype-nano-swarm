@@ -30,6 +30,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Cargo, Commitment, ExtractProgress, GatherAssignment, Health, Nanobot, NanobotType,
         OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
         Swarm, SwarmId, SwarmMember, VelocityComponent, completed_visual_color,
+        source_stockpile_ring_radius,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
@@ -46,15 +47,10 @@ fn plan_completion_tick_budget() -> u32 {
 }
 
 /// Distance the gather worker has to walk to reach the planned
-/// Source Stockpile from the deposit (or back). The demand
-/// system places the planned structure on the placement ring
-/// at `96 world units` from the deposit,
-/// plus a deterministic jitter of up to
-/// `16 world units per axis`, followed by whole-cell snapping. The travel-time math
-/// uses the worst case (ring radius + max jitter) so the
-/// worker has arrived by the time the test checks for the
-/// completed build, regardless of the specific jitter draw.
-const PLANNED_TRAVEL_DISTANCE: f32 = 170.0;
+/// Source Stockpile from the 32-unit deposits these tests use
+/// (or back), at worst, so the worker has arrived by the time the
+/// test checks for the completed build, whatever the jitter draw.
+const PLANNED_TRAVEL_DISTANCE: f32 = common::farthest_source_stockpile_distance(32.0);
 
 /// Ticks of simulation needed for the worker to walk
 /// `distance` world units at the configured speed. The arrival is
@@ -270,15 +266,16 @@ fn gather_assignment_triggers_planned_source_stockpile() {
         "Planned Source Stockpile must live in the same cell as the deposit"
     );
     // Issue #24: the placement algorithm picks a position on
-    // the ring at `SOURCE_STOCKPILE_PLACEMENT_RADIUS` from the
+    // the ring at `source_stockpile_ring_radius` from the
     // deposit, plus a deterministic jitter of up to
     // `SOURCE_STOCKPILE_JITTER_AMPLITUDE`. The test pins the
     // new "inside the gather zone, at the ring distance"
     // contract rather than the v0 "exact offset" contract.
     let ring_distance = (planned_pos - deposit_pos).length();
-    // Per-axis jitter16 plus snap36 changes radial distance by at most74.
-    let min_distance = 22.0;
-    let max_distance = 170.0;
+    let ring = source_stockpile_ring_radius(32.0);
+    let spread = common::farthest_source_stockpile_distance(32.0) - ring;
+    let min_distance = ring - spread;
+    let max_distance = ring + spread;
     assert!(
         ring_distance >= min_distance - 1.0 && ring_distance <= max_distance + 1.0,
         "Planned Source Stockpile must be placed near the placement ring after jitter and whole-cell snapping; \

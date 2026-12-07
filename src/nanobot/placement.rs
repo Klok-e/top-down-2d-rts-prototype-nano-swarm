@@ -28,13 +28,18 @@ use crate::navigation::{CELL_WIDTH, Obstacle, align_structure};
 /// and as the multiplier in [`mix_hash`].
 const SPLITMIX64_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// Distance from the Resource Deposit's center where Source
-/// Stockpile candidates are generated. Picked to keep the
-/// structure inside the deposit's intent grid cell (96 + max
-/// jitter 16 = 112, well within 256 half-cell width) and to
-/// leave a non-trivial gap between the deposit's edge and
-/// the planned structure's edge.
-pub const SOURCE_STOCKPILE_PLACEMENT_RADIUS: f32 = 96.0;
+/// Distance from a Resource Deposit's center where its Source
+/// Stockpile candidates are generated: far enough that a
+/// candidate jittered toward the deposit still keeps
+/// [`SOURCE_STOCKPILE_PADDING`] from the bodies on its Work
+/// Positions. Snapping to a cell can move a candidate closer,
+/// and the obstacle check then rejects it.
+pub const fn source_stockpile_ring_radius(deposit_radius: f32) -> f32 {
+    crate::nanobot::deposit_work_ring_radius(deposit_radius)
+        + SOURCE_STOCKPILE_FOOTPRINT_RADIUS
+        + SOURCE_STOCKPILE_PADDING
+        + 2.0 * SOURCE_STOCKPILE_JITTER_AMPLITUDE
+}
 
 /// Number of candidates generated on the placement ring.
 /// Eight gives a candidate every 45 degrees, which is dense
@@ -43,11 +48,9 @@ pub const SOURCE_STOCKPILE_PLACEMENT_RADIUS: f32 = 96.0;
 pub const SOURCE_STOCKPILE_PLACEMENT_COUNT: usize = 8;
 
 /// Maximum absolute offset (world units) added to a
-/// candidate's ring position by the deterministic jitter.
-/// Picked so that all jittered candidates still land inside
-/// the deposit's intent grid cell (ring radius 96 + jitter
-/// 16 = 112 < 256 half-cell) and so that successive
-/// planning passes do not collapse to the same point.
+/// candidate's ring position by the deterministic jitter,
+/// so that successive planning passes do not collapse to the
+/// same point.
 pub const SOURCE_STOCKPILE_JITTER_AMPLITUDE: f32 = 16.0;
 
 /// Extra space required between Source Stockpile footprints
@@ -570,6 +573,8 @@ mod tests {
     use super::*;
 
     const EPS: f32 = 1e-3;
+    /// A placement ring for the pure algorithm's tests.
+    const RING_RADIUS: f32 = 96.0;
 
     fn nearest_site(
         cells: &[IVec2],
@@ -874,7 +879,7 @@ mod tests {
             &gather_cells,
             &[],
             haul,
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             0.0,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -902,7 +907,7 @@ mod tests {
             &gather_cells,
             &obstacles,
             haul,
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             SOURCE_STOCKPILE_JITTER_AMPLITUDE,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -913,7 +918,7 @@ mod tests {
             &gather_cells,
             &obstacles,
             haul,
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             SOURCE_STOCKPILE_JITTER_AMPLITUDE,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -933,7 +938,7 @@ mod tests {
             &[],
             &[],
             Vec2::new(1.0, 0.0),
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             0.0,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -957,7 +962,7 @@ mod tests {
             &[IVec2::new(5, 5)],
             &[],
             Vec2::new(1.0, 0.0),
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             0.0,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -974,7 +979,7 @@ mod tests {
         // than pick an overlapping fallback.
         let deposit = Vec2::new(256.0, 256.0);
         let gather_cells = vec![IVec2::new(0, 0)];
-        let radius = SOURCE_STOCKPILE_PLACEMENT_RADIUS;
+        let radius = RING_RADIUS;
         let count = SOURCE_STOCKPILE_PLACEMENT_COUNT;
         let obstacles: Vec<Obstacle> = placement_angles(count)
             .into_iter()
@@ -1010,7 +1015,7 @@ mod tests {
             &gather_cells,
             &[],
             Vec2::new(1.0, 0.0),
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             0.0,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -1037,7 +1042,7 @@ mod tests {
             &gather_cells,
             &[],
             Vec2::ZERO,
-            SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+            RING_RADIUS,
             SOURCE_STOCKPILE_PLACEMENT_COUNT,
             0.0,
             SOURCE_STOCKPILE_FOOTPRINT_RADIUS,

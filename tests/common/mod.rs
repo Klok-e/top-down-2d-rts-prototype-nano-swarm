@@ -354,6 +354,18 @@ pub fn cell_world_center(cell: IVec2) -> Vec2 {
     top_down_2d_rts_prototype_nano_swarm::ai::get_world_from_zone(cell)
 }
 
+/// Farthest from a Resource Deposit's center that a Source Stockpile planned
+/// for it can stand: its placement ring plus the jitter and the whole-cell
+/// snap along both axes.
+pub const fn farthest_source_stockpile_distance(deposit_radius: f32) -> f32 {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{SOURCE_STOCKPILE_JITTER_AMPLITUDE, source_stockpile_ring_radius},
+        navigation::CELL_WIDTH,
+    };
+    source_stockpile_ring_radius(deposit_radius)
+        + std::f32::consts::SQRT_2 * (SOURCE_STOCKPILE_JITTER_AMPLITUDE + CELL_WIDTH / 2.0)
+}
+
 /// Return the generic presentation child owned by a nanobot gameplay root.
 pub fn nanobot_visual_child(world: &World, root: Entity) -> Entity {
     world

@@ -12,8 +12,9 @@
 //!
 //! ```text
 //!   Idle (no current_target)
-//!      -> pick the greatest relative typed shortage, or a spare
-//!         Defender once every shortage is covered
+//!      -> pick the greatest relative Worker or Hauler shortage, then the
+//!         Defender shortage, or a spare Defender once every shortage is
+//!         covered
 //!      -> try consume material from the facility hopper
 //!      -> on success: Working (current_target set, progress=0)
 //!      -> on failure: remain Idle
@@ -556,7 +557,7 @@ pub fn production_facility_pick_target_system(
         let counts = available_by_swarm
             .entry(owner_id)
             .or_insert_with(|| count_swarm_nanobots_by_type(owner_id, &nanobots));
-        let target = population_demand.most_underfilled_type(owner_id, counts);
+        let target = population_demand.production_target(owner_id, counts);
         if !facility.demand_waiting || restart.remaining.is_some() {
             let missing = NanobotType::ALL
                 .into_iter()
@@ -606,6 +607,7 @@ pub fn production_facility_pick_target_system(
             }
             // Spare Production is optional, so waiting for it starves nothing.
             if !spare {
+                ledger.record_mineral_starved_facility_tick(owner_id);
                 if let Some(counters) = counters.as_deref_mut() {
                     counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
                 }

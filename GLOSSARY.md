@@ -169,7 +169,7 @@ A limited amount of useful work available at a resource, build site, or threat. 
 _Avoid_: Hard assignment slot, infinite work stack
 
 **Work Position**:
-The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel.
+The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel. The Work Positions side by side around a Resource Deposit form its work ring.
 
 **Dumb Autonomy**:
 Nanobots are aware of player-painted intent globally, but execute it through simple scoring rather than optimal assignment. Their limitations create player-facing pressure through congestion, travel time, carrying capacity, production ordering, and over/under-painting rather than through failing to notice commands.
@@ -222,7 +222,7 @@ One-off work a swarm has queued: Planned Structures to build, structures to main
 _Avoid_: Temporary demand, transient demand, work queue
 
 **Population Demand**:
-The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves its greatest relative shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
+The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
 _Avoid_: Population cap, unit quota
 
 **Income**:
@@ -249,7 +249,7 @@ Production Facility time that no Population Demand needs. A facility spends it o
 _Avoid_: Surplus production, overproduction
 
 **Haul Quota**:
-The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the most Haulers whose addition raised delivery only in small steps, and only while further additions keep raising delivery on average. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
+The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the most Haulers whose addition raised delivery only in small steps, and only while further additions keep raising delivery on average. Added Haulers that fail while its Production Facilities wait for minerals in their hoppers, with its stock above the Reserve Target, are judged once more, once each time the facilities start waiting. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
 _Avoid_: Hauler cap, haul demand
 
 **Production Pressure**:

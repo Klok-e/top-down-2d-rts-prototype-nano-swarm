@@ -4,6 +4,8 @@ status: accepted
 
 # Spend Spare Production on Defenders and expansion
 
+[ADR 0062](0062-keep-source-stockpiles-off-the-work-ring.md) counts no free Work Positions at a deposit that turned a Worker away within the last 20 s.
+
 Production Facilities idled once every Nanobot Type's Population Demand was covered, and Spending Capacity counted only facilities serving that demand, so the economy shrank to fit idle facilities. In a Sandbox swarm whose demand was covered, Spending Capacity was its Charge upkeep of about 1.6 minerals per second: the Gather Quota sat at its floor of 2 Workers, Income stayed at 2.6 to 2.8 minerals per second, and its Power Station ran empty in 15 of 40 snapshots. In AI Battles, swarms banked 300 to 550 minerals instead, about ten times their Reserve Target, while their Income of 3.3 to 3.8 minerals per second outran their one facility's spending of about 3 per second. None built a second: [ADR 0041](0041-require-funded-production-and-spare-delivery-for-expansion.md)'s expansion check needs recent gathering to supply every facility plus a new one, and its Haulers were never idle long enough to count.
 
 - **Spare Production.** Once every type's demand is covered, a facility makes a Defender whenever its hopper holds a cycle's cost. A cycle under way finishes when real demand returns, and the next cycle serves that demand.

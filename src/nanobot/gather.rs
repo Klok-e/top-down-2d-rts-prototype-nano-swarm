@@ -26,7 +26,7 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use crate::navigation::{AccessStatus, ConnectivityStatus, Navigation, Obstacle, RouteGoal};
 use bevy::prelude::*;
 
-use crate::nanobot::InteractionRegion;
+use crate::nanobot::{InteractionRegion, deposit_work_ring_radius};
 
 use crate::ZONE_BLOCK_SIZE;
 use crate::ai::get_world_from_zone;
@@ -37,7 +37,7 @@ use crate::nanobot::cargo::{Cargo, LogisticsReservation};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember};
 use crate::nanobot::placement::{
     SOURCE_STOCKPILE_FOOTPRINT_RADIUS, SOURCE_STOCKPILE_JITTER_AMPLITUDE, SOURCE_STOCKPILE_PADDING,
-    SOURCE_STOCKPILE_PLACEMENT_COUNT, SOURCE_STOCKPILE_PLACEMENT_RADIUS,
+    SOURCE_STOCKPILE_PLACEMENT_COUNT, source_stockpile_ring_radius,
 };
 use crate::nanobot::production::OwnerSwarm;
 use crate::nanobot::{
@@ -47,16 +47,6 @@ use crate::nanobot::{
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::structure_sprites::StructureSprites;
 use crate::tuning::Tuning;
-
-/// World-space offset from a Resource Deposit's center where
-/// the Source Stockpile demand system places a new
-/// `PlannedStructure`. Picked so the planned structure's
-/// footprint (`PLANNED_STRUCTURE_FOOTPRINT` = 64) does not
-/// overlap the deposit's circle (default radius 32): the
-/// planned structure's centre is 96 units from the deposit's
-/// centre, leaving a 32-unit gap between the deposit's edge
-/// and the planned structure's edge.
-pub const SOURCE_STOCKPILE_OFFSET: Vec2 = Vec2::new(96.0, 0.0);
 
 /// Backwards-compatible name for shared physical worker cargo.
 pub type WorkerLoad = Cargo;
@@ -676,19 +666,12 @@ pub(crate) fn find_deposit_source_stockpile_placement(
     haul_direction: Vec2,
     accepts: impl FnMut(Vec2) -> bool,
 ) -> Option<Vec2> {
-    let required_clearance =
-        deposit_radius + SOURCE_STOCKPILE_FOOTPRINT_RADIUS + SOURCE_STOCKPILE_PADDING;
-    let placement_radius = if required_clearance > SOURCE_STOCKPILE_PLACEMENT_RADIUS {
-        required_clearance + SOURCE_STOCKPILE_JITTER_AMPLITUDE * 2.0
-    } else {
-        SOURCE_STOCKPILE_PLACEMENT_RADIUS
-    };
     crate::nanobot::placement::find_source_stockpile_placement_accepting(
         deposit_pos,
         gather_cells,
         obstacles,
         haul_direction,
-        placement_radius,
+        source_stockpile_ring_radius(deposit_radius),
         SOURCE_STOCKPILE_PLACEMENT_COUNT,
         SOURCE_STOCKPILE_JITTER_AMPLITUDE,
         SOURCE_STOCKPILE_FOOTPRINT_RADIUS,
@@ -742,11 +725,13 @@ pub(crate) fn find_deposit_source_stockpile_placement(
 /// [`find_source_stockpile_placement`]. See that function
 /// and the `nanobot::placement` module docs for the full
 /// algorithm; in short, candidates are generated on a ring
-/// at [`SOURCE_STOCKPILE_PLACEMENT_RADIUS`] from the
+/// at [`source_stockpile_ring_radius`] from the
 /// deposit, jittered deterministically, filtered by
 /// Gather-Zone containment and overlap (with
 /// [`SOURCE_STOCKPILE_PADDING`]), and scored by alignment
-/// with the expected haul direction. When every candidate
+/// with the expected haul direction. Every deposit's work
+/// ring counts as an obstacle, so a Source Stockpile leaves
+/// all Work Positions open. When every candidate
 /// is rejected, no planned structure is created and the
 /// demand is retried on a later tick.
 ///
@@ -804,14 +789,16 @@ pub fn source_stockpile_demand_system(
         ) {
             continue;
         }
-        // Reserve actual deposit circles and scaled structure rectangles,
-        // including structures planned earlier in this tick.
+        // Reserve each deposit with the Workers on its Work Positions, and
+        // scaled structure rectangles, including structures planned earlier
+        // in this tick.
         let mut obstacles: Vec<Obstacle> = Vec::new();
-        obstacles.extend(
-            deposits
-                .iter()
-                .map(|(deposit, t)| Obstacle::deposit(t.translation.truncate(), deposit.radius)),
-        );
+        obstacles.extend(deposits.iter().map(|(deposit, t)| {
+            Obstacle::deposit(
+                t.translation.truncate(),
+                deposit_work_ring_radius(deposit.radius),
+            )
+        }));
         obstacles.extend(stockpiles.iter().map(|(_, t, ..)| Obstacle::structure(t)));
         obstacles.extend(planned.iter().map(|(_, t, _)| Obstacle::structure(t)));
         obstacles.extend(facility_obstacles.iter().map(Obstacle::structure));

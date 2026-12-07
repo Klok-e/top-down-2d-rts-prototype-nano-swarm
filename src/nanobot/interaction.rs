@@ -5,6 +5,15 @@ use bevy::prelude::*;
 use super::{DirectMovementComponent, STOP_THRESHOLD};
 use crate::navigation::{BODY_RADIUS, CELL_WIDTH, Obstacle};
 
+/// Farthest a working body's center stands from the surface it works on.
+const WORK_REACH: f32 = BODY_RADIUS + 2.0 * STOP_THRESHOLD;
+
+/// Radius of the circle a deposit of `radius` fills together with the bodies
+/// standing on its Work Positions.
+pub const fn deposit_work_ring_radius(radius: f32) -> f32 {
+    radius + WORK_REACH + BODY_RADIUS
+}
+
 /// A body's center must lie outside the footprint and within four world units
 /// of contact. Approaches leave two units beyond the body clearance bound,
 /// allowing the movement stopping tolerance without entering the footprint.
@@ -80,8 +89,12 @@ impl InteractionRegion {
             return None;
         };
         let (min, max) = Self::tile_bounds(cell);
-        let inner = radius + BODY_RADIUS;
-        Some((min, max, self.center, [inner, inner + 2.0 * STOP_THRESHOLD]))
+        Some((
+            min,
+            max,
+            self.center,
+            [radius + BODY_RADIUS, radius + WORK_REACH],
+        ))
     }
 
     /// True only while the entire body is outside and its surface can reach work.
@@ -89,8 +102,7 @@ impl InteractionRegion {
         let (distance, _, _) = self.surface(position);
         self.cell
             .is_none_or(|cell| super::world_to_cell(position) == cell)
-            && (BODY_RADIUS - 0.001..=BODY_RADIUS + 2.0 * STOP_THRESHOLD + 0.001)
-                .contains(&distance)
+            && (BODY_RADIUS - 0.001..=WORK_REACH + 0.001).contains(&distance)
     }
 
     /// Closest exterior work position; an interior start exits through its nearest edge.

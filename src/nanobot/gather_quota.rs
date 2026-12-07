@@ -41,7 +41,8 @@ pub struct SwarmEconomy {
     pub gather_quota: u32,
     /// Income per second that Workers in the free Work Positions of the
     /// swarm's Gather-painted deposits could add, as far as the room in the
-    /// Source Stockpiles beside them allows.
+    /// Source Stockpiles beside them allows. A deposit that turned one of the
+    /// swarm's Workers away within the rate window has no free Work Position.
     pub income_headroom: f32,
 }
 
@@ -57,11 +58,19 @@ pub struct GatherQuotas {
     /// The part of [`SwarmEconomy::income_headroom`] each Source Stockpile's
     /// room takes.
     income_headroom: BTreeMap<Entity, f32>,
+    /// The tick each deposit last turned one of a swarm's Workers away.
+    turned_away: BTreeMap<(SwarmId, Entity), u64>,
 }
 
 impl GatherQuotas {
     pub fn economy(&self, swarm: SwarmId) -> Option<SwarmEconomy> {
         self.swarms.get(&swarm).copied()
+    }
+
+    /// Records that `deposit` had no open Work Position for one of `swarm`'s
+    /// Workers.
+    pub fn record_turned_away(&mut self, swarm: SwarmId, deposit: Entity) {
+        self.turned_away.insert((swarm, deposit), self.tick);
     }
 
     /// Income per second free Work Positions could bring to `stockpile`.
@@ -479,10 +488,12 @@ pub fn gather_quota_system(
         rates,
         charge,
         income_headroom,
+        turned_away,
         ..
     } = &mut *quotas;
     swarms.clear();
     income_headroom.clear();
+    turned_away.retain(|_, then| tick.saturating_sub(*then) < RATE_WINDOW_TICKS);
     rates.retain(|swarm, _| live_swarms.contains(swarm));
     charge.retain(|swarm, _| live_swarms.contains(swarm));
     let charge_window = charge_cycle_ticks(&tuning);
@@ -532,10 +543,12 @@ pub fn gather_quota_system(
         // beside its deposit, and a Source beside several deposits shares its
         // room among them. Deposits with the fewest Sources fill first, each
         // from the Sources beside the fewest deposits, so shared room goes
-        // where nothing else can take the loads.
+        // where nothing else can take the loads. A deposit that just turned
+        // a Worker away showed its ring has fewer positions than it counts.
         let mut swarm_headroom = 0.0;
         let mut filling = deposits
             .iter()
+            .filter(|(deposit, _)| !turned_away.contains_key(&(swarm, **deposit)))
             .filter_map(|(deposit, slots)| {
                 let sources = deposit_sources.get(&(swarm, *deposit))?;
                 Some((sources.len(), *deposit, *slots, sources))

@@ -74,6 +74,40 @@ fn facility_commits_to_real_workload_demand_and_consumes_its_hopper() {
 }
 
 #[test]
+fn a_worker_shortage_comes_before_a_larger_defender_shortage() {
+    let mut app = common::sim_app_with_production();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    add_gather_work(&mut app, IVec2::ZERO);
+    // Twenty-four Defend cells ask for more Defenders than Workers, and none
+    // of either exists, so both shortages are whole.
+    for x in -4..4 {
+        for y in 1..4 {
+            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+                IVec2::new(x, y),
+                IntentKind::Defend,
+                SwarmId::PLAYER,
+            ));
+        }
+    }
+    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
+
+    app.update();
+
+    let demand = app.world().resource::<PopulationDemand>();
+    assert!(
+        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender)
+            > demand.desired_for(SwarmId::PLAYER, NanobotType::Worker)
+    );
+    assert_eq!(
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target,
+        Some(NanobotType::Worker),
+    );
+}
+
+#[test]
 fn funded_cycle_retains_its_type_and_produces_an_owned_nanobot() {
     let mut app = common::sim_app_with_production();
     app.init_resource::<BattleCounters>();

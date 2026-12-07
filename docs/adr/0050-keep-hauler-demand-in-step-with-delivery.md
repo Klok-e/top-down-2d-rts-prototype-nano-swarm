@@ -1,10 +1,10 @@
 ---
-status: superseded in part by ADR-0058
+status: superseded in part by ADR-0058 and ADR-0061
 ---
 
 # Keep Hauler demand in step with delivery
 
-[ADR 0058](0058-size-the-work-backlog-by-time.md) replaces the count of each terminal's free room in whole Hauler loads: Haulers beyond the Haul Quota now deliver the minerals owed within the backlog horizon.
+[ADR 0058](0058-size-the-work-backlog-by-time.md) replaces the count of each terminal's free room in whole Hauler loads: Haulers beyond the Haul Quota now deliver the minerals owed within the backlog horizon. [ADR 0061](0061-build-workers-and-haulers-before-defenders.md) judges a failed trial once more from a window in which Production Facilities lost a production cycle waiting for minerals in their hoppers while stock was above the Reserve Target, once each time they start waiting.
 
 Haulers outnumbered Workers three to five times by mid-game, 32 to 51 per swarm at fifteen minutes, and banked minerals turned into Haulers instead of Defenders. Two parts of Hauler Population Demand grew without raising delivery.
 

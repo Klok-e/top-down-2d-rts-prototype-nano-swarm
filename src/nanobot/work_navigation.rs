@@ -231,6 +231,7 @@ pub fn move_velocity_system(
         Option<&super::ClearingEvacuation>,
         Option<&TrafficYield>,
         Option<&mut super::RegionalLease>,
+        Option<&super::GatherAssignment>,
     )>,
     bodies: Query<(Entity, &Transform, TransitBody), With<super::Nanobot>>,
     waiting: Query<&DirectMovementComponent, With<WaitingForWork>>,
@@ -239,6 +240,7 @@ pub fn move_velocity_system(
     navigation: Res<crate::navigation::Navigation>,
     time: Res<Time<Fixed>>,
     engagements: Option<Res<DefenderEngagements>>,
+    mut gather_quotas: Option<ResMut<super::GatherQuotas>>,
 ) {
     use crate::navigation::{
         ConnectivityStatus, DirectRoutePolicy, MovementPlan, RouteGoal, RoutePriority, RouteStatus,
@@ -347,7 +349,7 @@ pub fn move_velocity_system(
         if route.forecast_distance <= 0.0 {
             continue;
         }
-        let Ok((_, order, transform, _, _, _, None, None, _)) = bots.get(entity) else {
+        let Ok((_, order, transform, _, _, _, None, None, _, _)) = bots.get(entity) else {
             continue;
         };
         let Some(motion) = body_motion(entity).filter(|motion| !motion.combat_controlled) else {
@@ -390,6 +392,7 @@ pub fn move_velocity_system(
             evacuation,
             yielding,
             lease,
+            gather,
         )) = bots.get_mut(entity)
         else {
             continue;
@@ -564,6 +567,12 @@ pub fn move_velocity_system(
                         },
                     ));
                 } else {
+                    if region.deposit_tile_band().is_some()
+                        && let (Some(gather), Some(member), Some(quotas)) =
+                            (gather, member, gather_quotas.as_deref_mut())
+                    {
+                        quotas.record_turned_away(member.0, gather.deposit);
+                    }
                     commands
                         .entity(entity)
                         .insert((
