@@ -9,7 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, Charger, HaulerAssignment, LogisticsReservation, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructurePlugin, SwarmId, configure_structure_paint,
+        PlannedStructure, PlannedStructurePlugin, PowerStation, SwarmId, configure_structure_paint,
         reconcile_economy_tuning, reconcile_logistics_tuning,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
@@ -70,15 +70,23 @@ fn haul_app() -> App {
     app
 }
 
+fn carrying_nothing(app: &mut App) -> bool {
+    let world = app.world_mut();
+    world
+        .query::<&Cargo>()
+        .iter(world)
+        .all(|cargo| cargo.amount == 0)
+}
+
 #[test]
 fn haulers_deliver_a_build_cost_before_a_worker_builds_and_completion_uses_it_up() {
     let mut app = haul_app();
     let (source, plan) = charger_plan_with_supply(&mut app);
 
-    for _ in 0..3000 {
+    for _ in 0..6000 {
         app.update();
         assert_no_unpaid_construction(&mut app);
-        if app.world().get::<Charger>(plan).is_some() {
+        if app.world().get::<Charger>(plan).is_some() && carrying_nothing(&mut app) {
             break;
         }
     }
@@ -90,7 +98,7 @@ fn haulers_deliver_a_build_cost_before_a_worker_builds_and_completion_uses_it_up
     assert_eq!(
         app.world().get::<Stockpile>(source).unwrap().amount,
         10,
-        "a Hauler brought exactly the Build Cost"
+        "a Hauler took a full load, paid exactly the Build Cost and returned the rest"
     );
     assert_eq!(
         swarm_minerals(&app),
@@ -104,6 +112,87 @@ fn haulers_deliver_a_build_cost_before_a_worker_builds_and_completion_uses_it_up
             .construction_minerals_spent,
         10
     );
+}
+
+#[test]
+fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_rest() {
+    let mut app = haul_app();
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.hauler_transfer_per_pulse = 5;
+        tuning.logistics.material_work_ticks = 5;
+    }
+    let tuning = app.world().resource::<Tuning>().clone();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let plan_cell = IVec2::new(2, 0);
+    let plan_center = common::cell_world_center(plan_cell);
+    let source = common::spawn_owned_source(
+        &mut app,
+        swarm,
+        plan_center - Vec2::new(400.0, 0.0),
+        100,
+        150,
+    );
+    app.world_mut().resource_mut::<ResourceLedger>().add_for(
+        SwarmId::PLAYER,
+        ResourceKind::Minerals,
+        100,
+    );
+    let hauler = common::spawn_hauler_at(&mut app, plan_center - Vec2::new(350.0, 80.0));
+    let plan =
+        common::spawn_planned_structure_of_kind_at_cell(&mut app, plan_cell, PlannedKind::Charger);
+    let mut entity = app.world_mut().entity_mut(plan);
+    entity.insert(OwnerSwarm(swarm));
+    let mut state = entity.get_mut::<PlannedStructure>().unwrap();
+    *state = state.with_mineral_cost(3);
+
+    let mut claim = None;
+    for _ in 0..600 {
+        app.update();
+        claim = app.world().get::<LogisticsReservation>(hauler).copied();
+        if claim.is_some() {
+            break;
+        }
+    }
+    let claim = claim.expect("the Hauler took the Build Cost delivery");
+    let load = tuning.logistics.hauler_carry_capacity;
+    assert_eq!(
+        (claim.destination, claim.amount, claim.destination_remaining),
+        (plan, load, 3),
+        "a full load, of which the plan claims only its Build Cost"
+    );
+
+    // A Power Station beyond the plan has room for part of the rest.
+    let station_room = 10;
+    let station = common::spawn_power_station(
+        &mut app,
+        swarm,
+        plan_center + Vec2::new(300.0, 0.0),
+        tuning.power.power_station_capacity - station_room,
+    );
+    let mut loaded = false;
+    for _ in 0..3000 {
+        app.update();
+        let cargo = app.world().get::<Cargo>(hauler).map(|cargo| cargo.amount);
+        loaded |= cargo.is_some_and(|amount| amount > 0);
+        if loaded && cargo.is_none() {
+            break;
+        }
+    }
+
+    let world = app.world();
+    assert_eq!(world.get::<PlannedStructure>(plan).unwrap().minerals(), 3);
+    assert_eq!(
+        world.get::<PowerStation>(station).unwrap().amount,
+        tuning.power.power_station_capacity,
+        "the rest topped up the next terminal with room"
+    );
+    assert_eq!(
+        world.get::<Stockpile>(source).unwrap().amount,
+        100 - 3 - station_room,
+        "what no terminal could take went back to a Stockpile"
+    );
+    assert_eq!(swarm_minerals(&app), 100, "carried minerals were not lost");
 }
 
 #[test]
@@ -128,14 +217,9 @@ fn a_hauler_bound_for_a_cancelled_plan_returns_its_load() {
     assert!(loaded, "a Hauler set off with the plan's minerals");
 
     app.world_mut().entity_mut(plan).despawn();
-    for _ in 0..2000 {
+    for _ in 0..4000 {
         app.update();
-        let world = app.world_mut();
-        if world
-            .query::<&Cargo>()
-            .iter(world)
-            .all(|cargo| cargo.amount == 0)
-        {
+        if carrying_nothing(&mut app) {
             break;
         }
     }

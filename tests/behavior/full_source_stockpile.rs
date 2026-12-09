@@ -35,8 +35,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         ExtractProgress, GatherAssignment, OwnerSwarm, PlannedKind, PlannedStructure,
-        SOURCE_STOCKPILE_JITTER_AMPLITUDE, SOURCE_STOCKPILE_PLACEMENT_COUNT,
-        SOURCE_STOCKPILE_PLACEMENT_RADIUS, SwarmId, WorkerLoad,
+        SOURCE_STOCKPILE_PLACEMENT_COUNT, SwarmId, WorkerLoad, source_stockpile_ring_radius,
     },
     resources::{ResourceKind, Stockpile},
 };
@@ -56,18 +55,11 @@ fn plan_completion_tick_budget() -> u32 {
 const BOT_SPEED: f32 = 5.0;
 
 /// Distance the gather worker has to walk to reach the
-/// planned Source Stockpile from the deposit (or back).
-/// The demand system places the planned structure on the
-/// placement ring at
-/// [`SOURCE_STOCKPILE_PLACEMENT_RADIUS`] from the
-/// deposit, plus a deterministic jitter of up to
-/// [`SOURCE_STOCKPILE_JITTER_AMPLITUDE`]. The
-/// travel-time math uses the worst case so the worker
-/// has arrived by the time the test checks for the
-/// completed build, regardless of the specific jitter
-/// draw.
-const PLANNED_TRAVEL_DISTANCE: f32 =
-    SOURCE_STOCKPILE_PLACEMENT_RADIUS + SOURCE_STOCKPILE_JITTER_AMPLITUDE;
+/// planned Source Stockpile from the 32-unit deposits these
+/// tests use (or back), at worst, so the worker has arrived
+/// by the time the test checks for the completed build,
+/// whatever the jitter draw.
+const PLANNED_TRAVEL_DISTANCE: f32 = common::farthest_source_stockpile_distance(32.0);
 
 /// Ticks of simulation needed for the worker to walk
 /// `distance` world units at `BOT_SPEED`. The arrival
@@ -313,7 +305,7 @@ fn no_valid_placement_with_full_stockpile_creates_no_plan() {
     // usable built stockpile) nor deliver (no usable
     // destination).
     let count = SOURCE_STOCKPILE_PLACEMENT_COUNT;
-    let radius = SOURCE_STOCKPILE_PLACEMENT_RADIUS;
+    let radius = source_stockpile_ring_radius(32.0);
     for i in 0..count {
         let angle = i as f32 * (TAU / count as f32);
         let pos = deposit_pos + Vec2::new(angle.cos() * radius, angle.sin() * radius);

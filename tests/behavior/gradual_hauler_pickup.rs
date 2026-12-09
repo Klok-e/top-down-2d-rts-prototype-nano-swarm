@@ -712,22 +712,17 @@ fn same_tick_reroutes_cannot_overbook_replacement_capacity() {
                 .unwrap()
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        claims
-            .iter()
-            .filter(|claim| claim.destination == replacement)
-            .map(|claim| claim.destination_remaining)
-            .sum::<u32>(),
-        10,
+    assert!(
+        claims.iter().all(|claim| claim.destination == replacement),
+        "each Hauler unloads what fits at the nearest room",
     );
     assert_eq!(
         claims
             .iter()
-            .filter(|claim| claim.destination != replacement)
             .map(|claim| claim.destination_remaining)
             .sum::<u32>(),
-        0,
-        "hauler with no replacement releases old destination claim",
+        15,
+        "the two loads share the replacement's room without overbooking it",
     );
 }
 

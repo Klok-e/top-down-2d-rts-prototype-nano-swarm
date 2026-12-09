@@ -550,9 +550,7 @@ fn hauler_ignores_facility_whose_owner_is_not_a_swarm() {
 }
 
 #[test]
-fn hauler_reserves_partial_facility_leg_when_hopper_has_less_space_than_capacity() {
-    // Exact destination reservations let a hauler carry only what the
-    // facility can accept instead of waiting for a full-capacity trip.
+fn hauler_takes_a_full_load_but_claims_only_the_hoppers_room() {
     let mut app = build_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let sink_pos = Vec2::new(100.0, 0.0);
@@ -585,7 +583,18 @@ fn hauler_reserves_partial_facility_leg_when_hopper_has_less_space_than_capacity
         .expect("partial destination capacity still creates a logistics leg");
     assert_eq!(reservation.source, source);
     assert_eq!(reservation.destination, facility);
-    assert_eq!(reservation.amount, 10);
+    assert_eq!(
+        reservation.amount,
+        app.world()
+            .resource::<Tuning>()
+            .logistics
+            .hauler_carry_capacity,
+        "the pickup holds a full load, so the Hauler takes one"
+    );
+    assert_eq!(
+        reservation.destination_remaining, 10,
+        "the hopper's room is all it claims there"
+    );
 }
 
 /// A swarm with a stocked sink, a full producing facility, and one idle hauler.
@@ -625,34 +634,42 @@ fn full_producing_facility_app_with_waiting_loads(loads: u32) -> (App, Entity, E
 }
 
 /// Run until the hauler carries a queued delivery for `facility`, then let it
-/// reach the facility and wait there.
-fn queue_delivery_at_full_facility(app: &mut App, facility: Entity, hauler: Entity) -> u32 {
+/// reach the facility and wait there. Returns what it carries and what it
+/// claims at the facility.
+fn queue_delivery_at_full_facility(app: &mut App, facility: Entity, hauler: Entity) -> (u32, u32) {
     let mut queued = None;
     for _ in 0..600 {
         app.update();
         let reservation = app.world().get::<LogisticsReservation>(hauler).copied();
         let cargo = app.world().get::<Cargo>(hauler).map_or(0, |c| c.amount);
-        if reservation.is_some_and(|r| r.destination == facility && r.source_remaining == 0)
+        if let Some(reservation) = reservation
+            && reservation.destination == facility
+            && reservation.source_remaining == 0
             && cargo > 0
         {
-            queued = Some(cargo);
+            queued = Some((cargo, reservation.destination_remaining));
             break;
         }
     }
-    let carried = queued.expect("a full producing facility accepts one queued cycle");
+    let queued = queued.expect("a full producing facility accepts one queued cycle");
     for _ in 0..300 {
         app.update();
     }
-    carried
+    queued
 }
 
 #[test]
 fn hauler_queues_a_cycle_for_a_full_producing_facility_and_unloads_after_it_drains() {
     let (mut app, facility, hauler) = full_producing_facility_app();
-    let cost = app.world().resource::<Tuning>().production.cost_per_bot;
+    let tuning = app.world().resource::<Tuning>();
+    let (cost, capacity) = (
+        tuning.production.cost_per_bot,
+        tuning.logistics.hauler_carry_capacity,
+    );
 
-    let carried = queue_delivery_at_full_facility(&mut app, facility, hauler);
-    assert_eq!(carried, cost, "the queued claim is one production cycle");
+    let (carried, claimed) = queue_delivery_at_full_facility(&mut app, facility, hauler);
+    assert_eq!(carried, capacity, "the Hauler took a full load");
+    assert_eq!(claimed, cost, "the queued claim is one production cycle");
     let hopper = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(
         hopper.input_amount, hopper.input_capacity,

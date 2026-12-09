@@ -6,6 +6,9 @@
         pressure_ticks: 60,
         reserve_seconds: 10.0,
         gather_rate_fallback: 0.3,
+        backlog_horizon_seconds: 30.0,
+        backlog_travel_seconds: 2.0,
+        saturation_seconds: 60.0,
     ),
     construction: (
         work_ticks: 300,

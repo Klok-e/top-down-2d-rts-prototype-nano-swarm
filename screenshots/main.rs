@@ -106,6 +106,10 @@ fn main() -> std::process::ExitCode {
             run(match_banner::hud_attack_and_wipeout)
         })
         .with_ignored_flag(true),
+        Trial::test("hud_spare_production", || {
+            run(match_banner::hud_spare_production)
+        })
+        .with_ignored_flag(true),
         Trial::test("scenario_menu", || run(scenario_menu::scenario_menu)).with_ignored_flag(true),
         Trial::test("tuning_panel", || {
             harness::run_screenshot_test_at_size(tuning_panel::tuning_panel, (800, 600))

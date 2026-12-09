@@ -33,6 +33,10 @@ mod common;
 
 const CELL_SIZE: f32 = ZONE_BLOCK_SIZE;
 
+/// Where these tests put a Source Stockpile by hand, clear of a 32-unit
+/// deposit.
+const SOURCE_STOCKPILE_OFFSET: Vec2 = Vec2::new(96.0, 0.0);
+
 fn build_app() -> App {
     common::sim_app_with_gather()
 }
@@ -58,12 +62,8 @@ fn worker_extracts_one_unit_after_one_material_work_interval() {
             radius: 32.0,
         },
     );
-    let _stockpile = common::spawn_stockpile(
-        &mut app,
-        deposit_pos + top_down_2d_rts_prototype_nano_swarm::nanobot::SOURCE_STOCKPILE_OFFSET,
-        0,
-        1000,
-    );
+    let _stockpile =
+        common::spawn_stockpile(&mut app, deposit_pos + SOURCE_STOCKPILE_OFFSET, 0, 1000);
     let worker = common::spawn_worker_at(&mut app, deposit_pos - Vec2::new(68.0, 0.0));
 
     // Pre-seed a GatherAssignment so the test isolates extraction
@@ -427,7 +427,7 @@ fn idle_worker_chooses_gather_via_autonomy_scoring() {
     // (issue #23 Source Stockpile flow has its own tests).
     let _stockpile = common::spawn_stockpile(
         &mut app,
-        cell_world_center + top_down_2d_rts_prototype_nano_swarm::nanobot::SOURCE_STOCKPILE_OFFSET,
+        cell_world_center + SOURCE_STOCKPILE_OFFSET,
         0,
         1000,
     );

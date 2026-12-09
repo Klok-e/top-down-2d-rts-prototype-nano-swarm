@@ -116,7 +116,11 @@ tuning_schema! {
         pressure_ticks: u32 = 60 => ("Expansion delay", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         reserve_seconds: f32 = 10.0 => ("Reserve target", "s of spending", 1.0, 1.0, 0.0, 3600.0);
         gather_rate_fallback: f32 = 0.3 => ("Gather rate per Worker before measurement", "/s", 1.0, 0.05, 0.01, 1_000.0);
+        backlog_horizon_seconds: f32 = 30.0 => ("Work Backlog horizon", "s", 1.0, 1.0, 1.0, 3600.0);
+        backlog_travel_seconds: f32 = 2.0 => ("Work Backlog walk per item", "s", 1.0, 0.5, 0.0, 600.0);
+        saturation_seconds: f32 = 60.0 => ("Saturation before expansion", "s", 1.0, 1.0, 1.0, 3600.0);
     }
+    => ignore [] => added [backlog_horizon_seconds, backlog_travel_seconds, saturation_seconds]
     // Build costs default to free so balance files from before them keep free construction.
     construction: ConstructionTuning {
         work_ticks: u32 = 1500 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

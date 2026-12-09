@@ -41,15 +41,35 @@ impl PopulationDemand {
         })
     }
 
-    /// Return the type with the greatest shortage relative to its own demand.
-    /// Equal ratios prefer the larger missing count, then stable type order.
-    pub(crate) fn most_underfilled_type(
+    /// Return the type production serves next: the greatest shortage relative
+    /// to its own demand among Workers and Haulers, and the Defender shortage
+    /// only once both are covered. Defender demand grows with painted Swarm
+    /// Tiles and is seldom met, so ranking Defenders with the types that
+    /// gather and deliver left facilities waiting for minerals.
+    pub(crate) fn production_target(
         &self,
         swarm: SwarmId,
         covered: &HashMap<NanobotType, u32>,
     ) -> Option<NanobotType> {
+        [
+            &[NanobotType::Worker, NanobotType::Hauler][..],
+            &[NanobotType::Defender],
+        ]
+        .into_iter()
+        .find_map(|kinds| self.greatest_relative_shortage(swarm, covered, kinds))
+    }
+
+    /// The type in `kinds` with the greatest shortage relative to its own
+    /// demand. Equal ratios prefer the larger missing count, then the order of
+    /// `kinds`.
+    fn greatest_relative_shortage(
+        &self,
+        swarm: SwarmId,
+        covered: &HashMap<NanobotType, u32>,
+        kinds: &[NanobotType],
+    ) -> Option<NanobotType> {
         let mut best: Option<(u32, u32, NanobotType)> = None;
-        for kind in NanobotType::ALL {
+        for &kind in kinds {
             let desired = self.desired_for(swarm, kind);
             let available = covered.get(&kind).copied().unwrap_or_default();
             let missing = desired.saturating_sub(available);
@@ -81,10 +101,64 @@ pub fn gather_worker_slots(deposit_radius: f32) -> u32 {
     ((ring / (2.0 * BODY_RADIUS)).floor() as u32).max(1)
 }
 
+fn seconds_to_ticks(seconds: f32) -> u64 {
+    (seconds.max(0.0) * crate::SIMULATION_HZ as f32).round() as u64
+}
+
+/// Workers that clear `work_ticks` of construction and Maintenance, split into
+/// `items` jobs, within the backlog horizon, counting a walk to each job.
+pub fn backlog_workers(work_ticks: u64, items: u32, tuning: &crate::tuning::Tuning) -> u32 {
+    let production = &tuning.production;
+    let walking = seconds_to_ticks(production.backlog_travel_seconds) * u64::from(items);
+    let horizon = seconds_to_ticks(production.backlog_horizon_seconds).max(1);
+    (work_ticks + walking).div_ceil(horizon) as u32
+}
+
+/// Haulers that deliver `owed` minerals within the backlog horizon. Each
+/// delivers at `haul_rate` minerals per busy second, but at least one full
+/// load per horizon, which is also all it is credited with before the Haul
+/// Quota has measured a rate.
+pub fn backlog_haulers(owed: u32, haul_rate: Option<f32>, tuning: &crate::tuning::Tuning) -> u32 {
+    if owed == 0 {
+        return 0;
+    }
+    let full_load = tuning.logistics.hauler_carry_capacity.max(1) as f32;
+    let per_hauler = haul_rate.map_or(full_load, |rate| {
+        (rate * tuning.production.backlog_horizon_seconds).max(full_load)
+    });
+    (owed as f32 / per_hauler).ceil() as u32
+}
+
+/// One swarm's Work Backlog as Population Demand sizes it.
+#[derive(Default)]
+struct Backlog {
+    work_ticks: u64,
+    jobs: u32,
+    /// Room each Terminal Consumer awaits, and the pickups that could fill it.
+    owed: HashMap<Entity, (u32, HashSet<Entity>)>,
+    /// Stock at each of those pickups.
+    stock: HashMap<Entity, u32>,
+}
+
+impl Backlog {
+    /// Each Terminal Consumer's room, capped by the stock at its own pickups,
+    /// and all of it by the stock at every pickup.
+    fn owed_minerals(&self) -> u32 {
+        let owed = self
+            .owed
+            .values()
+            .map(|(room, pickups)| {
+                (*room).min(pickups.iter().map(|pickup| self.stock[pickup]).sum())
+            })
+            .sum::<u32>();
+        owed.min(self.stock.values().sum())
+    }
+}
+
 /// Convert actionable work into bounded nanobot slots. Gathering Workers come
-/// from the swarm's Gather Quota, which balances income against spending;
-/// construction and maintenance add one Worker each. Haulers cover the trips
-/// that fill terminal room, or the swarm's Haul Quota, whichever is larger.
+/// from the swarm's Gather Quota, which balances income against spending, and
+/// Haulers from its Haul Quota. The Work Backlog adds the Workers and Haulers
+/// that clear it within the backlog horizon, Haulers only beyond the quota.
 #[allow(clippy::too_many_arguments)]
 pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
@@ -94,14 +168,14 @@ pub fn population_demand_system(
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
     haul_quotas: Res<HaulQuotas>,
-    stockpiles: Query<(), With<Stockpile>>,
+    stockpiles: Query<&Stockpile>,
+    structures: Query<&super::Structure>,
+    facilities: Query<&super::ProductionFacility>,
+    stations: Query<&super::PowerStation>,
+    plans: Query<&super::PlannedStructure>,
 ) {
     demand.desired.clear();
-    // Keyed by terminal: its room is counted once however many pickups could
-    // fill it. Stockpile-to-stockpile legs only move stored minerals, so they
-    // justify no Haulers beyond the Haul Quota; counting them turned banked
-    // minerals into Hauler production.
-    let mut haul_slots = HashMap::<(SwarmId, Entity), u32>::new();
+    let mut backlogs = HashMap::<SwarmId, Backlog>::new();
     let live_swarms = territory.swarms().collect::<HashSet<_>>();
     for (_, opportunities) in projection.iter_regions() {
         for opportunity in opportunities {
@@ -116,59 +190,98 @@ pub fn population_demand_system(
                 {
                     continue;
                 }
-                let (kind, slots) = match opportunity.category {
+                let backlog = backlogs.entry(swarm).or_default();
+                match opportunity.target {
                     // Skipped above: the swarm's Gather Quota sizes gathering.
-                    OpportunityCategory::Gather => continue,
-                    OpportunityCategory::PlannedBuild | OpportunityCategory::Maintenance => {
-                        (NanobotType::Worker, 1)
+                    OpportunityTarget::Gather { .. } => {}
+                    OpportunityTarget::PlannedBuild { .. } => {
+                        backlog.work_ticks += u64::from(opportunity.available_work);
+                        backlog.jobs += 1;
                     }
-                    OpportunityCategory::Haul => {
-                        let OpportunityTarget::Haul { sink, .. } = opportunity.target else {
-                            continue;
-                        };
-                        if stockpiles.contains(sink) {
+                    OpportunityTarget::Maintenance { structure } => {
+                        backlog.work_ticks += structures
+                            .get(structure)
+                            .map_or(u64::from(tuning.maintenance.work_ticks), |structure| {
+                                u64::from(structure.maintenance_work_ticks(&tuning))
+                            });
+                        backlog.jobs += 1;
+                    }
+                    // Stockpile-to-stockpile legs only move stored minerals,
+                    // so they justify no Haulers beyond the Haul Quota;
+                    // counting them turned banked minerals into Hauler
+                    // production. Neither does a facility's room while it
+                    // idles or spends Spare Production.
+                    OpportunityTarget::Haul { source, sink, .. } => {
+                        if stockpiles.contains(sink)
+                            || facilities
+                                .get(sink)
+                                .is_ok_and(|facility| !facility.serves_demand())
+                        {
                             continue;
                         }
-                        let trips = opportunity
-                            .available_work
-                            .div_ceil(tuning.logistics.hauler_carry_capacity.max(1))
-                            .max(1);
-                        haul_slots
-                            .entry((swarm, sink))
-                            .and_modify(|current| *current = (*current).max(trips))
-                            .or_insert(trips);
-                        continue;
+                        let Ok(pickup) = stockpiles.get(source) else {
+                            continue;
+                        };
+                        backlog.stock.insert(source, pickup.amount);
+                        let (_, pickups) = backlog.owed.entry(sink).or_insert_with(|| {
+                            let room = facilities
+                                .get(sink)
+                                .map(|facility| facility.claimable_space(&tuning))
+                                .or_else(|_| {
+                                    stations.get(sink).map(super::PowerStation::free_space)
+                                })
+                                .or_else(|_| {
+                                    plans
+                                        .get(sink)
+                                        .map(super::PlannedStructure::minerals_needed)
+                                })
+                                .unwrap_or(opportunity.available_work);
+                            (room, HashSet::new())
+                        });
+                        pickups.insert(source);
                     }
-                };
-                demand.add(swarm, kind, slots);
+                }
             }
         }
     }
-    let mut trip_haulers = HashMap::<SwarmId, u32>::new();
-    for ((swarm, _), slots) in haul_slots {
-        *trip_haulers.entry(swarm).or_default() += slots;
-    }
     for swarm in live_swarms {
-        // Haulers cover today's pickups, or the Haul Quota once delivery is
-        // measured, whichever is larger.
-        let trips = trip_haulers.remove(&swarm).unwrap_or_default();
-        let haul_quota = haul_quotas
-            .economy(swarm)
-            .map_or(0, |economy| economy.haul_quota);
-        demand.add(swarm, NanobotType::Hauler, trips.max(haul_quota));
+        let backlog = backlogs.remove(&swarm).unwrap_or_default();
+        let haul = haul_quotas.economy(swarm);
+        let haul_quota = haul.map_or(0, |economy| economy.haul_quota);
+        let haul_rate = haul
+            .map(|economy| economy.haul_rate)
+            .filter(|rate| *rate > 0.0);
+        demand.add(
+            swarm,
+            NanobotType::Hauler,
+            haul_quota.max(backlog_haulers(backlog.owed_minerals(), haul_rate, &tuning)),
+        );
         let gather_quota = quotas
             .economy(swarm)
             .map_or(0, |economy| economy.gather_quota);
-        demand.add(swarm, NanobotType::Worker, gather_quota);
+        demand.add(
+            swarm,
+            NanobotType::Worker,
+            gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
+        );
         demand.add(
             swarm,
             NanobotType::Defender,
             defender_population_demand(territory.tile_count(swarm), territory.threat_count(swarm)),
         );
     }
-    // Pickups owned by a swarm missing from the territory snapshot.
-    for (swarm, trips) in trip_haulers {
-        demand.add(swarm, NanobotType::Hauler, trips);
+    // Work owned by a swarm missing from the territory snapshot.
+    for (swarm, backlog) in backlogs {
+        demand.add(
+            swarm,
+            NanobotType::Hauler,
+            backlog_haulers(backlog.owed_minerals(), None, &tuning),
+        );
+        demand.add(
+            swarm,
+            NanobotType::Worker,
+            backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
+        );
     }
 }
 
@@ -209,20 +322,41 @@ mod tests {
 
     #[test]
     fn completely_unstaffed_small_role_beats_partially_staffed_large_role() {
-        let demand = demand_for(&[
-            (NanobotType::Worker, 10),
-            (NanobotType::Hauler, 2),
-            (NanobotType::Defender, 2),
-        ]);
-        let covered = HashMap::from([
-            (NanobotType::Worker, 5),
-            (NanobotType::Hauler, 1),
-            (NanobotType::Defender, 0),
-        ]);
+        let demand = demand_for(&[(NanobotType::Worker, 10), (NanobotType::Hauler, 2)]);
+        let covered = HashMap::from([(NanobotType::Worker, 5), (NanobotType::Hauler, 0)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
+            demand.production_target(SwarmId::PLAYER, &covered),
+            Some(NanobotType::Hauler),
+        );
+    }
+
+    #[test]
+    fn worker_and_hauler_shortages_come_before_a_greater_defender_shortage() {
+        let demand = demand_for(&[
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 5),
+            (NanobotType::Defender, 300),
+        ]);
+        let covered = HashMap::from([
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 4),
+            (NanobotType::Defender, 60),
+        ]);
+        assert_eq!(
+            demand.production_target(SwarmId::PLAYER, &covered),
+            Some(NanobotType::Hauler),
+        );
+
+        let covered = HashMap::from([
+            (NanobotType::Worker, 6),
+            (NanobotType::Hauler, 7),
+            (NanobotType::Defender, 60),
+        ]);
+        assert_eq!(
+            demand.production_target(SwarmId::PLAYER, &covered),
             Some(NanobotType::Defender),
+            "Defenders once Workers and Haulers are covered, excess Haulers included",
         );
     }
 
@@ -232,7 +366,7 @@ mod tests {
         let covered = HashMap::from([(NanobotType::Worker, 5), (NanobotType::Hauler, 2)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
+            demand.production_target(SwarmId::PLAYER, &covered),
             Some(NanobotType::Worker),
         );
     }
@@ -242,7 +376,7 @@ mod tests {
         let demand = demand_for(&[(NanobotType::Worker, 2), (NanobotType::Hauler, 2)]);
 
         assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &HashMap::new()),
+            demand.production_target(SwarmId::PLAYER, &HashMap::new()),
             Some(NanobotType::Worker),
         );
     }
@@ -256,13 +390,35 @@ mod tests {
     }
 
     #[test]
+    fn a_backlog_asks_for_the_workers_that_clear_it_within_the_horizon() {
+        let tuning = crate::tuning::Tuning::default();
+        // Twelve Power Lines of 2 s each, plus a 2 s walk to each: 48 s.
+        assert_eq!(backlog_workers(12 * 120, 12, &tuning), 2);
+        // Four Maintenance visits of half a second, plus the walks: 10 s.
+        assert_eq!(backlog_workers(4 * 30, 4, &tuning), 1);
+        assert_eq!(backlog_workers(0, 0, &tuning), 0);
+    }
+
+    #[test]
+    fn owed_minerals_ask_for_haulers_at_the_measured_rate_but_a_full_load_each_at_least() {
+        let mut tuning = crate::tuning::Tuning::default();
+        tuning.logistics.hauler_carry_capacity = 10;
+        assert_eq!(
+            backlog_haulers(12, None, &tuning),
+            2,
+            "unmeasured: a full load per Hauler"
+        );
+        // 0.6 minerals per busy second over 30 s is 18 minerals each.
+        assert_eq!(backlog_haulers(40, Some(0.6), &tuning), 3);
+        assert_eq!(backlog_haulers(40, Some(0.05), &tuning), 4);
+        assert_eq!(backlog_haulers(0, Some(0.6), &tuning), 0);
+    }
+
+    #[test]
     fn covered_and_zero_demand_types_do_not_produce() {
         let demand = demand_for(&[(NanobotType::Worker, 1)]);
         let covered = HashMap::from([(NanobotType::Worker, 1)]);
 
-        assert_eq!(
-            demand.most_underfilled_type(SwarmId::PLAYER, &covered),
-            None,
-        );
+        assert_eq!(demand.production_target(SwarmId::PLAYER, &covered), None,);
     }
 }

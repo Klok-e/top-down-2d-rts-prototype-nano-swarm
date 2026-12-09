@@ -1,4 +1,5 @@
-//! Rolling Worker replenishment and uncommitted Hauler time for facility expansion.
+//! Supply for facility expansion: recent Worker drop-offs plus what Workers in
+//! the free Work Positions beside each Source Stockpile could add.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -14,9 +15,9 @@ use crate::{
 };
 
 use super::{
-    Cargo, GatherQuotas, HaulerAssignment, HaulerLoading, Health, InteractionRegion, Nanobot,
-    NanobotType, OwnerSwarm, PowerStation, STOP_THRESHOLD, SupportCondition, Swarm, SwarmId,
-    SwarmMember, charge_upkeep, interaction::CandidateParts,
+    GatherQuotas, Health, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation,
+    STOP_THRESHOLD, SupportCondition, Swarm, SwarmId, SwarmMember, charge_upkeep,
+    interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -29,25 +30,6 @@ pub struct ExpansionHistory {
     observed_since: HashMap<Entity, u64>,
     drops: VecDeque<(u64, SwarmId, Entity, u32)>,
     replenishment: HashMap<(SwarmId, Entity), u64>,
-    haulers: HashMap<(SwarmId, Entity), HaulerTime>,
-}
-
-#[derive(Default)]
-struct HaulerTime {
-    ticks: VecDeque<bool>,
-    idle: u32,
-    last_seen: u64,
-}
-
-impl HaulerTime {
-    fn observe(&mut self, tick: u64, idle: bool) {
-        self.ticks.push_back(idle);
-        self.idle += u32::from(idle);
-        if self.ticks.len() > WINDOW_TICKS as usize {
-            self.idle -= u32::from(self.ticks.pop_front().expect("window is full"));
-        }
-        self.last_seen = tick;
-    }
 }
 
 impl ExpansionHistory {
@@ -68,14 +50,10 @@ type Crew<'w, 's> = Query<
     'w,
     's,
     (
-        Entity,
         &'static Transform,
         &'static SwarmMember,
         &'static NanobotType,
         Option<&'static Health>,
-        Has<HaulerAssignment>,
-        Has<HaulerLoading>,
-        Has<Cargo>,
     ),
     With<Nanobot>,
 >;
@@ -83,7 +61,6 @@ type Crew<'w, 's> = Query<
 pub(crate) fn observe_expansion_supply(
     mut history: ResMut<ExpansionHistory>,
     swarms: Query<Entity, With<Swarm>>,
-    crew: Crew,
 ) {
     history.tick += 1;
     let tick = history.tick;
@@ -106,16 +83,6 @@ pub(crate) fn observe_expansion_supply(
     for owner in &swarms {
         history.observed_since.entry(owner).or_insert(tick - 1);
     }
-    for (entity, _, member, kind, health, assigned, loading, carrying) in &crew {
-        if *kind == NanobotType::Hauler && health.is_none_or(|health| health.current > 0) {
-            history
-                .haulers
-                .entry((member.0, entity))
-                .or_default()
-                .observe(tick, !(assigned || loading || carrying));
-        }
-    }
-    history.haulers.retain(|_, time| time.last_seen == tick);
 }
 
 #[derive(SystemParam)]
@@ -174,6 +141,10 @@ impl ExpansionSupply<'_, '_> {
         self.paths.begin(&self.navigation);
     }
 
+    /// Supply for one more facility: each Source Stockpile's recent Worker
+    /// drop-offs plus what Workers in the free Work Positions beside it could
+    /// add. Every Hauler counts as uncommitted, since the Haul Quota adds
+    /// Haulers once the new facility raises Spending Capacity.
     pub(super) fn budget(
         &self,
         owner: Entity,
@@ -191,20 +162,14 @@ impl ExpansionSupply<'_, '_> {
         let expansion = rate * WINDOW_TICKS as f64;
         let mut defenders = 0;
         let mut haulers = Vec::new();
-        for (entity, transform, member, kind, health, ..) in &self.crew {
+        for (transform, member, kind, health) in &self.crew {
             if member.0 != swarm || health.is_some_and(|health| health.current == 0) {
                 continue;
             }
             match *kind {
                 NanobotType::Defender => defenders += 1,
                 NanobotType::Hauler => {
-                    if let Some(time) = history
-                        .haulers
-                        .get(&(swarm, entity))
-                        .filter(|time| time.idle > 0)
-                    {
-                        haulers.push((transform.translation.truncate(), time.idle));
-                    }
+                    haulers.push((transform.translation.truncate(), WINDOW_TICKS as u32));
                 }
                 NanobotType::Worker => {}
             }
@@ -213,15 +178,11 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        let charge = f64::from(
-            self.gather
-                .as_ref()
-                .and_then(|gather| gather.economy(swarm))
-                .map_or_else(
-                    || charge_upkeep(defenders, tuning),
-                    |economy| economy.charge_demand,
-                ),
-        ) * WINDOW_SECONDS as f64;
+        let gather = self.gather.as_deref();
+        let charge = f64::from(gather.and_then(|gather| gather.economy(swarm)).map_or_else(
+            || charge_upkeep(defenders, tuning),
+            |economy| economy.charge_demand,
+        )) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
         let mut sources = self
@@ -229,14 +190,26 @@ impl ExpansionSupply<'_, '_> {
             .iter()
             .filter_map(
                 |(entity, stockpile, transform, stockpile_owner, role, condition)| {
-                    let minerals = *history.replenishment.get(&(swarm, entity))? as f64;
+                    if role == Some(&StockpileRole::Sink) {
+                        return None;
+                    }
+                    let dropped = history
+                        .replenishment
+                        .get(&(swarm, entity))
+                        .map_or(0.0, |&minerals| minerals as f64);
+                    let headroom = gather.map_or(0.0, |gather| {
+                        f64::from(gather.income_headroom_at(entity)) * WINDOW_SECONDS as f64
+                    });
+                    let minerals = dropped + headroom;
+                    if minerals <= 0.0 {
+                        return None;
+                    }
                     let load = carry.min(stockpile.capacity);
                     if load == 0 {
                         return None;
                     }
                     (stockpile_owner.0 == owner
                         && stockpile.kind == ResourceKind::Minerals
-                        && role != Some(&StockpileRole::Sink)
                         && condition.is_none_or(SupportCondition::is_operational))
                     .then_some((
                         entity.to_bits(),

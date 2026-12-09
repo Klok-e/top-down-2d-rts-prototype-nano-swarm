@@ -79,11 +79,14 @@
    "power_station_capacity": 40
   },
   "production": {
+   "backlog_horizon_seconds": 30.0,
+   "backlog_travel_seconds": 2.0,
    "cost_per_bot": 5,
    "gather_rate_fallback": 0.30000001192092896,
    "input_capacity": 10,
    "pressure_ticks": 60,
    "reserve_seconds": 10.0,
+   "saturation_seconds": 60.0,
    "ticks_per_bot": 120
   }
  },

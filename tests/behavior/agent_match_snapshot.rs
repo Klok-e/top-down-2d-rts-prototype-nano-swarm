@@ -15,6 +15,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
 
+#[path = "../common/mod.rs"]
+mod common;
+
 fn state_get(
     app: &mut bevy::prelude::App,
     control: &AgentControlHandle,
@@ -610,4 +613,70 @@ fn state_get_reports_draw_and_both_eliminated_swarms() {
         assert_eq!(swarm["eliminated"], true);
         assert!(swarm.get("collapsed").is_none());
     }
+}
+
+#[test]
+fn state_get_reports_each_swarms_economy() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas,
+    };
+
+    let mut app = common::sim_app_with_population_demand();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, 0);
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    app.update();
+
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    let economy = &state["swarms"][0]["economy"];
+    let gather = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .unwrap();
+    assert!(gather.spending_capacity > 0.0, "the facility spends");
+    assert_eq!(
+        economy["spending_capacity"],
+        json!(gather.spending_capacity)
+    );
+    assert_eq!(economy["charge_demand"], json!(gather.charge_demand));
+    assert_eq!(economy["reserve_target"], json!(gather.reserve_target));
+    assert_eq!(economy["reserve_stock"], json!(gather.reserve_stock));
+    assert_eq!(economy["gather_rate"], json!(gather.gather_rate));
+    assert_eq!(
+        economy["gathering_workers"],
+        json!(gather.gathering_workers)
+    );
+    assert_eq!(economy["gather_quota"], json!(gather.gather_quota));
+    assert_eq!(economy["income_headroom"], json!(gather.income_headroom));
+    for field in ["income", "haul_quota", "haul_rate", "delivered_rate"] {
+        assert!(economy[field].is_null(), "no Haul Quota window has ended");
+    }
+
+    let window_ended = |app: &App| {
+        app.world()
+            .resource::<HaulQuotas>()
+            .economy(SwarmId::PLAYER)
+            .is_some()
+    };
+    for _ in 0..2 * HAUL_WINDOW_TICKS {
+        if window_ended(&app) {
+            break;
+        }
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    let economy = &state["swarms"][0]["economy"];
+    let haul = app
+        .world()
+        .resource::<HaulQuotas>()
+        .economy(SwarmId::PLAYER)
+        .expect("a Haul Quota window has ended");
+    assert_eq!(economy["income"], json!(haul.income));
+    assert_eq!(economy["haul_quota"], json!(haul.haul_quota));
+    assert_eq!(economy["haul_rate"], json!(haul.haul_rate));
+    assert_eq!(economy["delivered_rate"], json!(haul.delivered_rate));
 }

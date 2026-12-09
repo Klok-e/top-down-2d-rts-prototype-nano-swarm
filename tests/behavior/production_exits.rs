@@ -81,16 +81,13 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
         app.update();
     }
     let spare = app.world().get::<ProductionFacility>(idle).unwrap();
-    assert_eq!(
-        spare.current_target, None,
+    assert!(
+        !spare.demand_waiting,
         "retained Defender already covers the one-tile reserve"
     );
-    assert_eq!(spare.input_amount, 40);
-    assert_eq!(
-        app.world()
-            .resource::<ResourceLedger>()
-            .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-        40
+    assert!(
+        spare.spare_production && !spare.serves_demand(),
+        "so the second facility's cycle spends Spare Production"
     );
     assert_eq!(
         app.world_mut()

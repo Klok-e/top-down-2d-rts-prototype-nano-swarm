@@ -15,6 +15,8 @@
 //!      direction when available.
 //!   8. If no valid candidate exists, no Planned Source
 //!      Stockpile is created.
+//!   9. Candidates leave every Work Position of each deposit
+//!      open.
 //!
 //! The pure-helper contracts (ring generation, jitter stability,
 //! zone containment, overlap rejection, padding, haul-direction
@@ -28,11 +30,12 @@ use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        GatherAssignment, PlannedKind, PlannedStructure, SOURCE_STOCKPILE_JITTER_AMPLITUDE,
-        SOURCE_STOCKPILE_PADDING, SOURCE_STOCKPILE_PLACEMENT_RADIUS, SwarmId,
-        completed_visual_color,
+        GatherAssignment, OwnerSwarm, PlannedKind, PlannedStructure, SOURCE_STOCKPILE_PADDING,
+        STOP_THRESHOLD, SwarmId, completed_visual_color, source_stockpile_ring_radius,
     },
-    resources::Stockpile,
+    navigation::{BODY_RADIUS, Obstacle},
+    resources::{ResourceKind, Stockpile, StockpileRole},
+    scenario::STARTING_WORK_RADIUS,
     tuning::Tuning,
 };
 
@@ -84,7 +87,7 @@ fn candidate_placements_lie_on_the_configured_ring() {
     // the deposit at the configured Source Stockpile
     // distance." Every viable candidate (and therefore the
     // chosen one) sits on the placement ring at
-    // [`SOURCE_STOCKPILE_PLACEMENT_RADIUS`] from the
+    // [`source_stockpile_ring_radius`] from the
     // deposit, plus a deterministic jitter of up to
     // [`SOURCE_STOCKPILE_JITTER_AMPLITUDE`].
     let mut app = build_app();
@@ -115,9 +118,9 @@ fn candidate_placements_lie_on_the_configured_ring() {
     assert!((min / 72.0 - (min / 72.0).round()).length() < 0.001);
     assert!(min.min_element() >= 0.0 && (min + Vec2::splat(72.0)).max_element() <= 512.0);
     let distance = (pos - deposit_pos).length();
-    // Per-axis jitter16 plus snap36 changes radial distance by at most74.
-    let min_d = 22.0;
-    let max_d = 170.0;
+    let ring = source_stockpile_ring_radius(32.0);
+    let spread = common::farthest_source_stockpile_distance(32.0) - ring;
+    let (min_d, max_d) = (ring - spread, ring + spread);
     assert!(
         (min_d..=max_d).contains(&distance),
         "planned position must be near the placement ring after jitter and whole-cell snapping; \
@@ -293,10 +296,11 @@ fn haul_direction_bias_picks_aligned_candidate() {
         offset.x > 0.0,
         "haul direction east must pick an eastward candidate; got offset={offset:?}"
     );
-    let expected_mag = SOURCE_STOCKPILE_PLACEMENT_RADIUS;
+    let expected_mag = source_stockpile_ring_radius(32.0);
+    let spread = common::farthest_source_stockpile_distance(32.0) - expected_mag;
     let actual_mag = offset.length();
     assert!(
-        (actual_mag - expected_mag).abs() <= 74.0,
+        (actual_mag - expected_mag).abs() <= spread,
         "chosen position must be near the ring after jitter and whole-cell snapping; got magnitude={actual_mag}, \
          expected near {expected_mag}"
     );
@@ -447,28 +451,127 @@ fn no_floating_planned_source_stockpile_after_demand_satisfied() {
     );
 }
 
+/// Plans Source Stockpiles for `deposit` one after another, each
+/// replaced by a full Source so the deposit asks for the next, until
+/// no candidate is left. Returns the Sources' transforms.
+fn fill_with_full_sources(
+    app: &mut App,
+    swarm: Entity,
+    worker: Entity,
+    cell: IVec2,
+    deposit: Entity,
+) -> Vec<Transform> {
+    let mut sources = Vec::new();
+    loop {
+        if app.world().get::<GatherAssignment>(worker).is_none() {
+            app.world_mut()
+                .entity_mut(worker)
+                .insert(GatherAssignment::new(cell, deposit));
+        }
+        let mut planned = None;
+        for _ in 0..DEMAND_TICK_BUDGET {
+            app.update();
+            let world = app.world_mut();
+            planned = world
+                .query::<(Entity, &PlannedStructure, &Transform)>()
+                .iter(world)
+                .find(|(_, plan, _)| plan.kind == PlannedKind::SourceStockpile)
+                .map(|(entity, _, transform)| (entity, *transform));
+            if planned.is_some() {
+                break;
+            }
+        }
+        let Some((plan, transform)) = planned else {
+            return sources;
+        };
+        app.world_mut().despawn(plan);
+        app.world_mut().spawn((
+            Stockpile {
+                kind: ResourceKind::Minerals,
+                amount: 60,
+                capacity: 60,
+                radius: 32.0,
+            },
+            StockpileRole::Source,
+            OwnerSwarm(swarm),
+            transform,
+        ));
+        sources.push(transform);
+        assert!(
+            sources.len() <= 8,
+            "the placement ring has eight candidates"
+        );
+    }
+}
+
+fn spawn_scenario_deposit(app: &mut App, world_pos: Vec2) -> Entity {
+    common::spawn_deposit(
+        app,
+        common::DepositFixture {
+            world_pos,
+            amount: 100,
+            capacity: 1000,
+            radius: STARTING_WORK_RADIUS,
+        },
+    )
+}
+
+fn assert_work_ring_open(deposit_pos: Vec2, sources: &[Transform]) {
+    // Work Positions lie between these distances from the deposit's center.
+    let nearest = STARTING_WORK_RADIUS + BODY_RADIUS;
+    for distance in [nearest, nearest + 2.0 * STOP_THRESHOLD] {
+        for degree in 0..360 {
+            let position = deposit_pos + Vec2::from_angle((degree as f32).to_radians()) * distance;
+            for source in sources {
+                assert!(
+                    Obstacle::structure(source).admits_body(position),
+                    "the Source Stockpile at {} blocks the Work Position at {position}",
+                    source.translation
+                );
+            }
+        }
+    }
+}
+
 #[test]
-fn placement_constants_form_a_tight_enough_ring_to_stay_in_cell() {
-    // The placement constants must keep every ring + jitter
-    // candidate inside the deposit's intent grid cell, so
-    // the "inside the Gather Zone" filter is a no-op for
-    // the v1 single-cell Gather scenario. This pins the
-    // invariant so a future tuning pass that changes the
-    // constants cannot silently break the cell-containment
-    // contract.
-    let ring_radius = SOURCE_STOCKPILE_PLACEMENT_RADIUS;
-    let jitter = SOURCE_STOCKPILE_JITTER_AMPLITUDE;
-    let cell_size = top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE;
-    // The deposit is at the cell center; the worst-case
-    // jittered candidate is `ring_radius + jitter` away.
-    // It must stay inside the half-cell width.
-    let worst_case = ring_radius + jitter;
+fn source_stockpiles_leave_every_work_position_open() {
+    // Rule 9. Sources planned around a scenario deposit stay
+    // clear of the bodies on its Work Positions, and the
+    // deposit's own Gather cell still holds several.
+    let mut app = common::sim_app_with_gather();
+    let cell = IVec2::new(0, 0);
+    paint_gather(&mut app, cell);
+    let deposit_pos = common::cell_world_center(cell);
+    let (swarm, worker) = spawn_swarm_and_worker(&mut app, deposit_pos + Vec2::new(0.0, -200.0));
+    let deposit = spawn_scenario_deposit(&mut app, deposit_pos);
+
+    let sources = fill_with_full_sources(&mut app, swarm, worker, cell, deposit);
     assert!(
-        worst_case < cell_size / 2.0,
-        "worst-case candidate (ring {ring_radius} + jitter {jitter} = {worst_case}) \
-         must stay inside the half-cell width {}",
-        cell_size / 2.0
+        sources.len() >= 4,
+        "only {} Source Stockpiles fit in the deposit's cell",
+        sources.len()
     );
+    assert_work_ring_open(deposit_pos, &sources);
+}
+
+#[test]
+fn source_stockpiles_leave_a_neighbouring_deposits_work_ring_open() {
+    // Rule 9 for a second deposit in the same Gather cell: the
+    // Sources planned for one deposit stay off the other's Work
+    // Positions too.
+    let mut app = common::sim_app_with_gather();
+    let cell = IVec2::new(0, 0);
+    paint_gather(&mut app, cell);
+    let deposit_pos = common::cell_world_center(cell);
+    let neighbour_pos = deposit_pos + Vec2::new(0.0, 230.0);
+    let (swarm, worker) = spawn_swarm_and_worker(&mut app, deposit_pos + Vec2::new(0.0, -200.0));
+    let deposit = spawn_scenario_deposit(&mut app, deposit_pos);
+    spawn_scenario_deposit(&mut app, neighbour_pos);
+
+    let sources = fill_with_full_sources(&mut app, swarm, worker, cell, deposit);
+    assert!(!sources.is_empty(), "the deposit must still get a Source");
+    assert_work_ring_open(deposit_pos, &sources);
+    assert_work_ring_open(neighbour_pos, &sources);
 }
 
 #[test]
@@ -479,5 +582,4 @@ fn placement_padding_is_positive() {
     // pass that sets it to 0 would silently break the
     // "padding between footprints" half of the contract.
     const { assert!(SOURCE_STOCKPILE_PADDING > 0.0) };
-    const { assert!(SOURCE_STOCKPILE_PADDING < SOURCE_STOCKPILE_PLACEMENT_RADIUS) };
 }

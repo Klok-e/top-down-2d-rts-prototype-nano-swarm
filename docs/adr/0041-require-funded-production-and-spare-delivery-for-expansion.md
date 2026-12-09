@@ -4,6 +4,8 @@ status: accepted
 
 # Require funded production and spare delivery for expansion
 
+[ADR 0059](0059-spend-spare-production-on-defenders-and-expansion.md) replaces this ADR's Production Pressure: every operational facility must produce without a break for `production.saturation_seconds`, Spare Production included, with or without unmet demand, and covered demand no longer clears the funded production streaks. Each Source Stockpile's supply adds what Workers in the free Work Positions beside it could gather, and every Hauler counts as uncommitted.
+
 A facility can spend a single delivery and appear busy while its mineral supply is intermittent. A new facility commits Worker time and competes for the same deliveries. Adding capacity requires evidence that the installed facilities are fully used and that a viable site can be supplied.
 
 While Population Demand remains unmet, every operational Production Facility must complete three consecutive funded cycles and start the next cycle on schedule. Waiting for minerals or exit space breaks the streak. Resolved demand clears the funded production streaks. This amends the previous busy-tick rule for expansion. [ADR-0011](0011-owner-scoped-production-capacity-commitments.md)

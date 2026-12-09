@@ -3,7 +3,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Charge, Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
-        OpponentSwarm, SwarmId, SwarmMember, world_to_cell,
+        OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, world_to_cell,
     },
     ui::match_banner::{MatchBannerRoot, MatchBannerText},
 };
@@ -130,6 +130,37 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
             return TestFlow::Screenshot("hud_wipeout".into());
         }
         7 => return TestFlow::Exit,
+        _ => {}
+    }
+    TestFlow::Continue
+}
+
+pub fn hud_spare_production(ctx: &mut TestContext) -> TestFlow {
+    match ctx.frame {
+        0 => {
+            let player = ctx
+                .world
+                .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+                .iter(ctx.world)
+                .find_map(|(entity, id)| id.is_player().then_some(entity))
+                .expect("Standard starts with a player swarm");
+            for (mut facility, owner) in ctx
+                .world
+                .query::<(&mut ProductionFacility, &OwnerSwarm)>()
+                .iter_mut(ctx.world)
+            {
+                if owner.0 == player {
+                    facility.current_target = Some(NanobotType::Defender);
+                    facility.spare_production = true;
+                    facility.progress = 0;
+                }
+            }
+        }
+        3 => {
+            assert!(hud_shows_text(ctx.world, "Production: 1 spare Defender"));
+            return TestFlow::Screenshot("hud_spare_production".into());
+        }
+        4 => return TestFlow::Exit,
         _ => {}
     }
     TestFlow::Continue
