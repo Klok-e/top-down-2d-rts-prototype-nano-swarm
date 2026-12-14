@@ -75,9 +75,9 @@ struct LedgerMarks {
     consumed: u64,
     /// Minerals its Workers gathered.
     extracted: u64,
-    /// Facility-ticks its Production Facilities waited for minerals in their
-    /// hoppers.
-    starved_facility_ticks: u64,
+    /// Production cycles lost waiting for minerals, in fractions of each
+    /// stalled Nanobot Type's cycle.
+    starved_facility_cycles: f64,
 }
 
 impl LedgerMarks {
@@ -85,7 +85,7 @@ impl LedgerMarks {
         ledger.map_or_else(Self::default, |ledger| Self {
             consumed: ledger.consumed_minerals_for(swarm),
             extracted: ledger.extracted_minerals_for(swarm),
-            starved_facility_ticks: ledger.mineral_starved_facility_ticks_for(swarm),
+            starved_facility_cycles: ledger.mineral_starved_facility_cycles_for(swarm),
         })
     }
 
@@ -94,9 +94,7 @@ impl LedgerMarks {
         Self {
             consumed: self.consumed.saturating_sub(earlier.consumed),
             extracted: self.extracted.saturating_sub(earlier.extracted),
-            starved_facility_ticks: self
-                .starved_facility_ticks
-                .saturating_sub(earlier.starved_facility_ticks),
+            starved_facility_cycles: self.starved_facility_cycles - earlier.starved_facility_cycles,
         }
     }
 }
@@ -162,16 +160,15 @@ pub fn throughput_quota(target_flow: f32, haul_rate: f32) -> u32 {
 }
 
 /// Whether Haulers left Production Facilities short of minerals the swarm
-/// had: they lost at least one production cycle of `cycle_ticks` waiting for
+/// had: they lost at least one production cycle waiting for
 /// minerals in their hoppers, and its stock is above the Reserve Target.
 /// Briefer waits happen between timely deliveries too.
 pub fn delivery_short(
-    starved_facility_ticks: u64,
+    starved_facility_cycles: f64,
     reserve_stock: u32,
     reserve_target: u32,
-    cycle_ticks: u32,
 ) -> bool {
-    starved_facility_ticks >= u64::from(cycle_ticks) && reserve_stock > reserve_target
+    starved_facility_cycles + 1e-9 >= 1.0 && reserve_stock > reserve_target
 }
 
 /// One finished window as the growth guard judges it.
@@ -395,10 +392,9 @@ pub fn haul_quota_system(
             spending_capacity,
         );
         let delivery_short = delivery_short(
-            accrued.starved_facility_ticks,
+            accrued.starved_facility_cycles,
             economy.reserve_stock,
             economy.reserve_target,
-            tuning.production.ticks_per_bot,
         );
         let cap = window
             .guard
@@ -446,7 +442,7 @@ mod tests {
             LedgerMarks {
                 consumed: 500,
                 extracted: 900,
-                starved_facility_ticks: 40,
+                starved_facility_cycles: 0.5,
             },
         );
         window.economy = Some(HaulEconomy {
@@ -486,14 +482,14 @@ mod tests {
 
     #[test]
     fn delivery_is_short_once_facilities_lose_a_cycle_beside_banked_stock() {
-        assert!(!delivery_short(119, 100, 50, 120), "less than a cycle");
-        assert!(delivery_short(120, 100, 50, 120));
+        assert!(!delivery_short(119.0 / 120.0, 100, 50), "less than a cycle");
+        assert!(delivery_short(1.0, 100, 50));
         assert!(
-            !delivery_short(120, 50, 50, 120),
+            !delivery_short(1.0, 50, 50),
             "stock only at the Reserve Target"
         );
         assert!(
-            !delivery_short(600, 20, 50, 120),
+            !delivery_short(5.0, 20, 50),
             "stock below the Reserve Target"
         );
     }

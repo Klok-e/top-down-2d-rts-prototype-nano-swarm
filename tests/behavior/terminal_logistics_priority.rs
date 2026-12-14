@@ -213,14 +213,13 @@ fn facility_or_nearer_station(
 #[test]
 fn startable_production_beats_nearer_ordinary_power_station_refill() {
     let (chosen, facility, _) =
-        facility_or_nearer_station(|facility| facility.demand_waiting = true);
+        facility_or_nearer_station(|facility| facility.next_target = Some(NanobotType::Worker));
     assert_eq!(chosen, facility);
 }
 
 #[test]
-fn a_spare_production_refill_is_never_startable_production() {
-    let (chosen, _, station) =
-        facility_or_nearer_station(|facility| facility.spare_production = true);
+fn an_idle_facility_refill_is_never_startable_production() {
+    let (chosen, _, station) = facility_or_nearer_station(|_| {});
     assert_eq!(chosen, station, "the nearer ordinary refill wins");
 }
 
@@ -351,7 +350,7 @@ fn starving_facility_beats_a_nearer_facility_whose_next_cycle_is_funded() {
         .id();
     // Farther facility: empty while its swarm wants nanobots.
     let mut starving = ProductionFacility::with_tuning(&tuning);
-    starving.demand_waiting = true;
+    starving.next_target = Some(NanobotType::Worker);
     starving.queued_space = 10;
     let starving = app
         .world_mut()
@@ -387,7 +386,7 @@ fn refilling_sink_with_hungry_facility(stock: u32) -> (App, Entity, Entity, Enti
         10,
     ));
     let mut hungry = ProductionFacility::new();
-    hungry.demand_waiting = true;
+    hungry.next_target = Some(NanobotType::Worker);
     let facility = app
         .world_mut()
         .spawn((
@@ -448,7 +447,7 @@ fn a_sliver_with_nothing_inbound_is_still_delivered() {
     let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 3, 100);
     app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
     let mut hungry = ProductionFacility::new();
-    hungry.demand_waiting = true;
+    hungry.next_target = Some(NanobotType::Worker);
     let facility = app
         .world_mut()
         .spawn((

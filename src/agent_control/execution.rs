@@ -323,8 +323,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                     "progress": facility.progress,
                     "finished_at": facility.finished_at,
                     "current_target": facility.current_target.map(nanobot_kind),
-                    "demand_waiting": facility.demand_waiting,
-                    "spare_production": facility.spare_production,
+                    "demand_waiting": facility.next_target.is_some(),
                     "queued_space": facility.queued_space,
                 })),
                 "build_site": build_site.map(|site| serde_json::json!({

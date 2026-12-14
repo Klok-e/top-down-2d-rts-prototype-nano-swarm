@@ -4,7 +4,7 @@ use crate::tuning::LogisticsTuning;
 use crate::{
     nanobot::{
         Cargo, DirectMovementComponent, InteractionRegion, LogisticsReservation,
-        MaterialWorkProgress, RemainingTravel,
+        MaterialWorkProgress, NanobotType, RemainingTravel,
     },
     navigation::{Navigation, PhysicalRouteStatus},
 };
@@ -66,15 +66,19 @@ pub(in crate::nanobot) struct RestartForecast {
 impl RestartForecast {
     pub fn new(
         facility: &super::ProductionFacility,
+        kind: NanobotType,
         remaining_starts: u32,
         tuning: &crate::tuning::Tuning,
     ) -> Self {
-        let cycle_ticks = tuning.production.ticks_per_bot;
-        let next_start = facility
-            .current_target
-            .map_or(0, |_| cycle_ticks.saturating_sub(facility.progress));
+        let cycle_ticks = tuning.production.cycle_ticks(kind);
+        let next_start = facility.current_target.map_or(0, |current| {
+            tuning
+                .production
+                .cycle_ticks(current)
+                .saturating_sub(facility.progress)
+        });
         Self {
-            cycle_cost: tuning.production.cost_per_bot,
+            cycle_cost: tuning.production.cycle_cost(kind),
             cycle_ticks: u64::from(cycle_ticks),
             remaining_starts,
             next_start: u64::from(next_start),

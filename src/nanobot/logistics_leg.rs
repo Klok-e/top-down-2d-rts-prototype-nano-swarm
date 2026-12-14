@@ -80,9 +80,8 @@ pub(super) struct PickupBuffer {
     pub role: DestinationRole,
     pub buffered: u32,
     pub capacity: u32,
-    /// False for a Production Facility that idles or spends Spare Production:
-    /// its refills never rank urgent.
-    pub serves_demand: bool,
+    /// Hopper minerals needed by the next cycle at a facility serving demand.
+    pub cycle_cost: Option<u32>,
 }
 
 pub(super) struct PickupQuote {
@@ -102,22 +101,21 @@ impl PickupBuffer {
         source_claims: u32,
         incoming: u32,
         hauler_capacity: u32,
-        production_cost: u32,
     ) -> PickupQuote {
         let unclaimed_space =
             unclaimed_space(self.capacity.saturating_sub(self.buffered), incoming);
         let load = hauler_capacity.min(source_amount.saturating_sub(source_claims));
         let drop = load.min(unclaimed_space);
+        let funded = self.buffered.saturating_add(incoming);
         let base_urgency = match self.role {
             // Startable only when this load is what lets the next cycle
             // start. Loads queued behind an already funded cycle cannot raise
             // output sooner, so they rank as ordinary refill and a starving
             // facility elsewhere outranks them.
             DestinationRole::ProductionFacility
-                if self.serves_demand
-                    && self.buffered.saturating_add(incoming) < production_cost
-                    && self.buffered.saturating_add(incoming).saturating_add(drop)
-                        >= production_cost =>
+                if self
+                    .cycle_cost
+                    .is_some_and(|cost| funded < cost && funded.saturating_add(drop) >= cost) =>
             {
                 3
             }
@@ -166,12 +164,12 @@ mod tests {
             role: DestinationRole::ProductionFacility,
             buffered,
             capacity: 25,
-            serves_demand: true,
+            cycle_cost: Some(5),
         }
     }
 
     fn urgency(buffer: &PickupBuffer, incoming: u32) -> u8 {
-        buffer.quote(100, 0, incoming, 10, 5).base_urgency
+        buffer.quote(100, 0, incoming, 10).base_urgency
     }
 
     #[test]
@@ -192,14 +190,14 @@ mod tests {
             4,
             "a load already on its way funds the cycle"
         );
-        let spare_only = PickupBuffer {
-            serves_demand: false,
+        let idle = PickupBuffer {
+            cycle_cost: None,
             ..facility(0)
         };
         assert_eq!(
-            urgency(&spare_only, 0),
+            urgency(&idle, 0),
             4,
-            "a Spare Production cycle is never urgent"
+            "an idle facility's refill is never urgent"
         );
     }
 
@@ -209,7 +207,7 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered,
             capacity: 25,
-            serves_demand: true,
+            cycle_cost: None,
         };
         assert_eq!(
             urgency(&site(0), 0),
@@ -230,13 +228,13 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered: 0,
             capacity: 1,
-            serves_demand: true,
+            cycle_cost: None,
         };
-        let quote = site.quote(100, 0, 0, 10, 5);
+        let quote = site.quote(100, 0, 0, 10);
         assert_eq!((quote.load, quote.drop), (10, 1));
         assert_eq!(quote.base_urgency, 3, "the drop pays the whole Build Cost");
 
-        let nearly_empty = site.quote(13, 10, 0, 10, 5);
+        let nearly_empty = site.quote(13, 10, 0, 10);
         assert_eq!(
             (nearly_empty.load, nearly_empty.drop),
             (3, 1),
@@ -250,7 +248,7 @@ mod tests {
             role: DestinationRole::PowerStation,
             buffered,
             capacity: 10,
-            serves_demand: true,
+            cycle_cost: None,
         };
         assert_eq!(
             urgency(&station(0), 0),

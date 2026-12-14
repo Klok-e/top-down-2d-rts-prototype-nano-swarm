@@ -42,6 +42,39 @@ fn build_app() -> App {
 }
 
 #[test]
+fn arrivals_cannot_start_a_third_worker_on_a_deposit() {
+    let mut app = build_app();
+    let center = common::cell_world_center(IVec2::ZERO);
+    let deposit = common::spawn_deposit(
+        &mut app,
+        common::DepositFixture {
+            world_pos: center,
+            amount: 1_000,
+            capacity: 1_000,
+            radius: 32.0,
+        },
+    );
+    common::spawn_stockpile(&mut app, center + Vec2::Y * 180.0, 0, 1000);
+    let workers = [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y].map(|side| {
+        let worker = common::spawn_worker_at(&mut app, center + side * 68.0);
+        app.world_mut()
+            .entity_mut(worker)
+            .insert(GatherAssignment::new(IVec2::ZERO, deposit));
+        worker
+    });
+    for _ in 0..20 {
+        app.update();
+    }
+    assert_eq!(
+        workers
+            .iter()
+            .filter(|&&worker| app.world().get::<ExtractProgress>(worker).is_some())
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn worker_extracts_one_unit_after_one_material_work_interval() {
     // Tracer bullet: a worker assigned to a deposit and standing on
     // it extracts one mineral per material-work interval, draining the

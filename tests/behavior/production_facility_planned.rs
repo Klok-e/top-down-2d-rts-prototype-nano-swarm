@@ -39,6 +39,11 @@ fn production_plans(app: &mut App) -> Vec<Entity> {
 #[test]
 fn zero_facilities_recovers_one_owned_plan_after_the_recovery_delay() {
     let mut app = common::sim_app_with_production_planned();
+    let (_, shipped) = top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::load(
+        top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::default_path(),
+    )
+    .unwrap();
+    app.insert_resource(shipped);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
     paint(&mut app, IVec2::ZERO, IntentKind::Build);
@@ -58,6 +63,10 @@ fn zero_facilities_recovers_one_owned_plan_after_the_recovery_delay() {
     let plans = production_plans(&mut app);
     assert_eq!(plans.len(), 1, "pending capacity prevents duplicate plans");
     let plan = app.world().entity(plans[0]);
+    assert_eq!(
+        plan.get::<PlannedStructure>().unwrap().minerals_needed(),
+        60
+    );
     assert_eq!(plan.get::<OwnerSwarm>().map(|owner| owner.0), Some(swarm));
     assert_eq!(
         plan.get::<Sprite>().expect("planned visual").color,
@@ -152,7 +161,9 @@ impl Expansion {
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.cost_per_bot = CYCLE_COST;
+            tuning.production.defender_cost = CYCLE_COST;
             tuning.production.ticks_per_bot = CYCLE_TICKS;
+            tuning.production.defender_ticks = CYCLE_TICKS;
             tuning.logistics.worker_carry_capacity = 100;
             tuning.logistics.hauler_carry_capacity = 100;
             tuning.logistics.hauler_transfer_per_pulse = 100;
@@ -162,8 +173,7 @@ impl Expansion {
             tuning.production.saturation_seconds = 4.5;
         }
         let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        // The hopper fills when the test starts production: a funded
-        // facility spends Spare Production at once.
+        // The hopper fills when the test starts production.
         let facility = common::spawn_facility_at(&mut app, owner, Vec2::new(-396.0, 252.0));
         {
             let mut state = app
@@ -232,8 +242,41 @@ impl Expansion {
 
     fn demand(&mut self) {
         paint(&mut self.app, BUILD_CELL, IntentKind::Build);
+        self.free_work_positions(SwarmId::PLAYER);
         self.paint_defend(SwarmId::PLAYER, -2..=0);
         self.start();
+    }
+
+    fn free_work_positions(&mut self, swarm: SwarmId) {
+        let cell = if swarm.is_player() {
+            let grid = self.app.world().resource::<IntentGrid>();
+            if grid.width() == 4 {
+                IVec2::new(-2, -2)
+            } else {
+                IVec2::new(5, 0)
+            }
+        } else {
+            IVec2::new(5, 5)
+        };
+        if !self
+            .app
+            .world_mut()
+            .resource_mut::<IntentGrid>()
+            .paint(cell, IntentKind::Gather, swarm)
+        {
+            return;
+        }
+        // The synthetic drop-offs provide the measured supply; a distant
+        // deposit leaves room to expand without subsidizing those Sources.
+        common::spawn_deposit(
+            &mut self.app,
+            common::DepositFixture {
+                world_pos: common::cell_world_center(cell),
+                amount: 1_000,
+                capacity: 1_000,
+                radius: 32.0,
+            },
+        );
     }
 
     fn paint_defend(&mut self, swarm: SwarmId, rows: std::ops::RangeInclusive<i32>) {
@@ -332,11 +375,9 @@ impl Expansion {
     }
 
     fn set_cycle_ticks(&mut self, ticks: u32) {
-        self.app
-            .world_mut()
-            .resource_mut::<Tuning>()
-            .production
-            .ticks_per_bot = ticks;
+        let mut tuning = self.app.world_mut().resource_mut::<Tuning>();
+        tuning.production.ticks_per_bot = ticks;
+        tuning.production.defender_ticks = ticks;
     }
 
     fn move_to(&mut self, entity: Entity, position: Vec2) {
@@ -469,20 +510,29 @@ fn an_exit_block_restarts_the_funded_streak() {
 }
 
 #[test]
-fn spare_production_saturates_a_facility_with_no_demand_to_fill() {
+fn covered_demand_breaks_saturation_even_with_minerals() {
     let mut game = Expansion::new(100);
     game.observe_supply(80);
-    // Build paint alone asks for one Defender, so later cycles spend Spare
-    // Production.
+    // Build paint alone asks for one Defender.
     paint(&mut game.app, BUILD_CELL, IntentKind::Build);
     game.start();
     game.advance(3 * CYCLE_TICKS + 10);
-    assert_eq!(game.births(), 3);
-    assert!(
-        game.facility().spare_production,
-        "the fourth Defender fills no demand"
-    );
-    game.place_one(game.owner);
+    assert_eq!(game.births(), 1);
+    assert_eq!(game.facility().current_target, None);
+    assert!(game.facility().input_amount > 0);
+    game.assert_no_plan();
+}
+
+#[test]
+fn saturated_production_with_supply_still_needs_free_work_positions_to_expand() {
+    let mut game = Expansion::new(100);
+    game.observe_supply(80);
+    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+    game.paint_defend(SwarmId::PLAYER, -2..=0);
+    game.start();
+    game.advance(4 * CYCLE_TICKS + 100);
+    assert!(game.births() >= 4);
+    game.assert_no_plan();
 }
 
 #[test]
@@ -654,6 +704,7 @@ fn a_long_haul_needs_both_travel_legs_and_the_search_tries_other_sites() {
     game.observe_supply(80);
     game.empty_source(game.source);
     game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
+    game.free_work_positions(SwarmId::PLAYER);
     game.paint_defend(SwarmId::PLAYER, -2..=0);
     game.start();
     game.advance(3 * CYCLE_TICKS + 30);
@@ -710,7 +761,7 @@ fn expansion_requires_the_current_tuned_mineral_rate() {
         .world_mut()
         .resource_mut::<Tuning>()
         .production
-        .cost_per_bot *= 2;
+        .defender_cost *= 2;
     game.observe_supply(80);
     game.demand();
     game.advance(3 * CYCLE_TICKS + 20);
@@ -726,7 +777,9 @@ fn a_small_hopper_limits_the_rate_of_hauler_unloading() {
     {
         let mut tuning = game.app.world_mut().resource_mut::<Tuning>();
         tuning.production.cost_per_bot = 10;
+        tuning.production.defender_cost = 10;
         tuning.production.ticks_per_bot = 120;
+        tuning.production.defender_ticks = 120;
         tuning.production.input_capacity = 10;
     }
     game.app
@@ -877,6 +930,7 @@ fn swarms_need_their_own_supply_and_each_hold_one_commitment() {
     game.demand();
     let enemy_cell = IVec2::new(-2, 2);
     game.put(enemy_cell, IntentKind::Build, enemy, true);
+    game.free_work_positions(enemy);
     game.paint_defend(enemy, 2..=4);
     game.advance(3 * CYCLE_TICKS);
     let player_plan = game.place_one(game.owner);
@@ -911,6 +965,7 @@ fn expansion_that_loses_supply_still_finishes_construction() {
     game.advance(3 * CYCLE_TICKS);
     let plan = game.place_one(game.owner);
     game.app.world_mut().despawn(game.source);
+    game.put(IVec2::new(5, 0), IntentKind::Gather, SwarmId::PLAYER, false);
     for _ in 0..400 {
         game.advance(1);
         if game.app.world().get::<ProductionFacility>(plan).is_some() {
@@ -985,6 +1040,14 @@ fn a_completed_expansion_requalifies_both_facilities_with_rolling_supply() {
     game.demand();
     game.advance(3 * CYCLE_TICKS);
     let first = game.place_one(game.owner);
+    let site = game
+        .app
+        .world()
+        .get::<Transform>(first)
+        .unwrap()
+        .translation
+        .truncate();
+    common::spawn_worker_at(&mut game.app, site + Vec2::Y * 150.0);
     for _ in 0..350 {
         game.advance(1);
         if game.app.world().get::<ProductionFacility>(first).is_some() {
@@ -1026,6 +1089,7 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
         Transform::from_xyz(1400.0, 252.0, 0.0),
     ));
     game.observe_supply(80);
+    game.free_work_positions(SwarmId::PLAYER);
     game.paint_defend(SwarmId::PLAYER, -2..=0);
     game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
     game.put(BUILD_CELL, IntentKind::Build, SwarmId::PLAYER, true);
@@ -1078,8 +1142,9 @@ fn free_work_positions_supply_an_expansion_without_recent_gathering() {
     for gathered in [false, true] {
         let mut game = Expansion::new(100);
         paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+        game.paint_defend(SwarmId::PLAYER, -2..=0);
         if gathered {
-            gather_beside_the_source(&mut game, 10);
+            gather_beside_the_source(&mut game, 20);
         }
         game.start();
         game.advance(WINDOW_TICKS);
@@ -1101,9 +1166,8 @@ fn free_work_positions_supply_an_expansion_without_recent_gathering() {
 fn deposits_too_slow_to_supply_a_facility_plan_none() {
     let mut game = Expansion::new(100);
     paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    // At 0.3 minerals per Worker-second, the deposit's free Work Positions
-    // bring in about 30 minerals per 20 s, short of the facility running and
-    // one more.
+    game.paint_defend(SwarmId::PLAYER, -2..=0);
+    // Two Work Positions at 0.3 minerals per Worker-second cannot feed both facilities.
     gather_beside_the_source(&mut game, 1);
     game.start();
     game.advance(WINDOW_TICKS + 150);

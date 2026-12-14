@@ -2,6 +2,8 @@
     production: (
         cost_per_bot: 5,
         ticks_per_bot: 120,
+        defender_cost: 10,
+        defender_ticks: 180,
         input_capacity: 10,
         pressure_ticks: 60,
         reserve_seconds: 10.0,
@@ -15,12 +17,13 @@
         max_health: 100,
         source_stockpile_cost: 5,
         sink_stockpile_cost: 5,
-        production_facility_cost: 20,
+        production_facility_cost: 60,
         charger_cost: 10,
         power_station_cost: 10,
         power_line_cost: 1,
     ),
     logistics: (
+        deposit_work_positions: 2,
         worker_carry_capacity: 4,
         hauler_carry_capacity: 10,
         worker_extract_per_pulse: 1,

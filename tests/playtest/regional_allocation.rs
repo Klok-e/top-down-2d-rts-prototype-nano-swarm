@@ -9,7 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         ActionableProjection, Cargo, Commitment, GatherAssignment, GatherQuotas, HaulPlugin,
         LogisticsReservation, MaintenanceAssignment, NanobotType, OpportunityTarget, OwnerSwarm,
         PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
-        RegionalLease, SpareGathering, Structure, SwarmId, SwarmMember, gather_worker_slots,
+        RegionalLease, SpareGathering, Structure, SwarmId, SwarmMember,
     },
     resources::{ResourceDeposit, Stockpile},
     tuning::Tuning,
@@ -630,7 +630,7 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
             .economy(SwarmId::PLAYER)
             .unwrap();
         assert_eq!(economy.gather_quota, 1);
-        assert_eq!(economy.gathering_workers, gather_worker_slots(radius));
+        assert_eq!(economy.gathering_workers, 2);
         for worker in workers {
             assert!(world.get::<SpareGathering>(worker).is_some());
             assert_eq!(
@@ -661,7 +661,7 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .resource::<GatherQuotas>()
         .economy(SwarmId::PLAYER)
         .unwrap();
-    assert_eq!(economy.gather_quota, gather_worker_slots(radius));
+    assert_eq!(economy.gather_quota, 2);
     for worker in workers {
         assert!(
             world.get::<SpareGathering>(worker).is_none(),

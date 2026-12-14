@@ -485,7 +485,7 @@ fn scenario_seed_facility_remains_a_completed_production_facility() {
         .get::<ProductionFacility>()
         .expect("scenario seed ProductionFacility must still be a completed facility, not a plan");
     assert!(
-        still_completed.is_busy(Tuning::default().production.ticks_per_bot)
+        still_completed.is_busy(&Tuning::default().production)
             || still_completed.current_target.is_some(),
         "scenario seed ProductionFacility must start producing on the first tick"
     );

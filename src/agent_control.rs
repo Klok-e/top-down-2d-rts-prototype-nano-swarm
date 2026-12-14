@@ -1050,17 +1050,14 @@ fn collect_agent_state(
             })
             .collect::<Vec<_>>()
     };
-    let production_ticks = world
-        .resource::<crate::tuning::Tuning>()
-        .production
-        .ticks_per_bot;
+    let production = world.resource::<crate::tuning::Tuning>().production.clone();
     let facilities = {
         let mut query = world.query::<(&ProductionFacility, &OwnerSwarm, Option<&Structure>)>();
         query
             .iter(world)
             .map(|(facility, owner, condition)| {
                 let active = condition.is_none_or(Structure::is_operational)
-                    && facility.is_busy(production_ticks);
+                    && facility.is_busy(&production);
                 (owner.0, active)
             })
             .collect::<Vec<_>>()

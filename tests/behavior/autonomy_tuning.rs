@@ -77,6 +77,10 @@ fn live_category_weights_redirect_new_workers_without_revoking_existing_work() {
     };
     let mut app = common::minimal_app();
     app.insert_resource(IntentGrid::new(32, 32));
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 9;
     app.add_plugins(RegionalAllocationPlugin);
     let position = common::cell_world_center(IVec2::ZERO);
     common::spawn_swarm_at(&mut app, position);

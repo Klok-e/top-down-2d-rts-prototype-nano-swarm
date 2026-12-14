@@ -56,7 +56,6 @@ struct SwarmHudState {
     producing_workers: u32,
     producing_haulers: u32,
     producing_defenders: u32,
-    producing_spare_defenders: u32,
     production_status: ProductionStatus,
 }
 
@@ -145,11 +144,6 @@ fn format_production(state: SwarmHudState) -> String {
             (state.producing_workers, "Worker", "Workers"),
             (state.producing_haulers, "Hauler", "Haulers"),
             (state.producing_defenders, "Defender", "Defenders"),
-            (
-                state.producing_spare_defenders,
-                "spare Defender",
-                "spare Defenders",
-            ),
         ]
         .into_iter()
         .filter(|(count, _, _)| *count > 0)
@@ -376,18 +370,12 @@ pub(super) fn update_status_panel_system(
             match facility.current_target {
                 Some(NanobotType::Worker) => state.producing_workers += 1,
                 Some(NanobotType::Hauler) => state.producing_haulers += 1,
-                Some(NanobotType::Defender) if facility.spare_production => {
-                    state.producing_spare_defenders += 1;
-                }
                 Some(NanobotType::Defender) => state.producing_defenders += 1,
                 None => {}
             }
         }
 
-        let active = state.producing_workers
-            + state.producing_haulers
-            + state.producing_defenders
-            + state.producing_spare_defenders;
+        let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
         let has_shortage = state.workers < state.worker_demand
             || state.haulers < state.hauler_demand
             || state.defenders < state.defender_demand;
@@ -613,18 +601,15 @@ mod tests {
     }
 
     #[test]
-    fn hud_names_defenders_made_from_spare_production() {
+    fn hud_names_defender_production() {
         let mut app = App::new();
         app.init_resource::<crate::resources::ResourceLedger>()
             .init_resource::<SessionRules>()
             .add_systems(Update, update_status_panel_system);
         let player = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-        let mut spare = ProductionFacility::new();
-        spare.current_target = Some(NanobotType::Defender);
-        spare.spare_production = true;
-        let mut waiting = ProductionFacility::new();
-        waiting.spare_production = true;
-        for facility in [spare, waiting] {
+        let mut producing = ProductionFacility::new();
+        producing.current_target = Some(NanobotType::Defender);
+        for facility in [producing, ProductionFacility::new()] {
             app.world_mut().spawn((facility, OwnerSwarm(player)));
         }
         let text = app
@@ -636,8 +621,8 @@ mod tests {
 
         let text = &app.world().entity(text).get::<Text>().unwrap().0;
         assert!(
-            text.ends_with("\nProduction: 1 spare Defender"),
-            "a facility waiting for Spare Production minerals adds no warning: {text}"
+            text.ends_with("\nProduction: 1 Defender"),
+            "only the active facility contributes to production: {text}"
         );
     }
 }

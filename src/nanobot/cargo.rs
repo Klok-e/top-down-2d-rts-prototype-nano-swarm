@@ -163,6 +163,7 @@ pub fn reconcile_logistics_tuning(
         && old.logistics.sink_capacity == new.logistics.sink_capacity
         && old.production.input_capacity == new.production.input_capacity
         && old.production.cost_per_bot == new.production.cost_per_bot
+        && old.production.defender_cost == new.production.defender_cost
         && old.power.power_station_capacity == new.power.power_station_capacity
     {
         return;

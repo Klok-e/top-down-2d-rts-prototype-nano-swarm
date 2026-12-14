@@ -135,7 +135,7 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
     TestFlow::Continue
 }
 
-pub fn hud_spare_production(ctx: &mut TestContext) -> TestFlow {
+pub fn hud_defender_production(ctx: &mut TestContext) -> TestFlow {
     match ctx.frame {
         0 => {
             let player = ctx
@@ -151,14 +151,13 @@ pub fn hud_spare_production(ctx: &mut TestContext) -> TestFlow {
             {
                 if owner.0 == player {
                     facility.current_target = Some(NanobotType::Defender);
-                    facility.spare_production = true;
                     facility.progress = 0;
                 }
             }
         }
         3 => {
-            assert!(hud_shows_text(ctx.world, "Production: 1 spare Defender"));
-            return TestFlow::Screenshot("hud_spare_production".into());
+            assert!(hud_shows_text(ctx.world, "Production: 1 Defender"));
+            return TestFlow::Screenshot("hud_defender_production".into());
         }
         4 => return TestFlow::Exit,
         _ => {}

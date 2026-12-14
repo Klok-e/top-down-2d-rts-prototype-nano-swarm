@@ -18,7 +18,6 @@ use crate::{
             DropOffArea, DropOffs, GatherStockpiles, PlannedSites, find_reachable_drop_off,
             painted_gather_regions,
         },
-        gather_worker_slots,
         work_access::{WorkAccess, WorkReachability},
     },
     navigation::{ConnectivityStatus, Navigation, RouteGoal},
@@ -269,7 +268,7 @@ pub(super) fn assign_spare_gatherers(
                 let available = state
                     .amount
                     .saturating_sub(expected_pickups.get(&deposit).copied().unwrap_or_default());
-                if claims >= gather_worker_slots(state.radius) as usize || available == 0 {
+                if claims >= tuning.logistics.deposit_work_positions as usize || available == 0 {
                     return None;
                 }
                 let approach = reachable_gather_approach(

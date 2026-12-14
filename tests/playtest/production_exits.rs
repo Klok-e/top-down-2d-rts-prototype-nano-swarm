@@ -75,7 +75,7 @@ fn both_swarms_release_paid_output_once_when_movement_opens_the_shared_exit() {
         assert_eq!(state.current_target, Some(kind));
         assert_eq!(state.progress, Tuning::default().production.ticks_per_bot);
         assert_eq!(state.input_amount, remainder);
-        assert!(!state.is_busy(Tuning::default().production.ticks_per_bot));
+        assert!(!state.is_busy(&Tuning::default().production));
     }
     app.world_mut()
         .entity_mut(opening.unwrap())

@@ -62,7 +62,7 @@ fn economy_edits_preserve_funded_cycles_materials_and_completed_clearing() {
         Some(42),
         "exit ordering survives duration edits"
     );
-    assert!(!waiting.is_busy(240));
+    assert!(!waiting.is_busy(&new.production));
     assert_eq!(
         world
             .get::<PlannedStructure>(partial)

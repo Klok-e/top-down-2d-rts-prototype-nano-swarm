@@ -30,7 +30,6 @@ use crate::{
         RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering, SupportCondition,
         SwarmId, SwarmMember, WorkerLoad,
         gather::PlannedSites,
-        gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
@@ -282,7 +281,8 @@ impl RestartRefills<'_, '_> {
             .iter()
             .filter_map(|(entity, facility, _, cycles)| {
                 let starts = self.starts_due(entity, cycles)?;
-                Some((entity, RestartForecast::new(facility, starts, tuning)))
+                let kind = facility.next_target?;
+                Some((entity, RestartForecast::new(facility, kind, starts, tuning)))
             })
             .collect();
         if forecasts.is_empty() {
@@ -775,7 +775,7 @@ pub fn regional_allocation_acquisition_system(
                     .map(|work| {
                         let claims = claims_for(&claim_counts, *work);
                         let available_work =
-                            if gather_ring_full(*work, &ring_claims, false, &deposits) {
+                            if gather_ring_full(*work, &ring_claims, false, &deposits, &tuning) {
                                 0
                             } else {
                                 gather_quota_work(
@@ -935,7 +935,7 @@ pub fn regional_allocation_acquisition_system(
                     let claims =
                         claims_for(&claim_counts, work).saturating_sub(usize::from(own_claim));
                     if claims >= opportunity_capacity(work, &tuning)
-                        || gather_ring_full(work, &ring_claims, own_claim, &deposits)
+                        || gather_ring_full(work, &ring_claims, own_claim, &deposits, &tuning)
                     {
                         return None;
                     }
@@ -1204,7 +1204,10 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::ProductionFacility,
                         buffered: facility.input_amount,
                         capacity: facility.claimable_capacity(tuning),
-                        serves_demand: facility.serves_demand(),
+                        cycle_cost: facility
+                            .next_target
+                            .or(facility.current_target)
+                            .map(|kind| tuning.production.cycle_cost(kind)),
                     },
                     transform,
                 )
@@ -1214,7 +1217,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PowerStation,
                         buffered: station.amount,
                         capacity: station.capacity,
-                        serves_demand: true,
+                        cycle_cost: None,
                     },
                     transform,
                 )
@@ -1224,7 +1227,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PlannedStructure,
                         buffered: plan.minerals(),
                         capacity: plan.mineral_cost(),
-                        serves_demand: true,
+                        cycle_cost: None,
                     },
                     transform,
                 )
@@ -1234,7 +1237,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::Stockpile(StockpileRole::Sink),
                         buffered: stockpile.amount,
                         capacity: stockpile.capacity,
-                        serves_demand: true,
+                        cycle_cost: None,
                     },
                     transform,
                 )
@@ -1260,7 +1263,6 @@ fn choose_terminal_logistics_work(
                 source_claims,
                 reserved_destination.get(&sink).copied().unwrap_or_default(),
                 tuning.logistics.hauler_carry_capacity,
-                tuning.production.cost_per_bot,
             );
             if quote.drop == 0 {
                 continue;
@@ -1465,13 +1467,13 @@ fn gather_quota_work(
     }
 }
 
-/// A deposit takes no more gatherers than fit around its work ring; a missing
-/// deposit has no room at all.
+/// A deposit offers a fixed number of Work Positions.
 fn gather_ring_full(
     work: ActionableOpportunity,
     ring_claims: &BTreeMap<Entity, usize>,
     reclaim: bool,
     deposits: &Query<(&ResourceDeposit, &Transform)>,
+    tuning: &crate::tuning::Tuning,
 ) -> bool {
     let OpportunityTarget::Gather { deposit, .. } = work.target else {
         return false;
@@ -1481,10 +1483,7 @@ fn gather_ring_full(
         .copied()
         .unwrap_or_default()
         .saturating_sub(usize::from(reclaim));
-    deposits
-        .get(deposit)
-        .ok()
-        .is_none_or(|(state, _)| claims >= gather_worker_slots(state.radius) as usize)
+    !deposits.contains(deposit) || claims >= tuning.logistics.deposit_work_positions as usize
 }
 
 /// Work one claimant takes on, or `None` when a single claimant takes it all.

@@ -284,7 +284,7 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         );
         let facility = world.get::<ProductionFacility>(terminal).unwrap();
         saw_production |= facility.current_target == Some(NanobotType::Defender);
-        if saw_production && facility.current_target.is_none() && facility.demand_waiting {
+        if saw_production && facility.current_target.is_none() && facility.next_target.is_some() {
             waited_for_minerals = true;
             break;
         }
@@ -772,9 +772,7 @@ struct RestartRefill {
     light_pickup: Entity,
     full_pickup: Entity,
     facility: Entity,
-    /// Minerals the hopper holds when demand returns. They arrive with the
-    /// demand: a facility whose demand is covered would spend a whole cycle
-    /// of them on Spare Production first.
+    /// Minerals the hopper holds when demand returns.
     hopper: u32,
 }
 
@@ -789,8 +787,10 @@ impl RestartRefill {
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.cost_per_bot = RESTART_COST;
+            tuning.production.defender_cost = RESTART_COST;
             tuning.production.input_capacity = 2 * RESTART_COST;
             tuning.production.ticks_per_bot = RESTART_CYCLE_TICKS;
+            tuning.production.defender_ticks = RESTART_CYCLE_TICKS;
             tuning.logistics.hauler_carry_capacity = 2 * RESTART_COST;
             tuning.logistics.hauler_transfer_per_pulse = 1;
             tuning.logistics.material_work_ticks = RESTART_TRANSFER_TICKS;
@@ -802,10 +802,11 @@ impl RestartRefill {
         let fast_hauler = common::spawn_hauler_at(&mut app, Vec2::new(36.0, -120.0));
         app.update();
         assert!(
-            !app.world()
+            app.world()
                 .get::<ProductionFacility>(facility)
                 .unwrap()
-                .demand_waiting
+                .next_target
+                .is_none()
         );
         let light_pickup =
             common::spawn_owned_source(&mut app, owner, Vec2::new(-144.0, 36.0), light_stock, 100);

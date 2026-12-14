@@ -5,6 +5,7 @@ use serde::{
 };
 
 use super::TuningField;
+use crate::nanobot::NanobotType;
 
 const MAX_CHARGE_AMOUNT: f64 = 3_600.0;
 
@@ -108,10 +109,28 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Supplied<T> {
     }
 }
 
+impl ProductionTuning {
+    pub fn cycle_cost(&self, kind: NanobotType) -> u32 {
+        match kind {
+            NanobotType::Worker | NanobotType::Hauler => self.cost_per_bot,
+            NanobotType::Defender => self.defender_cost,
+        }
+    }
+
+    pub fn cycle_ticks(&self, kind: NanobotType) -> u32 {
+        match kind {
+            NanobotType::Worker | NanobotType::Hauler => self.ticks_per_bot,
+            NanobotType::Defender => self.defender_ticks,
+        }
+    }
+}
+
 tuning_schema! {
     production: ProductionTuning {
-        cost_per_bot: u32 = 40 => ("Cost per bot", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        ticks_per_bot: u32 = 600 => ("Production time", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        cost_per_bot: u32 = 40 => ("Worker and Hauler cost", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        ticks_per_bot: u32 = 600 => ("Worker and Hauler production time", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        defender_cost: u32 = 10 => ("Defender cost", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        defender_ticks: u32 = 180 => ("Defender production time", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         input_capacity: u32 = 80 => ("Input capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         pressure_ticks: u32 = 60 => ("Expansion delay", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         reserve_seconds: f32 = 10.0 => ("Reserve target", "s of spending", 1.0, 1.0, 0.0, 3600.0);
@@ -120,7 +139,7 @@ tuning_schema! {
         backlog_travel_seconds: f32 = 2.0 => ("Work Backlog walk per item", "s", 1.0, 0.5, 0.0, 600.0);
         saturation_seconds: f32 = 60.0 => ("Saturation before expansion", "s", 1.0, 1.0, 1.0, 3600.0);
     }
-    => ignore [] => added [backlog_horizon_seconds, backlog_travel_seconds, saturation_seconds]
+    => ignore [] => added [defender_cost, defender_ticks, backlog_horizon_seconds, backlog_travel_seconds, saturation_seconds]
     // Build costs default to free so balance files from before them keep free construction.
     construction: ConstructionTuning {
         work_ticks: u32 = 1500 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
@@ -134,6 +153,7 @@ tuning_schema! {
     }
     => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, power_line_cost]
     logistics: LogisticsTuning {
+        deposit_work_positions: u32 = 2 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         hauler_carry_capacity: u32 = 20 => ("Hauler carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_extract_per_pulse: u32 = 1 => ("Worker extract per pulse", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -149,6 +169,7 @@ tuning_schema! {
         haul_growth_threshold: f32 = 0.5 => ("Haul Quota growth threshold", "of added rate", 1.0, 0.05, 0.0, 10.0);
         haul_growth_retry_ticks: u32 = 3600 => ("Haul Quota growth retry", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
     }
+    => ignore [] => added [deposit_work_positions]
     combat: CombatTuning {
         rout_radius: f32 = 384.0 => ("Rout strength radius", "world", 1.0, 16.0, 0.0, 1536.0);
         rout_ratio: f32 = 0.4 => ("Rout strength ratio", "", 1.0, 0.05, 0.0, 1.6);
