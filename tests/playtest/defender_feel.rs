@@ -88,8 +88,8 @@ fn default_headless_app() -> App {
 fn authored_default_scenario_keeps_separated_economies_operational() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility;
     use top_down_2d_rts_prototype_nano_swarm::scenario::{
-        OPPONENT_DEFEND_CELL, OPPONENT_DEPOSIT_CELL, PLAYER_BUILD_FLANK_CELL, PLAYER_DEFEND_CELL,
-        PLAYER_DEPOSIT_CELL, STARTING_DEPOSIT_AMOUNT,
+        OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL, PLAYER_BUILD_FLANK_CELL, PLAYER_DEPOSIT_CELL,
+        PLAYER_LINK_CELL, STARTING_DEPOSIT_AMOUNT,
     };
     let mut app = default_headless_app();
     let (_, tuning) = TuningStore::load(TuningStore::default_path())
@@ -102,21 +102,21 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     {
         let grid = app.world().resource::<IntentGrid>();
         assert!(
-            grid.cell(PLAYER_DEFEND_CELL)
+            grid.cell(PLAYER_LINK_CELL)
                 .is_some_and(|cell| cell.has(IntentKind::Defend))
         );
         assert!(
-            grid.cell(OPPONENT_DEFEND_CELL)
+            grid.cell(OPPONENT_LINK_CELL)
                 .is_some_and(|cell| cell.has(IntentKind::Defend))
+        );
+        assert!(
+            grid.cell(PLAYER_BUILD_FLANK_CELL)
+                .is_some_and(|cell| cell.has(IntentKind::Defend)),
+            "the home flank cell starts pending"
         );
         assert!(
             !grid
-                .cell(PLAYER_BUILD_FLANK_CELL)
-                .is_some_and(|cell| cell.has(IntentKind::Defend))
-        );
-        assert!(
-            !grid
-                .cell(PLAYER_DEFEND_CELL)
+                .cell(PLAYER_LINK_CELL)
                 .unwrap()
                 .has_owned(IntentKind::Defend, SwarmId(1))
         );
@@ -171,7 +171,7 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     assert!(
         !app.world()
             .resource::<IntentGrid>()
-            .cell(PLAYER_DEFEND_CELL)
+            .cell(PLAYER_LINK_CELL)
             .unwrap()
             .has_owned(IntentKind::Defend, SwarmId(1)),
         "the opponent must approach through the map rather than start on the player's front"
@@ -983,6 +983,102 @@ fn each_swarm_starts_with_a_full_root_powering_its_home_facility() {
                 .contains(&station)
         );
     }
+}
+
+#[test]
+fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Filament, HeldGround, Objectives},
+        scenario::{
+            OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL,
+            PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, PLAYER_LINK_CELL,
+        },
+    };
+    let mut app = default_headless_app();
+    let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
+    app.insert_resource(tuning);
+    app.update();
+
+    let opponent = SwarmId(1);
+    // The opponent's structures sit 16 units off the mirror of the
+    // player's, so its Filaments take a slightly longer path.
+    let starts = [
+        (
+            SwarmId::PLAYER,
+            [PLAYER_CELL, PLAYER_LINK_CELL, PLAYER_DEPOSIT_CELL],
+            PLAYER_BUILD_FLANK_CELL,
+            16,
+        ),
+        (
+            opponent,
+            [OPPONENT_CELL, OPPONENT_LINK_CELL, OPPONENT_DEPOSIT_CELL],
+            OPPONENT_BUILD_FLANK_CELL,
+            18,
+        ),
+    ];
+    for (swarm, [home, link, deposit], flank, filament_count) in starts {
+        let held = app.world().resource::<HeldGround>().held_cells(swarm);
+        let mut expected = vec![(home, false), (link, false), (deposit, false)];
+        expected.sort_unstable_by_key(|(cell, _)| (cell.y, cell.x));
+        assert_eq!(held, expected, "{swarm:?} starts holding three live cells");
+
+        let world = app.world_mut();
+        let filaments = world
+            .query_filtered::<(&OwnerSwarm, &Transform), With<Filament>>()
+            .iter(world)
+            .filter(|(owner, _)| world.get::<SwarmId>(owner.0) == Some(&swarm))
+            .map(|(_, transform)| world_to_cell(transform.translation.truncate()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            filaments.len(),
+            filament_count,
+            "{swarm:?}'s starting Filaments"
+        );
+        assert!(
+            filaments
+                .iter()
+                .all(|cell| [home, link, deposit].contains(cell))
+        );
+        assert!(filaments.contains(&link) && filaments.contains(&deposit));
+
+        let grid = app.world().resource::<IntentGrid>();
+        let has = |cell, kind| {
+            grid.cell(cell)
+                .is_some_and(|paint| paint.has_owned(kind, swarm))
+        };
+        for cell in [home, link, deposit, flank] {
+            assert!(has(cell, IntentKind::Defend), "{swarm:?} claims {cell}");
+        }
+        assert!(has(home, IntentKind::Build) && has(flank, IntentKind::Build));
+        assert!(has(deposit, IntentKind::Gather));
+    }
+
+    let held_flank = |app: &App| {
+        app.world()
+            .resource::<HeldGround>()
+            .is_live_ground(PLAYER_BUILD_FLANK_CELL, SwarmId::PLAYER)
+    };
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world()
+            .resource::<Objectives>()
+            .get(SwarmId::PLAYER)
+            .map(|objective| objective.cell),
+        Some(PLAYER_BUILD_FLANK_CELL),
+        "the home flank cell starts pending"
+    );
+    for _ in 0..90 * 60 {
+        app.update();
+        if held_flank(&app) {
+            break;
+        }
+    }
+    assert!(
+        held_flank(&app),
+        "the home flank cell is held with no input"
+    );
 }
 
 #[test]

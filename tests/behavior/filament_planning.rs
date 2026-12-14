@@ -1,0 +1,385 @@
+//! Filament planning: Grow lays Filaments from the Root into the Objective,
+//! Rejoin joins cut-off groups over held ground, a Production Facility no
+//! path can join gets a Power Station, and claims choose the Objective.
+
+use bevy::prelude::*;
+use top_down_2d_rts_prototype_nano_swarm::{
+    ai::get_world_from_zone,
+    intent::{IntentGrid, IntentKind},
+    nanobot::{
+        HeldGround, MaintenancePlugin, Objective, Objectives, PlannedKind, PlannedStructure,
+        PowerPlugin, ProductionFacility, Structure, StructureKind, SwarmId,
+        configure_structure_paint, nav_cell_center, world_to_cell,
+    },
+    navigation::CELL_WIDTH,
+};
+
+#[path = "../common/mod.rs"]
+mod common;
+
+const OPPONENT: SwarmId = SwarmId(1);
+const HOME: IVec2 = IVec2::ZERO;
+const EAST: IVec2 = IVec2::X;
+const NORTH: IVec2 = IVec2::Y;
+const FAR_EAST: IVec2 = IVec2::new(2, 0);
+/// The player's Root stands on navigation cell (5, 1) in HOME.
+const ROOT: IVec2 = IVec2::new(5, 1);
+
+fn planning_app() -> App {
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins((PowerPlugin, MaintenancePlugin));
+    configure_structure_paint(&mut app);
+    app
+}
+
+fn paint(app: &mut App, swarm: SwarmId, kind: IntentKind, cells: impl IntoIterator<Item = IVec2>) {
+    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    for cell in cells {
+        assert!(grid.paint(cell, kind, swarm));
+    }
+}
+
+fn claim(app: &mut App, cells: impl IntoIterator<Item = IVec2>) {
+    paint(app, SwarmId::PLAYER, IntentKind::Defend, cells);
+}
+
+fn filament(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
+    common::spawn_filament(app, owner, nav_cell_center(cell))
+}
+
+/// The player's swarm with its Root, claiming `claims`.
+fn player(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -> Entity {
+    let swarm = common::spawn_swarm_at(app, Vec2::ZERO);
+    claim(app, claims);
+    common::spawn_root(app, swarm, nav_cell_center(ROOT));
+    swarm
+}
+
+fn settle(app: &mut App) {
+    for _ in 0..12 {
+        app.update();
+    }
+}
+
+/// Navigation cells of the player's planned Filaments, by row then column.
+fn planned(app: &mut App) -> Vec<IVec2> {
+    let world = app.world_mut();
+    let mut cells = world
+        .query::<(&PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(plan, _)| plan.kind == PlannedKind::Filament)
+        .map(|(_, transform)| {
+            (transform.translation.truncate() / CELL_WIDTH)
+                .floor()
+                .as_ivec2()
+        })
+        .collect::<Vec<_>>();
+    cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    cells
+}
+
+fn stands_in(cell: IVec2) -> IVec2 {
+    world_to_cell(nav_cell_center(cell))
+}
+
+fn objective(app: &App) -> Option<Objective> {
+    app.world().resource::<Objectives>().get(SwarmId::PLAYER)
+}
+
+/// Replace every planned Filament with a completed one.
+fn build_planned(app: &mut App, owner: Entity) {
+    let world = app.world_mut();
+    let plans = world
+        .query::<(Entity, &PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(_, plan, _)| plan.kind == PlannedKind::Filament)
+        .map(|(entity, _, transform)| (entity, transform.translation.truncate()))
+        .collect::<Vec<_>>();
+    for (plan, position) in plans {
+        app.world_mut().despawn(plan);
+        common::spawn_filament(app, owner, position);
+    }
+}
+
+#[test]
+fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_objectives_centre() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST]);
+    settle(&mut app);
+
+    assert_eq!(
+        objective(&app),
+        Some(Objective {
+            cell: EAST,
+            contested: false
+        })
+    );
+    let path = planned(&mut app);
+    assert!(
+        path.iter()
+            .all(|cell| [HOME, EAST].contains(&stands_in(*cell)))
+    );
+    assert!(
+        path.contains(&IVec2::new(10, 3)),
+        "the navigation cell nearest the centre of EAST: {path:?}"
+    );
+    assert_eq!(path.len(), 7, "one cheapest path, planned once: {path:?}");
+}
+
+#[test]
+fn a_claim_is_held_once_its_filaments_are_built_and_the_objective_moves_on() {
+    let mut app = planning_app();
+    let swarm = player(&mut app, [HOME, EAST, FAR_EAST]);
+    settle(&mut app);
+    assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
+    assert!(
+        planned(&mut app)
+            .iter()
+            .all(|cell| stands_in(*cell) != FAR_EAST),
+        "a pending cell beside no live ground is no candidate"
+    );
+
+    build_planned(&mut app, swarm);
+    settle(&mut app);
+
+    assert!(
+        app.world()
+            .resource::<HeldGround>()
+            .is_live_ground(EAST, SwarmId::PLAYER)
+    );
+    assert_eq!(
+        objective(&app).map(|objective| objective.cell),
+        Some(FAR_EAST)
+    );
+    assert!(
+        planned(&mut app)
+            .iter()
+            .any(|cell| stands_in(*cell) == FAR_EAST)
+    );
+}
+
+#[test]
+fn the_objective_is_the_candidate_nearest_the_root_and_a_lost_cell_comes_first() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST, NORTH]);
+    settle(&mut app);
+    assert_eq!(
+        objective(&app).map(|objective| objective.cell),
+        Some(EAST),
+        "EAST's centre is nearer the Root than NORTH's"
+    );
+
+    let mut app = planning_app();
+    let swarm = player(&mut app, [HOME, NORTH]);
+    // Hold NORTH through a column of Filaments, then lose it.
+    let column = (2..=7)
+        .map(|y| filament(&mut app, swarm, IVec2::new(5, y)))
+        .collect::<Vec<_>>();
+    settle(&mut app);
+    assert!(
+        app.world()
+            .resource::<HeldGround>()
+            .is_held_by(NORTH, SwarmId::PLAYER)
+    );
+    app.world_mut().despawn(*column.last().unwrap());
+    claim(&mut app, [EAST]);
+    settle(&mut app);
+
+    assert_eq!(
+        objective(&app).map(|objective| objective.cell),
+        Some(NORTH),
+        "a cell the swarm held and lost replaces the Objective"
+    );
+}
+
+#[test]
+fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST]);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
+    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
+    settle(&mut app);
+
+    assert_eq!(
+        objective(&app),
+        Some(Objective {
+            cell: EAST,
+            contested: true
+        }),
+        "the held claim is the Objective and is contested"
+    );
+    assert!(
+        planned(&mut app)
+            .iter()
+            .all(|cell| stands_in(*cell) != EAST),
+        "a contested Objective waits"
+    );
+}
+
+#[test]
+fn a_hostile_defender_contests_the_objective_without_stopping_growth() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST]);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    common::spawn_stationary_defender_at(&mut app, get_world_from_zone(EAST), OPPONENT);
+    settle(&mut app);
+
+    assert_eq!(
+        objective(&app),
+        Some(Objective {
+            cell: EAST,
+            contested: true
+        })
+    );
+    assert!(
+        planned(&mut app)
+            .iter()
+            .any(|cell| stands_in(*cell) == EAST),
+        "a passing hostile Defender does not stop Filaments being planned"
+    );
+}
+
+#[test]
+fn planned_filaments_are_cancelled_only_when_their_claim_is_erased() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST]);
+    settle(&mut app);
+    let before = planned(&mut app);
+    assert!(before.iter().any(|cell| stands_in(*cell) == EAST));
+
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    common::spawn_stationary_defender_at(&mut app, get_world_from_zone(EAST), OPPONENT);
+    settle(&mut app);
+    assert_eq!(
+        planned(&mut app),
+        before,
+        "a hostile Defender cancels nothing"
+    );
+
+    assert!(app.world_mut().resource_mut::<IntentGrid>().erase(
+        EAST,
+        IntentKind::Defend,
+        SwarmId::PLAYER
+    ));
+    settle(&mut app);
+    let after = planned(&mut app);
+    assert!(after.iter().all(|cell| stands_in(*cell) == HOME));
+    assert_eq!(
+        after,
+        before
+            .into_iter()
+            .filter(|cell| stands_in(*cell) == HOME)
+            .collect::<Vec<_>>(),
+        "plans in claimed cells stay"
+    );
+    assert_eq!(objective(&app), None);
+}
+
+#[test]
+fn rejoin_joins_a_cut_off_group_over_claimed_ground_the_swarm_holds() {
+    let mut app = planning_app();
+    let swarm = player(&mut app, [HOME, EAST]);
+    let line = [6, 7, 8, 9, 10].map(|x| filament(&mut app, swarm, IVec2::new(x, 3)));
+    filament(&mut app, swarm, IVec2::new(5, 2));
+    filament(&mut app, swarm, IVec2::new(5, 3));
+    settle(&mut app);
+    assert!(
+        planned(&mut app).is_empty(),
+        "EAST is held: nothing to grow"
+    );
+
+    app.world_mut().despawn(line[2]);
+    settle(&mut app);
+
+    assert_eq!(
+        planned(&mut app),
+        [IVec2::new(8, 3)],
+        "the cheapest path closes the gap in the cut-off cell"
+    );
+}
+
+#[test]
+fn rejoin_never_lays_filaments_in_a_cell_the_swarm_does_not_hold() {
+    let mut app = planning_app();
+    let swarm = player(&mut app, [HOME, EAST]);
+    // A stocked Power Station in FAR_EAST forms its own Power Network; only
+    // EAST lies between it and the Root. Its footprint straddles both cells.
+    paint(
+        &mut app,
+        SwarmId::PLAYER,
+        IntentKind::Build,
+        [EAST, FAR_EAST],
+    );
+    common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::new(14, 3)), 10);
+    settle(&mut app);
+    let grow = planned(&mut app);
+    assert!(
+        !grow.contains(&IVec2::new(13, 3)),
+        "nothing joins the station through pending EAST: {grow:?}"
+    );
+
+    build_planned(&mut app, swarm);
+    settle(&mut app);
+    assert_eq!(
+        planned(&mut app),
+        [IVec2::new(11, 3), IVec2::new(12, 3), IVec2::new(13, 3)],
+        "once EAST is held, Rejoin reaches the station across it"
+    );
+}
+
+#[test]
+fn a_facility_on_live_ground_that_no_path_can_join_gets_a_station_beside_it() {
+    let mut app = planning_app();
+    let swarm = player(&mut app, [HOME]);
+    paint(
+        &mut app,
+        SwarmId::PLAYER,
+        IntentKind::Build,
+        [HOME, FAR_EAST],
+    );
+    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 6)));
+    let facility = |app: &mut App, center: IVec2| {
+        let tuning = app
+            .world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+            .clone();
+        app.world_mut()
+            .spawn((
+                ProductionFacility::with_tuning(&tuning),
+                top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm(swarm),
+                Structure::new(StructureKind::Basic),
+                PlannedKind::ProductionFacility
+                    .footprint_transform(nav_cell_center(center).extend(0.0)),
+            ))
+            .id()
+    };
+    // Rock along navigation column 4 walls the home facility off from the
+    // Root.
+    common::spawn_rock_rectangle(
+        &mut app,
+        Vec2::new(4.5 * CELL_WIDTH, 256.0),
+        Vec2::new(30.0, 256.0),
+    );
+    facility(&mut app, IVec2::new(2, 3));
+    // Off live ground: never powered by planning.
+    facility(&mut app, IVec2::new(17, 3));
+    for _ in 0..60 {
+        app.update();
+    }
+
+    let world = app.world_mut();
+    let stations = world
+        .query::<(&PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(plan, _)| plan.kind == PlannedKind::PowerStation)
+        .map(|(_, transform)| {
+            (transform.translation.truncate() / CELL_WIDTH)
+                .floor()
+                .as_ivec2()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(stations.len(), 1, "{stations:?}");
+    assert_eq!(stands_in(stations[0]), HOME);
+}

@@ -175,6 +175,7 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
                 health: 64,
                 ticks_since_maintained: 123,
                 paint_suspended: false,
+                withering: false,
             },
             OwnerSwarm(player_swarm),
             Transform::from_xyz(30.0, 40.0, 0.0),
@@ -686,7 +687,7 @@ fn state_get_reports_each_swarms_economy() {
 }
 
 #[test]
-fn state_get_reports_each_swarms_held_and_cut_off_cells() {
+fn state_get_reports_each_swarms_ground_claims_and_objective() {
     use bevy::prelude::*;
     use serde_json::json;
     use top_down_2d_rts_prototype_nano_swarm::{
@@ -699,12 +700,15 @@ fn state_get_reports_each_swarms_held_and_cut_off_cells() {
         .add_plugins((PowerPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    for cell in [IVec2::ZERO, IVec2::X] {
+    let claim = |app: &mut App, cell| {
         app.world_mut().resource_mut::<IntentGrid>().paint(
             cell,
-            IntentKind::Build,
+            IntentKind::Defend,
             SwarmId::PLAYER,
         );
+    };
+    for cell in [IVec2::ZERO, IVec2::X] {
+        claim(&mut app, cell);
     }
     // The Root in intent cell (0, 0) and Filaments reaching into (1, 0).
     common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
@@ -717,14 +721,38 @@ fn state_get_reports_each_swarms_held_and_cut_off_cells() {
     let state = state_get(&mut app, &control, 1, 0, None, false);
     assert_eq!(
         state["swarms"][0]["ground"],
-        json!({ "held_cells": [[0, 0], [1, 0]], "cut_off_cells": [] })
+        json!({
+            "held_cells": [[0, 0], [1, 0]],
+            "cut_off_cells": [],
+            "claimed_cells": [[0, 0], [1, 0]],
+            "pending_cells": [],
+            "objective": null,
+        })
+    );
+
+    claim(&mut app, IVec2::new(2, 0));
+    for _ in 0..12 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"]["pending_cells"],
+        json!([[2, 0]])
+    );
+    assert_eq!(
+        state["swarms"][0]["ground"]["objective"],
+        json!({ "cell": [2, 0], "contested": false })
     );
 
     app.world_mut().despawn(link);
     app.update();
-    let state = state_get(&mut app, &control, 2, 0, None, false);
+    let state = state_get(&mut app, &control, 3, 0, None, false);
     assert_eq!(
-        state["swarms"][0]["ground"],
-        json!({ "held_cells": [[0, 0], [1, 0]], "cut_off_cells": [[1, 0]] })
+        state["swarms"][0]["ground"]["held_cells"],
+        json!([[0, 0], [1, 0]])
+    );
+    assert_eq!(
+        state["swarms"][0]["ground"]["cut_off_cells"],
+        json!([[1, 0]])
     );
 }

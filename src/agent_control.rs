@@ -31,8 +31,8 @@ use crate::{
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
         GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
-        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
-        SwarmEliminationState, SwarmId, SwarmMember,
+        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
+        Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::SwarmReachabilityMap,
@@ -1084,18 +1084,38 @@ fn collect_agent_state(
         })
     };
     let held_ground = world.get_resource::<HeldGround>();
+    let objectives = world.get_resource::<Objectives>();
+    let grid = world.get_resource::<IntentGrid>();
     let ground = |id| {
         let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
-        let coordinates = |cut_off_only: bool| {
+        let held = |cut_off_only: bool| {
             cells
                 .iter()
                 .filter(|(_, cut_off)| *cut_off || !cut_off_only)
                 .map(|(cell, _)| [cell.x, cell.y])
                 .collect::<Vec<_>>()
         };
+        let coordinates = |cells: Vec<IVec2>| {
+            cells
+                .iter()
+                .map(|cell| [cell.x, cell.y])
+                .collect::<Vec<_>>()
+        };
+        let claimed = grid.map_or_else(Vec::new, |grid| claimed_cells(grid, id));
+        let pending = grid
+            .zip(held_ground)
+            .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
         serde_json::json!({
-            "held_cells": coordinates(false),
-            "cut_off_cells": coordinates(true),
+            "held_cells": held(false),
+            "cut_off_cells": held(true),
+            "claimed_cells": coordinates(claimed),
+            "pending_cells": coordinates(pending),
+            "objective": objectives.and_then(|objectives| objectives.get(id)).map(|objective| {
+                serde_json::json!({
+                    "cell": [objective.cell.x, objective.cell.y],
+                    "contested": objective.contested,
+                })
+            }),
         })
     };
     let demand = world

@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -974,6 +974,7 @@ fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapse
         ticks_since_maintained: maintenance.buffer_ticks + maintenance.degradation_interval_ticks
             - 1,
         paint_suspended: false,
+        withering: false,
     };
     world.entity_mut(stockpile).insert(condition);
     for _ in 0..60 {
@@ -1054,7 +1055,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 16);
+    assert_eq!(payload["summary"]["schema_version"], 17);
 }
 
 #[test]
@@ -1475,8 +1476,11 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 }
 
 #[test]
-fn ground_samples_count_held_and_cut_off_cells_per_swarm() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PowerPlugin, nav_cell_center};
+fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        intent::{IntentGrid, IntentKind},
+        nanobot::{PowerPlugin, nav_cell_center},
+    };
 
     let mut app = common::minimal_app();
     app.add_plugins(PowerPlugin);
@@ -1490,18 +1494,34 @@ fn ground_samples_count_held_and_cut_off_cells_per_swarm() {
     let link = common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(7, 1)));
     common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
+    {
+        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        for cell in [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)] {
+            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+        }
+    }
     advance(&mut app, 60);
 
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 0);
+    assert_eq!(row["filaments"], 2);
+    assert_eq!(row["withering_filaments"], 0);
+    assert_eq!(row["claimed_cells"], 3);
+    assert_eq!(row["pending_cells"], 1);
+    assert_eq!(row["objective"], serde_json::json!([2, 0]));
+    assert_eq!(row["objective_contested"], false);
 
     app.world_mut().despawn(link);
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 1);
+    assert_eq!(row["filaments"], 1);
+    assert_eq!(row["withering_filaments"], 1);
     let other = latest_row(&mut app, u64::from(enemy.0));
     assert_eq!(other["held_cells"], 1);
     assert_eq!(other["cut_off_cells"], 0);
+    assert_eq!(other["claimed_cells"], 0);
+    assert_eq!(other["objective"], serde_json::Value::Null);
 }

@@ -41,6 +41,7 @@ pub struct ChargerPlanningInputs<'w, 's> {
             Option<&'static OwnerSwarm>,
             Option<&'static PlannedStructure>,
             Has<Charger>,
+            Has<super::Filament>,
         ),
         Or<(
             With<PlannedStructure>,
@@ -193,7 +194,7 @@ pub fn charger_auto_creation_system(
                 .push(transform.translation.truncate());
         }
     }
-    for (transform, owner, plan, charger) in &inputs.structures {
+    for (transform, owner, plan, charger, _) in &inputs.structures {
         let planned_charger = plan.is_some_and(|plan| plan.kind == PlannedKind::Charger);
         if (charger || planned_charger)
             && let Some(swarm) = swarm_of(owner)
@@ -297,7 +298,12 @@ fn site_obstacles(inputs: &ChargerPlanningInputs) -> Vec<Obstacle> {
             inputs
                 .structures
                 .iter()
-                .map(|(transform, ..)| Obstacle::structure(transform)),
+                .map(|(transform, _, plan, _, filament)| {
+                    super::placement::placement_obstacle(
+                        transform,
+                        filament || super::placement::plans_filament(plan),
+                    )
+                }),
         )
         .collect()
 }
