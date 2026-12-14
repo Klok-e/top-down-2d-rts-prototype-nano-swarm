@@ -252,124 +252,55 @@ fn distinct(a: Segment, b: Segment) -> bool {
 
 // ---------------------------------------------------------------- threads
 
-struct Strand {
-    dist: f32,
+// Threads are hyphae in a (u, v) frame beside a trunk: `v` is the distance
+// from the trunk and `u` runs along it. A root hypha leaves the trunk at its
+// own angle and wanders; each hypha forks into thinner side branches that
+// leave it at an angle, taper and stop. How many hyphae exist varies from
+// clump to bare patchiness.
+const ROOT_SPACING: f32 = 64.0;
+const LEVELS: u32 = 3u;
+
+struct Hypha {
+    u0: f32,
+    v0: f32,
+    slope: f32,
+    len: f32,
     width: f32,
-    age: f32,
-    lane: f32,
-    level: f32,
-    fade: f32,
+    seed: f32,
+    level: u32,
 }
 
-fn is_odd(i: f32) -> bool {
-    return abs(fract(i * 0.5) - 0.5) < 0.25;
+fn hypha_u(h: Hypha, v: f32) -> f32 {
+    let t = v - h.v0;
+    let n = vnoise(vec2<f32>(v / 60.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
+    return h.u0 + h.slope * t + n * 30.0 * smoothstep(0.0, 45.0, t);
 }
 
-fn lane_start(i: f32, k: i32, step_v: f32, seed: f32) -> f32 {
-    return select(0.0, (f32(k) * 1.2 + hash3(i, f32(k), seed) * 0.35) * step_v, k > 0);
+// How crowded the hyphae are around (u, v): clumps and bare patches.
+fn density(u: f32, v: f32, seed: f32) -> f32 {
+    let n = vnoise(vec2<f32>(u / 210.0 + seed * 3.0, v / 170.0 + seed));
+    return smoothstep(0.22, 0.72, n);
 }
 
-fn lane_len(i: f32, k: i32, length_v: f32, seed: f32) -> f32 {
-    let h = hash3(i + 3.0, f32(k) + 11.0, seed);
-    return length_v * (0.45 + 0.8 * h) * (1.0 - 0.1 * f32(k));
+fn branch(h: Hypha, k: u32) -> Hypha {
+    let seed = fract(h.seed * 7.31 + f32(k) * 0.379 + 0.123) * 1000.0;
+    let at = h.len * (0.2 + 0.55 * hash3(seed, 1.0, 3.0));
+    let v0 = h.v0 + at;
+    let side = select(-1.0, 1.0, k == 0u);
+    let turn = side * (0.45 + 0.65 * hash3(seed, 2.0, 5.0));
+    return Hypha(
+        hypha_u(h, v0),
+        v0,
+        clamp(h.slope + turn, -1.6, 1.6),
+        h.len * (0.4 + 0.45 * hash3(seed, 4.0, 7.0)),
+        h.width * 0.68,
+        seed,
+        h.level + 1u,
+    );
 }
 
-fn lane_dir(i: f32, k: i32, seed: f32) -> f32 {
-    return select(-1.0, 1.0, hash3(i, f32(k) + 5.0, seed) > 0.5);
-}
-
-fn lane_own(i: f32, k: i32, v: f32, base: f32, wander: f32, seed: f32) -> f32 {
-    let sp = base / exp2(f32(k));
-    let h = hash3(i, f32(k) + 20.0, seed);
-    let lambda = 55.0 + 40.0 * h;
-    let n = vnoise(vec2<f32>(v / lambda + h * 37.0, i * 1.37 + f32(k) * 9.1 + seed * 3.3)) - 0.5;
-    let n2 = vnoise(vec2<f32>(v / (lambda * 0.3) + h * 11.0, i * 2.1 + seed)) - 0.5;
-    return (i + (h - 0.5) * 0.5) * sp + (n * wander + n2 * wander * 0.08) * smoothstep(0.0, 30.0, v);
-}
-
-// Centre of lane `i` at level `k`, or a huge value if the lane does not exist.
-// A lane starts on its parent and bends over to its own course, so forks stay
-// attached.
-fn lane_centre(i: f32, k: i32, v: f32, base: f32, step_v: f32, length_v: f32, wander: f32, presence: f32, seed: f32) -> f32 {
-    var idx: array<f32, 5>;
-    var lvl: array<i32, 5>;
-    var n = 0;
-    var ci = i;
-    var ck = k;
-    loop {
-        idx[n] = ci;
-        lvl[n] = ck;
-        n += 1;
-        if ck == 0 || n >= 5 {
-            break;
-        }
-        if hash3(ci, f32(ck) + 40.0, seed) > presence {
-            return 1e6;
-        }
-        var pi = (ci - lane_dir(ci, ck, seed)) * 0.5;
-        var pk = ck - 1;
-        while pk > 0 && !is_odd(pi) {
-            pi = pi * 0.5;
-            pk -= 1;
-        }
-        let parent_end = lane_start(pi, pk, step_v, seed) + lane_len(pi, pk, length_v, seed) * 0.85;
-        if lane_start(ci, ck, step_v, seed) > parent_end {
-            return 1e6;
-        }
-        ci = pi;
-        ck = pk;
-    }
-    var c = lane_own(idx[n - 1], lvl[n - 1], v, base, wander, seed);
-    for (var m = n - 2; m >= 0; m--) {
-        let start = lane_start(idx[m], lvl[m], step_v, seed);
-        let x = clamp((v - start) / (step_v * 2.2), 0.0, 1.0);
-        c = mix(c, lane_own(idx[m], lvl[m], v, base, wander, seed), x * x * (3.0 - 2.0 * x));
-    }
-    return c;
-}
-
-// Threads leave the trunk at right angles in a (u, v) frame and fork: every
-// level halves the lane spacing.
-fn forking(u: f32, v: f32, base: f32, levels: i32, step_v: f32, length_v: f32, width: f32, wander: f32, presence: f32, seed: f32, px: f32) -> Strand {
-    var best = Strand(1e5, 0.0, 0.0, 0.0, 0.0, 0.0);
-    var best_score = 1e5;
-    var best_k = 0;
-    for (var k = 0; k < levels; k++) {
-        let sp = base / exp2(f32(k));
-        let fade = smoothstep(3.0, 8.0, sp / px);
-        if fade <= 0.0 {
-            continue;
-        }
-        let i0 = floor(u / sp);
-        for (var j = -1; j <= 2; j++) {
-            let i = i0 + f32(j);
-            if k > 0 && !is_odd(i) {
-                continue;
-            }
-            let start = lane_start(i, k, step_v, seed);
-            let len = lane_len(i, k, length_v, seed);
-            if v < start - 2.0 || v > start + len {
-                continue;
-            }
-            let c = lane_centre(i, k, v, base, step_v, length_v, wander, presence, seed);
-            let age = clamp((v - start) / len, 0.0, 1.0);
-            let w = width * (1.0 - 0.2 * f32(k)) * (1.0 - 0.65 * age);
-            let score = abs(u - c) - w * 0.5;
-            if score < best_score {
-                best_score = score;
-                best = Strand(abs(u - c), w, age, i, f32(k), fade);
-                best_k = k;
-            }
-        }
-    }
-    if best_score < 1e4 {
-        // Measure across the lane's slope, for the winner only.
-        let c0 = lane_centre(best.lane, best_k, v, base, step_v, length_v, wander, presence, seed);
-        let c1 = lane_centre(best.lane, best_k, v + 3.0, base, step_v, length_v, wander, presence, seed);
-        let slope = (c1 - c0) / 3.0;
-        best.dist = best.dist / sqrt(1.0 + slope * slope);
-    }
-    return best;
+fn exists(h: Hypha) -> bool {
+    return hash3(h.seed, 9.0, 11.0) < mix(0.2, 0.97, density(h.u0, h.v0, fract(h.seed * 0.01)));
 }
 
 struct Threads {
@@ -380,42 +311,120 @@ struct Threads {
     fine: f32,
 }
 
-// The threads of one trunk segment. `meet` is how much nearer this trunk is
-// than the other trunk whose threads meet these; `edge` how far the point
-// lies inside held ground.
-fn threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
+// The threads on one `side` of a trunk at frame position (u, v). `meet` is
+// how much nearer this trunk is than another whose threads meet these;
+// `edge` how far the point lies inside held ground; `s` the path length
+// from the Root where the threads leave the trunk.
+fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, px: f32) -> Threads {
     var out = Threads(0.0, 0.0, 0.0);
-    let u0 = seg.s + seg.ext;
-    let v = seg.d;
-    let side = seg.side;
-    // Patches of threads lean together, like combed hair.
-    let lean = (vnoise(vec2<f32>(u0 / 260.0 + side * 5.0, 0.5)) - 0.5) * 1.1;
-    let warp = (fbm2(vec2<f32>(u0, v) / 160.0 + side * 13.0) - 0.5) * 30.0;
-    let u = u0 + (warp - lean * v) * smoothstep(0.0, 60.0, v);
-    let seed = side * 3.0 + 1.0;
-    let main = forking(u, v, 84.0, 4, 30.0, 340.0, 2.4, 46.0, 0.8, seed, px);
-    let tip = 1.0 - smoothstep(0.8, 1.0, main.age);
-    let near_trunk = exp(-v / 170.0);
-    // Each thread ends at its own distance from the meeting line and from the
-    // edge of held ground, so neither shows as a crease.
-    let r = hash3(main.lane, main.level + 60.0, seed);
-    let r2 = hash3(main.lane, main.level + 70.0, seed);
-    let meet_cut = (r - 0.5) * MEET_BAND;
-    let ends = smoothstep(meet_cut, meet_cut + 16.0, meet)
-        * smoothstep(0.0, 18.0, edge + (r2 - 0.35) * 70.0);
-    var cover = line_cover(main.dist, main.width, px) * main.fade * (0.5 + 0.5 * tip)
-        * (0.5 + 0.5 * near_trunk) * ends;
-    let hair = forking(u + 23.0, v, 46.0, 2, 18.0, 150.0, 1.3, 40.0, 0.7, side * 3.0 + 7.0, px);
-    let hr = hash3(hair.lane, hair.level + 60.0, side * 3.0 + 7.0);
-    let hair_ends = smoothstep((hr - 0.5) * MEET_BAND, (hr - 0.5) * MEET_BAND + 12.0, meet)
-        * smoothstep(0.0, 12.0, edge + (hr - 0.4) * 60.0);
-    cover = max(cover, line_cover(hair.dist, hair.width, px) * hair.fade * 0.45 * (1.0 - hair.age) * hair_ends);
-    out.cover = cover;
-    out.glow = light(seg.s + v) * cover * exp(-v / 260.0) * seg.live;
-    // Mean coverage of the threads that have faded out at this zoom.
-    let finest = smoothstep(3.0, 8.0, 10.5 / px);
-    out.fine = (1.0 - finest) * 0.16 * (0.5 + 0.5 * near_trunk) * smoothstep(-20.0, 30.0, meet + MEET_BAND * 0.5);
+    let seed = side * 0.5 + 1.5;
+    var stack: array<Hypha, 12>;
+    let i0 = floor(u / ROOT_SPACING);
+    for (var j = -3; j <= 3; j++) {
+        let i = i0 + f32(j);
+        let h0 = hash3(i, 1.0, seed * 17.0);
+        let root = Hypha(
+            (i + 0.8 * (hash3(i, 2.0, seed * 17.0) - 0.5)) * ROOT_SPACING,
+            h0 * 12.0,
+            (hash3(i, 3.0, seed * 17.0) - 0.5) * 1.3,
+            170.0 + 230.0 * hash3(i, 4.0, seed * 17.0),
+            2.6,
+            i * 1.618 + seed * 97.0,
+            0u,
+        );
+        if !exists(root) {
+            continue;
+        }
+        var top = 1;
+        stack[0] = root;
+        while top > 0 {
+            top -= 1;
+            let h = stack[top];
+            if v < h.v0 {
+                continue;
+            }
+            let spacing = ROOT_SPACING / exp2(f32(h.level));
+            let fade = smoothstep(4.0, 10.0, spacing / px);
+            let t = v - h.v0;
+            let reach = h.len * (1.0 + 1.2 * f32(LEVELS - h.level));
+            let c = hypha_u(h, min(v, h.v0 + h.len));
+            if abs(u - c) > reach + 30.0 {
+                continue;
+            }
+            if fade > 0.0 && t <= h.len {
+                var d = abs(u - c);
+                if d < 24.0 {
+                    let slope = (hypha_u(h, v + 2.0) - c) / 2.0;
+                    d = d / sqrt(1.0 + slope * slope);
+                }
+                let age = t / h.len;
+                let w = h.width * (1.0 - 0.7 * age);
+                // Each hypha ends at its own distance from the meeting line and
+                // from the edge of held ground, so neither shows as a crease.
+                let r = hash3(h.seed, 5.0, 13.0);
+                let cut = (r - 0.5) * MEET_BAND;
+                let ends = smoothstep(cut, cut + 14.0, meet)
+                    * smoothstep(0.0, 16.0, edge + (hash3(h.seed, 6.0, 17.0) - 0.3) * 70.0);
+                let tip = 1.0 - smoothstep(0.85, 1.0, age);
+                let cover = line_cover(d, w, px) * fade * tip * ends * (1.0 - 0.18 * f32(h.level));
+                out.cover = max(out.cover, cover);
+            }
+            if h.level < LEVELS {
+                for (var k = 0u; k < 2u; k++) {
+                    let child = branch(h, k);
+                    if v >= child.v0 && top < 12 && exists(child) {
+                        stack[top] = child;
+                        top += 1;
+                    }
+                }
+            }
+        }
+    }
+    out.glow = light(s + v) * out.cover * exp(-v / 260.0) * live;
+    // Mean coverage of the hyphae that have faded out at this zoom.
+    let coarse = smoothstep(4.0, 10.0, ROOT_SPACING / px);
+    let finest = smoothstep(4.0, 10.0, ROOT_SPACING / exp2(f32(LEVELS)) / px);
+    out.fine = (1.0 - 0.5 * (coarse + finest)) * 0.2 * density(u, v, seed * 0.01) * exp(-v / 300.0)
+        * smoothstep(-20.0, 30.0, meet + MEET_BAND * 0.5);
     return out;
+}
+
+// Where a trunk ends, its threads fan out from the end as rays: the frame
+// position of a point in the region beyond the end of `seg`.
+const FAN_RADIUS: f32 = 140.0;
+
+fn frame_u(seg: Segment) -> f32 {
+    if abs(seg.ext) < 0.5 {
+        return seg.s;
+    }
+    let along = abs(seg.ext);
+    let lateral = sqrt(max(seg.d * seg.d - along * along, 0.0));
+    let angle = atan2(along, lateral);
+    return seg.s + sign(seg.ext) * angle * FAN_RADIUS;
+}
+
+// Lateral distance from the line of `seg` beyond its end, or a large value
+// beside it.
+fn fan_lateral(seg: Segment) -> f32 {
+    if abs(seg.ext) < 0.5 {
+        return 1e4;
+    }
+    return sqrt(max(seg.d * seg.d - seg.ext * seg.ext, 0.0));
+}
+
+fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
+    let u = frame_u(seg);
+    let lateral = fan_lateral(seg);
+    if lateral >= MEET_BAND * 0.5 + 14.0 {
+        return threads(u, seg.d, seg.side, seg.s, seg.live, meet, edge, px);
+    }
+    // Straight ahead of a trunk's end the two sides' fans meet; interleave them.
+    var th = threads(u, seg.d, seg.side, seg.s, seg.live, min(meet, lateral * 2.0), edge, px);
+    let other = threads(u, seg.d, -seg.side, seg.s, seg.live, min(meet, -lateral * 2.0), edge, px);
+    th.cover = max(th.cover, other.cover);
+    th.glow = max(th.glow, other.glow);
+    th.fine = max(th.fine, other.fine);
+    return th;
 }
 
 // ---------------------------------------------------------------- compose
@@ -542,9 +551,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             var th = Threads(0.0, 0.0, 0.0);
             if has_trunk {
                 let behind = mix(1.0, smoothstep(30.0, 110.0, front), growing);
-                th = threads(trunks.own[first], d2 - d1, edge, px);
+                th = segment_threads(trunks.own[first], d2 - d1, edge, px);
                 if d2 - d1 < MEET_BAND * 0.5 + 16.0 {
-                    let other = threads(trunks.own[second], d1 - d2, edge, px);
+                    let other = segment_threads(trunks.own[second], d1 - d2, edge, px);
                     th.cover = max(th.cover, other.cover);
                     th.glow = max(th.glow, other.glow);
                     th.fine = max(th.fine, other.fine);
@@ -557,12 +566,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let crumble = smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
             th.cover *= select(1.0, crumble, cut_off);
 
-            // A faint glow under the threads, strongest beside the trunks.
-            let near_trunk = exp(-d1 / 160.0);
-            let body = (0.05 + 0.05 * near_trunk) * smoothstep(-10.0, 90.0, edge) + th.fine;
-            out = over(out, base * 0.6, body * decay * inside);
-            out = over(out, mix(base * 1.15, vec3<f32>(1.0), 0.15), th.cover * 0.85 * decay * inside);
-            glow += base * th.glow * 3.0 * inside;
+            // Depth: the ground darkens under the growth, and a glow in the
+            // swarm's colour lies under the threads, strongest beside the
+            // trunks and patchy where the threads clump.
+            let near_trunk = exp(-d1 / 170.0);
+            let inner = smoothstep(-10.0, 90.0, edge);
+            out = over(out, vec3<f32>(0.0), 0.2 * inner * inside);
+            let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
+            let body = (0.025 + 0.075 * near_trunk) * patchiness * inner + th.fine;
+            out = over(out, base * 0.75, body * decay * inside);
+            out = over(out, base * 1.25, th.cover * 0.92 * decay * inside);
+            glow += base * (th.glow * 3.0 + th.cover * 0.18 * near_trunk) * inside * decay;
 
             // The spreading front: a bright rim with a soft membrane behind it.
             let rim = exp(-max(front, 0.0) / 6.0) * growing;
@@ -610,10 +624,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if root.z < 0.5 {
             continue;
         }
-        let r = length(p - root.xy);
+        // The heart keeps its size on screen when zoomed out.
+        let scale = clamp(px / 2.0, 1.0, 5.0);
+        let r = length(p - root.xy) / scale;
         if r > 420.0 {
             continue;
         }
+        let rpx = px / scale;
         let rcol = colour_of(u32(root.z + 0.5));
         let operational = root.w;
         let q0 = fract(LIGHT_SPEED * params.clock.y / LIGHT_PERIOD) * LIGHT_PERIOD;
@@ -624,11 +641,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let angle = atan2(p.y - root.y, p.x - root.x);
         let lobes = 0.5 + 0.5 * cos(angle * 6.0 + params.clock.y * 0.4);
         let crown_r = 78.0 + 14.0 * lobes;
-        let crown = line_cover(abs(r - crown_r), 3.5, px);
-        let ring = line_cover(abs(r - 50.0), 5.0, px);
+        let crown = line_cover(abs(r - crown_r), 3.5, rpx);
+        let ring = line_cover(abs(r - 50.0), 5.0, rpx);
         out = over(out, mix(rcol, vec3<f32>(1.0), 0.35), max(ring, crown * 0.8) * (0.45 + 0.55 * operational));
         let wave_r = 50.0 + q0 * 0.32;
-        let wave = line_cover(abs(r - wave_r), 4.0 + q0 * 0.012, px) * exp(-q0 / 300.0) * operational;
+        let wave = line_cover(abs(r - wave_r), 4.0 + q0 * 0.012, rpx) * exp(-q0 / 300.0) * operational;
         glow += rcol * (wave * 2.5 + (ring + crown) * beat * 2.0 * operational + halo * beat * 0.8 * operational);
     }
 
