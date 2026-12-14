@@ -668,7 +668,7 @@ fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
 }
 
 #[test]
-fn waiting_for_spare_production_minerals_is_not_mineral_starvation() {
+fn an_empty_idle_facility_is_not_mineral_starvation() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{ProductionFacility, production_facility_pick_target_system},
         resources::ResourceLedger,
@@ -687,11 +687,8 @@ fn waiting_for_spare_production_minerals_is_not_mineral_starvation() {
     }
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(
-        state.spare_production,
-        "covered demand leaves Spare Production"
-    );
-    assert_eq!(state.current_target, None, "but the hopper is empty");
+    assert!(!state.serves_demand());
+    assert_eq!(state.current_target, None);
     assert_eq!(
         latest_stat_columns(&mut app, 0, &["mineral_starved_facility_seconds"]),
         [0.0]
@@ -812,7 +809,7 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
         InteractionRegion::structure(app.world().get::<Transform>(facility).unwrap());
     let tuning = app.world().resource::<Tuning>();
     let work_ticks = tuning.logistics.material_work_ticks;
-    let cycle_cost = tuning.production.cost_per_bot;
+    let cycle_cost = tuning.production.defender_cost;
     let delivery_amount = tuning.logistics.hauler_transfer_per_pulse.min(5);
     let arrived = delivery_region.approach(Vec2::X * 256.0);
     for position in [Vec2::X * 640.0, arrived] {

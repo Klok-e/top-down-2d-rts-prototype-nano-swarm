@@ -5,8 +5,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Charge, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType,
         OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, Structure,
         Swarm, SwarmId, SwarmMember, charge_upkeep, charger_pulse_system,
-        defender_charge_drain_system, gather_quota, gather_quota_system, gather_worker_slots,
-        power_network_system, spending_capacity,
+        defender_charge_drain_system, gather_quota, gather_quota_system, power_network_system,
+        spending_capacity,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     tuning::Tuning,
@@ -329,8 +329,7 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     for _ in 0..half_window {
         app.update();
     }
-    // Every operational facility spends at its full rate, so spending stops
-    // only when the facility does.
+    // This facility has a funded Worker cycle for half the window.
     let facilities = app
         .world_mut()
         .query_filtered::<Entity, With<ProductionFacility>>()
@@ -344,7 +343,7 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     }
 
     let economy = haul(&app).expect("the first window ended");
-    let producing = spending_capacity(1, 0.0, &Tuning::default());
+    let producing = spending_capacity([NanobotType::Worker], 0.0, &Tuning::default());
     assert!(
         (economy.target_flow - producing / 2.0).abs() < 0.1,
         "target flow {} with {producing}/s for half the window and nothing after",
@@ -358,7 +357,7 @@ fn spending_capacity_raises_the_gather_quota() {
     app.update();
 
     let tuning = Tuning::default();
-    let spending = spending_capacity(1, 0.0, &tuning);
+    let spending = spending_capacity([NanobotType::Worker], 0.0, &tuning);
     let expected = gather_quota(
         spending,
         0,
@@ -366,12 +365,9 @@ fn spending_capacity_raises_the_gather_quota() {
         tuning.production.backlog_horizon_seconds,
         tuning.production.gather_rate_fallback,
         1,
-        gather_worker_slots(32.0),
+        tuning.logistics.deposit_work_positions,
     );
-    // 4/s spending plus a 40-mineral reserve gap closed over the 30 s backlog
-    // horizon needs about 5.3/s; at the 0.3/s fallback that is 18 gatherers,
-    // held to the deposit's ring.
-    assert_eq!(expected, 6);
+    assert_eq!(expected, 2, "the deposit's two Work Positions bound quota");
     let economy = app
         .world()
         .resource::<GatherQuotas>()
@@ -467,7 +463,7 @@ fn income_headroom_counts_free_work_positions_up_to_full_loads_of_source_room() 
         swarm
     };
     app.update();
-    let slots = gather_worker_slots(32.0);
+    let slots = tuning.logistics.deposit_work_positions;
     assert!((headroom(&app) - slots as f32 * rate).abs() < 1e-4);
 
     let worker = common::spawn_worker_at(&mut app, Vec2::ZERO);
@@ -585,6 +581,10 @@ fn a_worker_turned_away_from_a_full_ring_takes_its_deposit_out_of_income_headroo
 #[test]
 fn income_headroom_fills_each_source_stockpile_up_to_its_own_room() {
     let (mut app, swarm, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 3;
     let tuning = app.world().resource::<Tuning>().clone();
     let carry = tuning.logistics.worker_carry_capacity;
     let rate = tuning.production.gather_rate_fallback;
@@ -653,7 +653,7 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
     let tuning = app.world().resource::<Tuning>().clone();
     let carry = tuning.logistics.worker_carry_capacity;
     let rate = tuning.production.gather_rate_fallback;
-    // A second deposit with room for three Workers, two of them taken.
+    // A second deposit with room for two Workers, one of them taken.
     assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::new(0, 1),
         IntentKind::Gather,
@@ -671,13 +671,10 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
             Transform::from_xyz(32.0, 700.0, 0.0),
         ))
         .id();
-    assert_eq!(gather_worker_slots(1.0), 3);
-    for _ in 0..2 {
-        let worker = common::spawn_worker_at(&mut app, Vec2::new(32.0, 700.0));
-        app.world_mut()
-            .entity_mut(worker)
-            .insert(GatherAssignment::new(IVec2::new(0, 1), scarce));
-    }
+    let worker = common::spawn_worker_at(&mut app, Vec2::new(32.0, 700.0));
+    app.world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(IVec2::new(0, 1), scarce));
     // The first Source is beside the scarce deposit only; the second, beside
     // both deposits. Each takes one load.
     {
@@ -700,7 +697,7 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
 }
 
 #[test]
-fn a_deposit_takes_no_more_gatherers_than_fit_on_its_ring() {
+fn a_deposit_allocates_two_workers_even_with_room_for_more() {
     let mut app = common::sim_app_with_gather();
     let center = common::cell_world_center(IVec2::ZERO);
     let swarm = common::spawn_swarm_at(&mut app, center);
@@ -733,7 +730,7 @@ fn a_deposit_takes_no_more_gatherers_than_fit_on_its_ring() {
         .iter()
         .filter(|worker| app.world().get::<GatherAssignment>(**worker).is_some())
         .count();
-    assert_eq!(gathering as u32, gather_worker_slots(24.0));
+    assert_eq!(gathering, 2);
     assert!(gathering < workers.len());
 }
 
@@ -1028,10 +1025,12 @@ fn the_first_failed_trial_in_a_delivery_short_window_allows_another_step() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::Cargo;
 
     let mut app = common::sim_app_with_production();
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .ticks_per_bot = 120;
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.production.defender_ticks = 120;
+        tuning.production.defender_cost = 40;
+        tuning.production.ticks_per_bot = 120;
+    }
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_defend_rows(&mut app);
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));

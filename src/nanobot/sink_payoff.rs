@@ -15,7 +15,7 @@ use crate::intent::IntentGrid;
 use crate::navigation::{Navigation, RouteOutcome};
 use crate::tuning::Tuning;
 
-use super::{InteractionRegion, SwarmId};
+use super::{InteractionRegion, NanobotType, SwarmId};
 
 /// Worker ticks assumed for walking to a Sink and back for each Maintenance
 /// job, on top of the job itself.
@@ -25,11 +25,11 @@ const MAINTENANCE_WALK_TICKS: f32 = 3.0 * crate::SIMULATION_HZ as f32;
 /// must be than the nearest own Source's for the Hauler travel it saves to
 /// repay its Maintenance. A facility consuming at its full production rate is
 /// assumed, and a Worker-second is valued as a Hauler-second.
-pub fn sink_break_even_margin(tuning: &Tuning) -> f32 {
+pub fn sink_break_even_margin(tuning: &Tuning, kind: NanobotType) -> f32 {
     let upkeep_per_tick = (tuning.maintenance.work_ticks as f32 + MAINTENANCE_WALK_TICKS)
         / tuning.maintenance.needs_threshold.max(1) as f32;
-    let loads_per_tick = tuning.production.cost_per_bot as f32
-        / tuning.production.ticks_per_bot.max(1) as f32
+    let loads_per_tick = tuning.production.cycle_cost(kind) as f32
+        / tuning.production.cycle_ticks(kind).max(1) as f32
         / tuning.logistics.hauler_carry_capacity.max(1) as f32;
     // Each load from a Sink `d` nearer saves a round trip of `2 d / speed`.
     upkeep_per_tick * tuning.logistics.bot_speed / (2.0 * loads_per_tick)
@@ -111,10 +111,18 @@ mod tests {
 
         // Upkeep: (30 + 180) / 1800 Worker-ticks per tick. One 10-mineral load
         // every 240 ticks saves 2 d / 5 ticks, so d breaks even at 70 units.
-        assert_abs_diff_eq!(sink_break_even_margin(&tuning), 70.0, epsilon = 1e-3);
+        assert_abs_diff_eq!(
+            sink_break_even_margin(&tuning, NanobotType::Worker),
+            70.0,
+            epsilon = 1e-3
+        );
 
         // Half the consumption means half the loads to repay the same upkeep.
         tuning.production.ticks_per_bot = 240;
-        assert_abs_diff_eq!(sink_break_even_margin(&tuning), 140.0, epsilon = 1e-3);
+        assert_abs_diff_eq!(
+            sink_break_even_margin(&tuning, NanobotType::Worker),
+            140.0,
+            epsilon = 1e-3
+        );
     }
 }

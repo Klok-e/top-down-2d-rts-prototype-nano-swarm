@@ -198,9 +198,16 @@ fn a_different_gameplay_balance_is_flagged_and_play_continues() {
 }
 
 #[test]
+#[ignore = "the released policy predates the held-ground rules of #166; run with --ignored once it is retrained"]
+fn the_released_policy_was_trained_on_the_shipped_balance() {
+    let model = BrushModel::released();
+    let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
+    assert!(model.matches_balance(&tuning));
+}
+
+#[test]
 fn the_released_policy_plays_by_default() {
     let model = BrushModel::released();
-
     let mut app = build_app_with_presentation(Presentation::SimulationOnly);
     let mut selection = ScenarioSelection::default();
     selection.current = Scenario::AiBattle;
@@ -220,12 +227,4 @@ fn the_released_policy_plays_by_default() {
         })
         .collect::<Vec<_>>();
     assert_eq!(released, [true, true]);
-}
-
-#[test]
-#[ignore = "the released policy predates the held-ground rules of #166; run with --ignored once it is retrained"]
-fn the_released_policy_was_trained_on_the_shipped_balance() {
-    let model = BrushModel::released();
-    let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
-    assert!(model.matches_balance(&tuning));
 }

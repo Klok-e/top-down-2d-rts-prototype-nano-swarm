@@ -1,7 +1,6 @@
 """Batched policy play over worker processes, and match evaluation."""
 
 import argparse
-from collections import defaultdict
 import json
 from pathlib import Path
 import time
@@ -11,7 +10,7 @@ import torch
 
 import checkpoint
 from model import STOP, legal_edits, masked, sample, sequence_log_probs, split_input
-from worker import LAYOUTS, Match, Pool
+from worker import LAYOUTS, Match, Pool, play_matches
 
 MAX_TICKS = 108_000
 
@@ -44,43 +43,13 @@ class Brain:
             values.float()[:size].cpu().numpy(),
         )
 
+    def choose(self, raw):
+        """The edit lists for `[batch, INPUT_BYTES]` observations, as `play_matches` asks."""
+        return [choices(row) for row in self.act(raw)[0]]
+
 
 def choices(row):
     return [int(a) for a in row if 0 <= a < STOP]
-
-
-def play_matches(pool, brains, matches, on_result):
-    """Play `(match, names)` pairs; `names` gives each seat's brain."""
-    queue = list(reversed(matches))
-    remaining = len(queue)
-
-    def start(worker):
-        if queue:
-            worker.start(*queue.pop())
-
-    for worker in pool.workers:
-        start(worker)
-    waiting = []
-    while remaining:
-        for worker, (kind, *rest) in pool.poll():
-            if kind == "end":
-                remaining -= 1
-                on_result(worker.match, worker.context, rest[0])
-                start(worker)
-            else:
-                waiting.append((worker, rest[1]))
-        groups = defaultdict(list)
-        for entry, (worker, seats) in enumerate(waiting):
-            for slot, seat in enumerate(seats):
-                groups[worker.context[seat.swarm]].append((entry, slot, seat))
-        replies = [[None] * len(seats) for _, seats in waiting]
-        for name, group in groups.items():
-            actions, _, _ = brains[name].act(np.stack([seat.input for *_, seat in group]))
-            for (entry, slot, _), row in zip(group, actions):
-                replies[entry][slot] = choices(row)
-        for (worker, _), reply in zip(waiting, replies):
-            worker.reply(reply)
-        waiting = []
 
 
 def pairing_matches(a, b, count, layouts, seed, max_ticks):

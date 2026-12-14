@@ -16,15 +16,14 @@ mod common;
 fn both_swarms_release_paid_output_once_when_movement_opens_the_shared_exit() {
     let mut app = common::sim_app_with_movement();
     app.add_systems(Update, production_facility_work_system);
+    let production = Tuning::default().production;
     let mut facilities = Vec::new();
-    for (owner, kind, x, minerals) in [
-        // One bot costs 40 minerals: exactly two shipped 20-mineral hauler loads.
-        (SwarmId::PLAYER, NanobotType::Defender, 36., 40),
-        (SwarmId(1), NanobotType::Hauler, 180., 53),
+    for (owner, kind, x, remainder) in [
+        (SwarmId::PLAYER, NanobotType::Defender, 36., 0),
+        (SwarmId(1), NanobotType::Hauler, 180., 13),
     ] {
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         app.world_mut().entity_mut(swarm).insert(owner);
-        let remainder = minerals - Tuning::default().production.cost_per_bot;
         let mut facility = ProductionFacility::new();
         facility.input_amount = remainder;
         facility.current_target = Some(kind);
@@ -56,7 +55,7 @@ fn both_swarms_release_paid_output_once_when_movement_opens_the_shared_exit() {
             }
         }
     }
-    for _ in 0..Tuning::default().production.ticks_per_bot {
+    for _ in 0..production.cycle_ticks(NanobotType::Hauler) {
         app.update();
         assert_body_clearance(app.world_mut(), &[]);
     }
@@ -73,9 +72,9 @@ fn both_swarms_release_paid_output_once_when_movement_opens_the_shared_exit() {
     ] {
         let state = app.world().get::<ProductionFacility>(facility).unwrap();
         assert_eq!(state.current_target, Some(kind));
-        assert_eq!(state.progress, Tuning::default().production.ticks_per_bot);
+        assert_eq!(state.progress, production.cycle_ticks(kind));
         assert_eq!(state.input_amount, remainder);
-        assert!(!state.is_busy(Tuning::default().production.ticks_per_bot));
+        assert!(!state.is_busy(&production));
     }
     app.world_mut()
         .entity_mut(opening.unwrap())

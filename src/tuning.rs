@@ -180,8 +180,13 @@ pub fn rescale_ticks(value: u32, old_duration: u32, new_duration: u32) -> u32 {
 
 impl Tuning {
     fn validate_relationships(&self) -> Result<(), String> {
-        if self.production.cost_per_bot > self.production.input_capacity {
-            return Err("Production input capacity must cover one nanobot".into());
+        if self
+            .production
+            .cost_per_bot
+            .max(self.production.defender_cost)
+            > self.production.input_capacity
+        {
+            return Err("Production input capacity must cover any Nanobot Type".into());
         }
         if self.maintenance.needs_threshold > self.maintenance.buffer_ticks {
             return Err("Maintenance threshold must not exceed its buffer".into());

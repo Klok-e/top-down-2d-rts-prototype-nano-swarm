@@ -1,0 +1,60 @@
+# Plan table
+
+The plan table plays scripted plans against each other in the headless match workers of the [learned brush policy](learned-brush-policy.md) and tabulates who beats whom. It measures the held-ground rules of issue #166 as a whole. It runs outside `cargo test`, and no Strategic Controller plays in it.
+
+## Plans
+
+A plan is a set of plain paint rules in `training/plans.py`. It takes a trained model's place in `worker.play_matches`, reads the observation the model reads, and makes only the paint edits a player can make, at most four per decision. Plans add paint and never erase it.
+
+Every plan but Idle paints Build on its home cell and the next cell toward the enemy, the cells that start with its Build paint, and Gather on each Resource Deposit cell it claims.
+
+| Plan | Claims |
+| --- | --- |
+| `idle` | Nothing; it never edits. |
+| `turtle` | The block of nine cells around its home. |
+| `expand` | A one-cell-wide line to the nearest neutral Resource Deposit; once it holds that deposit's cell, a line from there to the next nearest; once it holds both, a line to the enemy home from whichever of its home and the two deposits is nearest the enemy home. |
+| `lance` | A one-cell-wide line from its home to the enemy home, from the start. |
+| `front` | The `lance` line three cells wide. |
+| `cutter` | What `expand` claims, and every enemy cell beside its own ground that at most two enemy cells share an edge with. |
+
+A line is the cheapest four-connected path over cells the swarm may paint, where a cell costs more the more rock it holds.
+
+`decode` reads the observation into what the rules need. Until the observation carries Held Cells, a cell that shows a swarm's built structures counts as that swarm's ground, and a claim is Defend paint.
+
+## Running
+
+Run from `training/` with a Python that has NumPy, such as the system `python3` or `training/.venv`.
+
+```sh
+python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,front,cutter] \
+  [--layouts standard,flanks] [--seats 0,1] [--seeds 4] [--first-seed 600000] [--max-ticks 216000] \
+  [--workers 4] [--tuning <balance.ron>]
+```
+
+- Every pair of distinct plans plays on each layout, seat order and seed. Seat order `0` puts the earlier-listed plan in swarm 0, `1` swaps the seats. The defaults give the full table: 15 pairs and 240 matches.
+- Each finished match appends one line to `<run>/matches.jsonl`. Starting the same command again plays only the matches the file lacks, so a stopped run resumes without replaying finished matches. A match's identity is its layout, seed, plans by seat and tick limit.
+- The table goes to `<run>/table.md` and standard output. The worker's hello, with the balance and code revision it played, goes to `<run>/hello.json`.
+- `install_worker` builds and pins the match worker on first use, which takes about 11 minutes after a source change. `POLICY_WORKER=<pinned worker>` reuses one.
+
+## The table
+
+- **Wins:** for each ordered pair, the row plan's wins against the column plan out of their decided matches. A plan **beats** another when it wins at least 60% of the decided matches between them.
+- **Pairs:** matches, decided and undecided matches, and the median length of decided matches in simulated minutes. A match is decided when it has a winner. A tick limit or a Draw leaves it undecided.
+- **Targets**, each met or missed:
+  - Idle loses to every plan: every other plan beats Idle.
+  - No plan beats every other plan.
+  - Three plans beat each other in a cycle.
+  - The median decided match between plans other than Idle lasts 20 to 40 simulated minutes.
+  A target the run's plans cannot show, such as the first without Idle, counts as missed and says why.
+- **Edits:** per plan, the edits it chose, those the game applied, and those the write rules rejected.
+
+## Checks
+
+| Check | Command, from `training/` | Expected |
+| --- | --- | --- |
+| Table arithmetic, resume logic and plan rules, without workers | `python3 check_plan_table.py` | `plan table check passed` in about a second |
+| Smoke run: two plans, one seed, 5 simulated minutes, both layouts and seats | `rm -rf .work/plan-table/smoke && python3 plan_table.py .work/plan-table/smoke --plans idle,lance --seeds 1 --max-ticks 18000` | Four matches and a rendered table in under five minutes once the worker is built |
+
+## Recorded tables
+
+Record each full table below with its date, the code revision from `hello.json`, the command and any missed target. A missed target is reported to the maintainer and does not block later slices.

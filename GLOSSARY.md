@@ -189,7 +189,7 @@ A limited amount of useful work available at a resource, build site, or threat. 
 _Avoid_: Hard assignment slot, infinite work stack
 
 **Work Position**:
-The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel. The Work Positions side by side around a Resource Deposit form its work ring.
+The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel. A Resource Deposit offers a fixed number of Work Positions around its work ring; both assignment and arrival respect that limit.
 
 **Dumb Autonomy**:
 Nanobots are aware of player-painted intent globally, but execute it through simple scoring rather than optimal assignment. Their limitations create player-facing pressure through congestion, travel time, carrying capacity, production ordering, and over/under-painting rather than through failing to notice commands.
@@ -242,7 +242,7 @@ One-off work a swarm has queued: Planned Structures to build, structures to main
 _Avoid_: Temporary demand, transient demand, work queue
 
 **Population Demand**:
-The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand but never justifies another facility.
+The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
 _Avoid_: Population cap, unit quota
 
 **Income**:
@@ -250,7 +250,7 @@ The minerals per second a swarm's Workers gather from Resource Deposits.
 _Avoid_: Mineral production, mining rate
 
 **Spending Capacity**:
-The mineral rate a swarm would spend if every operational Production Facility produced continuously, including its power costs, and its Power Stations kept paying for Charge at their recent rate. Full Charge upkeep counts when the recent rate is unavailable or limited by Charger power.
+The mineral rate a swarm would spend if its operational Production Facilities with demand to serve produced their current or needed Nanobot Types continuously, including production power costs, and its Power Stations kept paying for Charge at their recent rate. Full Charge upkeep counts when the recent rate is unavailable or limited by Charger power.
 _Avoid_: Expenditure, consumption rate, burn rate
 
 **Reserve Target**:
@@ -264,10 +264,6 @@ _Avoid_: Gather demand, worker cap
 **Spare Gathering**:
 Gathering done by existing Workers available after the swarm has staffed quota gathering, construction, and Maintenance.
 
-**Spare Production**:
-Production Facility time that no Population Demand needs. A facility spends it on Defenders, starting each only while every Power Station on its Power Network is at least half full.
-_Avoid_: Surplus production, overproduction
-
 **Haul Quota**:
 The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, divided by what one busy Hauler has been delivering. It grows past the most Haulers whose addition raised delivery only in small steps, and only while further additions keep raising delivery on average. Added Haulers that fail while its Production Facilities wait for minerals in their hoppers, with its stock above the Reserve Target, are judged once more, once each time the facilities start waiting. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
 _Avoid_: Hauler cap, haul demand
@@ -277,5 +273,5 @@ Evidence that a swarm can run another Production Facility: every operational fac
 _Avoid_: Build-zone size, instantaneous deficit
 
 **Production Facility**:
-A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand, spending Spare Production on Defenders once that demand is covered. While powered and either producing or waiting to produce for Population Demand or Spare Production, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle, and those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
+A swarm-owned terminal support structure that consumes delivered resources and automatically fills its swarm's typed Population Demand. Defenders have their own mineral cost and production time. A facility finishes funded work and idles when there is no further demand. While powered and producing or waiting to produce, it accepts Logistics Reservations beyond its input buffer, covering what it consumes while a delivery is under way, as recent deliveries took, and at least one production cycle. Those Haulers wait for room to unload. Production Pressure may create one unfinished expansion commitment per swarm; capacity is reassessed after that commitment completes or is lost.
 _Avoid_: Barracks, factory queue, manual spawner

@@ -620,12 +620,16 @@ fn state_get_reports_each_swarms_economy() {
     use bevy::prelude::*;
     use serde_json::json;
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas,
+        GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, ProductionFacility,
     };
 
     let mut app = common::sim_app_with_population_demand();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, 0);
+    let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, 0);
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = Some(NanobotType::Worker);
     let (control, plugin) = AgentControlCorePlugin::channel(4);
     app.add_plugins(plugin);
     app.update();
