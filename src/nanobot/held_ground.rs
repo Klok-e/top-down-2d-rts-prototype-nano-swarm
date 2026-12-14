@@ -115,6 +115,11 @@ pub struct HeldGroundRules<'w> {
 }
 
 impl HeldGroundRules<'_> {
+    /// The held ground, where it is simulated.
+    pub fn ground(&self) -> Option<&HeldGround> {
+        self.ground.as_deref()
+    }
+
     /// Whether held ground changed since this system last ran.
     pub fn is_changed(&self) -> bool {
         self.ground

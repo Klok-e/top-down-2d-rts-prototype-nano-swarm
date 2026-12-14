@@ -5,9 +5,9 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules,
-    InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root,
-    Structure, SwarmId, SwarmMember,
+    Charger, Commitment, DirectMovementComponent, Filament, HeldGroundRules, InteractionRegion,
+    Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
+    SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
@@ -55,7 +55,6 @@ fn reconcile_structure_paint_system(
     mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
     held: HeldGroundRules,
-    ground: Option<Res<HeldGround>>,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -132,7 +131,7 @@ fn reconcile_structure_paint_system(
         // Another swarm holds the cell: Filament plans there are cancelled and
         // Filaments there that have never been live are removed.
         let displaced = kind == PlannedKind::Filament
-            && ground.as_deref().is_some_and(|ground| {
+            && held.ground().is_some_and(|ground| {
                 ground
                     .holder(world_to_cell(center))
                     .is_some_and(|holder| holder != swarm)
