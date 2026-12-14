@@ -5,8 +5,8 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Charger, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, PowerLine, PowerNetworks, PowerStation, ProductionFacility,
+        Charger, Filament, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation, ProductionFacility,
         ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
         is_powered, swarm_presentation_color,
     },
@@ -50,7 +50,7 @@ struct SwarmHudState {
     facilities: u32,
     power_stations: u32,
     station_minerals: u32,
-    power_lines: u32,
+    filaments: u32,
     unpowered_chargers: u32,
     unpowered_facilities: u32,
     producing_workers: u32,
@@ -123,7 +123,7 @@ fn format_spectator_details(state: SwarmHudState) -> String {
 fn format_power(state: SwarmHudState) -> String {
     format!(
         "Power stations: {}    Lines: {}\nStation minerals: {}",
-        state.power_stations, state.power_lines, state.station_minerals,
+        state.power_stations, state.filaments, state.station_minerals,
     )
 }
 
@@ -271,8 +271,8 @@ pub(super) fn update_status_panel_system(
             Option<&SupportCondition>,
         )>,
         Query<
-            (Entity, &OwnerSwarm, Option<&PowerStation>, Has<PowerLine>),
-            Or<(With<PowerStation>, With<PowerLine>, With<Charger>)>,
+            (Entity, &OwnerSwarm, Option<&PowerStation>, Has<Filament>),
+            Or<(With<PowerStation>, With<Filament>, With<Charger>)>,
         >,
         Option<Res<PowerNetworks>>,
     ),
@@ -350,7 +350,7 @@ pub(super) fn update_status_panel_system(
                     state.power_stations += 1;
                     state.station_minerals = state.station_minerals.saturating_add(station.amount);
                 }
-                state.power_lines += u32::from(line);
+                state.filaments += u32::from(line);
                 if station.is_none() && !line && !is_powered(networks.as_deref(), entity) {
                     state.unpowered_chargers += 1;
                 }

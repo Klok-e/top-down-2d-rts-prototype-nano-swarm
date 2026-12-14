@@ -45,10 +45,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         ActionableProjection, Cargo, Charge, ChargePlugin, Charger, CombatPlugin, Commitment,
-        DefenderEngagements, GatherPlugin, HaulPlugin, Health, LogisticsReservation,
+        DefenderEngagements, Filament, GatherPlugin, HaulPlugin, Health, LogisticsReservation,
         MaintenancePlugin, Nanobot, NanobotBundle, NanobotSimulationSet, NanobotType,
         NanobotVisual, OpponentSwarm, OwnerSwarm, PlannedStructure, PlannedStructurePlugin,
-        PopulationDemandPlugin, PowerLine, PowerStation, ProductionFacility, ProductionPlugin,
+        PopulationDemandPlugin, PowerStation, ProductionFacility, ProductionPlugin,
         RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure, StructureKind,
         Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
         bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
@@ -861,7 +861,7 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         structure_sprites::{StructureVisual, StructureVisualState},
     };
     let center = cell_world_center(cell);
-    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::PowerLine {
+    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Filament {
         return app
             .world_mut()
             .spawn((
@@ -1091,8 +1091,8 @@ pub fn spawn_empty_completed_structure(
         PlannedKind::PowerStation => {
             entity.insert(PowerStation::with_tuning(&Tuning::default()));
         }
-        PlannedKind::PowerLine => {
-            entity.insert(PowerLine);
+        PlannedKind::Filament => {
+            entity.insert(Filament);
         }
         PlannedKind::SourceStockpile | PlannedKind::SinkStockpile => {
             entity.insert((
@@ -1131,16 +1131,16 @@ pub fn spawn_power_station(app: &mut App, owner: Entity, position: Vec2, amount:
         .id()
 }
 
-/// Spawn a completed, standing Power Line owned by `owner` on the navigation
+/// Spawn a completed, standing Filament owned by `owner` on the navigation
 /// cell holding `position`.
-pub fn spawn_power_line(app: &mut App, owner: Entity, position: Vec2) -> Entity {
+pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
     app.world_mut()
         .spawn((
-            PowerLine,
+            Filament,
             OwnerSwarm(owner),
-            Structure::new(StructureKind::PowerLine),
-            PlannedKind::PowerLine.footprint_transform(position.extend(0.0)),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(position.extend(0.0)),
         ))
         .id()
 }

@@ -1,4 +1,4 @@
-//! Plan Power Lines and Power Stations so every Charger and Production
+//! Plan Filaments and Power Stations so every Charger and Production
 //! Facility can be powered.
 //!
 //! Planning sees built and planned structures together, so a member whose
@@ -8,7 +8,7 @@
 //! - a Charger or Production Facility whose component has no built or planned
 //!   station gets the cheapest four-connected path of Build-painted free cells
 //!   to such a component, with the swarm's own lines free to reuse, planned as
-//!   Power Lines all at once;
+//!   Filaments all at once;
 //! - when no path exists, it gets a Power Station on the free Build cell beside
 //!   it nearest its center;
 //! - a network that reached station capacity and then could not pay for a
@@ -33,7 +33,7 @@ use crate::{
 };
 
 use super::{
-    Charger, OwnerSwarm, PlannedKind, PlannedStructure, PowerLine, PowerNetworks, PowerShortfalls,
+    Charger, Filament, OwnerSwarm, PlannedKind, PlannedStructure, PowerNetworks, PowerShortfalls,
     PowerStation, ProductionFacility, Structure, SupportCondition, Swarm, SwarmId,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
@@ -62,7 +62,7 @@ pub struct PowerPlanningInputs<'w, 's> {
                 Has<Charger>,
                 Has<ProductionFacility>,
                 Has<PowerStation>,
-                Has<PowerLine>,
+                Has<Filament>,
             ),
         ),
         Or<(
@@ -72,7 +72,7 @@ pub struct PowerPlanningInputs<'w, 's> {
             With<ProductionFacility>,
             With<Charger>,
             With<PowerStation>,
-            With<PowerLine>,
+            With<Filament>,
         )>,
     >,
     stockpiles: Query<'w, 's, (&'static Transform, &'static OwnerSwarm), With<Stockpile>>,
@@ -106,7 +106,7 @@ struct CellMap<'a> {
     swarm: SwarmId,
     /// Footprint cells of every structure and plan, of any swarm.
     occupied: &'a HashSet<IVec2>,
-    /// This swarm's built and planned Power Line cells.
+    /// This swarm's built and planned Filament cells.
     own_lines: HashSet<IVec2>,
     terrain: &'a [Obstacle],
 }
@@ -283,7 +283,7 @@ pub fn power_auto_creation_system(
                 station_plans.insert(swarm);
                 NodeRole::Station
             }
-            Some(PlannedKind::PowerLine) => NodeRole::Line,
+            Some(PlannedKind::Filament) => NodeRole::Line,
             Some(_) => continue,
             None if !condition.is_some_and(SupportCondition::is_operational) => continue,
             None if station => NodeRole::Station,
@@ -486,10 +486,10 @@ fn first_accepted(
 
 fn spawn_line_plan(commands: &mut Commands, owner: Entity, cell: IVec2, tuning: &Tuning) {
     let transform =
-        PlannedKind::PowerLine.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
+        PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
     commands.spawn((
         PlannedStructure::with_tuning(
-            PlannedKind::PowerLine,
+            PlannedKind::Filament,
             world_to_cell(nav_cell_center(cell)),
             tuning,
         ),

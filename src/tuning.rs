@@ -331,7 +331,7 @@ mod tests {
             "production_facility_cost:",
             "charger_cost:",
             "power_station_cost:",
-            "power_line_cost:",
+            "filament_cost:",
         ];
         let old_tuning = old_tuning
             .lines()
@@ -348,7 +348,7 @@ mod tests {
 
         let previous_power = new_tuning
             .lines()
-            .filter(|line| !line.trim_start().starts_with("power_line_health:"))
+            .filter(|line| !line.trim_start().starts_with("filament_health:"))
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(store.path(), &previous_power).unwrap();
@@ -356,14 +356,14 @@ mod tests {
         assert_eq!(current, loaded);
         let missing_kept_power = previous_power
             .lines()
-            .filter(|line| !line.trim_start().starts_with("power_line_work_ticks:"))
+            .filter(|line| !line.trim_start().starts_with("filament_work_ticks:"))
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(store.path(), missing_kept_power).unwrap();
         assert!(
             TuningStore::load(store.path())
                 .unwrap_err()
-                .contains("power_line_work_ticks")
+                .contains("filament_work_ticks")
         );
 
         let missing_kept_key = new_tuning

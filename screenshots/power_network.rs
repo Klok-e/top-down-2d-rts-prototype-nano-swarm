@@ -6,11 +6,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActiveChargerRadii, ActivePowerLines, Charge, Charger, Commitment, Health, IDLE_RING_ALPHA,
-        Nanobot, NanobotType, OPERATIONAL_RING_ALPHA, OwnerSwarm, PLANNED_LINE_ALPHA,
-        POWERED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerLine, PowerNetworks, PowerStation,
-        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
-        SwarmMember, UNPOWERED_LINE_ALPHA, VelocityComponent, nav_cell_center,
+        ActiveChargerRadii, ActiveFilaments, Charge, Charger, Commitment, Filament, Health,
+        IDLE_RING_ALPHA, Nanobot, NanobotType, OPERATIONAL_RING_ALPHA, OwnerSwarm,
+        PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerNetworks,
+        PowerStation, ProductionFacility, StrategicController, Structure, StructureKind, Swarm,
+        SwarmId, SwarmMember, UNPOWERED_LINE_ALPHA, VelocityComponent, nav_cell_center,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tactical_overlay::{TacticalClusterKey, TacticalMarkerKind},
@@ -44,15 +44,15 @@ fn focus_camera(world: &mut World, scale: f32) {
 }
 
 fn spawn_line(world: &mut World, owner: Entity, cell: IVec2) {
-    let mut condition = Structure::new(StructureKind::PowerLine);
+    let mut condition = Structure::new(StructureKind::Filament);
     if cell == IVec2::new(11, 4) {
         condition.health /= 2;
     }
     world.spawn((
-        PowerLine,
+        Filament,
         OwnerSwarm(owner),
         condition,
-        PlannedKind::PowerLine.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z)),
+        PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z)),
         Visibility::default(),
     ));
 }
@@ -110,9 +110,9 @@ fn setup_scene(world: &mut World) {
     }
     let unpowered = spawn_charger(world, owner, UNPOWERED_CHARGER);
     world.spawn((
-        PlannedStructure::new(PlannedKind::PowerLine, IVec2::X).with_work_budget(u32::MAX),
+        PlannedStructure::new(PlannedKind::Filament, IVec2::X).with_work_budget(u32::MAX),
         OwnerSwarm(owner),
-        PlannedKind::PowerLine
+        PlannedKind::Filament
             .footprint_transform(nav_cell_center(IVec2::new(12, 5)).extend(GAMEPLAY_SPRITE_Z)),
         Visibility::default(),
     ));
@@ -186,7 +186,7 @@ fn assert_scene(world: &mut World) {
         "the starting station powers the Charger through the line run"
     );
     let alphas = world
-        .resource::<ActivePowerLines>()
+        .resource::<ActiveFilaments>()
         .iter()
         .map(|segment| segment.color.alpha())
         .collect::<Vec<_>>();
@@ -212,7 +212,7 @@ fn assert_scene(world: &mut World) {
     }
     assert_eq!(
         world
-            .resource::<ActivePowerLines>()
+            .resource::<ActiveFilaments>()
             .unpowered_consumers()
             .len(),
         2

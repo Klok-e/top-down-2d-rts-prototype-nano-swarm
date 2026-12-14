@@ -6,9 +6,9 @@ use crate::{
     nanobot::{
         BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
         DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
-        GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
+        Filament, GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
         MaintenanceAssignment, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerLine, PowerStation,
+        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerStation,
         ProductionFacility, Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
@@ -99,7 +99,7 @@ fn planned_kind(kind: PlannedKind) -> &'static str {
         PlannedKind::ProductionFacility => "production_facility",
         PlannedKind::Charger => "charger",
         PlannedKind::PowerStation => "power_station",
-        PlannedKind::PowerLine => "power_line",
+        PlannedKind::Filament => "filament",
     }
 }
 
@@ -239,7 +239,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             With<Structure>,
             With<Charger>,
             With<PowerStation>,
-            With<PowerLine>,
+            With<Filament>,
             With<Stockpile>,
             With<ProductionFacility>,
             With<BuildSite>,
@@ -254,7 +254,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             let structure = entity_ref.get::<Structure>();
             let charger = entity_ref.get::<Charger>();
             let station = entity_ref.get::<PowerStation>();
-            let line = entity_ref.contains::<PowerLine>();
+            let line = entity_ref.contains::<Filament>();
             let stockpile = entity_ref.get::<Stockpile>();
             let facility = entity_ref.get::<ProductionFacility>();
             let build_site = entity_ref.get::<BuildSite>();
@@ -265,7 +265,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             } else if station.is_some() {
                 "power_station"
             } else if line {
-                "power_line"
+                "filament"
             } else if stockpile.is_some() {
                 "stockpile"
             } else if facility.is_some() {

@@ -5,7 +5,7 @@ use crate::{
     ZONE_BLOCK_SIZE,
     intent::IntentGrid,
     nanobot::{
-        Charger, PlannedStructure, PowerLine, ProductionFacility, Structure, StructureClearing,
+        Charger, Filament, PlannedStructure, ProductionFacility, Structure, StructureClearing,
         StructurePassage, structure_passage,
     },
     navigation::{Navigation, Obstacle},
@@ -39,7 +39,7 @@ pub struct PhysicalWorld<'w, 's> {
                 With<PlannedStructure>,
                 With<StructureClearing>,
             )>,
-            Without<PowerLine>,
+            Without<Filament>,
         ),
     >,
 }

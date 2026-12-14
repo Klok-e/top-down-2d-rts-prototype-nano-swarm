@@ -104,12 +104,12 @@ _Avoid_: Charge stockpile, instant resupply, resource sink
 A terminal consumer that Haulers stock with minerals and that powers its Power Network while it holds them. Each payment for Charge or a produced Nanobot comes from the network's station holding the most minerals, and fractions of a mineral carry over on that station.
 _Avoid_: Generator, battery
 
-**Power Line**:
+**Filament**:
 A one-cell structure that connects Power Network members. It never blocks movement or ages. Workers can maintain it when damaged. It does not count toward Swarm Elimination.
-_Avoid_: Cable, wire, conduit
+_Avoid_: Power Line, cable, wire, conduit
 
 **Power Network**:
-A swarm's completed, operational Power Stations, Power Lines, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
+A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
 _Avoid_: Grid, power radius
 
 **Terminal Consumer**:
@@ -121,7 +121,7 @@ A non-player swarm governed by the same intent, production, logistics, maintenan
 _Avoid_: Enemy AI faction, scripted attackers
 
 **Swarm Elimination**:
-A swarm's loss of its last completed Production Facility, Stockpile, Charger, or Power Station. Planned Structures, Power Lines, and surviving Nanobots do not prevent elimination.
+A swarm's loss of its last completed Production Facility, Stockpile, Charger, or Power Station. Planned Structures, Filaments, and surviving Nanobots do not prevent elimination.
 _Avoid_: Production Collapse, population wipeout, king unit death
 
 **Match Outcome**:
@@ -129,7 +129,7 @@ The permanent result established by the first Swarm Elimination: the surviving s
 _Avoid_: Production status, recoverability warning
 
 **Automatic Construction**:
-The swarm creates needed structures in matching intent paint. Production Facilities and Stockpiles respond to capacity and logistics demand, Chargers to uncovered Defenders, and Power Stations and Power Lines to Power Network demand. Paint makes a site eligible; demand triggers construction.
+The swarm creates needed structures in matching intent paint. Production Facilities and Stockpiles respond to capacity and logistics demand, Chargers to uncovered Defenders, and Power Stations and Filaments to Power Network demand. Paint makes a site eligible; demand triggers construction.
 _Avoid_: Manual building placement, blueprint palette
 
 **Minimum Category Activation**:
@@ -145,15 +145,15 @@ The minerals a Planned Structure must receive before Workers start building it, 
 _Avoid_: Price, construction materials, refund
 
 **Building Footprint**:
-The visible world area reserved to a Planned Structure or its completed form, excluding other structures and Resource Deposits. It must be covered by the swarm's matching intent. Power Network members connect through shared footprint edges. Footprints block Nanobot movement from clearing onward; Power Lines stay traversable at every stage.
+The visible world area reserved to a Planned Structure or its completed form, excluding other structures and Resource Deposits. It must be covered by the swarm's matching intent. Power Network members connect through shared footprint edges. Footprints block Nanobot movement from clearing onward; Filaments stay traversable at every stage.
 _Avoid_: Generic sprite size, unit collision
 
 **Structure Clearing**:
-The phase after a Planned Structure's construction work in which it bars new entrants while existing occupants leave its Building Footprint. Blocking structures must pass the final access check and clear their footprint to complete. Power Lines do not require clearing.
+The phase after a Planned Structure's construction work in which it bars new entrants while existing occupants leave its Building Footprint. Blocking structures must pass the final access check and clear their footprint to complete. Filaments do not require clearing.
 _Avoid_: Forced eviction, instant completion
 
 **Maintenance**:
-Worker time that repairs damage and prevents aging structures from collapsing. A structure loses eligibility for Maintenance if its Building Footprint loses its swarm's matching intent, and a Charger needs a friendly Defender within its radius. Power Lines need Maintenance only when damaged.
+Worker time that repairs damage and prevents aging structures from collapsing. A structure loses eligibility for Maintenance if its Building Footprint loses its swarm's matching intent, and a Charger needs a friendly Defender within its radius. Filaments need Maintenance only when damaged.
 _Avoid_: Permanent buildings, fire-and-forget construction
 
 **Overlapping Intent**:

@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, InteractionRegion, Nanobot, NanobotType,
-    OwnerSwarm, PowerLine, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
+    Charger, Commitment, DirectMovementComponent, Filament, InteractionRegion, Nanobot,
+    NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
     placement::footprint_covered_by,
@@ -64,7 +64,7 @@ fn reconcile_structure_paint_system(
             Has<ProductionFacility>,
             Has<Charger>,
             Option<&StockpileRole>,
-            (Has<PowerStation>, Has<PowerLine>),
+            (Has<PowerStation>, Has<Filament>),
         ),
         Or<(
             With<PlannedStructure>,
@@ -72,7 +72,7 @@ fn reconcile_structure_paint_system(
             With<Charger>,
             With<Stockpile>,
             With<PowerStation>,
-            With<PowerLine>,
+            With<Filament>,
         )>,
     >,
     workers: Query<
@@ -115,7 +115,7 @@ fn reconcile_structure_paint_system(
         } else if station {
             PlannedKind::PowerStation
         } else if line {
-            PlannedKind::PowerLine
+            PlannedKind::Filament
         } else if stockpile_role == Some(&StockpileRole::Sink) {
             PlannedKind::SinkStockpile
         } else {
@@ -478,8 +478,8 @@ fn complete_plan(
     transform: Transform,
 ) {
     if let Some(counters) = completion.counters {
-        if plan.kind == PlannedKind::PowerLine {
-            counters.record(swarm, BattleEvent::PowerLineBuilt);
+        if plan.kind == PlannedKind::Filament {
+            counters.record(swarm, BattleEvent::FilamentBuilt);
         } else {
             counters.record(swarm, BattleEvent::StructureBuilt);
         }
@@ -936,10 +936,10 @@ fn promote_planned_to_completion(
     commands
         .entity(planned_entity)
         .remove::<(PlannedStructure, StructureClearing)>();
-    if kind == PlannedKind::PowerLine {
+    if kind == PlannedKind::Filament {
         commands.entity(planned_entity).insert((
-            PowerLine,
-            Structure::with_tuning(super::StructureKind::PowerLine, tuning),
+            Filament,
+            Structure::with_tuning(super::StructureKind::Filament, tuning),
             Visibility::default(),
         ));
         return;
@@ -994,7 +994,7 @@ fn promote_planned_to_completion(
                 .entity(planned_entity)
                 .insert((PowerStation::with_tuning(tuning), visual));
         }
-        PlannedKind::PowerLine => unreachable!("handled above"),
+        PlannedKind::Filament => unreachable!("handled above"),
     }
 }
 

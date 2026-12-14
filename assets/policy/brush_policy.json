@@ -41,7 +41,7 @@
   "construction": {
    "charger_cost": 10,
    "max_health": 100,
-   "power_line_cost": 1,
+   "filament_cost": 1,
    "power_station_cost": 10,
    "production_facility_cost": 20,
    "sink_stockpile_cost": 5,
@@ -73,8 +73,8 @@
    "work_ticks": 30
   },
   "power": {
-   "power_line_health": 100,
-   "power_line_work_ticks": 120,
+   "filament_health": 100,
+   "filament_work_ticks": 120,
    "power_per_bot": 1.0,
    "power_station_capacity": 40
   },
