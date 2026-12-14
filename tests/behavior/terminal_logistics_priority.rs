@@ -224,6 +224,26 @@ fn an_idle_facility_refill_is_never_startable_production() {
 }
 
 #[test]
+fn the_last_funded_cycle_does_not_make_a_refill_urgent() {
+    let (chosen, _, station) = facility_or_nearer_station(|facility| {
+        facility.current_target = Some(NanobotType::Worker);
+    });
+    assert_eq!(chosen, station, "no shortage remains after this Worker");
+}
+
+#[test]
+fn a_refill_is_urgent_if_it_funds_the_defender_after_a_worker() {
+    let (chosen, facility, _) = facility_or_nearer_station(|facility| {
+        facility.current_target = Some(NanobotType::Worker);
+        facility.next_target = Some(NanobotType::Defender);
+        // A 20-mineral load funds the 10-mineral Defender, but would not
+        // fund a 40-mineral Worker under the fixture's tuning.
+        facility.input_amount = 4;
+    });
+    assert_eq!(chosen, facility);
+}
+
+#[test]
 fn short_full_sink_refill_beats_long_trip_carrying_few_minerals() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);

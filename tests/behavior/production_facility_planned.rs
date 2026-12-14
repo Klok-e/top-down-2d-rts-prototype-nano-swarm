@@ -981,6 +981,69 @@ fn expansion_that_loses_supply_still_finishes_construction() {
 }
 
 #[test]
+fn saturated_production_plans_funds_and_builds_a_sixty_mineral_facility() {
+    let mut game = Expansion::new(100);
+    {
+        let mut tuning = game.app.world_mut().resource_mut::<Tuning>();
+        tuning.construction.production_facility_cost = 60;
+        tuning.construction.work_ticks = 60;
+        // Seed replenishment in one Worker drop-off, then let Haulers fund
+        // the plan in normal 10-mineral loads.
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.material_work_ticks = 6;
+    }
+    game.observe_supply(100);
+    game.demand();
+    game.advance(3 * CYCLE_TICKS);
+    let plan = game.place_one(game.owner);
+    let world = game.app.world();
+    assert_eq!(
+        world
+            .get::<PlannedStructure>(plan)
+            .unwrap()
+            .minerals_needed(),
+        60
+    );
+    assert!(game.births() >= 3);
+    let site = world.get::<Transform>(plan).unwrap().translation.truncate();
+    common::spawn_worker_at(&mut game.app, site + Vec2::Y * 150.0);
+
+    let mut saw_delivery = false;
+    let mut saw_builder = false;
+    let mut hauler_jobs = game.app.world_mut().query::<&HaulerAssignment>();
+    for _ in 0..2_400 {
+        game.advance(1);
+        let world = game.app.world();
+        saw_delivery |= hauler_jobs.iter(world).any(|job| job.sink == plan);
+        saw_builder |= world
+            .get::<PlannedStructure>(plan)
+            .is_some_and(|state| state.active_worker().is_some());
+        if world.get::<ProductionFacility>(plan).is_some() {
+            break;
+        }
+    }
+    let world = game.app.world();
+    assert!(
+        saw_delivery,
+        "a Hauler must take the Build Cost delivery: source={:?}, original Hauler={:?}, cargo={:?}, plan={:?}",
+        world.get::<Stockpile>(game.source),
+        world.get::<HaulerAssignment>(game.hauler),
+        world.get::<Cargo>(game.hauler),
+        world.get::<PlannedStructure>(plan)
+    );
+    assert!(saw_builder, "a Worker must build the funded plan");
+    assert!(world.get::<ProductionFacility>(plan).is_some());
+    assert_eq!(world.get::<OwnerSwarm>(plan).unwrap().0, game.owner);
+    assert_eq!(
+        world
+            .resource::<BattleCounters>()
+            .totals_for(SwarmId::PLAYER)
+            .construction_minerals_spent,
+        60
+    );
+}
+
+#[test]
 fn cancelled_expansion_earns_fresh_cycles_and_retains_recent_supply_evidence() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::StructureClearing;
 
