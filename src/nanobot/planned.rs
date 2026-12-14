@@ -207,6 +207,7 @@ struct SinkDemandSite {
     owner: Entity,
     facility: Entity,
     transform: Transform,
+    kind: super::NanobotType,
 }
 
 /// Plan Sink Stockpiles only where one would repay its Maintenance, and record
@@ -240,21 +241,18 @@ pub fn sink_stockpile_demand_system(
         Option<&SupportCondition>,
         Option<&mut SinkUpkeep>,
     )>,
-    facilities: Query<
-        (
-            Entity,
-            &Transform,
-            Option<&OwnerSwarm>,
-            Option<&SupportCondition>,
-        ),
-        With<ProductionFacility>,
-    >,
+    facilities: Query<(
+        Entity,
+        &Transform,
+        &ProductionFacility,
+        Option<&OwnerSwarm>,
+        Option<&SupportCondition>,
+    )>,
     terminals: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
 ) {
     let mut access_layout = access.snapshot();
-    let margin = super::sink_break_even_margin(&tuning);
     let swarm_by_id: HashMap<SwarmId, Entity> = swarms.iter().map(|(e, id)| (*id, e)).collect();
     let mut obstacles: Vec<Obstacle> = deposits
         .iter()
@@ -282,10 +280,11 @@ pub fn sink_stockpile_demand_system(
                 owner: owner.0,
                 facility: entity,
                 transform: *transform,
+                kind: super::NanobotType::Worker,
             });
         }
     }
-    for (entity, transform, owner, condition) in &facilities {
+    for (entity, transform, facility, owner, condition) in &facilities {
         obstacles.push(Obstacle::structure(transform));
         if condition.is_none_or(SupportCondition::is_operational)
             && let Some(owner) = owner
@@ -295,6 +294,9 @@ pub fn sink_stockpile_demand_system(
                 owner: owner.0,
                 facility: entity,
                 transform: *transform,
+                kind: facility
+                    .production_type()
+                    .unwrap_or(super::NanobotType::Worker),
             });
         }
     }
@@ -308,6 +310,7 @@ pub fn sink_stockpile_demand_system(
     let mut paying = HashSet::new();
     let mut newly_planned: Vec<Vec2> = Vec::new();
     for site in demand_sites {
+        let margin = super::sink_break_even_margin(&tuning, site.kind);
         let Ok((_, placement_swarm)) = swarms.get(site.owner) else {
             continue;
         };

@@ -16,8 +16,7 @@ use crate::{
 
 use super::{
     GatherQuotas, Health, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation,
-    STOP_THRESHOLD, SupportCondition, Swarm, SwarmId, SwarmMember, charge_upkeep,
-    interaction::CandidateParts,
+    STOP_THRESHOLD, SupportCondition, Swarm, SwarmId, SwarmMember, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -149,40 +148,46 @@ impl ExpansionSupply<'_, '_> {
         &self,
         owner: Entity,
         swarm: SwarmId,
-        facilities: &[Transform],
+        facilities: &[(Transform, NanobotType)],
         tuning: &Tuning,
     ) -> Option<SupplyBudget> {
+        let gather = self.gather.as_deref()?;
+        let economy = gather.economy(swarm)?;
+        if !economy.has_free_work_positions {
+            return None;
+        }
         let history = self.history.as_ref()?;
         if !history.window_complete(owner) {
             return None;
         }
 
-        let rate = f64::from(tuning.production.cost_per_bot)
-            / f64::from(tuning.production.ticks_per_bot.max(1));
-        let expansion = rate * WINDOW_TICKS as f64;
-        let mut defenders = 0;
+        let mut spending = facilities
+            .iter()
+            .map(|&(_, kind)| {
+                f64::from(tuning.production.cycle_cost(kind)) * WINDOW_TICKS as f64
+                    / f64::from(tuning.production.cycle_ticks(kind).max(1))
+            })
+            .collect::<Vec<_>>();
+        let facility_spending = spending.iter().sum::<f64>();
+        // Forecast one more facility at the current facilities' mix.
+        let expansion = facility_spending / facilities.len() as f64;
         let mut haulers = Vec::new();
         for (transform, member, kind, health) in &self.crew {
             if member.0 != swarm || health.is_some_and(|health| health.current == 0) {
                 continue;
             }
             match *kind {
-                NanobotType::Defender => defenders += 1,
                 NanobotType::Hauler => {
                     haulers.push((transform.translation.truncate(), WINDOW_TICKS as u32));
                 }
-                NanobotType::Worker => {}
+                NanobotType::Worker | NanobotType::Defender => {}
             }
         }
         if haulers.is_empty() {
             return None;
         }
 
-        let gather = self.gather.as_deref();
-        let charge = f64::from(gather.and_then(|gather| gather.economy(swarm)).map_or_else(
-            || charge_upkeep(defenders, tuning),
-            |economy| economy.charge_demand,
-        )) * WINDOW_SECONDS as f64;
+        let charge = f64::from(economy.charge_demand) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
         let mut sources = self
@@ -197,9 +202,8 @@ impl ExpansionSupply<'_, '_> {
                         .replenishment
                         .get(&(swarm, entity))
                         .map_or(0.0, |&minerals| minerals as f64);
-                    let headroom = gather.map_or(0.0, |gather| {
-                        f64::from(gather.income_headroom_at(entity)) * WINDOW_SECONDS as f64
-                    });
+                    let headroom =
+                        f64::from(gather.income_headroom_at(entity)) * WINDOW_SECONDS as f64;
                     let minerals = dropped + headroom;
                     if minerals <= 0.0 {
                         return None;
@@ -219,7 +223,10 @@ impl ExpansionSupply<'_, '_> {
                             region: InteractionRegion::structure(transform),
                             minerals,
                             load: f64::from(load),
-                            transfer_ticks_per_mineral: transfer_ticks(load, tuning)
+                            transfer_ticks_per_mineral: facilities
+                                .iter()
+                                .map(|&(_, kind)| transfer_ticks(load, kind, tuning))
+                                .fold(0.0, f64::max)
                                 / f64::from(load),
                             spending: Vec::new(),
                             pending_spending: Vec::new(),
@@ -228,7 +235,7 @@ impl ExpansionSupply<'_, '_> {
                 },
             )
             .collect::<Vec<_>>();
-        let total_spending = expansion * facilities.len() as f64 + charge;
+        let total_spending = facility_spending + charge;
         if !covers(
             sources.iter().map(|(_, source)| source.minerals).sum(),
             total_spending + expansion,
@@ -246,7 +253,6 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        let mut spending = vec![expansion; facilities.len()];
         if charge > 0.0 {
             spending.push(charge);
         }
@@ -265,7 +271,7 @@ impl ExpansionSupply<'_, '_> {
             .map(|(_, source)| source)
             .collect::<Vec<_>>();
         for source in &mut sources {
-            for (index, terminal) in facilities.iter().enumerate() {
+            for (index, (terminal, _)) in facilities.iter().enumerate() {
                 match can_supply(&self.navigation, source, terminal) {
                     Some(true) => source.spending.push(index),
                     Some(false) => {}
@@ -393,15 +399,15 @@ impl ExpansionSupply<'_, '_> {
     }
 }
 
-fn transfer_ticks(load: u32, tuning: &Tuning) -> f64 {
+fn transfer_ticks(load: u32, kind: NanobotType, tuning: &Tuning) -> f64 {
     let logistics = &tuning.logistics;
     let production = &tuning.production;
     let load = u64::from(load);
     let transfer = u64::from(logistics.hauler_transfer_per_pulse.max(1));
     let hopper = u64::from(production.input_capacity.max(1));
     let work = u64::from(logistics.material_work_ticks.max(1));
-    let cycle = u64::from(production.ticks_per_bot.max(1));
-    let cost = u64::from(production.cost_per_bot.max(1));
+    let cycle = u64::from(production.cycle_ticks(kind).max(1));
+    let cost = u64::from(production.cycle_cost(kind).max(1));
     let unload_pulse = transfer.min(hopper);
     let loading = (load.div_ceil(transfer) * work) as f64;
     let unloading = (load.div_ceil(unload_pulse) * work) as f64;
@@ -1407,7 +1413,10 @@ mod tests {
         tuning.logistics.hauler_transfer_per_pulse = 2;
         tuning.logistics.material_work_ticks = 4;
 
-        assert_eq!(transfer_ticks(100, &tuning), 200.0 + 996.0);
+        assert_eq!(
+            transfer_ticks(100, NanobotType::Worker, &tuning),
+            200.0 + 996.0
+        );
     }
 
     #[test]

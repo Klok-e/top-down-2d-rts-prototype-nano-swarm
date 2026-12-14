@@ -1031,6 +1031,7 @@ pub fn worker_gather_arrive_system(
     sites: GatherSites,
     reservations: Query<(Entity, &LogisticsReservation)>,
     identities: Query<&super::CombatIdentity>,
+    extracting: Query<&GatherAssignment, (With<Nanobot>, With<ExtractProgress>)>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let drop_offs = DropOffs {
@@ -1040,6 +1041,10 @@ pub fn worker_gather_arrive_system(
     };
     let mut same_tick_sources = std::collections::HashMap::<Entity, u32>::new();
     let mut same_tick_destinations = std::collections::HashMap::<Entity, u32>::new();
+    let mut occupied_positions = std::collections::HashMap::<Entity, u32>::new();
+    for assignment in &extracting {
+        *occupied_positions.entry(assignment.deposit).or_default() += 1;
+    }
     ordered.clear();
     ordered.extend(workers.iter().map(|(entity, ..)| {
         (
@@ -1090,6 +1095,11 @@ pub fn worker_gather_arrive_system(
                 .insert(region.movement_from(worker_pos));
             continue;
         }
+        let occupied = occupied_positions.entry(assignment.deposit).or_default();
+        if *occupied >= tuning.logistics.deposit_work_positions {
+            release(&mut commands);
+            continue;
+        }
 
         let area = DropOffArea::for_deposit(
             deposit_transform.translation.truncate(),
@@ -1114,6 +1124,7 @@ pub fn worker_gather_arrive_system(
                 RouteGoal::Interaction(InteractionRegion::structure(drop_off.transform)),
             ) {
                 ConnectivityStatus::Connected { .. } => {
+                    *occupied += 1;
                     commands.entity(entity).insert((
                         ExtractProgress::default(),
                         super::MaterialWorkProgress::default(),
@@ -1196,6 +1207,7 @@ pub fn worker_gather_arrive_system(
             .min(destination_available);
         *same_tick_sources.entry(assignment.deposit).or_default() += amount;
         *same_tick_destinations.entry(destination).or_default() += amount;
+        *occupied += 1;
         commands.entity(entity).insert((
             ExtractProgress::default(),
             super::MaterialWorkProgress::default(),

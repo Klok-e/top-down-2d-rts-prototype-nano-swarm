@@ -283,18 +283,18 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
     let (mut app, owner) = sandbox();
     build_paint_across_facility(&mut app);
 
-    let ticks_per_bot = {
+    let defender_ticks = {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.maintenance.buffer_ticks = 3;
         tuning.maintenance.degradation_interval_ticks = 1;
-        tuning.production.ticks_per_bot
+        tuning.production.defender_ticks
     };
     let transform = PlannedKind::ProductionFacility.footprint_transform(FACILITY_POSITION);
     let mut state = ProductionFacility::new();
     let hopper = state.input_capacity.min(3);
     state.input_amount = hopper;
     state.current_target = Some(NanobotType::Defender);
-    state.progress = ticks_per_bot - 2;
+    state.progress = defender_ticks - 2;
     let facility = app
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
@@ -327,7 +327,7 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
 
     let defenders_before_erase = player_defenders(app.world_mut());
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.progress, ticks_per_bot - 1);
+    assert_eq!(state.progress, defender_ticks - 1);
     let maintained = *app.world().get::<Structure>(facility).unwrap();
     assert_eq!(
         app.world()
@@ -347,7 +347,7 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert_eq!(state.progress, ticks_per_bot - 1);
+    assert_eq!(state.progress, defender_ticks - 1);
     assert_eq!(state.input_amount, hopper);
     assert!(app.world().get::<MaintenanceAssignment>(worker).is_none());
     assert!(app.world().get::<MaintenanceProgress>(worker).is_none());

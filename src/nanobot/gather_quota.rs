@@ -10,7 +10,7 @@ use crate::nanobot::{
     ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
     GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
     PowerNetworks, PowerStation, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm,
-    SwarmId, SwarmMember, TerritorySnapshot, gather_worker_slots, is_powered,
+    SwarmId, SwarmMember, TerritorySnapshot, is_powered,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -23,8 +23,8 @@ const RATE_WINDOW_TICKS: u64 = 20 * TICKS_PER_SECOND;
 /// One swarm's mineral economy as the Gather Quota sees it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SwarmEconomy {
-    /// Minerals per second the swarm would spend: every operational facility
-    /// at its full rate plus charge demand.
+    /// Minerals per second the swarm would spend at the full rate of its
+    /// operational facilities serving demand, plus Charge demand.
     pub spending_capacity: f32,
     /// Minerals per second recharging Defenders needs: see [`ChargeHistory::demand`].
     pub charge_demand: f32,
@@ -44,6 +44,7 @@ pub struct SwarmEconomy {
     /// Source Stockpiles beside them allows. A deposit that turned one of the
     /// swarm's Workers away within the rate window has no free Work Position.
     pub income_headroom: f32,
+    pub(super) has_free_work_positions: bool,
 }
 
 /// Per-swarm Gather Quotas, recomputed every fixed tick.
@@ -219,12 +220,21 @@ pub fn charge_upkeep(defenders: u32, tuning: &Tuning) -> f32 {
 
 /// Minerals per second a swarm would spend with `producing_facilities` running
 /// continuously and its charge demand met.
-pub fn spending_capacity(producing_facilities: u32, charge_demand: f32, tuning: &Tuning) -> f32 {
+pub fn spending_capacity(
+    producing_types: impl IntoIterator<Item = NanobotType>,
+    charge_demand: f32,
+    tuning: &Tuning,
+) -> f32 {
     let hz = crate::SIMULATION_HZ as f32;
     let production = &tuning.production;
-    let per_bot = production.cost_per_bot as f32 + tuning.power.power_per_bot;
-    let per_facility = per_bot * hz / production.ticks_per_bot.max(1) as f32;
-    producing_facilities as f32 * per_facility + charge_demand
+    let production_rate = producing_types
+        .into_iter()
+        .map(|kind| {
+            let per_bot = production.cycle_cost(kind) as f32 + tuning.power.power_per_bot;
+            per_bot * hz / production.cycle_ticks(kind).max(1) as f32
+        })
+        .sum::<f32>();
+    production_rate + charge_demand
 }
 
 /// Share of a stockpile's minerals that counts toward Reserve stock: all of it
@@ -323,16 +333,15 @@ pub fn gather_quota_system(
     let tick = quotas.tick;
     let live_swarms = territory.swarms().collect::<Vec<_>>();
 
-    // Gather-painted deposits each swarm can reach, with their ring slots.
-    let mut gather_deposits = BTreeMap::<SwarmId, BTreeMap<Entity, u32>>::new();
+    let mut gather_deposits = BTreeMap::<SwarmId, BTreeSet<Entity>>::new();
     for (_, opportunities) in projection.iter_regions() {
         for opportunity in opportunities {
             let OpportunityTarget::Gather { deposit, .. } = opportunity.target else {
                 continue;
             };
-            let Ok((state, _)) = deposits.get(deposit) else {
+            if !deposits.contains(deposit) {
                 continue;
-            };
+            }
             let owners = opportunity
                 .owner
                 .map_or_else(|| live_swarms.clone(), |owner| vec![owner]);
@@ -340,10 +349,7 @@ pub fn gather_quota_system(
                 if access.opportunity(swarm, opportunity.target) == WorkReachability::Unreachable {
                     continue;
                 }
-                gather_deposits
-                    .entry(swarm)
-                    .or_default()
-                    .insert(deposit, gather_worker_slots(state.radius));
+                gather_deposits.entry(swarm).or_default().insert(deposit);
             }
         }
     }
@@ -356,12 +362,12 @@ pub fn gather_quota_system(
     let mut productive = BTreeMap::<SwarmId, u32>::new();
     let mut defenders = BTreeMap::<SwarmId, u32>::new();
     // Workers holding each deposit's Work Positions.
-    let mut assigned = BTreeMap::<(SwarmId, Entity), u32>::new();
+    let mut assigned = BTreeMap::<Entity, u32>::new();
     for (kind, member, gather, returning, loaded, extracting, moving) in &bots {
         if *kind == NanobotType::Worker
             && let Some(gather) = gather
         {
-            *assigned.entry((member.0, gather.deposit)).or_default() += 1;
+            *assigned.entry(gather.deposit).or_default() += 1;
         }
         match kind {
             // A Worker's cargo only ever comes from a deposit; one holding it
@@ -400,7 +406,7 @@ pub fn gather_quota_system(
         .collect::<Vec<_>>();
     // Where each swarm spends minerals: its facilities and Power Stations.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
-    let mut producing = BTreeMap::<SwarmId, u32>::new();
+    let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
     // Absent for a swarm with no powered Charger.
     let mut any_charger_dry = BTreeMap::<SwarmId, bool>::new();
     quotas
@@ -410,10 +416,8 @@ pub fn gather_quota_system(
         if facility.is_some() || station.is_some() {
             consumers.entry(swarm).or_default().push(position);
         }
-        // A facility whose demand is covered spends Spare Production, so
-        // every operational facility spends at its full rate.
-        if facility.is_some() {
-            *producing.entry(swarm).or_default() += 1;
+        if let Some(kind) = facility.and_then(ProductionFacility::production_type) {
+            *facility_spending.entry(swarm).or_default() += spending_capacity([kind], 0.0, &tuning);
         }
         if charger {
             if is_powered(networks.as_deref(), entity) {
@@ -453,11 +457,7 @@ pub fn gather_quota_system(
         // Gatherers drop off only at Sources beside their deposit, so room
         // elsewhere cannot take their loads.
         let mut serves_gathering = false;
-        for deposit in gather_deposits
-            .get(&swarm)
-            .into_iter()
-            .flat_map(BTreeMap::keys)
-        {
+        for deposit in gather_deposits.get(&swarm).into_iter().flatten() {
             let beside = deposits.get(*deposit).is_ok_and(|(state, transform)| {
                 super::gather::DropOffArea::for_deposit(
                     transform.translation.truncate(),
@@ -520,11 +520,7 @@ pub fn gather_quota_system(
             charge_window,
             charge_upkeep(defenders.get(&swarm).copied().unwrap_or_default(), &tuning),
         );
-        let spending = spending_capacity(
-            producing.get(&swarm).copied().unwrap_or_default(),
-            charge_demand,
-            &tuning,
-        );
+        let spending = facility_spending.remove(&swarm).unwrap_or_default() + charge_demand;
         let reserve_stock = weighted_stock
             .get(&swarm)
             .copied()
@@ -546,18 +542,24 @@ pub fn gather_quota_system(
         // where nothing else can take the loads. A deposit that just turned
         // a Worker away showed its ring has fewer positions than it counts.
         let mut swarm_headroom = 0.0;
+        let slots = tuning.logistics.deposit_work_positions;
+        let free_work_positions = |deposit: Entity| {
+            slots.saturating_sub(assigned.get(&deposit).copied().unwrap_or_default())
+        };
+        let has_free_work_positions = deposits.iter().any(|&deposit| {
+            !turned_away.contains_key(&(swarm, deposit)) && free_work_positions(deposit) > 0
+        });
         let mut filling = deposits
             .iter()
-            .filter(|(deposit, _)| !turned_away.contains_key(&(swarm, **deposit)))
-            .filter_map(|(deposit, slots)| {
+            .filter(|deposit| !turned_away.contains_key(&(swarm, **deposit)))
+            .filter_map(|deposit| {
                 let sources = deposit_sources.get(&(swarm, *deposit))?;
-                Some((sources.len(), *deposit, *slots, sources))
+                Some((sources.len(), *deposit, sources))
             })
             .collect::<Vec<_>>();
         filling.sort_unstable_by_key(|&(count, deposit, ..)| (count, deposit));
-        for (_, deposit, slots, sources) in filling {
-            let mut free =
-                slots.saturating_sub(assigned.get(&(swarm, deposit)).copied().unwrap_or_default());
+        for (_, deposit, sources) in filling {
+            let mut free = free_work_positions(deposit);
             let mut sources = sources.iter().copied().collect::<Vec<_>>();
             sources.sort_unstable_by_key(|source| (shared_by.get(source).copied(), *source));
             for source in &sources {
@@ -572,10 +574,7 @@ pub fn gather_quota_system(
                 *income_headroom.entry(*source).or_default() += income;
             }
         }
-        let ceiling = deposits
-            .values()
-            .sum::<u32>()
-            .min(floor.saturating_add(loads));
+        let ceiling = floor.saturating_mul(slots).min(floor.saturating_add(loads));
         let gather_quota = gather_quota(
             spending,
             reserve_stock,
@@ -596,6 +595,7 @@ pub fn gather_quota_system(
                 gathering_workers,
                 gather_quota,
                 income_headroom: swarm_headroom,
+                has_free_work_positions,
             },
         );
     }
@@ -631,7 +631,8 @@ mod tests {
             / tuning.production.ticks_per_bot as f32;
         let defender = tuning.charge.drain_per_tick * hz / tuning.charge.max_charge
             * tuning.charge.minerals_per_full_charge;
-        let spending = spending_capacity(2, charge_upkeep(3, &tuning), &tuning);
+        let spending =
+            spending_capacity([NanobotType::Worker; 2], charge_upkeep(3, &tuning), &tuning);
         assert!((spending - (2.0 * facility + 3.0 * defender)).abs() < 1e-4);
     }
 

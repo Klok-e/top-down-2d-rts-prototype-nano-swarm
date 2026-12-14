@@ -57,7 +57,10 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     }
     let waiting = app.world().get::<ProductionFacility>(retained).unwrap();
     assert_eq!(waiting.current_target, Some(NanobotType::Defender));
-    assert_eq!(waiting.progress, Tuning::default().production.ticks_per_bot);
+    assert_eq!(
+        waiting.progress,
+        Tuning::default().production.defender_ticks
+    );
     let idle = app
         .world_mut()
         .spawn((
@@ -80,15 +83,13 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     for _ in 0..250 {
         app.update();
     }
-    let spare = app.world().get::<ProductionFacility>(idle).unwrap();
+    let idle = app.world().get::<ProductionFacility>(idle).unwrap();
     assert!(
-        !spare.demand_waiting,
+        idle.next_target.is_none(),
         "retained Defender already covers the one-tile reserve"
     );
-    assert!(
-        spare.spare_production && !spare.serves_demand(),
-        "so the second facility's cycle spends Spare Production"
-    );
+    assert_eq!(idle.current_target, None);
+    assert!(!idle.serves_demand());
     assert_eq!(
         app.world_mut()
             .query_filtered::<&NanobotType, With<Nanobot>>()
@@ -219,7 +220,7 @@ fn retained_output_keeps_one_funded_cycle_and_is_lost_with_its_facility() {
             "only one forty-mineral cycle is charged while exits are blocked"
         );
         assert!(
-            !retained.is_busy(Tuning::default().production.ticks_per_bot),
+            !retained.is_busy(&Tuning::default().production),
             "exit waiting cannot justify production expansion"
         );
         assert_eq!(
