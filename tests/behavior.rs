@@ -14,6 +14,8 @@ mod automatic_construction_issue34;
 mod brush_policy;
 #[path = "behavior/build_cost.rs"]
 mod build_cost;
+#[path = "behavior/build_on_held_ground.rs"]
+mod build_on_held_ground;
 #[path = "behavior/charger.rs"]
 mod charger;
 #[path = "behavior/charger_planned.rs"]
