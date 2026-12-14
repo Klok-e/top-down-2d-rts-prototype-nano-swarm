@@ -128,18 +128,16 @@ fn reconcile_structure_paint_system(
         };
         // The Root ignores paint.
         let covered = root || kind.painted(&grid, swarm, center, half);
-        if kind == PlannedKind::Filament
-            && let Some(holder) = ground
-                .as_deref()
-                .and_then(|ground| ground.holder(world_to_cell(center)))
-            && holder != swarm
-            && (plan.is_some()
-                || ground
-                    .as_deref()
-                    .is_some_and(|ground| !ground.was_live(entity)))
-        {
-            // Another swarm holds the cell: plans there are cancelled and
-            // Filaments there that have never been live are removed.
+        // Another swarm holds the cell: Filament plans there are cancelled and
+        // Filaments there that have never been live are removed.
+        let displaced = kind == PlannedKind::Filament
+            && ground.as_deref().is_some_and(|ground| {
+                ground
+                    .holder(world_to_cell(center))
+                    .is_some_and(|holder| holder != swarm)
+                    && (plan.is_some() || !ground.was_live(entity))
+            });
+        if displaced {
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if plan.is_some() && !covered {

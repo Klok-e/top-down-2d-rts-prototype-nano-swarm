@@ -1476,7 +1476,7 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 }
 
 #[test]
-fn ground_samples_count_held_cut_off_claimed_and_pending_cells_per_swarm() {
+fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
         intent::{IntentGrid, IntentKind},
         nanobot::{PowerPlugin, nav_cell_center},
@@ -1505,6 +1505,8 @@ fn ground_samples_count_held_cut_off_claimed_and_pending_cells_per_swarm() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 0);
+    assert_eq!(row["filaments"], 2);
+    assert_eq!(row["withering_filaments"], 0);
     assert_eq!(row["claimed_cells"], 3);
     assert_eq!(row["pending_cells"], 1);
     assert_eq!(row["objective"], serde_json::json!([2, 0]));
@@ -1515,6 +1517,8 @@ fn ground_samples_count_held_cut_off_claimed_and_pending_cells_per_swarm() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 1);
+    assert_eq!(row["filaments"], 1);
+    assert_eq!(row["withering_filaments"], 1);
     let other = latest_row(&mut app, u64::from(enemy.0));
     assert_eq!(other["held_cells"], 1);
     assert_eq!(other["cut_off_cells"], 0);

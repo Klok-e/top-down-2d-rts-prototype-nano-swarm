@@ -6,9 +6,9 @@ use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
     nanobot::{
-        Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks,
-        PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
+        Cargo, Charge, Charger, Filament, GatherQuotas, HaulQuotas, Health, HeldGround,
+        MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure,
+        PowerNetworks, PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
         SwarmEliminationState, SwarmId, SwarmMember, WithinChargerRadius, claimed_cells,
         is_powered, pending_cells, world_to_cell,
     },
@@ -281,6 +281,11 @@ pub struct SwarmSample {
     pub held_cells: u64,
     #[serde(default)]
     pub cut_off_cells: u64,
+    /// Standing, completed Filaments, and how many of them are withering.
+    #[serde(default)]
+    pub filaments: u64,
+    #[serde(default)]
+    pub withering_filaments: u64,
     #[serde(default)]
     pub claimed_cells: u64,
     #[serde(default)]
@@ -603,6 +608,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "unpowered_facility_seconds": s.unpowered_facility_seconds,
                 "held_cells": s.held_cells,
                 "cut_off_cells": s.cut_off_cells,
+                "filaments": s.filaments,
+                "withering_filaments": s.withering_filaments,
                 "claimed_cells": s.claimed_cells,
                 "pending_cells": s.pending_cells,
                 "objective": s.objective,
@@ -701,6 +708,18 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 } else {
                     swarm.unpowered_production_facilities += 1;
                 }
+            }
+        }
+    }
+    let mut filaments = world
+        .query_filtered::<(Entity, &OwnerSwarm), (With<Filament>, Without<PlannedStructure>)>();
+    let held_ground = world.get_resource::<HeldGround>();
+    for (entity, owner) in filaments.iter(world) {
+        if let Ok(id) = owners.get(world, owner.0) {
+            let swarm = swarms.entry(id.0).or_default();
+            swarm.filaments += 1;
+            if held_ground.is_some_and(|ground| !ground.is_live(entity)) {
+                swarm.withering_filaments += 1;
             }
         }
     }
