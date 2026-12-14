@@ -29,3 +29,7 @@ Considered options:
 
 - **Any Power Station makes Filaments live.** A station planned beside a distant Stockpile would let that ground survive every cut, and thin ground would be as safe as wide ground.
 - **A Held Cell is lost the moment it is cut off.** A cut is then a loss rather than a disadvantage, and ground one cell wide could never be saved by rejoining it.
+
+### Drawing held ground
+
+Held ground is drawn as a growth under the paint, in place of the tint above: threads spread from a swarm's Filaments over each Held Cell, light travels outward from the Root along live Filaments, and a cut-off cell pales and draws back toward its Filaments over the default `wither_ticks`. The picture follows the simulation clock and the tick at which each cell was last held, cut off or rejoined, so a paused, fast or headless game draws the same growth for the same state. Its data covers the scenario's map and is rebuilt only when held ground or a Power Network member changes.

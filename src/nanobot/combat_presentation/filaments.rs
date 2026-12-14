@@ -1,6 +1,7 @@
-//! Filaments drawn as short segments toward each edge-adjacent member of
-//! their swarm's power network: bright while powered, dim while unpowered,
-//! and dashed while planned. Also collects the unpowered consumer markers.
+//! Planned Filaments drawn as dashed segments toward each edge-adjacent
+//! member of their swarm's power network; completed Filaments are the trunks
+//! of the growth ([`crate::growth`]). Also collects the unpowered consumer
+//! markers.
 
 use std::collections::HashMap;
 
@@ -17,10 +18,6 @@ use crate::{
 
 use super::UpdateNanobotPresentation;
 
-/// Segment opacity of a powered Filament.
-pub const POWERED_LINE_ALPHA: f32 = 0.9;
-/// Segment opacity of a Filament its network cannot power.
-pub const UNPOWERED_LINE_ALPHA: f32 = 0.45;
 /// Segment opacity of a planned Filament.
 pub const PLANNED_LINE_ALPHA: f32 = 0.72;
 
@@ -29,7 +26,6 @@ pub struct FilamentSegment {
     pub from: Vec2,
     pub to: Vec2,
     pub color: Color,
-    pub planned: bool,
 }
 
 #[derive(Debug, Default, Resource)]
@@ -103,9 +99,9 @@ fn collect_filaments(
             occupant.insert((swarm, cell), entity);
         }
         let planned_line = plan.is_some_and(|plan| plan.kind == PlannedKind::Filament);
-        if line || planned_line {
-            found.push((entity, swarm, transform, plan.is_some()));
-        } else if plan.is_none() && !station && !is_powered(networks.as_deref(), entity) {
+        if planned_line {
+            found.push((entity, swarm, transform));
+        } else if !line && plan.is_none() && !station && !is_powered(networks.as_deref(), entity) {
             let corner = footprint_cells(transform)
                 .last()
                 .expect("nonempty footprint");
@@ -114,15 +110,8 @@ fn collect_filaments(
                 .push(nav_cell_center(corner) + Vec2::splat(CELL_WIDTH * 0.25));
         }
     }
-    for (entity, swarm, transform, planned) in found {
-        let alpha = if planned {
-            PLANNED_LINE_ALPHA
-        } else if is_powered(networks.as_deref(), entity) {
-            POWERED_LINE_ALPHA
-        } else {
-            UNPOWERED_LINE_ALPHA
-        };
-        let color = swarm_presentation_color(swarm).with_alpha(alpha);
+    for (entity, swarm, transform) in found {
+        let color = swarm_presentation_color(swarm).with_alpha(PLANNED_LINE_ALPHA);
         let before = lines.segments.len();
         for cell in footprint_cells(transform) {
             let center = nav_cell_center(cell);
@@ -135,7 +124,6 @@ fn collect_filaments(
                         from: center,
                         to: center + step.as_vec2() * CELL_WIDTH / 2.0,
                         color,
-                        planned,
                     });
                 }
             }
@@ -148,7 +136,6 @@ fn collect_filaments(
                 from: center - half,
                 to: center + half,
                 color,
-                planned,
             });
         }
     }

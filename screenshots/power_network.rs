@@ -8,9 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         ActiveChargerRadii, ActiveFilaments, Charge, Charger, Commitment, Filament, Health,
         IDLE_RING_ALPHA, Nanobot, NanobotType, OPERATIONAL_RING_ALPHA, OwnerSwarm,
-        PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerNetworks,
-        PowerStation, ProductionFacility, StrategicController, Structure, StructureKind, Swarm,
-        SwarmId, SwarmMember, UNPOWERED_LINE_ALPHA, VelocityComponent, nav_cell_center,
+        PLANNED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerNetworks, PowerStation,
+        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
+        SwarmMember, VelocityComponent, nav_cell_center,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tactical_overlay::{TacticalClusterKey, TacticalMarkerKind},
@@ -185,17 +185,14 @@ fn assert_scene(world: &mut World) {
         Some(1),
         "the starting station powers the Charger through the line run"
     );
-    let alphas = world
-        .resource::<ActiveFilaments>()
-        .iter()
-        .map(|segment| segment.color.alpha())
-        .collect::<Vec<_>>();
-    for alpha in [POWERED_LINE_ALPHA, UNPOWERED_LINE_ALPHA, PLANNED_LINE_ALPHA] {
-        assert!(
-            alphas.iter().any(|drawn| (drawn - alpha).abs() < 1e-4),
-            "a segment with alpha {alpha} is drawn: {alphas:?}"
-        );
-    }
+    assert!(
+        world
+            .resource::<ActiveFilaments>()
+            .iter()
+            .all(|segment| (segment.color.alpha() - PLANNED_LINE_ALPHA).abs() < 1e-4),
+        "only planned Filaments are drawn as segments; completed ones are growth trunks"
+    );
+    assert!(world.resource::<ActiveFilaments>().iter().len() > 0);
     assert!(
         world
             .query::<&PowerStation>()

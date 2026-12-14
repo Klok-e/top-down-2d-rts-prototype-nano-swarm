@@ -128,6 +128,10 @@ _Avoid_: Lost, disconnected
 A swarm's Held Cells that are not cut off.
 _Avoid_: Supplied ground, connected ground
 
+**Growth**:
+How held ground is drawn, in its holder's colour for every viewer, from Held Cells, Filaments and Roots alone and never from paint. Fine threads spread from the Filaments over a newly held cell behind a bright front, light travels outward from the Root along live Filaments, and a cut-off cell loses its light and colour and draws back toward its Filaments as its time runs down. It is decoration: only Filaments and Power Stations exist in the simulation.
+_Avoid_: Tint, creep, territory overlay
+
 **Power Network**:
 A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
 _Avoid_: Grid, power radius
