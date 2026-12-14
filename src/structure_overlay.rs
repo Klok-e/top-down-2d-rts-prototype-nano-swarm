@@ -66,7 +66,7 @@ impl StructureOverlayKind {
 
     /// A Planned Structure shows its Build Cost until paid, then its construction.
     pub fn for_plan(plan: &PlannedStructure) -> Option<Self> {
-        if plan.kind == PlannedKind::PowerLine {
+        if plan.kind == PlannedKind::Filament {
             None
         } else if plan.is_paid() {
             Some(Self::Planned)
@@ -497,7 +497,7 @@ pub fn condition_overlay_spawn_system(
             With<ProductionFacility>,
             With<Charger>,
             With<PowerStation>,
-            With<crate::nanobot::PowerLine>,
+            With<crate::nanobot::Filament>,
         )>,
     >,
     maintenance_workers: Query<
@@ -531,7 +531,7 @@ pub fn condition_overlay_spawn_system(
 
 fn condition_bars(condition: &Structure, tuning: &Tuning) -> &'static [ConditionOverlayKind] {
     use ConditionOverlayKind::{Health, Maintenance};
-    if condition.kind != StructureKind::PowerLine {
+    if condition.kind != StructureKind::Filament {
         &[Maintenance, Health]
     } else if condition.is_full_health(tuning) {
         &[]
@@ -957,7 +957,7 @@ pub fn condition_overlay_cleanup_system(
             With<ProductionFacility>,
             With<Charger>,
             With<PowerStation>,
-            With<crate::nanobot::PowerLine>,
+            With<crate::nanobot::Filament>,
         )>,
     >,
     maintenance_workers: Query<(), (With<Nanobot>, With<MaintenanceProgress>)>,

@@ -63,14 +63,14 @@ pub const BUILD_HEALTH_PER_MATERIAL: u32 = 5;
 pub enum StructureKind {
     #[default]
     Basic,
-    PowerLine,
+    Filament,
 }
 
 impl StructureKind {
     pub fn max_health(self, tuning: &Tuning) -> u32 {
         match self {
             Self::Basic => tuning.construction.max_health,
-            Self::PowerLine => tuning.power.power_line_health,
+            Self::Filament => tuning.power.filament_health,
         }
     }
 }

@@ -470,7 +470,7 @@ pub fn tactical_overlay_update_system(
         });
     }
     for (transform, owner, plan) in &planned {
-        if plan.kind == PlannedKind::PowerLine {
+        if plan.kind == PlannedKind::Filament {
             continue;
         }
         source_cache.push(TacticalSource {

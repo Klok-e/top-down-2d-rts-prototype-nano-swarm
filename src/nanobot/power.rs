@@ -1,8 +1,8 @@
-//! The power network: Power Stations, Power Lines, and the Chargers and
+//! The power network: Power Stations, Filaments, and the Chargers and
 //! Production Facilities they power.
 //!
 //! A swarm's network members are its completed, operational Power Stations,
-//! Power Lines, Chargers and Production Facilities. Two members connect when
+//! Filaments, Chargers and Production Facilities. Two members connect when
 //! their Building Footprints share a cell edge. A member is powered while its
 //! connected network holds a Power Station with minerals. Payments come from
 //! the network's station holding the most minerals.
@@ -86,12 +86,12 @@ impl PowerStation {
 
 /// Chargers and power structures: placement obstacles that other planners
 /// neither feed nor build Stockpiles for.
-pub(crate) type ChargerOrPowerStructure = Or<(With<Charger>, With<PowerStation>, With<PowerLine>)>;
+pub(crate) type ChargerOrPowerStructure = Or<(With<Charger>, With<PowerStation>, With<Filament>)>;
 
 /// A one-cell structure that connects network members. It never blocks
 /// movement, never ages, and does not count toward Swarm Elimination.
 #[derive(Debug, Component, Clone, Copy, Default)]
-pub struct PowerLine;
+pub struct Filament;
 
 /// One connected group of a swarm's network members.
 #[derive(Debug, Clone)]
@@ -215,7 +215,7 @@ pub fn power_network_system(
         (
             Or<(
                 With<PowerStation>,
-                With<PowerLine>,
+                With<Filament>,
                 With<Charger>,
                 With<ProductionFacility>,
             )>,

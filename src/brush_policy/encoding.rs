@@ -373,7 +373,7 @@ impl Encoder {
             let Some(index) = self.index_at(structure.center) else {
                 continue;
             };
-            if structure.kind == StructureKind::PowerLine {
+            if structure.kind == StructureKind::Filament {
                 lines[side][index] += 1.0;
                 continue;
             }
@@ -478,7 +478,7 @@ impl Encoder {
 /// Bots in one cell that saturate a plane.
 const FULL_BOTS: f32 = 64.0;
 
-/// Power Lines in one cell that saturate a plane; a line crossing a cell has
+/// Filaments in one cell that saturate a plane; a line crossing a cell has
 /// about seven.
 const FULL_LINES: f32 = 16.0;
 
@@ -490,7 +490,7 @@ const COUNTED_PLANES: [Plane; 5] = [
     Plane::OwnAvailable,
 ];
 
-/// The planes one structure other than a Power Line shows on.
+/// The planes one structure other than a Filament shows on.
 struct StructurePlanes {
     kind: Plane,
     minerals: Plane,
@@ -507,7 +507,7 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Sink => Plane::OwnSink,
             StructureKind::Charger => Plane::OwnCharger,
             StructureKind::PowerStation => Plane::OwnStation,
-            StructureKind::PowerLine => Plane::OwnLine,
+            StructureKind::Filament => Plane::OwnLine,
         };
         StructurePlanes {
             kind,
@@ -523,7 +523,7 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Sink => Plane::HostileSink,
             StructureKind::Charger => Plane::HostileCharger,
             StructureKind::PowerStation => Plane::HostileStation,
-            StructureKind::PowerLine => Plane::HostileLine,
+            StructureKind::Filament => Plane::HostileLine,
         };
         StructurePlanes {
             kind,
@@ -616,7 +616,7 @@ fn encode_scalars(
                 32.0,
             ),
             log(
-                total.structures[StructureKind::PowerLine as usize] as f32,
+                total.structures[StructureKind::Filament as usize] as f32,
                 256.0,
             ),
             log(total.power as f32, 400.0),

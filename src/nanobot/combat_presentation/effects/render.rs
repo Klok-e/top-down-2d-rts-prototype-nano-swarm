@@ -24,7 +24,7 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActivePowerLines,
+    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActiveFilaments,
     ActiveSkirmishRings, CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
@@ -34,8 +34,8 @@ const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
 const CHARGER_RING_THICKNESS: f32 = 4.0;
-const POWER_LINE_THICKNESS: f32 = 10.0;
-const PLANNED_POWER_LINE_THICKNESS: f32 = 6.0;
+const FILAMENT_THICKNESS: f32 = 10.0;
+const PLANNED_FILAMENT_THICKNESS: f32 = 6.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -81,7 +81,7 @@ struct EffectExtraction<'w, 's> {
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
     charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
-    power_lines: Extract<'w, 's, Res<'static, ActivePowerLines>>,
+    filaments: Extract<'w, 's, Res<'static, ActiveFilaments>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
@@ -101,7 +101,7 @@ fn extract_effect_sprites(
         indicators,
         rings,
         charger_radii,
-        power_lines,
+        filaments,
         view,
         tuning,
         atlas_layouts,
@@ -119,8 +119,8 @@ fn extract_effect_sprites(
         && !draw_arcs
         && rings.iter().next().is_none()
         && charger_radii.iter().len() == 0
-        && power_lines.iter().len() == 0
-        && power_lines.unpowered_consumers().is_empty()
+        && filaments.iter().len() == 0
+        && filaments.unpowered_consumers().is_empty()
     {
         return;
     }
@@ -191,12 +191,12 @@ fn extract_effect_sprites(
             );
         }
 
-        for segment in power_lines.iter() {
+        for segment in filaments.iter() {
             let along = segment.to - segment.from;
             let thickness = if segment.planned {
-                PLANNED_POWER_LINE_THICKNESS
+                PLANNED_FILAMENT_THICKNESS
             } else {
-                POWER_LINE_THICKNESS
+                FILAMENT_THICKNESS
             };
             batch.sized(
                 (segment.from + segment.to) / 2.0,
@@ -235,7 +235,7 @@ fn extract_effect_sprites(
         batch.begin_layer(EFFECT_Z);
 
         if view.tier != CombatZoomTier::Far {
-            for &position in power_lines.unpowered_consumers() {
+            for &position in filaments.unpowered_consumers() {
                 batch.sized(position, Vec2::splat(31.0), 0.0, Color::BLACK, Art::Disc);
                 let color = Color::srgb(1.0, 0.68, 0.40);
                 batch.sized(

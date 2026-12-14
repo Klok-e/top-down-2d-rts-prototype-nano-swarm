@@ -213,7 +213,7 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                     .insert(Structure::new(StructureKind::Basic));
                 app.add_systems(Update, power_auto_creation_system);
             }
-            PlannedKind::PowerLine => unreachable!("Power Lines never block movement"),
+            PlannedKind::Filament => unreachable!("Filaments never block movement"),
         }
         // The only Worker is west of a full-height wall; all painted sites
         // and demand are east of it. Deferred search must settle without a plan.

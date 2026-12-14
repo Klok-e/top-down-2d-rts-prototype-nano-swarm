@@ -47,7 +47,7 @@ pub enum StructureKind {
     Sink,
     Charger,
     PowerStation,
-    PowerLine,
+    Filament,
 }
 
 impl StructureKind {
@@ -57,7 +57,7 @@ impl StructureKind {
     pub fn placement_intent(self) -> IntentKind {
         match self {
             Self::Source => IntentKind::Gather,
-            Self::Facility | Self::Sink | Self::Charger | Self::PowerStation | Self::PowerLine => {
+            Self::Facility | Self::Sink | Self::Charger | Self::PowerStation | Self::Filament => {
                 IntentKind::Build
             }
         }

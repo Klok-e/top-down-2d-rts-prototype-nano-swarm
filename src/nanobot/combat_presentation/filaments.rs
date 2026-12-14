@@ -1,4 +1,4 @@
-//! Power Lines drawn as short segments toward each edge-adjacent member of
+//! Filaments drawn as short segments toward each edge-adjacent member of
 //! their swarm's power network: bright while powered, dim while unpowered,
 //! and dashed while planned. Also collects the unpowered consumer markers.
 
@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use crate::{
     nanobot::{
-        Charger, EDGE_NEIGHBOURS, OwnerSwarm, PlannedKind, PlannedStructure, PowerLine,
+        Charger, EDGE_NEIGHBOURS, Filament, OwnerSwarm, PlannedKind, PlannedStructure,
         PowerNetworks, PowerStation, ProductionFacility, SwarmId, footprint_cells, is_powered,
         nav_cell_center, swarm_presentation_color,
     },
@@ -17,15 +17,15 @@ use crate::{
 
 use super::UpdateNanobotPresentation;
 
-/// Segment opacity of a powered Power Line.
+/// Segment opacity of a powered Filament.
 pub const POWERED_LINE_ALPHA: f32 = 0.9;
-/// Segment opacity of a Power Line its network cannot power.
+/// Segment opacity of a Filament its network cannot power.
 pub const UNPOWERED_LINE_ALPHA: f32 = 0.45;
-/// Segment opacity of a planned Power Line.
+/// Segment opacity of a planned Filament.
 pub const PLANNED_LINE_ALPHA: f32 = 0.72;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PowerLineSegment {
+pub struct FilamentSegment {
     pub from: Vec2,
     pub to: Vec2,
     pub color: Color,
@@ -33,13 +33,13 @@ pub struct PowerLineSegment {
 }
 
 #[derive(Debug, Default, Resource)]
-pub struct ActivePowerLines {
-    segments: Vec<PowerLineSegment>,
+pub struct ActiveFilaments {
+    segments: Vec<FilamentSegment>,
     unpowered_consumers: Vec<Vec2>,
 }
 
-impl ActivePowerLines {
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &PowerLineSegment> {
+impl ActiveFilaments {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &FilamentSegment> {
         self.segments.iter()
     }
 
@@ -48,30 +48,28 @@ impl ActivePowerLines {
     }
 }
 
-pub(super) struct PowerLinesPlugin;
+pub(super) struct FilamentsPlugin;
 
-impl Plugin for PowerLinesPlugin {
+impl Plugin for FilamentsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ActivePowerLines>().add_systems(
-            Update,
-            collect_power_lines.in_set(UpdateNanobotPresentation),
-        );
+        app.init_resource::<ActiveFilaments>()
+            .add_systems(Update, collect_filaments.in_set(UpdateNanobotPresentation));
     }
 }
 
 #[allow(clippy::type_complexity)]
-fn collect_power_lines(
+fn collect_filaments(
     members: Query<
         (
             Entity,
             &Transform,
             &OwnerSwarm,
             Option<&PlannedStructure>,
-            Has<PowerLine>,
+            Has<Filament>,
             Has<PowerStation>,
         ),
         Or<(
-            With<PowerLine>,
+            With<Filament>,
             With<PowerStation>,
             With<Charger>,
             With<ProductionFacility>,
@@ -80,7 +78,7 @@ fn collect_power_lines(
     >,
     swarms: Query<&SwarmId>,
     networks: Option<Res<PowerNetworks>>,
-    mut lines: ResMut<ActivePowerLines>,
+    mut lines: ResMut<ActiveFilaments>,
 ) {
     lines.segments.clear();
     lines.unpowered_consumers.clear();
@@ -93,7 +91,7 @@ fn collect_power_lines(
         if plan.is_some_and(|plan| {
             !matches!(
                 plan.kind,
-                PlannedKind::PowerLine
+                PlannedKind::Filament
                     | PlannedKind::PowerStation
                     | PlannedKind::Charger
                     | PlannedKind::ProductionFacility
@@ -104,7 +102,7 @@ fn collect_power_lines(
         for cell in footprint_cells(transform) {
             occupant.insert((swarm, cell), entity);
         }
-        let planned_line = plan.is_some_and(|plan| plan.kind == PlannedKind::PowerLine);
+        let planned_line = plan.is_some_and(|plan| plan.kind == PlannedKind::Filament);
         if line || planned_line {
             found.push((entity, swarm, transform, plan.is_some()));
         } else if plan.is_none() && !station && !is_powered(networks.as_deref(), entity) {
@@ -133,7 +131,7 @@ fn collect_power_lines(
                     .get(&(swarm, cell + step))
                     .is_some_and(|other| *other != entity)
                 {
-                    lines.segments.push(PowerLineSegment {
+                    lines.segments.push(FilamentSegment {
                         from: center,
                         to: center + step.as_vec2() * CELL_WIDTH / 2.0,
                         color,
@@ -146,7 +144,7 @@ fn collect_power_lines(
         if lines.segments.len() == before {
             let center = transform.translation.truncate();
             let half = Vec2::X * CELL_WIDTH / 6.0;
-            lines.segments.push(PowerLineSegment {
+            lines.segments.push(FilamentSegment {
                 from: center - half,
                 to: center + half,
                 color,

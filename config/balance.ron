@@ -18,7 +18,7 @@
         production_facility_cost: 20,
         charger_cost: 10,
         power_station_cost: 10,
-        power_line_cost: 1,
+        filament_cost: 1,
     ),
     logistics: (
         worker_carry_capacity: 4,
@@ -67,8 +67,8 @@
     power: (
         power_station_capacity: 40,
         power_per_bot: 1.0,
-        power_line_work_ticks: 120,
-        power_line_health: 100,
+        filament_work_ticks: 120,
+        filament_health: 100,
     ),
     maintenance: (
         buffer_ticks: 3600,

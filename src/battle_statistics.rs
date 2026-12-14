@@ -51,8 +51,8 @@ pub struct BattleTotals {
     #[serde(default)]
     pub chargers_built: u64,
     pub power_stations_built: u64,
-    pub power_lines_built: u64,
-    pub power_lines_lost: u64,
+    pub filaments_built: u64,
+    pub filaments_lost: u64,
     pub power_minerals_spent_on_charge: u64,
     pub power_minerals_spent_on_production: u64,
     pub construction_minerals_spent: u64,
@@ -72,8 +72,8 @@ pub enum BattleEvent {
     ChargerPlanStarted,
     ChargerBuilt,
     PowerStationBuilt,
-    PowerLineBuilt,
-    PowerLineLost,
+    FilamentBuilt,
+    FilamentLost,
     PowerSpentOnCharge(u32),
     PowerSpentOnProduction(u32),
     /// Build Cost minerals a completed structure used up.
@@ -127,8 +127,8 @@ impl BattleCounters {
             BattleEvent::ChargerPlanStarted => total.charger_plans_started += 1,
             BattleEvent::ChargerBuilt => total.chargers_built += 1,
             BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
-            BattleEvent::PowerLineBuilt => total.power_lines_built += 1,
-            BattleEvent::PowerLineLost => total.power_lines_lost += 1,
+            BattleEvent::FilamentBuilt => total.filaments_built += 1,
+            BattleEvent::FilamentLost => total.filaments_lost += 1,
             BattleEvent::PowerSpentOnCharge(amount) => {
                 total.power_minerals_spent_on_charge += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
@@ -589,8 +589,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
-                "power_lines_built": c.power_lines_built,
-                "power_lines_lost": c.power_lines_lost,
+                "filaments_built": c.filaments_built,
+                "filaments_lost": c.filaments_lost,
                 "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
                 "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
                 "construction_minerals_spent": c.construction_minerals_spent,
