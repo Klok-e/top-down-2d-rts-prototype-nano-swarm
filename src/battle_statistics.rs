@@ -5,10 +5,10 @@ mod mineral_starvation;
 use crate::{
     ai_battle::AiBattleConfig,
     nanobot::{
-        Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot,
-        NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation, ProductionFacility,
-        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        WithinChargerRadius, is_powered, world_to_cell,
+        Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation,
+        ProductionFacility, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
+        SwarmMember, WithinChargerRadius, is_powered, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -275,6 +275,10 @@ pub struct SwarmSample {
     pub powered_production_facilities: u64,
     pub unpowered_production_facilities: u64,
     pub unpowered_facility_seconds: f64,
+    #[serde(default)]
+    pub held_cells: u64,
+    #[serde(default)]
+    pub cut_off_cells: u64,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -432,7 +436,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 15,
+                schema_version: 16,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -586,6 +590,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "powered_production_facilities": s.powered_production_facilities,
                 "unpowered_production_facilities": s.unpowered_production_facilities,
                 "unpowered_facility_seconds": s.unpowered_facility_seconds,
+                "held_cells": s.held_cells,
+                "cut_off_cells": s.cut_off_cells,
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
@@ -761,9 +767,15 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             }
         }
     }
+    let held_ground = world.get_resource::<HeldGround>();
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
         swarm.totals = counters.totals_for(SwarmId(*id));
+        if let Some(ground) = held_ground {
+            let cells = ground.held_cells(SwarmId(*id));
+            swarm.held_cells = cells.len() as u64;
+            swarm.cut_off_cells = cells.iter().filter(|(_, cut_off)| *cut_off).count() as u64;
+        }
         swarm.unpowered_facility_seconds =
             swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
         swarm.deposit_extraction = deposits

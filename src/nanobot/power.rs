@@ -129,6 +129,13 @@ impl PowerNetworks {
         self.network_of(member)
             .is_some_and(|network| network.powered)
     }
+
+    /// Whether members `a` and `b` belong to the same network.
+    pub fn connected(&self, a: Entity, b: Entity) -> bool {
+        self.member_network
+            .get(&a)
+            .is_some_and(|network| self.member_network.get(&b) == Some(network))
+    }
 }
 
 /// Whether `member` is powered. Without power simulation, as in focused tests
@@ -473,7 +480,8 @@ pub fn reconcile_power_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
     }
 }
 
-/// Ordering point: networks are current for Charger pulses and production.
+/// Ordering point: networks and held ground are current for Charger pulses
+/// and production.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PowerNetworkSet;
 
@@ -484,9 +492,14 @@ impl Plugin for PowerPlugin {
         app.init_resource::<Tuning>()
             .init_resource::<PowerNetworks>()
             .init_resource::<PowerShortfalls>()
+            .init_resource::<super::HeldGround>()
             .add_systems(
                 FixedUpdate,
-                (power_network_system, observe_station_capacity)
+                (
+                    power_network_system,
+                    observe_station_capacity,
+                    super::held_ground::held_ground_system,
+                )
                     .chain()
                     .in_set(PowerNetworkSet)
                     .after(super::NanobotSimulationSet::Movement)

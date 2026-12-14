@@ -352,8 +352,8 @@ struct HomeTextures {
     power_station: Handle<Image>,
 }
 
-/// Spawn the home Production Facility and a full Power Station edge-adjacent
-/// to its footprint on the side `vertical` points to.
+/// Spawn the home Production Facility and the swarm's Root, a full Power
+/// Station edge-adjacent to its footprint on the side `vertical` points to.
 fn spawn_home_power(
     commands: &mut Commands<'_, '_>,
     owner: Entity,
@@ -372,6 +372,7 @@ fn spawn_home_power(
     );
     let buffer = crate::nanobot::PowerStation::full(tuning);
     commands.spawn((
+        crate::nanobot::Root,
         buffer,
         OwnerSwarm(owner),
         StructureVisual::completed(PlannedKind::PowerStation)

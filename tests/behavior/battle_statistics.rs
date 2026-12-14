@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1054,7 +1054,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 15);
+    assert_eq!(payload["summary"]["schema_version"], 16);
 }
 
 #[test]
@@ -1472,4 +1472,36 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["filaments_lost"], 1);
     assert_eq!(row["structures_lost"], 0);
+}
+
+#[test]
+fn ground_samples_count_held_and_cut_off_cells_per_swarm() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PowerPlugin, nav_cell_center};
+
+    let mut app = common::minimal_app();
+    app.add_plugins(PowerPlugin);
+    record_battle(&mut app);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    // The player's Root in intent cell (0, 0) with Filaments into (1, 0), and
+    // the opponent's lone Root in (1, 1).
+    common::spawn_root(&mut app, player, nav_cell_center(IVec2::new(5, 1)));
+    let link = common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
+    common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(7, 1)));
+    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
+    advance(&mut app, 60);
+
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["held_cells"], 2);
+    assert_eq!(row["cut_off_cells"], 0);
+
+    app.world_mut().despawn(link);
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["held_cells"], 2);
+    assert_eq!(row["cut_off_cells"], 1);
+    let other = latest_row(&mut app, u64::from(enemy.0));
+    assert_eq!(other["held_cells"], 1);
+    assert_eq!(other["cut_off_cells"], 0);
 }

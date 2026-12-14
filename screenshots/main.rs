@@ -38,6 +38,7 @@ mod deposit_presentation;
 mod exterior_work;
 mod fill_indicators;
 mod harness;
+mod held_ground;
 mod local_avoidance;
 mod match_banner;
 mod nanobot_presentation;
@@ -134,6 +135,7 @@ fn main() -> std::process::ExitCode {
             .map_err(Failed::from)
         })
         .with_ignored_flag(true),
+        Trial::test("held_ground", || run(held_ground::held_ground)).with_ignored_flag(true),
         Trial::test("startup_formations", || {
             harness::run_screenshot_test_before_simulation(local_avoidance::startup_formations)
                 .map(|_| ())

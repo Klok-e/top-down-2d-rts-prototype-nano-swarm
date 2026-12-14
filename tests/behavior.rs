@@ -44,6 +44,8 @@ mod gather_zone;
 mod gradual_hauler_pickup;
 #[path = "behavior/hauler_corridor.rs"]
 mod hauler_corridor;
+#[path = "behavior/held_ground.rs"]
+mod held_ground;
 #[path = "behavior/idle_spread.rs"]
 mod idle_spread;
 #[path = "behavior/intent_brush.rs"]

@@ -54,7 +54,7 @@ use crate::ZONE_BLOCK_SIZE;
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
-use crate::nanobot::{Charger, Filament, PowerStation, ProductionFacility};
+use crate::nanobot::{Charger, Filament, PowerStation, ProductionFacility, Root};
 use crate::resources::{Stockpile, forget_held_minerals};
 
 use super::combat_presentation::{NonCombatDestruction, StructureCollapsed};
@@ -109,9 +109,30 @@ fn initialize_power_station_condition(
     added: On<Add, PowerStation>,
     mut commands: Commands,
     conditions: Query<(), With<Structure>>,
+    roots: Query<(), With<Root>>,
     tuning: Res<Tuning>,
 ) {
+    if roots.contains(added.entity) {
+        return;
+    }
     attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
+}
+
+/// A Root starts at its own full health, `root_health`.
+fn initialize_root_condition(
+    added: On<Add, Root>,
+    mut commands: Commands,
+    mut conditions: Query<&mut Structure>,
+    tuning: Res<Tuning>,
+) {
+    let root = Structure::with_tuning(StructureKind::Root, &tuning);
+    match conditions.get_mut(added.entity) {
+        Ok(mut condition) if condition.kind != StructureKind::Root => *condition = root,
+        Ok(_) => {}
+        Err(_) => {
+            commands.entity(added.entity).insert(root);
+        }
+    }
 }
 
 fn initialize_filament_condition(
@@ -576,6 +597,7 @@ impl Plugin for MaintenancePlugin {
             .add_observer(initialize_charger_condition)
             .add_observer(initialize_power_station_condition)
             .add_observer(initialize_filament_condition)
+            .add_observer(initialize_root_condition)
             .add_observer(forget_held_minerals::<Stockpile>)
             .add_observer(forget_held_minerals::<ProductionFacility>)
             .add_observer(forget_held_minerals::<PowerStation>)

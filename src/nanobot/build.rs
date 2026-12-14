@@ -64,6 +64,7 @@ pub enum StructureKind {
     #[default]
     Basic,
     Filament,
+    Root,
 }
 
 impl StructureKind {
@@ -71,6 +72,7 @@ impl StructureKind {
         match self {
             Self::Basic => tuning.construction.max_health,
             Self::Filament => tuning.power.filament_health,
+            Self::Root => tuning.power.root_health,
         }
     }
 }

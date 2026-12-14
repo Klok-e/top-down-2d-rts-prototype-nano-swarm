@@ -916,9 +916,10 @@ fn default_front_has_readable_combat_with_radius_charging() {
 }
 
 #[test]
-fn each_swarm_starts_with_a_full_power_station_powering_its_home_facility() {
+fn each_swarm_starts_with_a_full_root_powering_its_home_facility() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        EDGE_NEIGHBOURS, PowerNetworks, PowerStation, footprint_cells,
+        EDGE_NEIGHBOURS, HeldGround, PowerNetworks, PowerStation, Root, Structure, StructureKind,
+        footprint_cells,
     };
     let mut app = default_headless_app();
     app.update();
@@ -933,6 +934,19 @@ fn each_swarm_starts_with_a_full_power_station_powering_its_home_facility() {
     for (station, state, owner, transform) in stations {
         assert_eq!(state.amount, tuning.power.power_station_capacity);
         let swarm = *world.get::<SwarmId>(owner).unwrap();
+        assert!(
+            world.get::<Root>(station).is_some(),
+            "it is the swarm's Root"
+        );
+        let condition = world.get::<Structure>(station).unwrap();
+        assert_eq!(condition.kind, StructureKind::Root);
+        assert_eq!(condition.health, tuning.power.root_health);
+        assert!(
+            world
+                .resource::<HeldGround>()
+                .is_live_ground(world_to_cell(transform.translation.truncate()), swarm),
+            "the swarm holds its Root's cell"
+        );
         assert!(
             world
                 .resource::<IntentGrid>()
