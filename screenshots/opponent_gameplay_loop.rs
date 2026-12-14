@@ -9,16 +9,19 @@ use top_down_2d_rts_prototype_nano_swarm::{
         ProductionFacility, Swarm, SwarmId, SwarmMember,
     },
     resources::Stockpile,
-    scenario::{OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEFEND_CELL},
+    scenario::{OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL},
     ui::match_banner::MatchBannerRoot,
 };
 
 use crate::harness::{TestContext, TestFlow};
 
+/// The cell diagonal to the opponent's home on the player's side.
+const OPPONENT_FRONT_CELL: IVec2 = IVec2::new(23, 23);
+
 pub fn opponent_gameplay_loop(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 0 {
         ctx.world.resource_mut::<IntentGrid>().paint(
-            OPPONENT_DEFEND_CELL,
+            OPPONENT_FRONT_CELL,
             IntentKind::Defend,
             SwarmId::PLAYER,
         );

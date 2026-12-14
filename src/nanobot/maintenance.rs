@@ -164,10 +164,16 @@ impl Structure {
     /// damaged and is below max health. The maintenance
     /// assignment system uses this to filter the world query.
     pub fn needs_maintenance(&self, tuning: &Tuning) -> bool {
-        self.is_operational()
+        self.accepts_maintenance()
             && (!self.is_full_health(tuning)
                 || self.kind != StructureKind::Filament
                     && self.ticks_since_maintained >= tuning.maintenance.needs_threshold)
+    }
+
+    /// Whether Workers may maintain this structure: it operates and is not a
+    /// withering Filament.
+    pub fn accepts_maintenance(&self) -> bool {
+        self.is_operational() && !self.withering
     }
 
     /// Whether this structure can currently perform its gameplay function.
@@ -411,7 +417,7 @@ pub fn worker_maintenance_arrive_system(
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         };
-        if !structure.is_operational()
+        if !structure.accepts_maintenance()
             || !holds_footprint(&held, structure, target_transform, owner, &swarms)
         {
             release_unavailable_maintenance(&mut commands, entity);
@@ -477,7 +483,7 @@ pub fn worker_maintenance_work_system(
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         };
-        if !structure.is_operational()
+        if !structure.accepts_maintenance()
             || !holds_footprint(&held, &structure, target_transform, owner, &swarms)
         {
             release_unavailable_maintenance(&mut commands, entity);

@@ -151,6 +151,7 @@ fn populate_session(
         &tuning,
     )?;
     state.apply(world);
+    crate::nanobot::publish_held_ground(world);
     frame_home(
         world,
         crate::scenario::scenario_layout(scenario, ai_battle.layout),

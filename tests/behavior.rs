@@ -32,6 +32,8 @@ mod defender_retreat;
 mod defender_staging;
 #[path = "behavior/engaged_movement.rs"]
 mod engaged_movement;
+#[path = "behavior/filament_planning.rs"]
+mod filament_planning;
 #[path = "behavior/fixed_simulation.rs"]
 mod fixed_simulation;
 #[path = "behavior/full_source_stockpile.rs"]

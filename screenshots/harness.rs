@@ -37,8 +37,9 @@ const MAX_READBACK_UPDATES: u32 = 600;
 const MAX_PLUGIN_READY_TICKS: u32 = 10_000;
 const STARTUP_RENDER_UPDATES: u32 = 10;
 
-/// Remove gameplay nanobot roots and every unrelated Sprite while leaving
-/// presentation children to be removed through their root relationship.
+/// Remove gameplay nanobot roots, every unrelated Sprite, Filaments and plans
+/// while leaving presentation children to be removed through their root
+/// relationship.
 pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
     let nanobots = world
         .query_filtered::<Entity, With<Nanobot>>()
@@ -49,6 +50,8 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
             With<Sprite>,
             With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>,
             With<top_down_2d_rts_prototype_nano_swarm::terrain::RockFormation>,
+            With<top_down_2d_rts_prototype_nano_swarm::nanobot::Filament>,
+            With<top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedStructure>,
         )>,
         Without<NanobotVisual>,
     )>();

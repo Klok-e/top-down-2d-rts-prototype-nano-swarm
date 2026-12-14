@@ -99,6 +99,10 @@ fn setup_scene(world: &mut World) {
             .resource_mut::<IntentGrid>()
             .paint(cell, IntentKind::Build, SwarmId::PLAYER);
     }
+    // The lines east of home stand in cell (1, 0) and need its claim.
+    world
+        .resource_mut::<IntentGrid>()
+        .paint(IVec2::X, IntentKind::Defend, SwarmId::PLAYER);
 
     // The starting station sits on cell (5, 1) under the home facility.
     for x in 6..=8 {

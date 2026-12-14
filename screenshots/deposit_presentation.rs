@@ -7,6 +7,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     resources::{ResourceDeposit, ResourceKind},
 };
 
+/// The centre of an unpainted cell no swarm holds, away from both homes.
+const ORIGIN: Vec2 = Vec2::new(2304.0, 2304.0);
+
 pub fn deposit_presentation(ctx: &mut TestContext) -> TestFlow {
     ctx.world.resource_mut::<Time<Virtual>>().pause();
     if ctx.frame == 2 {
@@ -24,8 +27,8 @@ pub fn deposit_presentation(ctx: &mut TestContext) -> TestFlow {
             .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
             .iter_mut(ctx.world)
         {
-            transform.translation.x = 0.0;
-            transform.translation.y = 0.0;
+            transform.translation.x = ORIGIN.x;
+            transform.translation.y = ORIGIN.y;
             zoom.zoom = 0.8;
             if let Projection::Orthographic(ortho) = &mut *projection {
                 ortho.scale = 0.8;
@@ -39,7 +42,8 @@ pub fn deposit_presentation(ctx: &mut TestContext) -> TestFlow {
                     capacity: 1000,
                     radius: 64.0,
                 },
-                Transform::from_xyz(x, 0.0, GAMEPLAY_SPRITE_Z).with_scale(Vec3::splat(2.0)),
+                Transform::from_xyz(ORIGIN.x + x, ORIGIN.y, GAMEPLAY_SPRITE_Z)
+                    .with_scale(Vec3::splat(2.0)),
             ));
         }
     }

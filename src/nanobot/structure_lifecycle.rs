@@ -5,12 +5,12 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, Filament, HeldGroundRules, InteractionRegion,
-    Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
-    SwarmMember,
+    Charger, Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules,
+    InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root,
+    Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
+    gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
-    placement::footprint_covered_by,
 };
 use crate::{
     intent::IntentGrid,
@@ -55,6 +55,7 @@ fn reconcile_structure_paint_system(
     mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
     held: HeldGroundRules,
+    ground: Option<Res<HeldGround>>,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -126,16 +127,23 @@ fn reconcile_structure_paint_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        let intent = kind.placement_intent();
         // The Root ignores paint.
-        let covered = root
-            || footprint_covered_by(center, half, |cell| {
-                grid.cell(cell)
-                    .is_some_and(|paint| paint.has_owned(intent, swarm))
+        let covered = root || kind.painted(&grid, swarm, center, half);
+        // Another swarm holds the cell: Filament plans there are cancelled and
+        // Filaments there that have never been live are removed.
+        let displaced = kind == PlannedKind::Filament
+            && ground.as_deref().is_some_and(|ground| {
+                ground
+                    .holder(world_to_cell(center))
+                    .is_some_and(|holder| holder != swarm)
+                    && (plan.is_some() || !ground.was_live(entity))
             });
         // A plan other than a Filament's stands only on ground its swarm holds.
         let held_ground = kind == PlannedKind::Filament || held.footprint_is_held(transform, swarm);
-        if plan.is_some() && !(covered && held_ground) {
+        if displaced {
+            cancelled.insert(entity);
+            commands.entity(entity).despawn();
+        } else if plan.is_some() && !(covered && held_ground) {
             if kind == PlannedKind::Charger
                 && !covered
                 && let Some(counters) = counters.as_deref_mut()

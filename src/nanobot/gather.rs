@@ -750,7 +750,10 @@ pub fn source_stockpile_demand_system(
     stockpiles: Query<SourceStockpileCapacity>,
     planned: Query<(&PlannedStructure, &Transform, Option<&OwnerSwarm>)>,
     facility_obstacles: Query<&Transform, With<crate::nanobot::production::ProductionFacility>>,
-    terminal_obstacles: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
+    terminal_obstacles: Query<
+        (&Transform, Has<crate::nanobot::Filament>),
+        crate::nanobot::power::ChargerOrPowerStructure,
+    >,
     swarms: Query<(Entity, &SwarmId, &Transform), With<Swarm>>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     grid: Res<IntentGrid>,
@@ -802,9 +805,15 @@ pub fn source_stockpile_demand_system(
             )
         }));
         obstacles.extend(stockpiles.iter().map(|(_, t, ..)| Obstacle::structure(t)));
-        obstacles.extend(planned.iter().map(|(_, t, _)| Obstacle::structure(t)));
+        obstacles.extend(planned.iter().map(|(plan, t, _)| {
+            super::placement::placement_obstacle(t, plan.kind == PlannedKind::Filament)
+        }));
         obstacles.extend(facility_obstacles.iter().map(Obstacle::structure));
-        obstacles.extend(terminal_obstacles.iter().map(Obstacle::structure));
+        obstacles.extend(
+            terminal_obstacles
+                .iter()
+                .map(|(t, filament)| super::placement::placement_obstacle(t, filament)),
+        );
         obstacles.extend(
             newly_planned_positions
                 .iter()
