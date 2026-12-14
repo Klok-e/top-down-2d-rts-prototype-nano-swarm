@@ -7,9 +7,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        HeldCell, HeldGround, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress,
-        PowerNetworks, PowerPlugin, Root, Structure, StructureKind, SwarmId,
-        configure_structure_paint, nav_cell_center,
+        Filament, HeldCell, HeldGround, MaintenanceAssignment, MaintenancePlugin,
+        MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, PowerNetworks, PowerPlugin,
+        Root, Structure, StructureClearing, StructureKind, SwarmId, configure_structure_paint,
+        nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -185,6 +186,60 @@ fn filaments_of_two_swarms_first_live_on_the_same_tick_give_the_cell_to_the_lowe
     app.update();
 
     assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+}
+
+#[test]
+fn ground_includes_a_filament_completed_during_the_tick() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
+    filament(&mut app, swarm, PLAYER_LINK);
+    let center = nav_cell_center(PLAYER_REACH);
+    let plan = app
+        .world_mut()
+        .spawn((
+            OwnerSwarm(swarm),
+            PlannedStructure::new(PlannedKind::Filament, SHARED).with_work_remaining(0),
+            StructureClearing::awaiting_validation(center + Vec2::Y * 72.0),
+            PlannedKind::Filament.footprint_transform(center.extend(0.0)),
+        ))
+        .id();
+    app.update();
+
+    assert!(
+        app.world().get::<Filament>(plan).is_some(),
+        "the plan completes during this tick"
+    );
+    assert!(live(&app, plan));
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+}
+
+#[test]
+fn ground_drops_a_root_that_collapses_during_the_tick() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    paint_build(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    let root = common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
+    let reach = filament(&mut app, swarm, PLAYER_REACH);
+    filament(&mut app, swarm, PLAYER_LINK);
+    app.update();
+    assert!(live(&app, reach));
+    let maintenance = app.world().resource::<Tuning>().maintenance.clone();
+    let mut condition = app.world_mut().get_mut::<Structure>(root).unwrap();
+    condition.health = 1;
+    condition.ticks_since_maintained = maintenance.buffer_ticks;
+
+    for _ in 0..=maintenance.degradation_interval_ticks {
+        app.update();
+        if app.world().get_entity(root).is_err() {
+            assert!(!live(&app, reach), "the Root is gone this tick");
+            assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, true));
+            assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, true));
+            return;
+        }
+    }
+    panic!("the Root collapses");
 }
 
 #[test]

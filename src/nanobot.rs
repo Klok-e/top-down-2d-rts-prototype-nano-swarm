@@ -60,6 +60,7 @@ pub use gather::*;
 pub use gather_quota::*;
 pub use haul::*;
 pub use haul_quota::*;
+pub(crate) use held_ground::publish_held_ground;
 pub use held_ground::{HeldCell, HeldGround, Root};
 pub use interaction::*;
 pub use maintenance::*;
@@ -241,6 +242,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<ProductionPressure>(world);
     reset_resource::<PowerNetworks>(world);
     reset_resource::<PowerShortfalls>(world);
+    reset_resource::<HeldGround>(world);
     reset_resource::<expansion_supply::ExpansionHistory>(world);
     reset_resource::<FacilityClaimTimes>(world);
     reset_resource::<construction_access::CancelledSites>(world);

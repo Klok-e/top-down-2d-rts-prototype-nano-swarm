@@ -101,6 +101,21 @@ fn resolve_holders(
     })
 }
 
+/// Publish held ground for the structures standing now, so readers see a new
+/// session's ground before its first fixed tick.
+pub(crate) fn publish_held_ground(world: &mut World) {
+    if !world.contains_resource::<HeldGround>() || !world.contains_resource::<PowerNetworks>() {
+        return;
+    }
+    world.flush();
+    world
+        .run_system_cached(super::power::power_network_system)
+        .expect("power networks publish");
+    world
+        .run_system_cached(held_ground_system)
+        .expect("held ground publishes");
+}
+
 #[allow(clippy::type_complexity)]
 pub fn held_ground_system(
     // Changed only when a Held Cell or a Filament's liveness changes.

@@ -480,10 +480,14 @@ pub fn reconcile_power_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
     }
 }
 
-/// Ordering point: networks and held ground are current for Charger pulses
-/// and production.
+/// Ordering point: networks are current for Charger pulses and production.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PowerNetworkSet;
+
+/// Ordering point at the end of each fixed tick: held ground includes the
+/// tick's completed, destroyed and collapsed structures.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HeldGroundSet;
 
 pub struct PowerPlugin;
 
@@ -494,12 +498,16 @@ impl Plugin for PowerPlugin {
             .init_resource::<PowerShortfalls>()
             .init_resource::<super::HeldGround>()
             .add_systems(
+                FixedLast,
+                (power_network_system, super::held_ground::held_ground_system)
+                    .chain()
+                    .in_set(HeldGroundSet)
+                    .after(super::cargo::nanobot_death_cleanup_system)
+                    .before(super::SwarmEliminationSet),
+            )
+            .add_systems(
                 FixedUpdate,
-                (
-                    power_network_system,
-                    observe_station_capacity,
-                    super::held_ground::held_ground_system,
-                )
+                (power_network_system, observe_station_capacity)
                     .chain()
                     .in_set(PowerNetworkSet)
                     .after(super::NanobotSimulationSet::Movement)

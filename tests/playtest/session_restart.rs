@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use bevy::time::TimeUpdateStrategy;
 use bevy::{
     asset::AssetPlugin,
     input::{
@@ -22,11 +23,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::{CameraZoom2d, FlyCamera2d},
     intent::{BrushSelection, IntentGrid, IntentKind, brush_selection_keyboard_system},
     nanobot::{
-        MatchOutcome, Nanobot, OpponentSwarmIdAlloc, StrategicController,
-        StrategicControllerPlugin, Swarm, SwarmEliminationPlugin, SwarmId,
+        HeldGround, MaintenancePlugin, MatchOutcome, Nanobot, OpponentSwarmIdAlloc, PowerPlugin,
+        StrategicController, StrategicControllerPlugin, Swarm, SwarmEliminationPlugin, SwarmId,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
-    scenario::{PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin},
+    scenario::{OPPONENT_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
     session_lifecycle::{SessionEntity, SessionGeneration, SessionLifecyclePlugin, StartScenario},
@@ -83,6 +84,13 @@ impl Drop for TemporaryDirectory {
 struct SimulatedTicks(u32);
 
 fn session_app(statistics_root: &Path) -> (App, Entity) {
+    let (mut app, camera) = unstarted_session_app(statistics_root);
+    app.update();
+    (app, camera)
+}
+
+/// The session application before its first update starts the scenario.
+fn unstarted_session_app(statistics_root: &Path) -> (App, Entity) {
     let mut app = common::minimal_app();
     app.insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .insert_resource(ScenarioSelection::load(
@@ -133,7 +141,6 @@ fn session_app(statistics_root: &Path) -> (App, Entity) {
             FlyCamera2d::default(),
         ))
         .id();
-    app.update();
     (app, camera)
 }
 
@@ -245,6 +252,53 @@ fn menu_start_replaces_the_match_and_keeps_the_application_shell() {
         app.world().resource::<SimulatedTicks>().0 > ticks,
         "the freshly started session must resume simulation"
     );
+}
+
+/// Run one frame in which no fixed tick runs.
+fn update_without_a_fixed_tick(app: &mut App) {
+    let ticks = app.world().resource::<SimulatedTicks>().0;
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        app.world().resource::<Time<Fixed>>().timestep(),
+    ));
+    assert_eq!(app.world().resource::<SimulatedTicks>().0, ticks);
+}
+
+fn held_cells(app: &App, swarm: SwarmId) -> Vec<IVec2> {
+    app.world()
+        .resource::<HeldGround>()
+        .held_cells(swarm)
+        .into_iter()
+        .map(|(cell, _)| cell)
+        .collect()
+}
+
+#[test]
+fn held_ground_follows_the_session_before_its_first_fixed_tick() {
+    let output = TemporaryDirectory::new();
+    let (mut app, _) = unstarted_session_app(output.path());
+    app.add_plugins((PowerPlugin, MaintenancePlugin));
+    let opponent = SwarmId(1);
+
+    update_without_a_fixed_tick(&mut app);
+    assert_scenario_shape(&mut app, Scenario::Standard);
+    assert!(held_cells(&app, SwarmId::PLAYER).contains(&PLAYER_CELL));
+    assert!(held_cells(&app, opponent).contains(&OPPONENT_CELL));
+
+    for _ in 0..3 {
+        app.update();
+    }
+    app.world_mut()
+        .write_message(StartScenario(Scenario::Sandbox));
+    update_without_a_fixed_tick(&mut app);
+
+    assert_scenario_shape(&mut app, Scenario::Sandbox);
+    assert!(
+        held_cells(&app, opponent).is_empty(),
+        "the previous match's ground is gone"
+    );
+    assert!(held_cells(&app, SwarmId::PLAYER).contains(&PLAYER_CELL));
 }
 
 #[test]
