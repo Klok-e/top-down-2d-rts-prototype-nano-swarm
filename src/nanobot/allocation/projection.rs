@@ -8,8 +8,8 @@ use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, Opport
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    Charger, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Structure,
-    SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
+    Charger, HeldGroundRules, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility,
+    Structure, StructureKind, SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
 use crate::resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole};
@@ -119,6 +119,7 @@ pub fn project_actionable_opportunities_system(
     )>,
     swarm_queries: (Query<&SwarmId>, Query<&SwarmId, With<Swarm>>),
     entities: Query<Entity>,
+    held: HeldGroundRules,
 ) {
     let (swarms, facility_swarms) = swarm_queries;
     for cell in grid.drain_projection_dirty() {
@@ -195,8 +196,23 @@ pub fn project_actionable_opportunities_system(
             haul_sinks_changed |= planned.mineral_cost() > 0 && !planned.construction_started();
         }
     }
+    // Held ground decides which deposits are worked and which structures are
+    // maintained.
+    let held_changed = held.is_changed();
+    if held_changed {
+        for (_, deposit, transform, _) in &deposits {
+            invalidate_circle_regions(
+                &mut projection,
+                transform.translation.truncate(),
+                deposit.radius,
+            );
+        }
+    }
     for (_, structure, transform, ..) in &structures {
-        if structure.is_changed() || transform.is_changed() {
+        if structure.is_changed()
+            || transform.is_changed()
+            || held_changed && structure.kind != StructureKind::Filament
+        {
             projection.invalidate_cell(crate::nanobot::world_to_cell(
                 transform.translation.truncate(),
             ));
@@ -354,9 +370,10 @@ pub fn project_actionable_opportunities_system(
     let dirty_regions = projection.take_dirty_regions();
     for region in dirty_regions {
         let mut opportunities = Vec::new();
-        project_intent_work(region, &grid, &deposits, &swarms, &mut opportunities);
+        project_intent_work(region, &grid, &held, &deposits, &swarms, &mut opportunities);
         project_maintenance_work(
             &tuning,
+            &held,
             region,
             &structures,
             &facilities,
@@ -377,6 +394,7 @@ pub fn project_actionable_opportunities_system(
 fn project_intent_work(
     region: AllocationRegion,
     grid: &IntentGrid,
+    held: &HeldGroundRules,
     deposits: &Query<(
         Entity,
         Ref<ResourceDeposit>,
@@ -400,7 +418,9 @@ fn project_intent_work(
                 && cell_overlaps_circle(*cell, transform.translation.truncate(), deposit.radius)
         }) {
             for swarm in intent.owners(IntentKind::Gather) {
-                if deposit_owner.is_some_and(|owner| owner != swarm) {
+                if deposit_owner.is_some_and(|owner| owner != swarm)
+                    || !held.holds_deposit(swarm, transform.translation.truncate())
+                {
                     continue;
                 }
                 let effective_owner = Some(swarm);
@@ -440,6 +460,7 @@ fn project_intent_work(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn project_maintenance_work(
     tuning: &crate::tuning::Tuning,
+    held: &HeldGroundRules,
     region: AllocationRegion,
     structures: &Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
     facilities: &Query<(
@@ -506,6 +527,11 @@ fn project_maintenance_work(
             };
             owner
         };
+        if let Some(swarm) = owner
+            && !held.allows_maintenance(structure.kind, &transform, swarm)
+        {
+            continue;
+        }
         out.push(ActionableOpportunity {
             region,
             category: OpportunityCategory::Maintenance,

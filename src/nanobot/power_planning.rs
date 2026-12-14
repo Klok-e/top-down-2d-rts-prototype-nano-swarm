@@ -641,7 +641,8 @@ pub fn power_auto_creation_system(
             }) else {
                 continue;
             };
-            let sites = station_sites(&map, &build, &cells, consumer.center);
+            let mut sites = station_sites(&map, &build, &cells, consumer.center);
+            sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
             let layout = layout.get_or_insert_with(|| access.snapshot());
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
@@ -698,6 +699,7 @@ pub fn power_auto_creation_system(
                     .flat_map(|node| node.cells.iter().copied())
                     .collect::<Vec<_>>();
                 let mut sites = station_sites(&map, &build, &cells, fallback);
+                sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
                 if !stockpiles.is_empty() {
                     let nearest = |cell: &IVec2| {
                         stockpiles
@@ -734,6 +736,17 @@ pub fn power_auto_creation_system(
             }
         }
     }
+}
+
+/// Whether a Power Station on navigation `cell` stands only on `swarm`'s live
+/// ground.
+fn station_on_live_ground(ground: &HeldGround, swarm: SwarmId, cell: IVec2) -> bool {
+    let footprint =
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0));
+    let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
+        unreachable!("a structure footprint is a rectangle");
+    };
+    footprint_covered_by(center, half, |zone| ground.is_live_ground(zone, swarm))
 }
 
 enum SiteChoice {
