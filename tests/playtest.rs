@@ -58,6 +58,8 @@ mod session_restart;
 mod battle_runtime;
 #[path = "playtest/headless_pacing.rs"]
 mod headless_pacing;
+#[path = "playtest/held_ground_growth.rs"]
+mod held_ground_growth;
 
 #[path = "playtest/tuning_panel.rs"]
 mod tuning_panel;

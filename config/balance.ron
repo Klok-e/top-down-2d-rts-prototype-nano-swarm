@@ -20,7 +20,7 @@
         production_facility_cost: 60,
         charger_cost: 10,
         power_station_cost: 10,
-        filament_cost: 1,
+        filament_cost: 0,
     ),
     logistics: (
         deposit_work_positions: 2,
@@ -73,6 +73,8 @@
         filament_work_ticks: 120,
         filament_health: 100,
         root_health: 3000,
+        wither_ticks: 3600,
+        power_shortfall_ticks: 5400,
     ),
     maintenance: (
         buffer_ticks: 3600,

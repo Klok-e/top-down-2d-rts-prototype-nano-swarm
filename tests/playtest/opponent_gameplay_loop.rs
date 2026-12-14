@@ -29,7 +29,7 @@ fn install_empty_reachability(app: &mut App) {
 }
 
 #[test]
-fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
+fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_join_it_to_the_root() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{
@@ -46,13 +46,13 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
     let swarm = common::spawn_swarm_at(&mut app, home);
     install_empty_reachability(&mut app);
     for cell in [IVec2::ZERO, IVec2::X] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        for kind in [IntentKind::Build, IntentKind::Defend] {
+            app.world_mut()
+                .resource_mut::<IntentGrid>()
+                .paint(cell, kind, SwarmId::PLAYER);
+        }
     }
-    let station = common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::ONE), 20);
+    let station = common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::ONE));
     let front = Vec2::new(ZONE_BLOCK_SIZE * 1.5, ZONE_BLOCK_SIZE / 2.0);
     for offset in [Vec2::new(-200.0, -150.0), Vec2::new(-200.0, 150.0)] {
         common::spawn_worker_at(&mut app, front + offset);
@@ -122,8 +122,9 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
             }
             assert!(world.resource::<PowerNetworks>().is_powered(charger));
             assert!(
-                world.get::<PowerStation>(station).unwrap().amount < 20,
-                "the station pays for the Charge"
+                world.get::<PowerStation>(station).unwrap().amount
+                    < world.resource::<Tuning>().power.power_station_capacity,
+                "the Root pays for the Charge"
             );
             assert_eq!(
                 planned(&mut app, PlannedKind::Filament).len(),

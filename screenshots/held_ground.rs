@@ -3,12 +3,13 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    GAMEPLAY_SPRITE_Z,
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Filament, HeldCell, HeldGround, Nanobot, OwnerSwarm, PlannedKind, Root,
         StrategicController, Structure, StructureKind, Swarm, SwarmId, nav_cell_center,
+        world_to_cell,
     },
     navigation::CELL_WIDTH,
     scenario::cell_origin,
@@ -20,8 +21,8 @@ use crate::harness::{TestContext, TestFlow};
 
 /// The player's Filaments run east from its Root to this navigation column.
 const PLAYER_REACH_X: i32 = 16;
-/// The player's last held cell, whose Build paint is erased once it is held,
-/// so that its tint shows without paint over it.
+/// The player's last held cell, whose claim is erased once it is held, so
+/// that its tint shows without paint over it.
 const UNPAINTED: IVec2 = IVec2::new(2, 0);
 /// The opponent's Filaments end on this navigation cell, in the intent cell
 /// east of the player's ground.
@@ -44,22 +45,15 @@ fn nav_cell(position: Vec2) -> IVec2 {
     (position / CELL_WIDTH).floor().as_ivec2()
 }
 
-/// Lay completed Filaments on `cells` for `owner`, with its Build paint on
-/// every intent cell under them.
+/// Lay completed Filaments on `cells` for `owner`, with its claim on the
+/// intent cell each stands in.
 fn lay(world: &mut World, owner: Entity, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
     for cell in cells {
-        let low = (cell.as_vec2() * CELL_WIDTH / ZONE_BLOCK_SIZE)
-            .floor()
-            .as_ivec2();
-        let high = (((cell + IVec2::ONE).as_vec2() * CELL_WIDTH - 0.01) / ZONE_BLOCK_SIZE)
-            .floor()
-            .as_ivec2();
-        let mut grid = world.resource_mut::<IntentGrid>();
-        for y in low.y..=high.y {
-            for x in low.x..=high.x {
-                grid.paint(IVec2::new(x, y), IntentKind::Build, swarm);
-            }
-        }
+        world.resource_mut::<IntentGrid>().paint(
+            world_to_cell(nav_cell_center(cell)),
+            IntentKind::Defend,
+            swarm,
+        );
         world.spawn((
             Filament,
             OwnerSwarm(owner),
@@ -169,7 +163,7 @@ pub fn held_ground(ctx: &mut TestContext) -> TestFlow {
         6 => {
             ctx.world.resource_mut::<IntentGrid>().erase(
                 UNPAINTED,
-                IntentKind::Build,
+                IntentKind::Defend,
                 SwarmId::PLAYER,
             );
             TestFlow::Continue

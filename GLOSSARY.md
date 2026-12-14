@@ -65,7 +65,7 @@ A swarm's intent marking space where automatic construction may place support st
 _Avoid_: Construction group, builder assignment, manual building placement
 
 **Defend Zone**:
-An intent zone that distributes available Defenders at equal density and supports continuous density-driven, procedural roaming within and between its cells. It positions rather than bounds defense or creates population demand: Threats override staging, paint changes rebalance the cohort, and fallback staging uses Swarm Tiles or current cells.
+An intent zone whose cells the swarm claims: it grows its Filaments into each claimed cell and keeps it. The zone also distributes available Defenders at equal density and supports continuous density-driven, procedural roaming within and between its cells. It positions rather than bounds defense or creates population demand: Threats override staging, paint changes rebalance the cohort, and fallback staging uses Swarm Tiles or current cells.
 _Avoid_: Fighter group, combat squad, attack zone
 
 **Stockpile**:
@@ -101,11 +101,11 @@ A support structure on owned Build paint that charges friendly Defenders within 
 _Avoid_: Charge stockpile, instant resupply, resource sink
 
 **Power Station**:
-A terminal consumer that Haulers stock with minerals and that powers its Power Network while it holds them. Each payment for Charge or a produced Nanobot comes from the network's station holding the most minerals, and fractions of a mineral carry over on that station.
+A terminal consumer on Build paint that Haulers stock with minerals and that powers its Power Network while it holds them. Each payment for Charge or a produced Nanobot comes from the network's station holding the most minerals, and fractions of a mineral carry over on that station. A Power Station other than the Root holds nothing and makes no Filament live.
 _Avoid_: Generator, battery
 
 **Filament**:
-A one-cell structure that connects Power Network members. It never blocks movement or ages. Workers can maintain it when damaged. It does not count toward Swarm Elimination.
+A one-navigation-cell structure that connects Power Network members and, while live, holds the Intent Grid cell it stands in. It needs its swarm's Defend paint on that cell; without it, it stops operating and withers, and so does every Filament that reached the Root only through it. A live Filament never ages, and Workers repair it when damaged. A withering one receives no Maintenance and is removed after `wither_ticks` consecutive ticks of withering. The swarm plans Filaments itself and they cost only Worker time; they never block movement and do not count toward Swarm Elimination.
 _Avoid_: Power Line, cable, wire, conduit
 
 **Root**:
@@ -128,8 +128,16 @@ _Avoid_: Lost, disconnected
 A swarm's Held Cells that are not cut off.
 _Avoid_: Supplied ground, connected ground
 
+**Claimed cell**:
+A cell under a swarm's Defend paint: the swarm is asked to grow into it and keep it. A claimed cell is pending until the swarm holds it. Erasing a claim gives its Filaments up: they wither and are removed unless the claim is repainted in time.
+_Avoid_: Owned cell, Swarm Tile
+
+**Objective**:
+The one pending cell a swarm is growing into, chosen among its candidates: pending cells that share an edge with its live ground and that its Filaments could reach. A cell the swarm held and lost comes first, then the cell whose centre is nearest the Root, ties by lower row and then lower column. A later candidate replaces it only if the later one is a cell the swarm lost and the Objective is not. It ends when the swarm holds it or it stops being a candidate. It is contested while a living hostile Defender stands in it or another swarm holds it; the swarm lays no Filament in a cell another swarm holds.
+_Avoid_: Target, attack order
+
 **Power Network**:
-A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
+A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered. Only the Filaments of the Root's network are live, so the swarm joins every other group of its members to the Root's network wherever a path over claimed cells it holds exists.
 _Avoid_: Grid, power radius
 
 **Terminal Consumer**:
@@ -149,7 +157,7 @@ The permanent result established by the first Swarm Elimination: the surviving s
 _Avoid_: Production status, recoverability warning
 
 **Automatic Construction**:
-The swarm creates needed structures in matching intent paint. Production Facilities and Stockpiles respond to capacity and logistics demand, Chargers to uncovered Defenders, and Power Stations and Filaments to Power Network demand. Paint makes a site eligible; demand triggers construction.
+The swarm creates needed structures in matching intent paint. Production Facilities and Stockpiles respond to capacity and logistics demand, Chargers to uncovered Defenders, Power Stations to Power Network demand, and Filaments to claims: they grow into the Objective and rejoin groups cut off from the Root's Power Network. Paint makes a site eligible; demand triggers construction.
 _Avoid_: Manual building placement, blueprint palette
 
 **Minimum Category Activation**:
@@ -157,7 +165,7 @@ When an intent category has valid work and available eligible nanobots, the swar
 _Avoid_: Manual assignment, hard quota, perfect allocation
 
 **Planned Structure**:
-A stable, owner-scoped commitment to build one support structure at one location, persisting when its triggering demand recedes. It remains traversable until clearing for completion and resolves by completion, destruction, or cancellation. Loss of the owning swarm's matching intent under any part of its Building Footprint cancels it, as does a failed final access check.
+A stable, owner-scoped commitment to build one support structure at one location, persisting when its triggering demand recedes. It remains traversable until clearing for completion and resolves by completion, destruction, or cancellation. Loss of the owning swarm's matching intent under any part of its Building Footprint cancels it, as does a failed final access check. A planned Filament is cancelled when its swarm's Defend paint leaves the cell it stands in or another swarm comes to hold that cell.
 _Avoid_: Blueprint, ghost building, construction order
 
 **Build Cost**:
@@ -165,7 +173,7 @@ The minerals a Planned Structure must receive before Workers start building it, 
 _Avoid_: Price, construction materials, refund
 
 **Building Footprint**:
-The visible world area reserved to a Planned Structure or its completed form, excluding other structures and Resource Deposits. It must be covered by the swarm's matching intent. Power Network members connect through shared footprint edges. Footprints block Nanobot movement from clearing onward; Filaments stay traversable at every stage.
+The visible world area reserved to a Planned Structure or its completed form, excluding other structures and Resource Deposits. It must be covered by the swarm's matching intent, except a Filament's, which needs Defend paint only on the cell the Filament stands in. Power Network members connect through shared footprint edges. Footprints block Nanobot movement from clearing onward; Filaments stay traversable at every stage.
 _Avoid_: Generic sprite size, unit collision
 
 **Structure Clearing**:

@@ -159,9 +159,11 @@ fn prepare(world: &mut World) {
         world.entity_mut(entity).remove::<StrategicController>();
     }
     clear_intent(world);
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
+    for kind in [IntentKind::Build, IntentKind::Defend] {
+        world
+            .resource_mut::<IntentGrid>()
+            .paint(IVec2::ZERO, kind, SwarmId::PLAYER);
+    }
     world.resource_mut::<Tuning>().logistics.bot_speed = 0.;
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()

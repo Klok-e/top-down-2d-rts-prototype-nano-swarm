@@ -167,6 +167,25 @@ pub fn is_inside_gather_zone(pos: Vec2, gather_cells: &[IVec2]) -> bool {
     gather_cells.contains(&cell)
 }
 
+/// A structure or plan as an obstacle to placing another structure. A
+/// Filament lies flat under traffic, so another footprint may share its
+/// edges: the planners' padding is taken off its footprint in advance.
+pub(crate) fn placement_obstacle(transform: &Transform, filament: bool) -> Obstacle {
+    const _: () = assert!(BUILDING_FOOTPRINT_PADDING == SOURCE_STOCKPILE_PADDING);
+    match Obstacle::structure(transform) {
+        Obstacle::Rectangle { center, half } if filament => Obstacle::Rectangle {
+            center,
+            half: (half - Vec2::splat(BUILDING_FOOTPRINT_PADDING)).max(Vec2::ZERO),
+        },
+        obstacle => obstacle,
+    }
+}
+
+/// Whether `plan` is a planned Filament.
+pub(crate) fn plans_filament(plan: Option<&super::PlannedStructure>) -> bool {
+    plan.is_some_and(|plan| plan.kind == super::PlannedKind::Filament)
+}
+
 /// True when the candidate rectangle intersects an obstacle or its padding.
 pub fn overlaps_any_obstacle(
     pos: Vec2,
@@ -820,6 +839,33 @@ mod tests {
             16.0,
             &obstacles
         ));
+    }
+
+    #[test]
+    fn a_structure_may_share_a_filaments_footprint_edge_but_not_overlap_it() {
+        let filament =
+            super::super::PlannedKind::Filament.footprint_transform(Vec3::new(36.0, 36.0, 0.0));
+        let facility_half = super::super::PlannedKind::ProductionFacility.footprint_half_extent();
+        let beside = Vec2::new(72.0 + facility_half, 36.0);
+        let overlapping = beside - Vec2::X * 36.0;
+        for (is_filament, admits_beside) in [(true, true), (false, false)] {
+            let obstacles = [placement_obstacle(&filament, is_filament)];
+            assert_eq!(
+                !overlaps_any_obstacle(
+                    beside,
+                    facility_half,
+                    BUILDING_FOOTPRINT_PADDING,
+                    &obstacles
+                ),
+                admits_beside
+            );
+            assert!(overlaps_any_obstacle(
+                overlapping,
+                facility_half,
+                BUILDING_FOOTPRINT_PADDING,
+                &obstacles
+            ));
+        }
     }
 
     #[test]

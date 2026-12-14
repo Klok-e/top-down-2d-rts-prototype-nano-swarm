@@ -95,11 +95,30 @@ impl PlannedKind {
     pub(crate) const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile
-            | Self::ProductionFacility
-            | Self::Charger
-            | Self::PowerStation
-            | Self::Filament => IntentKind::Build,
+            Self::SinkStockpile | Self::ProductionFacility | Self::Charger | Self::PowerStation => {
+                IntentKind::Build
+            }
+            Self::Filament => IntentKind::Defend,
+        }
+    }
+
+    /// Whether `swarm`'s paint lets this kind stand with its Building
+    /// Footprint at `center ± half`: a Filament needs the paint on the cell it
+    /// stands in, every other kind under its whole footprint.
+    pub(crate) fn painted(
+        self,
+        grid: &IntentGrid,
+        swarm: SwarmId,
+        center: Vec2,
+        half: Vec2,
+    ) -> bool {
+        let owned = |cell| {
+            grid.cell(cell)
+                .is_some_and(|paint| paint.has_owned(self.placement_intent(), swarm))
+        };
+        match self {
+            Self::Filament => owned(world_to_cell(center)),
+            _ => super::placement::footprint_covered_by(center, half, owned),
         }
     }
 
@@ -248,7 +267,10 @@ pub fn sink_stockpile_demand_system(
         Option<&OwnerSwarm>,
         Option<&SupportCondition>,
     )>,
-    terminals: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
+    terminals: Query<
+        (&Transform, Has<crate::nanobot::Filament>),
+        crate::nanobot::power::ChargerOrPowerStructure,
+    >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
 ) {
@@ -271,7 +293,10 @@ pub fn sink_stockpile_demand_system(
     // auto-plan Sink Stockpiles (ADR-0005).
     let mut demand_sites: Vec<SinkDemandSite> = Vec::new();
     for (entity, planned_structure, transform, owner) in &planned {
-        obstacles.push(Obstacle::structure(transform));
+        obstacles.push(super::placement::placement_obstacle(
+            transform,
+            planned_structure.kind == PlannedKind::Filament,
+        ));
         if planned_structure.kind == PlannedKind::ProductionFacility
             && let Some(owner) = owner
         {
@@ -302,8 +327,8 @@ pub fn sink_stockpile_demand_system(
     }
     // Chargers and power structures create no Sink Stockpile demand. They
     // stay in the obstacle list so facility-side sink plans cannot overlap them.
-    for transform in &terminals {
-        obstacles.push(Obstacle::structure(transform));
+    for (transform, filament) in &terminals {
+        obstacles.push(super::placement::placement_obstacle(transform, filament));
     }
     demand_sites.sort_by_key(|site| (site.cell.x, site.cell.y, site.facility));
 
