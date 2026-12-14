@@ -108,6 +108,26 @@ _Avoid_: Generator, battery
 A one-cell structure that connects Power Network members. It never blocks movement or ages. Workers can maintain it when damaged. It does not count toward Swarm Elimination.
 _Avoid_: Power Line, cable, wire, conduit
 
+**Root**:
+The Power Station a swarm starts with. A swarm has one Root and never gains another. The Root holds the cell it stands in and makes the Filaments of its Power Network live. Paint does not touch it: it stays operational and keeps receiving Maintenance whatever its swarm paints under it. Its health is `root_health` instead of a structure's ordinary health.
+_Avoid_: Core, HQ, home station
+
+**Live**:
+A Filament is live while it is operational and belongs to the same Power Network as its swarm's operational Root. A completed Filament that is not live is withering.
+_Avoid_: Powered, connected
+
+**Held Cell**:
+An Intent Grid cell in which a swarm's Root stands, or one of its Filaments that is live or has been live; a structure stands in the cell that contains its centre. A Filament that has never been live holds nothing. A cell has at most one holder: the swarm that came to hold it first keeps it while it qualifies, and of swarms that first qualify on the same tick, the one with the lower id holds it. Paint never holds a cell.
+_Avoid_: Territory, owned cell, Swarm Tile
+
+**Cut off**:
+A Held Cell is cut off while neither a live Filament nor the operational Root of its holder stands in it. A cut-off cell is still held.
+_Avoid_: Lost, disconnected
+
+**Live ground**:
+A swarm's Held Cells that are not cut off.
+_Avoid_: Supplied ground, connected ground
+
 **Power Network**:
 A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered.
 _Avoid_: Grid, power radius

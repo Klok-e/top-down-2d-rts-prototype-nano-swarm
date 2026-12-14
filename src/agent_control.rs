@@ -30,9 +30,9 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotType, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
-        SwarmId, SwarmMember,
+        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember,
     },
     perf::RecordedHitches,
     reachability::SwarmReachabilityMap,
@@ -1086,6 +1086,21 @@ fn collect_agent_state(
             "delivered_rate": haul.map(|haul| haul.delivered_rate),
         })
     };
+    let held_ground = world.get_resource::<HeldGround>();
+    let ground = |id| {
+        let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
+        let coordinates = |cut_off_only: bool| {
+            cells
+                .iter()
+                .filter(|(_, cut_off)| *cut_off || !cut_off_only)
+                .map(|(cell, _)| [cell.x, cell.y])
+                .collect::<Vec<_>>()
+        };
+        serde_json::json!({
+            "held_cells": coordinates(false),
+            "cut_off_cells": coordinates(true),
+        })
+    };
     let demand = world
         .get_resource::<PopulationDemand>()
         .map(|demand| {
@@ -1166,6 +1181,7 @@ fn collect_agent_state(
                     .unwrap_or_default(),
                 "facilities": { "total": facility_count, "active": active_facilities },
                 "economy": economy(id),
+                "ground": ground(id),
             })
         })
         .collect::<Vec<_>>();

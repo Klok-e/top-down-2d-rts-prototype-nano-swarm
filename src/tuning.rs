@@ -348,7 +348,11 @@ mod tests {
 
         let previous_power = new_tuning
             .lines()
-            .filter(|line| !line.trim_start().starts_with("filament_health:"))
+            .filter(|line| {
+                !["filament_health:", "root_health:"]
+                    .iter()
+                    .any(|key| line.trim_start().starts_with(key))
+            })
             .collect::<Vec<_>>()
             .join("\n");
         fs::write(store.path(), &previous_power).unwrap();

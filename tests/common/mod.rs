@@ -1144,3 +1144,23 @@ pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
         ))
         .id()
 }
+
+/// Spawn `owner`'s Root: a completed, full Power Station on the navigation
+/// cell holding `position`.
+pub fn spawn_root(app: &mut App, owner: Entity, position: Vec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PlannedKind, Root};
+    let tuning = app.world().resource::<Tuning>();
+    let (station, condition) = (
+        PowerStation::full(tuning),
+        Structure::with_tuning(StructureKind::Root, tuning),
+    );
+    app.world_mut()
+        .spawn((
+            Root,
+            station,
+            condition,
+            OwnerSwarm(owner),
+            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
+        ))
+        .id()
+}

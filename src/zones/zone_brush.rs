@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use bevy::{
     asset::Asset,
     math::vec2,
-    prelude::{Assets, Color, Handle, IVec2, Query, Res, ResMut, Vec2, Vec4},
+    prelude::{Assets, Color, DetectChanges, Handle, IVec2, Query, Res, ResMut, Vec2, Vec4},
     reflect::TypePath,
     render::{render_resource::AsBindGroup, storage::ShaderStorageBuffer},
     shader::ShaderRef,
@@ -11,7 +13,7 @@ use bevy::{
 use crate::{
     ZONE_BLOCK_SIZE,
     intent::{IntentCell, IntentGrid, IntentKind},
-    nanobot::{MatchOutcome, SwarmId},
+    nanobot::{HeldGround, MatchOutcome, SwarmId, swarm_presentation_color},
     reachability::{
         IntentWriteAction, IntentWriteError, SwarmReachabilityMap, apply_reachable_intent,
     },
@@ -41,8 +43,24 @@ pub struct ZoneMaterial {
     palette: [Vec4; IntentKind::COUNT],
     #[uniform(6)]
     spectator: u32,
+    /// Tints of ground held by [`SwarmId::PLAYER`] and by any other swarm.
+    #[uniform(7)]
+    holder_palette: [Vec4; 2],
     /// The session's player swarm, or `None` when a spectator views every swarm.
     viewer: Option<SwarmId>,
+    /// Holder of each held cell by storage index. Every viewer sees every
+    /// swarm's held ground.
+    held: HashMap<usize, SwarmId>,
+}
+
+/// Shader bits above the two paint rows: held by the player swarm, or by
+/// another swarm.
+const HELD_BY_PLAYER: u32 = 1 << (2 * IntentKind::COUNT);
+const HELD_BY_OTHER: u32 = HELD_BY_PLAYER << 1;
+
+fn linear_rgba(color: Color) -> Vec4 {
+    let color = color.to_linear();
+    Vec4::new(color.red, color.green, color.blue, color.alpha)
 }
 
 impl ZoneMaterial {
@@ -53,18 +71,35 @@ impl ZoneMaterial {
             zone_data: vec![ZonePointData::default(); cells],
             width,
             height,
-            palette: IntentKind::ALL.map(|kind| {
-                let color = zone_color(kind).to_linear();
-                Vec4::new(color.red, color.green, color.blue, color.alpha)
-            }),
+            palette: IntentKind::ALL.map(|kind| linear_rgba(zone_color(kind))),
             spectator: 0,
+            holder_palette: [SwarmId::PLAYER, SwarmId(1)]
+                .map(|swarm| linear_rgba(swarm_presentation_color(swarm))),
             viewer: Some(SwarmId::PLAYER),
+            held: HashMap::new(),
         }
     }
 
     /// What the overlay shows at intent-grid `point`, or `None` off the map.
     pub fn shown_at(&self, point: IVec2) -> Option<ZonePointData> {
         self.index(point).map(|index| self.zone_data[index])
+    }
+
+    /// The swarm whose held-ground tint the overlay shows at intent-grid `point`.
+    pub fn holder_shown_at(&self, point: IVec2) -> Option<SwarmId> {
+        self.held.get(&self.index(point)?).copied()
+    }
+
+    /// Show `holders` as the held ground, replacing what was shown. Returns
+    /// whether anything changed.
+    pub fn show_held(&mut self, holders: impl IntoIterator<Item = (IVec2, SwarmId)>) -> bool {
+        let held = holders
+            .into_iter()
+            .filter_map(|(point, holder)| Some((self.index(point)?, holder)))
+            .collect::<HashMap<_, _>>();
+        let changed = held != self.held;
+        self.held = held;
+        changed
     }
 
     /// Show every cell of `grid` to `viewer`, a player swarm or a spectator (`None`).
@@ -79,11 +114,18 @@ impl ZoneMaterial {
 
     /// Copy the overlay into the shader's storage buffer.
     pub fn upload(&self, buffers: &mut Assets<ShaderStorageBuffer>) {
-        let packed = self
+        let mut packed = self
             .zone_data
             .iter()
             .map(|point| point.packed())
             .collect::<Vec<_>>();
+        for (&index, &holder) in &self.held {
+            packed[index] |= if holder == SwarmId::PLAYER {
+                HELD_BY_PLAYER
+            } else {
+                HELD_BY_OTHER
+            };
+        }
         buffers
             .get_mut(&self.zone_map)
             .expect("zone storage buffer handle must remain valid")
@@ -205,15 +247,16 @@ pub fn apply_player_intent(
 }
 
 /// Drains render-dirty cells from [`IntentGrid`] and mirrors what the session's
-/// viewer sees of them into the [`ZoneMaterial`] GPU buffer, rebuilding every
-/// cell when the viewer changes. Projection dirty state remains available to
-/// simulation consumers.
+/// viewer sees of them, and every swarm's held ground, into the
+/// [`ZoneMaterial`] GPU buffer, rebuilding every cell when the viewer changes.
+/// Projection dirty state remains available to simulation consumers.
 pub fn mirror_intent_to_zone_material_system(
     mut zone_mats: ResMut<Assets<ZoneMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
     zone_handle: Query<&ZoneMaterialHandleComponent>,
     mut intent_grid: ResMut<IntentGrid>,
     rules: Res<SessionRules>,
+    held_ground: Option<Res<HeldGround>>,
 ) {
     let Ok(handle) = zone_handle.single() else {
         return;
@@ -223,12 +266,19 @@ pub fn mirror_intent_to_zone_material_system(
     let viewer_changed = zone_mats
         .get(&handle.handle)
         .is_some_and(|material| material.viewer != viewer);
-    if dirty.is_empty() && !viewer_changed {
+    let held_ground = held_ground.filter(|ground| ground.is_changed());
+    if dirty.is_empty() && !viewer_changed && held_ground.is_none() {
         return;
     }
     let material = zone_mats
         .get_mut(&handle.handle)
         .expect("Zone material handle must be valid");
+    let held_changed = held_ground.is_some_and(|ground| {
+        material.show_held(ground.cells().map(|(cell, held)| (cell, held.holder)))
+    });
+    if dirty.is_empty() && !viewer_changed && !held_changed {
+        return;
+    }
     if viewer_changed {
         material.rebuild(&intent_grid, viewer);
     } else {
@@ -335,6 +385,34 @@ mod tests {
             material.shown_at(ENEMY_ONLY),
             Some(ZonePointData::default())
         );
+    }
+
+    #[test]
+    fn every_viewer_sees_both_swarms_held_ground_and_never_from_paint() {
+        let grid = contested_grid();
+        let mut buffers = Assets::<ShaderStorageBuffer>::default();
+        let mut material = ZoneMaterial::new(5, 5, &mut buffers);
+        let player_held = IVec2::new(-1, 0);
+        let enemy_held = IVec2::new(0, 0);
+
+        assert!(material.show_held([(player_held, SwarmId::PLAYER), (enemy_held, ENEMY)]));
+        assert!(
+            !material.show_held([(enemy_held, ENEMY), (player_held, SwarmId::PLAYER)]),
+            "the same held ground changes nothing"
+        );
+        for viewer in [Some(SwarmId::PLAYER), Some(ENEMY), None] {
+            material.rebuild(&grid, viewer);
+            assert_eq!(material.holder_shown_at(player_held), Some(SwarmId::PLAYER));
+            assert_eq!(material.holder_shown_at(enemy_held), Some(ENEMY));
+            assert_eq!(
+                material.holder_shown_at(ENEMY_ONLY),
+                None,
+                "paint alone holds nothing"
+            );
+        }
+
+        assert!(material.show_held([(enemy_held, ENEMY)]));
+        assert_eq!(material.holder_shown_at(player_held), None);
     }
 
     #[test]

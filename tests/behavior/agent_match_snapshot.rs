@@ -680,3 +680,47 @@ fn state_get_reports_each_swarms_economy() {
     assert_eq!(economy["haul_rate"], json!(haul.haul_rate));
     assert_eq!(economy["delivered_rate"], json!(haul.delivered_rate));
 }
+
+#[test]
+fn state_get_reports_each_swarms_held_and_cut_off_cells() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        intent::{IntentGrid, IntentKind},
+        nanobot::{MaintenancePlugin, PowerPlugin, configure_structure_paint, nav_cell_center},
+    };
+
+    let mut app = common::sim_app_with_charge_planned();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins((PowerPlugin, MaintenancePlugin));
+    configure_structure_paint(&mut app);
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    for cell in [IVec2::ZERO, IVec2::X] {
+        app.world_mut().resource_mut::<IntentGrid>().paint(
+            cell,
+            IntentKind::Build,
+            SwarmId::PLAYER,
+        );
+    }
+    // The Root in intent cell (0, 0) and Filaments reaching into (1, 0).
+    common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
+    let link = common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(7, 1)));
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    app.update();
+
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"],
+        json!({ "held_cells": [[0, 0], [1, 0]], "cut_off_cells": [] })
+    );
+
+    app.world_mut().despawn(link);
+    app.update();
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"],
+        json!({ "held_cells": [[0, 0], [1, 0]], "cut_off_cells": [[1, 0]] })
+    );
+}

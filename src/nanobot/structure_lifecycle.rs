@@ -6,7 +6,8 @@ use std::collections::HashSet;
 
 use super::{
     Charger, Commitment, DirectMovementComponent, Filament, InteractionRegion, Nanobot,
-    NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
+    NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
+    SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     move_system::{BODY_DIAMETER, TransitBody},
     placement::footprint_covered_by,
@@ -64,7 +65,7 @@ fn reconcile_structure_paint_system(
             Has<ProductionFacility>,
             Has<Charger>,
             Option<&StockpileRole>,
-            (Has<PowerStation>, Has<Filament>),
+            (Has<PowerStation>, Has<Filament>, Has<Root>),
         ),
         Or<(
             With<PlannedStructure>,
@@ -100,7 +101,7 @@ fn reconcile_structure_paint_system(
         facility,
         charger,
         stockpile_role,
-        (station, line),
+        (station, line, root),
     ) in &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
@@ -125,10 +126,12 @@ fn reconcile_structure_paint_system(
             unreachable!();
         };
         let intent = kind.placement_intent();
-        let covered = footprint_covered_by(center, half, |cell| {
-            grid.cell(cell)
-                .is_some_and(|paint| paint.has_owned(intent, swarm))
-        });
+        // The Root ignores paint.
+        let covered = root
+            || footprint_covered_by(center, half, |cell| {
+                grid.cell(cell)
+                    .is_some_and(|paint| paint.has_owned(intent, swarm))
+            });
         if plan.is_some() && !covered {
             if kind == PlannedKind::Charger
                 && let Some(counters) = counters.as_deref_mut()

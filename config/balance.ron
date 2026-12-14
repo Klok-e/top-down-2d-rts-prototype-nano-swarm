@@ -69,6 +69,7 @@
         power_per_bot: 1.0,
         filament_work_ticks: 120,
         filament_health: 100,
+        root_health: 3000,
     ),
     maintenance: (
         buffer_ticks: 3600,
