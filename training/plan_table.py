@@ -2,8 +2,10 @@
 
 Every pair of plans plays on each layout, seat order and seed. Results append
 to `<directory>/matches.jsonl` as they finish, so a stopped run started again
-plays only the matches it lacks. The rendered table goes to
-`<directory>/table.md` and standard output.
+plays only the matches it lacks. The first start records the workers' hello,
+with the balance and code revision they play, in `<directory>/hello.json`; a
+later start whose workers play another game stops rather than mix results.
+The rendered table goes to `<directory>/table.md` and standard output.
 """
 
 import argparse
@@ -22,6 +24,12 @@ TICKS_PER_MINUTE = 60 * 60
 BEATS_SHARE = 0.6
 TARGET_MINUTES = (20, 40)
 IDLE = "idle"
+# The hello fields that decide which game a run's matches were played in.
+GAME_FIELDS = ("code_revision", "dirty_worktree", "balance")
+
+
+class RunMismatch(Exception):
+    """A run directory holds results of another game than its workers play now."""
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,21 @@ class Planned:
 
     def key(self):
         return (self.layout, self.seed, self.names, self.max_ticks)
+
+
+def selection(plans, layouts, seats):
+    """The plans, layouts and seat orders of a run from their comma-separated lists.
+
+    Raises `ValueError` for an unknown or repeated value, which would plan a match twice.
+    """
+    plans, layouts = plans.split(","), layouts.split(",")
+    seats = [int(seat) if seat.isdigit() else seat for seat in seats.split(",")]
+    for name, values, allowed in (("plans", plans, PLANS), ("layouts", layouts, LAYOUTS), ("seats", seats, (0, 1))):
+        if unknown := [value for value in values if value not in allowed]:
+            raise ValueError(f"unknown {name} {unknown}; choose from {', '.join(map(str, allowed))}")
+        if len(set(values)) != len(values):
+            raise ValueError(f"{name} repeat a value: {','.join(map(str, values))}")
+    return plans, layouts, seats
 
 
 def planned_matches(plans, layouts, seats, seeds, first_seed, max_ticks):
@@ -73,11 +96,45 @@ def remaining(planned, rows):
     return [match for match in planned if match.key() not in played]
 
 
+def claim(directory, hello, discard=False):
+    """Make `directory` a run of the game `hello` describes, before any of its matches is played.
+
+    The first start records `hello`. A later start whose game differs raises `RunMismatch`,
+    unless `discard` drops the recorded results and starts the run afresh.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    recorded_path, results = directory / "hello.json", directory / "matches.jsonl"
+    if recorded_path.exists():
+        recorded = json.loads(recorded_path.read_text())
+        differences = [field for field in GAME_FIELDS if recorded.get(field) != hello.get(field)]
+    else:
+        recorded, differences = None, ["hello.json is missing"] if load_rows(results) else []
+    if differences and not discard:
+        details = []
+        for field in differences:
+            if field == "balance":
+                old, new = recorded.get(field) or {}, hello.get(field) or {}
+                keys = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+                details.append(f"balance ({', '.join(keys)})")
+            elif recorded is not None:
+                details.append(f"{field} ({recorded.get(field)} recorded, {hello.get(field)} now)")
+            else:
+                details.append(field)
+        raise RunMismatch(
+            f"{directory} holds matches of another game than the workers play now: {'; '.join(details)}. "
+            "Use a new run directory, or start again with --discard-results to drop the recorded matches.")
+    if differences or recorded is None:
+        results.unlink(missing_ok=True)
+        (directory / "table.md").unlink(missing_ok=True)
+        recorded_path.write_text(json.dumps(hello, indent=1) + "\n")
+
+
 def run(directory, planned, play):
     """Play the planned matches not yet recorded and return the recorded rows of `planned`.
 
     `play(matches, on_result)` plays `Planned` matches and calls `on_result(match, row)` as each finishes.
     """
+    assert len(set(planned)) == len(planned), "every match is planned once"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "matches.jsonl"
     rows = load_rows(path)
@@ -104,20 +161,18 @@ def run(directory, planned, play):
     return out
 
 
-def play_in_workers(workers, tuning, directory):
-    """A `play` for `run` that plays in headless match workers."""
+def play_in_workers(pool):
+    """A `play` for `run` that plays in the headless match workers of `pool`."""
 
     def play(matches, on_result):
-        from worker import Match, Pool, play_matches
+        from worker import Match, play_matches
 
-        with Pool(workers, tuning=tuning) as pool:
-            (directory / "hello.json").write_text(json.dumps(pool.hello, indent=1) + "\n")
-            plans = {name: PLANS[name](pool.hello["planes"]) for match in matches for name in match.names}
-            frames = {id(planned): Match(LAYOUTS.index(planned.layout), planned.seed, planned.max_ticks)
-                      for planned in matches}
-            by_frame = {id(frames[id(planned)]): planned for planned in matches}
-            play_matches(pool, plans, [(frames[id(planned)], planned.names) for planned in matches],
-                         lambda match, _, row: on_result(by_frame[id(match)], row))
+        plans = {name: PLANS[name](pool.hello["planes"]) for match in matches for name in match.names}
+        frames = {id(planned): Match(LAYOUTS.index(planned.layout), planned.seed, planned.max_ticks)
+                  for planned in matches}
+        by_frame = {id(frames[id(planned)]): planned for planned in matches}
+        play_matches(pool, plans, [(frames[id(planned)], planned.names) for planned in matches],
+                     lambda match, _, row: on_result(by_frame[id(match)], row))
 
     return play
 
@@ -166,10 +221,14 @@ class Table:
                         f"{len(winners)} of {len(others)} plans beat Idle"))
         else:
             out.append(("Idle loses to every plan", False, "not measured: the run lacks Idle or another plan"))
-        dominant = [a for a in self.plans if len(self.plans) > 1 and all(self.beats(a, b) for b in self.plans if b != a)]
-        out.append(("No plan beats every other plan", len(self.plans) > 1 and not dominant,
-                    f"beats every other plan: {', '.join(dominant) or 'none'}" if len(self.plans) > 1
-                    else "not measured: the run has one plan"))
+        dominant = [a for a in self.plans if all(self.beats(a, b) for b in self.plans if b != a)]
+        if len(self.plans) < 2:
+            out.append(("No plan beats every other plan", False, "not measured: the run has one plan"))
+        elif not any(self.decided(a, b) for a, b in combinations(self.plans, 2)):
+            out.append(("No plan beats every other plan", False, "not measured: no pair has a decided match"))
+        else:
+            out.append(("No plan beats every other plan", not dominant,
+                        f"beats every other plan: {', '.join(dominant) or 'none'}"))
         cycles = [c for c in permutations(self.plans, 3)
                   if c[0] == min(c) and all(self.beats(c[i], c[(i + 1) % 3]) for i in range(3))]
         out.append(("Three plans beat each other in a cycle", bool(cycles),
@@ -236,18 +295,25 @@ def main():
     parser.add_argument("--max-ticks", type=int, default=216_000, help="tick limit; 3,600 ticks are a simulated minute")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--tuning", type=Path, help="balance file for the workers")
+    parser.add_argument("--discard-results", action="store_true",
+                        help="drop the directory's recorded matches when its workers play another balance or revision")
     args = parser.parse_args()
-    plans = args.plans.split(",")
-    unknown = [plan for plan in plans if plan not in PLANS]
-    layouts = args.layouts.split(",")
-    seats = [int(seat) for seat in args.seats.split(",")]
-    if unknown or len(set(plans)) != len(plans) or not set(layouts) <= set(LAYOUTS) or not set(seats) <= {0, 1}:
-        parser.error("plans must be distinct names from the list, layouts standard or flanks, seats 0 or 1")
+    try:
+        plans, layouts, seats = selection(args.plans, args.layouts, args.seats)
+    except ValueError as error:
+        parser.error(str(error))
     planned = planned_matches(plans, layouts, seats, args.seeds, args.first_seed, args.max_ticks)
     started = time.monotonic()
     # Workers start from the repository root, so a relative balance path is resolved here.
     tuning = args.tuning and args.tuning.resolve()
-    rows = run(args.directory, planned, play_in_workers(args.workers, tuning, args.directory))
+    from worker import Pool
+
+    with Pool(args.workers, tuning=tuning) as pool:
+        try:
+            claim(args.directory, pool.hello, args.discard_results)
+        except RunMismatch as error:
+            raise SystemExit(f"plan_table.py: {error}") from None
+        rows = run(args.directory, planned, play_in_workers(pool))
     table = Table(plans, rows).render()
     (args.directory / "table.md").write_text(table)
     print(table)

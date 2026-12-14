@@ -1,12 +1,13 @@
 """Checks the plan table's arithmetic, its resume logic and the plans' rules without match workers."""
 
+import json
 from pathlib import Path
 import shutil
 import tempfile
 
 import numpy as np
 
-from plan_table import Planned, Table, load_rows, planned_matches, run
+from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
 from plans import BUILD, CELLS, DEFEND, GATHER, PLANS, SIDE, decode, edge_neighbours
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
@@ -61,9 +62,31 @@ def check_arithmetic():
     assert results == {"Idle loses to every plan": False, "No plan beats every other plan": False,
                        "Three plans beat each other in a cycle": False,
                        "The median decided match without Idle lasts 20 to 40 simulated minutes": True}
-    # Without decided matches there is no median and no plan beats another.
-    empty = Table(["a", "b"], [row(("a", "b"), None, 216_000)])
-    assert [met for _, met, _ in empty.targets()] == [False, True, False, False]
+    # Without decided matches no target can be shown, so each is missed and says why.
+    empty = Table(["a", "b", "idle"], [row(("a", "b"), None, 216_000), row(("a", "idle"), None, 216_000),
+                                       row(("b", "idle"), None, 216_000)])
+    targets = empty.targets()
+    assert [met for _, met, _ in targets] == [False, False, False, False], targets
+    assert "no pair has a decided match" in targets[1][2]
+    assert [met for _, met, _ in Table(["a"], []).targets()][1] is False
+
+
+def check_selection():
+    assert selection("idle,lance", "standard", "1,0") == (["idle", "lance"], ["standard"], [1, 0])
+    for plans, layouts, seats in (("idle,idle", "standard", "0"), ("idle,lance", "flanks,flanks", "0"),
+                                  ("idle,lance", "standard", "0,1,0"), ("idle,nobody", "standard", "0"),
+                                  ("idle,lance", "moon", "0"), ("idle,lance", "standard", "2")):
+        try:
+            selection(plans, layouts, seats)
+        except ValueError:
+            continue
+        raise AssertionError(f"{plans} {layouts} {seats} is accepted")
+    try:
+        run(Path("/nonexistent"), [Planned("standard", 0, ("a", "b"), 1)] * 2, None)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("a match planned twice is played")
 
 
 def check_planned():
@@ -109,6 +132,43 @@ def check_resume():
         larger = planned_matches(["a", "b", "c"], ["standard"], [0, 1], 3, 0, 600)
         rows = run(directory, larger, play(None))
         assert len(played) == len(larger) and len(rows) == len(larger)
+    finally:
+        shutil.rmtree(directory)
+
+
+def check_claim():
+    directory = Path(tempfile.mkdtemp(prefix="plan-table-check-"))
+    try:
+        hello = dict(code_revision="abc", dirty_worktree=False, balance=dict(cost=5, ticks=120), planes=["x"])
+        claim(directory, hello)
+        assert json.loads((directory / "hello.json").read_text()) == hello
+        (directory / "matches.jsonl").write_text(json.dumps(row(("a", "b"), 0, 100)) + "\n")
+        claim(directory, dict(hello, planes=["y"]))  # The same game resumes.
+        assert len(load_rows(directory / "matches.jsonl")) == 1
+        for changed, named in ((dict(hello, balance=dict(cost=6, ticks=120)), "balance (cost)"),
+                               (dict(hello, code_revision="def"), "code_revision (abc recorded, def now)"),
+                               (dict(hello, dirty_worktree=True), "dirty_worktree")):
+            try:
+                claim(directory, changed)
+            except RunMismatch as error:
+                assert named in str(error) and "--discard-results" in str(error), error
+            else:
+                raise AssertionError(f"a run resumes with {named} changed")
+            assert json.loads((directory / "hello.json").read_text()) == hello, "the first hello is kept"
+            assert len(load_rows(directory / "matches.jsonl")) == 1
+        changed = dict(hello, code_revision="def")
+        claim(directory, changed, discard=True)
+        assert not (directory / "matches.jsonl").exists()
+        assert json.loads((directory / "hello.json").read_text()) == changed
+        # Results without a recorded hello belong to an unknown game.
+        (directory / "hello.json").unlink()
+        (directory / "matches.jsonl").write_text(json.dumps(row(("a", "b"), 0, 100)) + "\n")
+        try:
+            claim(directory, hello)
+        except RunMismatch as error:
+            assert "hello.json is missing" in str(error)
+        else:
+            raise AssertionError("results of an unknown game are resumed")
     finally:
         shutil.rmtree(directory)
 
@@ -249,8 +309,10 @@ def check_plans():
 
 def main():
     check_arithmetic()
+    check_selection()
     check_planned()
     check_resume()
+    check_claim()
     check_decoding()
     check_plans()
     print("plan table check passed")

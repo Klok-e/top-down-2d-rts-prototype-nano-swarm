@@ -32,8 +32,10 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
 ```
 
 - Every pair of distinct plans plays on each layout, seat order and seed. Seat order `0` puts the earlier-listed plan in swarm 0, `1` swaps the seats. The defaults give the full table: 15 pairs and 240 matches.
+- Plans, layouts and seat orders must each be listed once; a repeated or unknown value stops the run before any match.
 - Each finished match appends one line to `<run>/matches.jsonl`. Starting the same command again plays only the matches the file lacks, so a stopped run resumes without replaying finished matches. A match's identity is its layout, seed, plans by seat and tick limit.
-- The table goes to `<run>/table.md` and standard output. The worker's hello, with the balance and code revision it played, goes to `<run>/hello.json`.
+- The first start records the worker's hello, with the balance, code revision and dirty-worktree flag it plays, in `<run>/hello.json`. A later start whose worker differs in any of them stops and names what differs, so one run never mixes two games. Use a new run directory, or add `--discard-results` to drop the recorded matches and start the run afresh.
+- The table goes to `<run>/table.md` and standard output.
 - `install_worker` builds and pins the match worker on first use, which takes about 11 minutes after a source change. `POLICY_WORKER=<pinned worker>` reuses one.
 
 ## The table
@@ -45,7 +47,7 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
   - No plan beats every other plan.
   - Three plans beat each other in a cycle.
   - The median decided match between plans other than Idle lasts 20 to 40 simulated minutes.
-  A target the run's plans cannot show, such as the first without Idle, counts as missed and says why.
+  A target the run cannot show, such as the first without Idle or the second without a decided match, counts as missed and says why.
 - **Edits:** per plan, the edits it chose, those the game applied, and those the write rules rejected.
 
 ## Checks
