@@ -54,7 +54,6 @@ fn reconcile_structure_paint_system(
     mut commands: Commands,
     mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
-    ground: Option<Res<HeldGround>>,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -77,20 +76,7 @@ fn reconcile_structure_paint_system(
             With<Filament>,
         )>,
     >,
-    workers: Query<
-        (
-            Entity,
-            Option<&PlannedStructureClaim>,
-            Option<&PlannedStructureProgress>,
-            Option<&ClearingEvacuation>,
-            Option<&DirectMovementComponent>,
-        ),
-        Or<(
-            With<PlannedStructureClaim>,
-            With<PlannedStructureProgress>,
-            With<ClearingEvacuation>,
-        )>,
-    >,
+    workers: ConstructionWorkers,
 ) {
     let mut cancelled = HashSet::new();
     for (
@@ -128,19 +114,7 @@ fn reconcile_structure_paint_system(
         };
         // The Root ignores paint.
         let covered = root || kind.painted(&grid, swarm, center, half);
-        // Another swarm holds the cell: Filament plans there are cancelled and
-        // Filaments there that have never been live are removed.
-        let displaced = kind == PlannedKind::Filament
-            && ground.as_deref().is_some_and(|ground| {
-                ground
-                    .holder(world_to_cell(center))
-                    .is_some_and(|holder| holder != swarm)
-                    && (plan.is_some() || !ground.was_live(entity))
-            });
-        if displaced {
-            cancelled.insert(entity);
-            commands.entity(entity).despawn();
-        } else if plan.is_some() && !covered {
+        if plan.is_some() && !covered {
             if kind == PlannedKind::Charger
                 && let Some(counters) = counters.as_deref_mut()
             {
@@ -155,23 +129,88 @@ fn reconcile_structure_paint_system(
         }
     }
 
+    release_workers_of(&mut commands, &cancelled, &workers);
+}
+
+/// Workers that build a plan, or clear a site for one.
+type ConstructionWorkers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static PlannedStructureClaim>,
+        Option<&'static PlannedStructureProgress>,
+        Option<&'static ClearingEvacuation>,
+        Option<&'static DirectMovementComponent>,
+    ),
+    Or<(
+        With<PlannedStructureClaim>,
+        With<PlannedStructureProgress>,
+        With<ClearingEvacuation>,
+    )>,
+>;
+
+/// Free the Workers of the `cancelled` plans.
+fn release_workers_of(
+    commands: &mut Commands,
+    cancelled: &HashSet<Entity>,
+    workers: &ConstructionWorkers,
+) {
     if cancelled.is_empty() {
         return;
     }
-    for (worker, claim, progress, evacuation, movement) in &workers {
+    for (worker, claim, progress, evacuation, movement) in workers {
         if claim.is_some_and(|claim| cancelled.contains(&claim.target))
             || progress.is_some_and(|progress| cancelled.contains(&progress.target))
         {
-            release_planned_worker(&mut commands, worker);
+            release_planned_worker(commands, worker);
             commands
                 .entity(worker)
                 .remove::<DirectMovementComponent>()
                 .insert(Commitment::Idle);
         }
         if let Some(evacuation) = evacuation.filter(|state| cancelled.contains(&state.structure)) {
-            stop_evacuation(&mut commands, worker, evacuation, movement);
+            stop_evacuation(commands, worker, evacuation, movement);
         }
     }
+}
+
+/// Another swarm holds the cell: Filament plans there are cancelled and
+/// Filaments there that have never been live are removed. Runs once held
+/// ground is published, so a loser never outlives the tick that awards the
+/// cell.
+#[allow(clippy::type_complexity)]
+pub(crate) fn remove_displaced_filaments_system(
+    mut commands: Commands,
+    ground: Res<HeldGround>,
+    swarms: Query<&SwarmId>,
+    filaments: Query<
+        (Entity, &Transform, &OwnerSwarm, Option<&PlannedStructure>),
+        Or<(With<Filament>, With<PlannedStructure>)>,
+    >,
+    workers: ConstructionWorkers,
+) {
+    let mut cancelled = HashSet::new();
+    for (entity, transform, owner, plan) in &filaments {
+        let Ok(&swarm) = swarms.get(owner.0) else {
+            continue;
+        };
+        if plan.is_some_and(|plan| plan.kind != PlannedKind::Filament) {
+            continue;
+        }
+        let Obstacle::Rectangle { center, .. } = Obstacle::structure(transform) else {
+            unreachable!();
+        };
+        if ground
+            .holder(world_to_cell(center))
+            .is_some_and(|holder| holder != swarm)
+            && (plan.is_some() || !ground.was_live(entity))
+        {
+            cancelled.insert(entity);
+            commands.entity(entity).despawn();
+        }
+    }
+    release_workers_of(&mut commands, &cancelled, &workers);
 }
 
 /// Spatial consequence of a structure's lifecycle, independent of its kind.
