@@ -11,6 +11,7 @@ pub mod brush_policy;
 pub mod building;
 pub mod deposit_presentation;
 pub mod fly_camera;
+pub mod growth;
 pub mod intent;
 pub mod materials;
 pub mod nanobot;
@@ -227,7 +228,7 @@ fn build_app_with_logging(
     app.add_plugins(session_lifecycle::SessionLifecyclePlugin)
         .add_plugins(NanobotPlugin::default());
     if renders {
-        app.add_plugins(NanobotPresentationPlugin);
+        app.add_plugins((NanobotPresentationPlugin, growth::GrowthPlugin));
     }
     nanobot::structure_lifecycle::configure_structure_paint(&mut app);
     app

@@ -1,0 +1,643 @@
+// Held ground as a growth. Data layout: src/growth/field.rs.
+#import bevy_sprite::mesh2d_vertex_output::VertexOutput
+
+struct GrowthParams {
+    cell_rect: vec4<i32>,
+    nav_rect: vec4<i32>,
+    // Simulation seconds, the same modulo the light's cycle, spread and
+    // wither durations.
+    clock: vec4<f32>,
+    player: vec4<f32>,
+    other: vec4<f32>,
+    roots: array<vec4<f32>, 4>,
+}
+
+@group(2) @binding(0) var<storage, read> cells: array<u32>;
+@group(2) @binding(1) var<storage, read> nav: array<u32>;
+@group(2) @binding(2) var<storage, read> near: array<u32>;
+@group(2) @binding(3) var<uniform> params: GrowthParams;
+
+const CELL: f32 = 512.0;
+const NAV: f32 = 72.0;
+const LINK_E: u32 = 4u;
+const LINK_N: u32 = 8u;
+const LINKS: u32 = 60u;
+const LIVE: u32 = 64u;
+const ROOT: u32 = 128u;
+const CUT_OFF: u32 = 4u;
+const MAX_SEGMENTS: u32 = 12u;
+
+// Light leaves the Root every PERIOD / SPEED seconds; LIGHT_SPEED * 60 is a
+// multiple of LIGHT_PERIOD so that the wrapped clock repeats seamlessly.
+const LIGHT_SPEED: f32 = 640.0;
+const LIGHT_PERIOD: f32 = 960.0;
+// Reach of a fully grown cell from its Filaments, in world units.
+const FULL_REACH: f32 = 440.0;
+// Width of the band in which the threads of two trunks interleave.
+const MEET_BAND: f32 = 170.0;
+
+// ---------------------------------------------------------------- lookups
+
+fn cell_index(c: vec2<i32>) -> i32 {
+    let l = c - params.cell_rect.xy;
+    if any(l < vec2<i32>(0)) || any(l >= params.cell_rect.zw) {
+        return -1;
+    }
+    return l.y * params.cell_rect.z + l.x;
+}
+
+fn holder_at(c: vec2<i32>) -> u32 {
+    let i = cell_index(c);
+    if i < 0 {
+        return 0u;
+    }
+    return cells[u32(i) * 2u] & 3u;
+}
+
+fn nav_index(n: vec2<i32>) -> i32 {
+    let l = n - params.nav_rect.xy;
+    if any(l < vec2<i32>(0)) || any(l >= params.nav_rect.zw) {
+        return -1;
+    }
+    return l.y * params.nav_rect.z + l.x;
+}
+
+fn nav_at(n: vec2<i32>) -> u32 {
+    let i = nav_index(n);
+    if i < 0 {
+        return 0u;
+    }
+    return nav[u32(i)];
+}
+
+fn depth_of(v: u32) -> f32 {
+    return f32((v >> 8u) & 0xffffu);
+}
+
+fn colour_of(slot: u32) -> vec3<f32> {
+    return select(params.other.rgb, params.player.rgb, slot == 1u);
+}
+
+// ---------------------------------------------------------------- noise
+
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn hash_i(p: vec2<i32>) -> f32 {
+    return f32(pcg(u32(p.x) * 1597334677u ^ pcg(u32(p.y) + 0x9e3779b9u))) / 4294967295.0;
+}
+
+fn hash3(a: f32, b: f32, c: f32) -> f32 {
+    return hash_i(vec2<i32>(i32(a) * 7919 + i32(c) * 104729, i32(b) * 31 + i32(c)));
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash_i(i);
+    let b = hash_i(i + vec2<i32>(1, 0));
+    let c = hash_i(i + vec2<i32>(0, 1));
+    let d = hash_i(i + vec2<i32>(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm2(p: vec2<f32>) -> f32 {
+    return (vnoise(p) * 0.66 + vnoise(p * 2.03 + vec2<f32>(17.1, 9.7)) * 0.34);
+}
+
+fn line_cover(dist: f32, width: f32, px: f32) -> f32 {
+    let w = max(width, px);
+    return (1.0 - smoothstep(w * 0.5 - px * 0.5, w * 0.5 + px * 0.5, dist)) * min(width / px, 1.0);
+}
+
+// Travelling light: a bright head moving toward larger `phase` with a tail.
+fn light(phase: f32) -> f32 {
+    let q = fract((LIGHT_SPEED * params.clock.y - phase) / LIGHT_PERIOD) * LIGHT_PERIOD;
+    return exp(-q / 90.0) * smoothstep(0.0, 14.0, q);
+}
+
+// ---------------------------------------------------------------- trunks
+
+struct Segment {
+    d: f32,
+    // Path length from the Root at the nearest point.
+    s: f32,
+    // Offset along the trunk beyond the segment's end.
+    ext: f32,
+    side: f32,
+    live: f32,
+    pt: vec2<f32>,
+    dir: vec2<f32>,
+}
+
+struct Trunks {
+    // The holder's segments, for the threads.
+    own: array<Segment, MAX_SEGMENTS>,
+    count: u32,
+    // The nearest trunk of any owner, measured from the wobbled point.
+    trunk_d: f32,
+    trunk_s: f32,
+    trunk_live: f32,
+    trunk_slot: u32,
+    // Distance to the nearest junction.
+    knot_d: f32,
+}
+
+fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32) -> Segment {
+    let ba = b - a;
+    let pa = p - a;
+    let t = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+    let q = pa - ba * t;
+    let dir = normalize(ba + vec2<f32>(1e-5, 0.0)) * select(-1.0, 1.0, db >= da);
+    return Segment(
+        length(q),
+        mix(da, db, t) * NAV,
+        dot(q, dir),
+        select(-1.0, 1.0, dir.x * q.y - dir.y * q.x >= 0.0),
+        live,
+        a + ba * t,
+        dir,
+    );
+}
+
+fn wobble(p: vec2<f32>) -> vec2<f32> {
+    return (vec2<f32>(fbm2(p / 150.0), fbm2(p / 150.0 + vec2<f32>(17.3, 5.1))) - 0.5) * 22.0;
+}
+
+fn gather(p: vec2<f32>, holder: u32) -> Trunks {
+    var out: Trunks;
+    out.count = 0u;
+    out.trunk_d = 1e5;
+    out.trunk_s = 0.0;
+    out.trunk_live = 0.0;
+    out.trunk_slot = 0u;
+    out.knot_d = 1e5;
+    let pw = p + wobble(p);
+    let home = vec2<i32>(floor(p / NAV));
+    let index = nav_index(home);
+    if index < 0 {
+        return out;
+    }
+    for (var slot = 0u; slot < 8u; slot++) {
+        let byte = (near[u32(index) * 2u + slot / 4u] >> (8u * (slot % 4u))) & 255u;
+        if byte == 0u {
+            break;
+        }
+        let n = home + vec2<i32>(i32(byte & 15u) - 8, i32(byte >> 4u) - 8);
+        let v = nav_at(n);
+        let owner = v & 3u;
+        let a = (vec2<f32>(n) + 0.5) * NAV;
+        let da = depth_of(v);
+        let live_a = f32((v & LIVE) != 0u);
+        if countOneBits(v & LINKS) >= 3u || (v & ROOT) != 0u {
+            out.knot_d = min(out.knot_d, length(pw - a));
+        }
+        for (var k = 0u; k < 3u; k++) {
+            var b = a;
+            var db = da;
+            var live = live_a;
+            if k == 0u {
+                if (v & LINK_E) == 0u {
+                    continue;
+                }
+                let w = nav_at(n + vec2<i32>(1, 0));
+                b = a + vec2<f32>(NAV, 0.0);
+                db = depth_of(w);
+                live = live_a * f32((w & LIVE) != 0u);
+            } else if k == 1u {
+                if (v & LINK_N) == 0u {
+                    continue;
+                }
+                let w = nav_at(n + vec2<i32>(0, 1));
+                b = a + vec2<f32>(0.0, NAV);
+                db = depth_of(w);
+                live = live_a * f32((w & LIVE) != 0u);
+            } else {
+                if (v & LINKS) != 0u {
+                    continue;
+                }
+                b = a + vec2<f32>(0.01, 0.0);
+            }
+            let trunk = segment(pw, a, b, da, db, live);
+            if trunk.d < out.trunk_d {
+                out.trunk_d = trunk.d;
+                out.trunk_s = trunk.s;
+                out.trunk_live = live;
+                out.trunk_slot = owner;
+            }
+            if owner == holder && out.count < MAX_SEGMENTS {
+                out.own[out.count] = segment(p, a, b, da, db, live);
+                out.count++;
+            }
+        }
+    }
+    return out;
+}
+
+// Whether two nearest segments belong to different stretches of trunk, so
+// that their threads must interleave rather than continue one another.
+fn distinct(a: Segment, b: Segment) -> bool {
+    let parallel = abs(dot(a.dir, b.dir)) > 0.9;
+    if !parallel {
+        return true;
+    }
+    let gap = b.pt - a.pt;
+    let gl = length(gap);
+    return gl > 1.0 && abs(dot(gap / gl, a.dir)) < 0.9;
+}
+
+// ---------------------------------------------------------------- threads
+
+struct Strand {
+    dist: f32,
+    width: f32,
+    age: f32,
+    lane: f32,
+    level: f32,
+    fade: f32,
+}
+
+fn is_odd(i: f32) -> bool {
+    return abs(fract(i * 0.5) - 0.5) < 0.25;
+}
+
+fn lane_start(i: f32, k: i32, step_v: f32, seed: f32) -> f32 {
+    return select(0.0, (f32(k) * 1.2 + hash3(i, f32(k), seed) * 0.35) * step_v, k > 0);
+}
+
+fn lane_len(i: f32, k: i32, length_v: f32, seed: f32) -> f32 {
+    let h = hash3(i + 3.0, f32(k) + 11.0, seed);
+    return length_v * (0.45 + 0.8 * h) * (1.0 - 0.1 * f32(k));
+}
+
+fn lane_dir(i: f32, k: i32, seed: f32) -> f32 {
+    return select(-1.0, 1.0, hash3(i, f32(k) + 5.0, seed) > 0.5);
+}
+
+fn lane_own(i: f32, k: i32, v: f32, base: f32, wander: f32, seed: f32) -> f32 {
+    let sp = base / exp2(f32(k));
+    let h = hash3(i, f32(k) + 20.0, seed);
+    let lambda = 55.0 + 40.0 * h;
+    let n = vnoise(vec2<f32>(v / lambda + h * 37.0, i * 1.37 + f32(k) * 9.1 + seed * 3.3)) - 0.5;
+    let n2 = vnoise(vec2<f32>(v / (lambda * 0.3) + h * 11.0, i * 2.1 + seed)) - 0.5;
+    return (i + (h - 0.5) * 0.5) * sp + (n * wander + n2 * wander * 0.08) * smoothstep(0.0, 30.0, v);
+}
+
+// Centre of lane `i` at level `k`, or a huge value if the lane does not exist.
+// A lane starts on its parent and bends over to its own course, so forks stay
+// attached.
+fn lane_centre(i: f32, k: i32, v: f32, base: f32, step_v: f32, length_v: f32, wander: f32, presence: f32, seed: f32) -> f32 {
+    var idx: array<f32, 5>;
+    var lvl: array<i32, 5>;
+    var n = 0;
+    var ci = i;
+    var ck = k;
+    loop {
+        idx[n] = ci;
+        lvl[n] = ck;
+        n += 1;
+        if ck == 0 || n >= 5 {
+            break;
+        }
+        if hash3(ci, f32(ck) + 40.0, seed) > presence {
+            return 1e6;
+        }
+        var pi = (ci - lane_dir(ci, ck, seed)) * 0.5;
+        var pk = ck - 1;
+        while pk > 0 && !is_odd(pi) {
+            pi = pi * 0.5;
+            pk -= 1;
+        }
+        let parent_end = lane_start(pi, pk, step_v, seed) + lane_len(pi, pk, length_v, seed) * 0.85;
+        if lane_start(ci, ck, step_v, seed) > parent_end {
+            return 1e6;
+        }
+        ci = pi;
+        ck = pk;
+    }
+    var c = lane_own(idx[n - 1], lvl[n - 1], v, base, wander, seed);
+    for (var m = n - 2; m >= 0; m--) {
+        let start = lane_start(idx[m], lvl[m], step_v, seed);
+        let x = clamp((v - start) / (step_v * 2.2), 0.0, 1.0);
+        c = mix(c, lane_own(idx[m], lvl[m], v, base, wander, seed), x * x * (3.0 - 2.0 * x));
+    }
+    return c;
+}
+
+// Threads leave the trunk at right angles in a (u, v) frame and fork: every
+// level halves the lane spacing.
+fn forking(u: f32, v: f32, base: f32, levels: i32, step_v: f32, length_v: f32, width: f32, wander: f32, presence: f32, seed: f32, px: f32) -> Strand {
+    var best = Strand(1e5, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var best_score = 1e5;
+    var best_k = 0;
+    for (var k = 0; k < levels; k++) {
+        let sp = base / exp2(f32(k));
+        let fade = smoothstep(3.0, 8.0, sp / px);
+        if fade <= 0.0 {
+            continue;
+        }
+        let i0 = floor(u / sp);
+        for (var j = -1; j <= 2; j++) {
+            let i = i0 + f32(j);
+            if k > 0 && !is_odd(i) {
+                continue;
+            }
+            let start = lane_start(i, k, step_v, seed);
+            let len = lane_len(i, k, length_v, seed);
+            if v < start - 2.0 || v > start + len {
+                continue;
+            }
+            let c = lane_centre(i, k, v, base, step_v, length_v, wander, presence, seed);
+            let age = clamp((v - start) / len, 0.0, 1.0);
+            let w = width * (1.0 - 0.2 * f32(k)) * (1.0 - 0.65 * age);
+            let score = abs(u - c) - w * 0.5;
+            if score < best_score {
+                best_score = score;
+                best = Strand(abs(u - c), w, age, i, f32(k), fade);
+                best_k = k;
+            }
+        }
+    }
+    if best_score < 1e4 {
+        // Measure across the lane's slope, for the winner only.
+        let c0 = lane_centre(best.lane, best_k, v, base, step_v, length_v, wander, presence, seed);
+        let c1 = lane_centre(best.lane, best_k, v + 3.0, base, step_v, length_v, wander, presence, seed);
+        let slope = (c1 - c0) / 3.0;
+        best.dist = best.dist / sqrt(1.0 + slope * slope);
+    }
+    return best;
+}
+
+struct Threads {
+    cover: f32,
+    // Light carried out along the threads.
+    glow: f32,
+    // Threads too fine for the zoom, as a mean density.
+    fine: f32,
+}
+
+// The threads of one trunk segment. `meet` is how much nearer this trunk is
+// than the other trunk whose threads meet these; `edge` how far the point
+// lies inside held ground.
+fn threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
+    var out = Threads(0.0, 0.0, 0.0);
+    let u0 = seg.s + seg.ext;
+    let v = seg.d;
+    let side = seg.side;
+    // Patches of threads lean together, like combed hair.
+    let lean = (vnoise(vec2<f32>(u0 / 260.0 + side * 5.0, 0.5)) - 0.5) * 1.1;
+    let warp = (fbm2(vec2<f32>(u0, v) / 160.0 + side * 13.0) - 0.5) * 30.0;
+    let u = u0 + (warp - lean * v) * smoothstep(0.0, 60.0, v);
+    let seed = side * 3.0 + 1.0;
+    let main = forking(u, v, 84.0, 4, 30.0, 340.0, 2.4, 46.0, 0.8, seed, px);
+    let tip = 1.0 - smoothstep(0.8, 1.0, main.age);
+    let near_trunk = exp(-v / 170.0);
+    // Each thread ends at its own distance from the meeting line and from the
+    // edge of held ground, so neither shows as a crease.
+    let r = hash3(main.lane, main.level + 60.0, seed);
+    let r2 = hash3(main.lane, main.level + 70.0, seed);
+    let meet_cut = (r - 0.5) * MEET_BAND;
+    let ends = smoothstep(meet_cut, meet_cut + 16.0, meet)
+        * smoothstep(0.0, 18.0, edge + (r2 - 0.35) * 70.0);
+    var cover = line_cover(main.dist, main.width, px) * main.fade * (0.5 + 0.5 * tip)
+        * (0.5 + 0.5 * near_trunk) * ends;
+    let hair = forking(u + 23.0, v, 46.0, 2, 18.0, 150.0, 1.3, 40.0, 0.7, side * 3.0 + 7.0, px);
+    let hr = hash3(hair.lane, hair.level + 60.0, side * 3.0 + 7.0);
+    let hair_ends = smoothstep((hr - 0.5) * MEET_BAND, (hr - 0.5) * MEET_BAND + 12.0, meet)
+        * smoothstep(0.0, 12.0, edge + (hr - 0.4) * 60.0);
+    cover = max(cover, line_cover(hair.dist, hair.width, px) * hair.fade * 0.45 * (1.0 - hair.age) * hair_ends);
+    out.cover = cover;
+    out.glow = light(seg.s + v) * cover * exp(-v / 260.0) * seg.live;
+    // Mean coverage of the threads that have faded out at this zoom.
+    let finest = smoothstep(3.0, 8.0, 10.5 / px);
+    out.fine = (1.0 - finest) * 0.16 * (0.5 + 0.5 * near_trunk) * smoothstep(-20.0, 30.0, meet + MEET_BAND * 0.5);
+    return out;
+}
+
+// ---------------------------------------------------------------- compose
+
+struct Paint {
+    col: vec3<f32>,
+    a: f32,
+}
+
+fn over(dst: Paint, col: vec3<f32>, a: f32) -> Paint {
+    let aa = clamp(a, 0.0, 1.0);
+    return Paint(col * aa + dst.col * (1.0 - aa), aa + dst.a * (1.0 - aa));
+}
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let p = in.world_position.xy;
+    let px = max(length(fwidth(p)) * 0.70710678, 0.01);
+    let now = params.clock.x;
+    // Detail finer than about two pixels fades out, so the far view is steady.
+    let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
+
+    // Held ground, looked up through a warp so that cell edges are not straight.
+    let warp = (vec2<f32>(fbm2(p / 330.0), fbm2(p / 330.0 + vec2<f32>(31.7, 11.3))) - 0.5) * 90.0;
+    let q = p + warp;
+    let c = vec2<i32>(floor(q / CELL));
+    let ci = cell_index(c);
+    var word = 0u;
+    var since = 0.0;
+    if ci >= 0 {
+        word = cells[u32(ci) * 2u];
+        since = bitcast<f32>(cells[u32(ci) * 2u + 1u]);
+    }
+    let holder = word & 3u;
+    let trunks = gather(p, holder);
+    if holder == 0u && trunks.trunk_d > 40.0 && trunks.knot_d > 40.0 {
+        return vec4<f32>(0.0);
+    }
+
+    var out = Paint(vec3<f32>(0.0), 0.0);
+    var glow = vec3<f32>(0.0);
+
+    if holder != 0u {
+        let cut_off = (word & CUT_OFF) != 0u;
+        let start = f32((word >> 8u) & 255u) / 255.0;
+        let age = max(now - since, 0.0);
+        var cover = min(start + age / params.clock.z, 1.0);
+        if cut_off {
+            cover = max(start - age / params.clock.w, 0.0);
+        }
+        let growing = f32(!cut_off && cover < 1.0);
+        let wither = select(0.0, 1.0 - cover, cut_off);
+
+        // Distance inside held ground, and to another swarm's ground.
+        let local = q - vec2<f32>(c) * CELL;
+        var e_out = 1e4;
+        var e_enemy = 1e4;
+        var dists = array<f32, 4>(local.x, CELL - local.x, local.y, CELL - local.y);
+        var steps = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+        for (var k = 0; k < 4; k++) {
+            let n = holder_at(c + steps[k]);
+            if n == 0u {
+                e_out = min(e_out, dists[k]);
+            } else if n != holder {
+                e_enemy = min(e_enemy, dists[k]);
+            }
+        }
+        for (var k = 0; k < 4; k++) {
+            let o = vec2<i32>(select(-1, 1, (k & 1) == 1), select(-1, 1, k >= 2));
+            let corner = vec2<f32>(select(0.0, CELL, o.x > 0), select(0.0, CELL, o.y > 0));
+            let n = holder_at(c + o);
+            if n == 0u {
+                e_out = min(e_out, length(local - corner));
+            } else if n != holder {
+                e_enemy = min(e_enemy, length(local - corner));
+            }
+        }
+        let frill = ((vnoise(p / 23.0) - 0.5) * 30.0 + (vnoise(p / 8.0) - 0.5) * 10.0) * fine_detail;
+        let edge = e_out + frill;
+
+        // The nearest stretch of the holder's trunk, and the nearest distinct
+        // one whose threads meet these.
+        var first = 0u;
+        var d1 = 1e5;
+        for (var k = 0u; k < trunks.count; k++) {
+            let s = trunks.own[k];
+            if s.d < d1 - 0.05 || (abs(s.d - d1) < 0.05 && abs(s.ext) < abs(trunks.own[first].ext)) {
+                d1 = s.d;
+                first = k;
+            }
+        }
+        var second = first;
+        var d2 = 1e5;
+        for (var k = 0u; k < trunks.count; k++) {
+            let s = trunks.own[k];
+            if k != first && s.d < d2 && distinct(trunks.own[first], s) {
+                d2 = s.d;
+                second = k;
+            }
+        }
+        let has_trunk = trunks.count > 0u;
+
+        // How far the growth reaches from its trunks: it bulges out while the
+        // cell spreads and draws back while it is cut off.
+        var reach = FULL_REACH;
+        if growing > 0.0 {
+            reach = FULL_REACH * (1.0 - (1.0 - cover) * (1.0 - cover));
+        }
+        if cut_off {
+            reach = 24.0 + (FULL_REACH - 24.0) * cover;
+        }
+        let meniscus = (vnoise(p / 70.0) - 0.5) * 50.0;
+        let front = select(-1e4, reach - d1 + meniscus, has_trunk);
+        let inside = smoothstep(-px, px, front) * smoothstep(-px, px, edge)
+            * smoothstep(6.0 - px, 6.0 + px, e_enemy);
+
+        var base = colour_of(holder);
+        let grey = vec3<f32>(dot(base, vec3<f32>(0.3, 0.55, 0.15))) * 0.75 + vec3<f32>(0.08);
+        base = mix(base, grey, smoothstep(0.0, 0.2, wither) * (0.55 + 0.45 * wither));
+        let decay = 1.0 - 0.6 * wither;
+
+        if inside > 0.0 {
+            // Threads, filling in behind the front while the cell spreads.
+            var th = Threads(0.0, 0.0, 0.0);
+            if has_trunk {
+                let behind = mix(1.0, smoothstep(30.0, 110.0, front), growing);
+                th = threads(trunks.own[first], d2 - d1, edge, px);
+                if d2 - d1 < MEET_BAND * 0.5 + 16.0 {
+                    let other = threads(trunks.own[second], d1 - d2, edge, px);
+                    th.cover = max(th.cover, other.cover);
+                    th.glow = max(th.glow, other.glow);
+                    th.fine = max(th.fine, other.fine);
+                }
+                th.cover *= behind;
+                th.glow *= behind;
+                th.fine *= behind;
+            }
+            // Dying threads break apart.
+            let crumble = smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
+            th.cover *= select(1.0, crumble, cut_off);
+
+            // A faint glow under the threads, strongest beside the trunks.
+            let near_trunk = exp(-d1 / 160.0);
+            let body = (0.05 + 0.05 * near_trunk) * smoothstep(-10.0, 90.0, edge) + th.fine;
+            out = over(out, base * 0.6, body * decay * inside);
+            out = over(out, mix(base * 1.15, vec3<f32>(1.0), 0.15), th.cover * 0.85 * decay * inside);
+            glow += base * th.glow * 3.0 * inside;
+
+            // The spreading front: a bright rim with a soft membrane behind it.
+            let rim = exp(-max(front, 0.0) / 6.0) * growing;
+            let membrane = exp(-max(front, 0.0) / 55.0) * growing * 0.16;
+            out = over(out, mix(base, vec3<f32>(1.0), 0.3), (rim * 0.75 + membrane) * inside);
+            glow += base * rim * 0.6 * inside;
+        }
+
+        // Where two swarms meet: a dark seam with a thin bright edge.
+        if e_enemy < 40.0 {
+            let seam = 1.0 - smoothstep(6.0 - px, 6.0 + px, e_enemy);
+            out = over(out, vec3<f32>(0.01, 0.012, 0.016), seam * 0.6);
+            let edge_line = line_cover(abs(e_enemy - 8.0), 2.2, px) * smoothstep(-px, px, front);
+            out = over(out, mix(base * 1.3, vec3<f32>(1.0), 0.35), edge_line * decay);
+        }
+    }
+
+    // Trunks: grown, wobbling, thickest near the Root, with knots where they
+    // join. Bright while live, pale while withering.
+    if trunks.trunk_slot != 0u {
+        var tcol = colour_of(trunks.trunk_slot);
+        let live = trunks.trunk_live;
+        tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
+        let thick = 5.0 * (0.55 + 0.9 * fbm2(p / 130.0 + vec2<f32>(3.0, 7.0)))
+            * (1.0 + 1.2 * exp(-trunks.trunk_s / 300.0)) * (0.75 + 0.25 * live);
+        let width = max(thick, px * 1.4);
+        let halo = line_cover(trunks.trunk_d, width + 6.0, px);
+        out = over(out, vec3<f32>(0.0), halo * 0.35);
+        let knot = line_cover(trunks.knot_d, 15.0, px);
+        let trunk = max(line_cover(trunks.trunk_d, width, px), knot);
+        let core = line_cover(trunks.trunk_d, width * 0.4, px);
+        out = over(out, mix(tcol, vec3<f32>(1.0), 0.18 * live), trunk * (0.55 + 0.4 * live));
+        out = over(out, mix(tcol, vec3<f32>(1.0), 0.6), core * 0.5 * live);
+        let packet = light(trunks.trunk_s) * live;
+        // The light swells the trunk as it passes.
+        let bead = line_cover(trunks.trunk_d, width + 10.0 * packet, px);
+        let aura = exp(-trunks.trunk_d / 16.0);
+        out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), bead * packet);
+        glow += tcol * packet * (bead * 5.0 + aura * 1.4) + tcol * 0.3 * trunk * live;
+    }
+
+    // Roots: the heart of the growth, beating with each pulse it sends out.
+    for (var k = 0; k < 4; k++) {
+        let root = params.roots[k];
+        if root.z < 0.5 {
+            continue;
+        }
+        let r = length(p - root.xy);
+        if r > 420.0 {
+            continue;
+        }
+        let rcol = colour_of(u32(root.z + 0.5));
+        let operational = root.w;
+        let q0 = fract(LIGHT_SPEED * params.clock.y / LIGHT_PERIOD) * LIGHT_PERIOD;
+        let beat = exp(-q0 / 110.0);
+        let halo = exp(-max(r - 36.0, 0.0) / 110.0) * (0.3 + 0.5 * beat * operational);
+        out = over(out, rcol * 0.7, halo * 0.55);
+        // Petal-like lobes around the heart, slowly turning.
+        let angle = atan2(p.y - root.y, p.x - root.x);
+        let lobes = 0.5 + 0.5 * cos(angle * 6.0 + params.clock.y * 0.4);
+        let crown_r = 78.0 + 14.0 * lobes;
+        let crown = line_cover(abs(r - crown_r), 3.5, px);
+        let ring = line_cover(abs(r - 50.0), 5.0, px);
+        out = over(out, mix(rcol, vec3<f32>(1.0), 0.35), max(ring, crown * 0.8) * (0.45 + 0.55 * operational));
+        let wave_r = 50.0 + q0 * 0.32;
+        let wave = line_cover(abs(r - wave_r), 4.0 + q0 * 0.012, px) * exp(-q0 / 300.0) * operational;
+        glow += rcol * (wave * 2.5 + (ring + crown) * beat * 2.0 * operational + halo * beat * 0.8 * operational);
+    }
+
+    if out.a <= 0.0005 && dot(glow, glow) <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let a = clamp(out.a + dot(glow, vec3<f32>(0.33)) * 0.3, 0.0, 1.0);
+    if a <= 0.0005 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>((out.col + glow) / a, a);
+}

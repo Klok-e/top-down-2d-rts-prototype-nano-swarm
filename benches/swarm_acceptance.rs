@@ -7,19 +7,28 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use combat_scenes::{Scene, Variant, headless_scene};
 use criterion::{Criterion, Throughput};
 use top_down_2d_rts_prototype_nano_swarm::{
+    ZONE_BLOCK_SIZE,
+    growth::GrowthStatePlugin,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Health, Nanobot,
-        NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType, RegionalAllocationPlugin,
-        RegionalAllocationSet, ResolvedCombatFact, SwarmId, SwarmMember, idle_spread_system,
-        move_velocity_system, separation_system, world_to_cell,
+        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
+        HeldGround, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
+        OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, RegionalAllocationPlugin,
+        RegionalAllocationSet, ResolvedCombatFact, Root, Structure, StructureKind, Swarm, SwarmId,
+        SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
+        world_to_cell,
     },
+    navigation::CELL_WIDTH,
     resources::ResourceLedger,
     scenario::default_rock_geometry,
+    structure_sprites::StructureSprites,
     tuning::Tuning,
 };
 
 const BOT_COUNT: usize = 5_000;
+/// Held Cells each swarm holds through its Filaments, as a square block.
+const HELD_CELLS_SIDE: i32 = 10;
+const OPPONENT: SwarmId = SwarmId(11);
 const WARMUP_FRAMES: usize = 60;
 const ACCEPTANCE_SAMPLE_FRAMES: usize = 600;
 const FRAME_P95_BUDGET: Duration = Duration::from_micros(16_700);
@@ -176,9 +185,11 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         .insert_resource(IntentGrid::new(1000, 1000))
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
+        .insert_resource(StructureSprites::from_single_handle(Handle::default()))
         .add_plugins(NanobotPlugin::default())
         .add_plugins(CombatPlugin)
-        .add_plugins(RegionalAllocationPlugin);
+        .add_plugins(RegionalAllocationPlugin)
+        .add_plugins((PowerPlugin, GrowthStatePlugin));
 
     {
         let mut grid = app.world_mut().resource_mut::<IntentGrid>();
@@ -203,6 +214,9 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         }
     }
 
+    lay_held_ground(&mut app, SwarmId::PLAYER, IVec2::new(12, 0));
+    lay_held_ground(&mut app, OPPONENT, IVec2::new(12, 12));
+
     if scenario == AcceptanceScenario::ThreatResponseOnRockMap {
         for (rock, transform) in default_rock_geometry() {
             app.world_mut().spawn((rock, transform));
@@ -223,7 +237,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
                     && scenario != AcceptanceScenario::UnengagedStaging
                     && i % 2 == 1
                 {
-                    SwarmId(11)
+                    OPPONENT
                 } else {
                     SwarmId::PLAYER
                 },
@@ -237,6 +251,60 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
+/// A Root and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// from `corner`: one line along each row of cells, joined at alternate ends.
+fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    let centre = |cell: IVec2| {
+        ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+            .floor()
+            .as_ivec2()
+    };
+    let mut path = Vec::new();
+    for row in 0..HELD_CELLS_SIDE {
+        let (from, to) = if row % 2 == 0 {
+            (0, HELD_CELLS_SIDE - 1)
+        } else {
+            (HELD_CELLS_SIDE - 1, 0)
+        };
+        let start = centre(corner + IVec2::new(from, row));
+        let end = centre(corner + IVec2::new(to, row));
+        if let Some(&last) = path.last() {
+            let last: IVec2 = last;
+            path.extend((last.y + 1..start.y).map(|y| IVec2::new(last.x, y)));
+        }
+        let step = (end.x - start.x).signum();
+        let mut x = start.x;
+        loop {
+            path.push(IVec2::new(x, start.y));
+            if x == end.x {
+                break;
+            }
+            x += step;
+        }
+    }
+    let tuning = app.world().resource::<Tuning>().clone();
+    let (root, filaments) = path.split_first().expect("a path of Filaments");
+    app.world_mut().spawn((
+        Root,
+        PowerStation::full(&tuning),
+        Structure::with_tuning(StructureKind::Root, &tuning),
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(*root).extend(0.0)),
+    ));
+    for &cell in filaments {
+        app.world_mut().spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        ));
+    }
+}
+
 fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
     let population = app
         .world_mut()
@@ -244,6 +312,16 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
         .iter(app.world())
         .count();
     assert_eq!(population, BOT_COUNT, "benchmark warmup must preserve load");
+    let ground = app.world().resource::<HeldGround>();
+    for swarm in [SwarmId::PLAYER, OPPONENT] {
+        let held = ground.held_cells(swarm);
+        assert!(
+            held.len() >= (HELD_CELLS_SIDE * HELD_CELLS_SIDE) as usize
+                && held.iter().all(|(_, cut_off)| !cut_off),
+            "each swarm holds its block of live ground: {swarm:?} {}",
+            held.len()
+        );
+    }
     if matches!(
         scenario,
         AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap

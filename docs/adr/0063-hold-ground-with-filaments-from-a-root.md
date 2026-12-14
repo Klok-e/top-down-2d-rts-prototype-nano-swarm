@@ -61,3 +61,8 @@ Considered options:
 - **A Held Cell is lost the moment it is cut off.** A cut is then a loss rather than a disadvantage, and ground one cell wide could never be saved by rejoining it.
 - **A Filament needs paint under its whole footprint.** A cell is 512 units wide and a navigation cell 72, so most cell edges cut through navigation cells, and erasing one claim would wither the Filaments of the cell beside it.
 - **Filaments cost minerals.** Each Planned Structure takes its own delivery, and ground that needs seven or eight Filaments a cell would starve production.
+
+
+### Drawing held ground
+
+Held ground is drawn as a growth under the paint, in place of the tint above: threads spread from a swarm's Filaments over each Held Cell, light travels outward from the Root along live Filaments, and a cut-off cell pales and draws back toward its Filaments over the default `wither_ticks`. The picture follows the simulation clock and the tick at which each cell was last held, cut off or rejoined, so a paused, fast or headless game draws the same growth for the same state. Its data covers the scenario's map and is rebuilt only when held ground or a Power Network member changes.
