@@ -443,9 +443,9 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
 
     let owner = player_swarm(world);
     let mut tuning = world.resource_mut::<Tuning>();
-    tuning.production.cost_per_bot = 5;
+    tuning.production.defender_cost = 5;
     tuning.production.input_capacity = 10;
-    tuning.production.ticks_per_bot = 120;
+    tuning.production.defender_ticks = 120;
     tuning.logistics.hauler_carry_capacity = 10;
     tuning.logistics.hauler_transfer_per_pulse = 1;
     tuning.logistics.material_work_ticks = 18;

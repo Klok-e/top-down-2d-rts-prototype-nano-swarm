@@ -1037,6 +1037,13 @@ fn a_completed_expansion_requalifies_both_facilities_with_rolling_supply() {
         .construction
         .work_ticks = 10;
     game.observe_supply(100);
+    // This fixture exercises the fresh saturation interval after expansion.
+    // Leave Work Positions for a second expansion even as builders return.
+    game.app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 8;
     game.demand();
     game.advance(3 * CYCLE_TICKS);
     let first = game.place_one(game.owner);

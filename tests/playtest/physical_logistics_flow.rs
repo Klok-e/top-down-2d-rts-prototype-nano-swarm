@@ -245,11 +245,9 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         ProductionPlugin,
         PlannedStructurePlugin,
     ));
-    let cost = 5;
+    let cost = Tuning::default().production.defender_cost;
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.production.cost_per_bot = cost;
-        tuning.production.ticks_per_bot = 120;
         tuning.logistics.material_work_ticks = 24;
     }
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -1251,7 +1249,7 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
             .world_mut()
             .resource_mut::<Tuning>()
             .production
-            .ticks_per_bot = 125;
+            .defender_ticks = 125;
 
         let world = fixture.app.world_mut();
         let pickup =

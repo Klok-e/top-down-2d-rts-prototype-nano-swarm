@@ -609,19 +609,8 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .get_mut::<ResourceDeposit>(mine.deposit)
         .unwrap()
         .radius = radius;
-    let workers = [
-        mine.spare_worker,
-        common::spawn_worker_at(&mut mine.app, mine.center + Vec2::X * 190.0),
-    ];
-    mine.app
-        .world_mut()
-        .entity_mut(workers[1])
-        .insert(Commitment::Working);
+    let workers = [mine.required, mine.spare_worker];
     mine.start_spare_worker();
-    mine.app
-        .world_mut()
-        .entity_mut(workers[1])
-        .insert(Commitment::Idle);
     mine.advance(12);
     {
         let world = mine.app.world();
@@ -631,18 +620,19 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
             .unwrap();
         assert_eq!(economy.gather_quota, 1);
         assert_eq!(economy.gathering_workers, 2);
+        assert!(world.get::<SpareGathering>(mine.required).is_none());
+        assert!(world.get::<SpareGathering>(mine.spare_worker).is_some());
+        assert!(
+            world
+                .get::<Cargo>(mine.spare_worker)
+                .is_none_or(|cargo| cargo.amount == 0)
+        );
         for worker in workers {
-            assert!(world.get::<SpareGathering>(worker).is_some());
             assert_eq!(
                 world
                     .get::<GatherAssignment>(worker)
                     .map(|gather| gather.deposit),
                 Some(mine.deposit)
-            );
-            assert!(
-                world
-                    .get::<Cargo>(worker)
-                    .is_none_or(|cargo| cargo.amount == 0)
             );
         }
     }
