@@ -1,7 +1,8 @@
 //! Shared tri-state work reachability for assignment, demand, and recovery.
 use super::{
-    GatherAssignment, InteractionRegion, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm,
-    ProductionFacility, SupportCondition, SwarmId, SwarmMember, gather::painted_gather_regions,
+    GatherAssignment, HeldGroundRules, InteractionRegion, Nanobot, NanobotType, OpportunityTarget,
+    OwnerSwarm, ProductionFacility, SupportCondition, SwarmId, SwarmMember,
+    gather::painted_gather_regions,
 };
 use crate::{
     intent::IntentGrid,
@@ -33,6 +34,7 @@ pub struct WorkAccess<'w, 's> {
     generation: Option<Res<'w, crate::session_lifecycle::SessionGeneration>>,
     navigation: Res<'w, Navigation>,
     grid: Res<'w, IntentGrid>,
+    held: HeldGroundRules<'w>,
     bots: Query<
         'w,
         's,
@@ -75,6 +77,12 @@ impl WorkAccess<'_, '_> {
             return None;
         }
         let (transform, deposit, _) = self.targets.get(assignment.deposit).ok()?;
+        if !self
+            .held
+            .holds_deposit(swarm, transform.translation.truncate())
+        {
+            return None;
+        }
         Some(assignment.interaction(transform, deposit?.radius))
     }
 

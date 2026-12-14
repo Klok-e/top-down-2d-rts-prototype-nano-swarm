@@ -62,6 +62,22 @@ Considered options:
 - **A Filament needs paint under its whole footprint.** A cell is 512 units wide and a navigation cell 72, so most cell edges cut through navigation cells, and erasing one claim would wither the Filaments of the cell beside it.
 - **Filaments cost minerals.** Each Planned Structure takes its own delivery, and ground that needs seven or eight Filaments a cell would starve production.
 
+### Building and gathering on held ground
+
+Building and gathering follow held ground (#166).
+
+- A Planned Structure other than a Filament is created only where every Intent Grid cell under its Building Footprint is live ground of its swarm. This is added to the paint, demand and construction access conditions of Production Facilities, Source and Sink Stockpiles, Chargers and Power Stations, each planner applying it to the cells it chooses sites from.
+- Such a plan is cancelled when a cell under its footprint stops being held by its swarm, and its delivered Build Cost is lost, as on paint loss. A cut-off cell is still held, so a cut cancels nothing; a plan stands on live ground when it is planned and on held ground after.
+- A completed structure other than a Filament receives Maintenance only while every cell under its footprint is held by its swarm, cut off or not. A visit under way ends when the ground is lost. The structure keeps operating until it collapses, about seventy seconds after its last Maintenance with the shipped values. The Root keeps its Maintenance whatever its footprint touches.
+- A swarm's Workers extract from a Resource Deposit, and its Gather paint counts the deposit's Work Positions, only while the swarm holds the cell the deposit stands in. A Worker on its way or extracting when the cell is lost stops and delivers what it carries.
+- A swarm's existing Sinks keep being judged against its Build paint in held cells, cut off or not; only a new Sink needs live ground.
+- Where held ground is not simulated, which is an app without the Power Plugin, these rules admit everything, as power rules do without Power Networks.
+- Until slice 3 removes Chargers, a Charger follows the same rules as the other structures.
+
+Considered options:
+
+- **Cancel a plan when its cell is cut off.** A cut then costs the plans of its cell as well as its strength, and a plan could not wait out a gap that rejoins within seconds.
+- **Require live ground for Maintenance.** A cut would stop Maintenance at once, so a structure would collapse about a minute after a cut that Filaments can still repair, and the minute the spec gives to retake a lost cell would shrink to the cut's duration.
 
 ### Drawing held ground
 

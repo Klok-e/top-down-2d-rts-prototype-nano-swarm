@@ -5,9 +5,9 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, Filament, HeldGround, InteractionRegion, Nanobot,
-    NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
-    SwarmMember,
+    Charger, Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules,
+    InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root,
+    Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
@@ -54,6 +54,7 @@ fn reconcile_structure_paint_system(
     mut commands: Commands,
     mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
+    held: HeldGroundRules,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -114,8 +115,11 @@ fn reconcile_structure_paint_system(
         };
         // The Root ignores paint.
         let covered = root || kind.painted(&grid, swarm, center, half);
-        if plan.is_some() && !covered {
+        // A plan other than a Filament's stands only on ground its swarm holds.
+        let held_ground = kind == PlannedKind::Filament || held.footprint_is_held(transform, swarm);
+        if plan.is_some() && !(covered && held_ground) {
             if kind == PlannedKind::Charger
+                && !covered
                 && let Some(counters) = counters.as_deref_mut()
             {
                 counters.record(swarm, BattleEvent::ChargerPlanPaintCancelled);

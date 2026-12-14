@@ -12,14 +12,17 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::PlannedStructure;
+use super::build::StructureKind;
 use super::components::{Swarm, SwarmId};
 use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
+use super::placement::footprint_intent_cells;
 use super::power::{Filament, PowerNetworks};
 use super::production::OwnerSwarm;
+use crate::navigation::Obstacle;
 use crate::tuning::Tuning;
 
 /// The Power Station a swarm starts with. It holds its cell, makes the
@@ -103,6 +106,84 @@ impl HeldGround {
     }
 }
 
+/// What the rules of building and gathering ask of held ground. Where held
+/// ground is not simulated (an app without the Power Plugin) every rule
+/// admits, as power rules do without Power Networks.
+#[derive(SystemParam)]
+pub struct HeldGroundRules<'w> {
+    ground: Option<Res<'w, HeldGround>>,
+}
+
+impl HeldGroundRules<'_> {
+    /// The held ground, where it is simulated.
+    pub fn ground(&self) -> Option<&HeldGround> {
+        self.ground.as_deref()
+    }
+
+    /// Whether held ground changed since this system last ran.
+    pub fn is_changed(&self) -> bool {
+        self.ground
+            .as_ref()
+            .is_some_and(|ground| ground.is_changed())
+    }
+
+    /// Whether `cell` is `swarm`'s live ground.
+    pub fn is_live_ground(&self, cell: IVec2, swarm: SwarmId) -> bool {
+        self.ground
+            .as_ref()
+            .is_none_or(|ground| ground.is_live_ground(cell, swarm))
+    }
+
+    /// Whether every Intent Grid cell under the footprint of `transform` is
+    /// `swarm`'s live ground.
+    pub fn footprint_is_live_ground(&self, transform: &Transform, swarm: SwarmId) -> bool {
+        self.footprint_cells(transform)
+            .all(|cell| self.is_live_ground(cell, swarm))
+    }
+
+    /// Whether every Intent Grid cell under the footprint of `transform` is
+    /// held by `swarm`, cut off or not.
+    pub fn footprint_is_held(&self, transform: &Transform, swarm: SwarmId) -> bool {
+        self.footprint_cells(transform).all(|cell| {
+            self.ground
+                .as_ref()
+                .is_none_or(|ground| ground.is_held_by(cell, swarm))
+        })
+    }
+
+    /// Whether a completed structure of `kind` with the footprint of
+    /// `transform` receives Maintenance from `swarm`: every cell under it is
+    /// held. Filaments stand on their own cell's rules, and the Root keeps
+    /// its Maintenance whatever its footprint touches.
+    pub fn allows_maintenance(
+        &self,
+        kind: StructureKind,
+        transform: &Transform,
+        swarm: SwarmId,
+    ) -> bool {
+        match kind {
+            StructureKind::Filament | StructureKind::Root => true,
+            StructureKind::Basic => self.footprint_is_held(transform, swarm),
+        }
+    }
+
+    /// Whether `swarm` holds the cell a Resource Deposit at `position` stands
+    /// in: only there do its Workers extract from the deposit and its Gather
+    /// paint count the deposit's Work Positions.
+    pub fn holds_deposit(&self, swarm: SwarmId, position: Vec2) -> bool {
+        self.ground
+            .as_ref()
+            .is_none_or(|ground| ground.is_held_by(world_to_cell(position), swarm))
+    }
+
+    fn footprint_cells(&self, transform: &Transform) -> impl Iterator<Item = IVec2> + use<> {
+        let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
+            unreachable!("a structure footprint is a rectangle");
+        };
+        footprint_intent_cells(center, half)
+    }
+}
+
 /// The holder of each cell: the previous holder while it still qualifies,
 /// otherwise the qualifying swarm with the lowest id.
 fn resolve_holders(
@@ -133,12 +214,21 @@ pub(crate) fn publish_held_ground(world: &mut World) {
         .expect("held ground publishes");
 }
 
+type RootsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Transform,
+        &'static OwnerSwarm,
+        &'static SupportCondition,
+    ),
+    (With<Root>, Without<PlannedStructure>),
+>;
+
 /// The operational Root each swarm's Filaments must reach to be live.
 fn operational_roots(
-    roots: &Query<
-        (Entity, &Transform, &OwnerSwarm, &SupportCondition),
-        (With<Root>, Without<PlannedStructure>),
-    >,
+    roots: &RootsQuery,
     swarms: &Query<&SwarmId, With<Swarm>>,
 ) -> HashMap<SwarmId, Entity> {
     let mut by_swarm = HashMap::new();
@@ -161,10 +251,7 @@ fn operational_roots(
 #[allow(clippy::type_complexity)]
 pub fn refresh_withering_system(
     networks: Res<PowerNetworks>,
-    roots: Query<
-        (Entity, &Transform, &OwnerSwarm, &SupportCondition),
-        (With<Root>, Without<PlannedStructure>),
-    >,
+    roots: RootsQuery,
     mut filaments: Query<
         (Entity, &OwnerSwarm, &mut SupportCondition),
         (With<Filament>, Without<PlannedStructure>, Without<Root>),
@@ -192,10 +279,7 @@ pub fn held_ground_system(
     mut ground: ResMut<HeldGround>,
     networks: Res<PowerNetworks>,
     tuning: Res<Tuning>,
-    roots: Query<
-        (Entity, &Transform, &OwnerSwarm, &SupportCondition),
-        (With<Root>, Without<PlannedStructure>),
-    >,
+    roots: RootsQuery,
     mut filaments: Query<
         (Entity, &Transform, &OwnerSwarm, &mut SupportCondition),
         (With<Filament>, Without<PlannedStructure>, Without<Root>),

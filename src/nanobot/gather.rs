@@ -26,7 +26,7 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use crate::navigation::{AccessStatus, ConnectivityStatus, Navigation, Obstacle, RouteGoal};
 use bevy::prelude::*;
 
-use crate::nanobot::{InteractionRegion, deposit_work_ring_radius};
+use crate::nanobot::{HeldGroundRules, InteractionRegion, deposit_work_ring_radius};
 
 use crate::ZONE_BLOCK_SIZE;
 use crate::ai::get_world_from_zone;
@@ -628,7 +628,7 @@ fn find_source_stockpile_placement_for_demand_accepting(
     deposit: &ResourceDeposit,
     deposit_pos: Vec2,
     demand_swarm: SwarmId,
-    grid: &IntentGrid,
+    (grid, held): (&IntentGrid, &HeldGroundRules),
     obstacles: &[Obstacle],
     swarm_origin: Option<Vec2>,
     accepts: impl FnMut(Vec2) -> bool,
@@ -638,6 +638,7 @@ fn find_source_stockpile_placement_for_demand_accepting(
     for (cell, intent_cell) in grid.iter_active_cells() {
         if intent_cell.has(IntentKind::Gather)
             && intent_cell.has_owned(IntentKind::Gather, demand_swarm)
+            && held.is_live_ground(cell, demand_swarm)
         {
             gather_cells.push(cell);
         }
@@ -756,6 +757,7 @@ pub fn source_stockpile_demand_system(
     swarms: Query<(Entity, &SwarmId, &Transform), With<Swarm>>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     grid: Res<IntentGrid>,
+    held: HeldGroundRules,
 ) {
     let mut access_layout = access.snapshot();
     let swarm_by_id: std::collections::HashMap<SwarmId, (Entity, Vec2)> = swarms
@@ -826,7 +828,7 @@ pub fn source_stockpile_demand_system(
             deposit,
             deposit_pos,
             demand_swarm,
-            &grid,
+            (&grid, &held),
             &obstacles,
             swarm_origin,
             |position| {
@@ -1041,6 +1043,7 @@ pub fn worker_gather_arrive_system(
     reservations: Query<(Entity, &LogisticsReservation)>,
     identities: Query<&super::CombatIdentity>,
     extracting: Query<&GatherAssignment, (With<Nanobot>, With<ExtractProgress>)>,
+    held: HeldGroundRules,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let drop_offs = DropOffs {
@@ -1082,6 +1085,10 @@ pub fn worker_gather_arrive_system(
             release(&mut commands);
             continue;
         };
+        if !held.holds_deposit(swarm_member.0, deposit_transform.translation.truncate()) {
+            release(&mut commands);
+            continue;
+        }
         let source_reserved =
             reserved_source_amount(&reservations, assignment.deposit, claim.map(|_| entity))
                 .saturating_add(
@@ -1253,6 +1260,7 @@ pub fn worker_gather_extract_system(
     mut deposits: Query<(&mut ResourceDeposit, &Transform)>,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
+    held: HeldGroundRules,
 ) {
     for (
         entity,
@@ -1285,6 +1293,12 @@ pub fn worker_gather_extract_system(
             transition_worker_to_carrying(&mut commands, entity, cargo.amount);
             continue;
         };
+        if !held.holds_deposit(swarm.0, deposit_transform.translation.truncate()) {
+            reservation.source_remaining = 0;
+            reservation.destination_remaining = cargo.amount;
+            transition_worker_to_carrying(&mut commands, entity, cargo.amount);
+            continue;
+        }
         let region = assignment.interaction(deposit_transform, deposit.radius);
         let position = transform.translation.truncate();
         if !region.contains(position) {
