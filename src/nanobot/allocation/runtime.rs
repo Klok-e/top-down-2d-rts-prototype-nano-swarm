@@ -1206,7 +1206,6 @@ fn choose_terminal_logistics_work(
                         capacity: facility.claimable_capacity(tuning),
                         cycle_cost: facility
                             .next_target
-                            .or(facility.current_target)
                             .map(|kind| tuning.production.cycle_cost(kind)),
                     },
                     transform,
