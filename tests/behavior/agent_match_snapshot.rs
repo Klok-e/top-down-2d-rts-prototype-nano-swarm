@@ -140,11 +140,11 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
 #[test]
 fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::{nanobot::PowerLine, tuning::Tuning};
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Filament, tuning::Tuning};
 
     let mut app = App::new();
     let tuning = Tuning::default()
-        .with_value("power.power_line_health", 23.0)
+        .with_value("power.filament_health", 23.0)
         .unwrap();
     app.insert_resource(tuning.clone());
     let dead_target = app.world_mut().spawn_empty().id();
@@ -239,8 +239,8 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     let line = app
         .world_mut()
         .spawn((
-            PowerLine,
-            Structure::with_tuning(StructureKind::PowerLine, &tuning),
+            Filament,
+            Structure::with_tuning(StructureKind::Filament, &tuning),
             OwnerSwarm(player_swarm),
             Transform::default(),
         ))

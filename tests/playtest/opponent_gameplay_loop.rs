@@ -33,7 +33,7 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
         nanobot::{
-            Charge, Charger, MaintenancePlugin, PlannedKind, PlannedStructure, PowerLine,
+            Charge, Charger, Filament, MaintenancePlugin, PlannedKind, PlannedStructure,
             PowerNetworks, PowerPlugin, PowerStation, configure_structure_paint, nav_cell_center,
         },
     };
@@ -92,7 +92,7 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
     let lines = (0..60)
         .map(|_| {
             app.update();
-            planned(&mut app, PlannedKind::PowerLine)
+            planned(&mut app, PlannedKind::Filament)
         })
         .find(|lines| !lines.is_empty())
         .expect("a Charger no station powers must plan a line path");
@@ -116,7 +116,7 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
             assert!(world.get::<Charger>(charger).is_some());
             for &line in &lines {
                 assert!(
-                    world.get::<PowerLine>(line).is_some(),
+                    world.get::<Filament>(line).is_some(),
                     "every planned line was built before the first pulse"
                 );
             }
@@ -126,7 +126,7 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
                 "the station pays for the Charge"
             );
             assert_eq!(
-                planned(&mut app, PlannedKind::PowerLine).len(),
+                planned(&mut app, PlannedKind::Filament).len(),
                 0,
                 "no lines were planned twice"
             );

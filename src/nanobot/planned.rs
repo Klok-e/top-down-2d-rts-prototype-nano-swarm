@@ -58,9 +58,9 @@ pub enum PlannedKind {
     Charger,
     /// Completes into a [`crate::nanobot::PowerStation`] that powers its network.
     PowerStation,
-    /// Completes into a [`crate::nanobot::PowerLine`] that connects network
+    /// Completes into a [`crate::nanobot::Filament`] that connects network
     /// members and never blocks movement.
-    PowerLine,
+    Filament,
 }
 
 impl PlannedKind {
@@ -73,7 +73,7 @@ impl PlannedKind {
             PlannedKind::ProductionFacility => 2,
             PlannedKind::Charger => 3,
             PlannedKind::PowerStation => 4,
-            PlannedKind::PowerLine => 5,
+            PlannedKind::Filament => 5,
         }
     }
 
@@ -89,7 +89,7 @@ impl PlannedKind {
         PlannedKind::ProductionFacility,
         PlannedKind::Charger,
         PlannedKind::PowerStation,
-        PlannedKind::PowerLine,
+        PlannedKind::Filament,
     ];
 
     pub(crate) const fn placement_intent(self) -> IntentKind {
@@ -99,7 +99,7 @@ impl PlannedKind {
             | Self::ProductionFacility
             | Self::Charger
             | Self::PowerStation
-            | Self::PowerLine => IntentKind::Build,
+            | Self::Filament => IntentKind::Build,
         }
     }
 
@@ -112,14 +112,14 @@ impl PlannedKind {
             Self::ProductionFacility => construction.production_facility_cost,
             Self::Charger => construction.charger_cost,
             Self::PowerStation => construction.power_station_cost,
-            Self::PowerLine => construction.power_line_cost,
+            Self::Filament => construction.filament_cost,
         }
     }
 
     /// Worker time one construction of this kind takes.
     pub fn work_ticks(self, tuning: &crate::tuning::Tuning) -> u32 {
         match self {
-            Self::PowerLine => tuning.power.power_line_work_ticks,
+            Self::Filament => tuning.power.filament_work_ticks,
             _ => tuning.construction.work_ticks,
         }
     }
@@ -133,7 +133,7 @@ impl PlannedKind {
             | PlannedKind::SinkStockpile
             | PlannedKind::Charger
             | PlannedKind::PowerStation
-            | PlannedKind::PowerLine => 1,
+            | PlannedKind::Filament => 1,
         }
     }
 
@@ -143,9 +143,9 @@ impl PlannedKind {
     }
 
     /// Whether the completed structure blocks movement and needs Structure
-    /// Clearing. Power Lines lie flat under traffic.
+    /// Clearing. Filaments lie flat under traffic.
     pub const fn blocks_movement(self) -> bool {
-        !matches!(self, PlannedKind::PowerLine)
+        !matches!(self, PlannedKind::Filament)
     }
 
     /// The aligned whole-cell transform of this kind's footprint near `position`.
@@ -474,7 +474,7 @@ mod tests {
                 PlannedKind::ProductionFacility,
                 PlannedKind::Charger,
                 PlannedKind::PowerStation,
-                PlannedKind::PowerLine,
+                PlannedKind::Filament,
             ]
         );
         assert_eq!(PlannedKind::COUNT, 6);
@@ -535,9 +535,9 @@ mod tests {
     fn a_plan_is_priced_and_timed_by_its_kind() {
         let mut tuning = crate::tuning::Tuning::default();
         tuning.construction.charger_cost = 7;
-        tuning.construction.power_line_cost = 1;
+        tuning.construction.filament_cost = 1;
         let charger = PlannedStructure::with_tuning(PlannedKind::Charger, IVec2::ZERO, &tuning);
-        let line = PlannedStructure::with_tuning(PlannedKind::PowerLine, IVec2::ZERO, &tuning);
+        let line = PlannedStructure::with_tuning(PlannedKind::Filament, IVec2::ZERO, &tuning);
         assert_eq!(charger.mineral_cost(), 7);
         assert_eq!(line.mineral_cost(), 1);
         assert_eq!(
@@ -546,7 +546,7 @@ mod tests {
         );
         assert_eq!(
             line.construction_progress(),
-            (0, tuning.power.power_line_work_ticks)
+            (0, tuning.power.filament_work_ticks)
         );
     }
 

@@ -22,7 +22,7 @@ fn a_line_plan_has_no_tactical_planned_marker() {
     let mut app = build_app();
     set_zoom(&mut app, 10.0);
     app.world_mut().spawn((
-        PlannedStructure::new(PlannedKind::PowerLine, IVec2::ZERO),
+        PlannedStructure::new(PlannedKind::Filament, IVec2::ZERO),
         Transform::default(),
     ));
     app.update();

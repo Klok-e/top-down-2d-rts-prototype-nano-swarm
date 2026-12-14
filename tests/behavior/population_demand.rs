@@ -812,9 +812,9 @@ fn construction_is_staffed_before_spare_gathering() {
     );
 }
 
-/// A swarm with a twelve-line Power Line route planned on Build paint, each
+/// A swarm with a twelve-line Filament route planned on Build paint, each
 /// line costing `cost` minerals and two seconds of building.
-fn power_line_route_app(cost: u32) -> (App, Entity) {
+fn filament_route_app(cost: u32) -> (App, Entity) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         PlannedKind, PlannedStructure, PopulationDemandPlugin,
     };
@@ -829,7 +829,7 @@ fn power_line_route_app(cost: u32) -> (App, Entity) {
             SwarmId::PLAYER,
         );
         let plan =
-            common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::PowerLine);
+            common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::Filament);
         let mut entity = app.world_mut().entity_mut(plan);
         entity.insert(OwnerSwarm(swarm));
         let mut state = entity.get_mut::<PlannedStructure>().unwrap();
@@ -846,7 +846,7 @@ fn desired(app: &App, kind: NanobotType) -> u32 {
 
 #[test]
 fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() {
-    let (mut app, _) = power_line_route_app(0);
+    let (mut app, _) = filament_route_app(0);
     for _ in 0..5 {
         app.update();
     }
@@ -863,7 +863,7 @@ fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() 
 
 #[test]
 fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
-    let (mut app, swarm) = power_line_route_app(1);
+    let (mut app, swarm) = filament_route_app(1);
     common::spawn_owned_source(
         &mut app,
         swarm,

@@ -149,9 +149,9 @@ tuning_schema! {
         production_facility_cost: u32 = 0 => ("Production Facility cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         charger_cost: u32 = 0 => ("Charger cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         power_station_cost: u32 = 0 => ("Power Station cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        power_line_cost: u32 = 0 => ("Power Line cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        filament_cost: u32 = 0 => ("Filament cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
     }
-    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, power_line_cost]
+    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, filament_cost]
     logistics: LogisticsTuning {
         deposit_work_positions: u32 = 2 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -205,10 +205,10 @@ tuning_schema! {
     power: PowerTuning {
         power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
-        power_line_work_ticks: u32 = 375 => ("Power Line work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
-        power_line_health: u32 = 100 => ("Power Line health", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        filament_work_ticks: u32 = 375 => ("Filament work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        filament_health: u32 = 100 => ("Filament health", "", 1.0, 1.0, 1.0, 1_000_000.0);
     }
-    => ignore [] => added [power_line_health]
+    => ignore [] => added [filament_health]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

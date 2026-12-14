@@ -153,8 +153,8 @@ impl StructureSprites {
             (PlannedKind::PowerStation, StructureVisualState::Completed) => {
                 self.power_station.clone()
             }
-            // Power Lines are drawn procedurally between network members.
-            (PlannedKind::PowerLine, _) => return None,
+            // Filaments are drawn procedurally between network members.
+            (PlannedKind::Filament, _) => return None,
         })
     }
 

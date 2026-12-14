@@ -1,6 +1,6 @@
 //! The power network: membership through shared footprint edges, powering
 //! Chargers and Production Facilities from stocked Power Stations, payments
-//! from the richest station, Power Lines that never block movement, and the
+//! from the richest station, Filaments that never block movement, and the
 //! power planner. Pure helpers are unit-tested in `src/nanobot/power.rs` and
 //! `src/nanobot/power_planning.rs`.
 
@@ -9,11 +9,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActionableProjection, AllocationRegion, Cargo, Charge, Charger, FundedProduction,
+        ActionableProjection, AllocationRegion, Cargo, Charge, Charger, Filament, FundedProduction,
         HaulerAssignment, LogisticsReservation, MaintenancePlugin, Nanobot, NanobotType,
         OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin,
-        PowerLine, PowerNetworks, PowerPlugin, PowerStation, ProductionFacility, ProductionPlugin,
-        Structure, StructureClearing, StructureKind, SwarmEliminationState, SwarmId, SwarmMember,
+        PowerNetworks, PowerPlugin, PowerStation, ProductionFacility, ProductionPlugin, Structure,
+        StructureClearing, StructureKind, SwarmEliminationState, SwarmId, SwarmMember,
         configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
@@ -50,7 +50,7 @@ fn station(app: &mut App, owner: Entity, cell: IVec2, amount: u32) -> Entity {
 }
 
 fn line(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
-    common::spawn_power_line(app, owner, nav_cell_center(cell))
+    common::spawn_filament(app, owner, nav_cell_center(cell))
 }
 
 fn charger(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
@@ -450,19 +450,19 @@ fn power_loss_and_failed_payment_break_the_funded_streak() {
 }
 
 #[test]
-fn power_lines_never_block_movement_but_stations_do() {
+fn filaments_never_block_movement_but_stations_do() {
     let mut app = power_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let line_cell = IVec2::new(2, 2);
     let station_cell = IVec2::new(4, 2);
     line(&mut app, swarm, line_cell);
     station(&mut app, swarm, station_cell, 0);
-    let mut planned_line = PlannedStructure::new(PlannedKind::PowerLine, IVec2::ZERO);
+    let mut planned_line = PlannedStructure::new(PlannedKind::Filament, IVec2::ZERO);
     planned_line = planned_line.with_work_budget(1);
     app.world_mut().spawn((
         planned_line,
         OwnerSwarm(swarm),
-        PlannedKind::PowerLine.footprint_transform(nav_cell_center(IVec2::new(6, 2)).extend(0.0)),
+        PlannedKind::Filament.footprint_transform(nav_cell_center(IVec2::new(6, 2)).extend(0.0)),
     ));
 
     let (line_open, planned_open, station_open) = app
@@ -517,7 +517,7 @@ fn an_unpowered_charger_plans_a_line_path_along_build_paint_reusing_own_lines() 
 
     app.update();
 
-    let planned = plans(&mut app, PlannedKind::PowerLine)
+    let planned = plans(&mut app, PlannedKind::Filament)
         .into_iter()
         .map(|(_, cell)| cell)
         .collect::<Vec<_>>();
@@ -526,14 +526,14 @@ fn an_unpowered_charger_plans_a_line_path_along_build_paint_reusing_own_lines() 
         [IVec2::new(2, 1), IVec2::new(4, 1), IVec2::new(5, 1)],
         "the cheapest path reuses the existing line"
     );
-    assert!(app.world().get::<PowerLine>(existing).is_some());
+    assert!(app.world().get::<Filament>(existing).is_some());
     assert!(plans(&mut app, PlannedKind::PowerStation).is_empty());
 
     for _ in 0..10 {
         app.update();
     }
     assert_eq!(
-        plans(&mut app, PlannedKind::PowerLine).len(),
+        plans(&mut app, PlannedKind::Filament).len(),
         3,
         "planned lines count as connected, so nothing is planned twice"
     );
@@ -559,7 +559,7 @@ fn power_plans_do_not_churn_at_the_edge_of_a_painted_zone() {
     }
     for _ in 0..120 {
         app.update();
-        assert!(plans(&mut app, PlannedKind::PowerLine).is_empty());
+        assert!(plans(&mut app, PlannedKind::Filament).is_empty());
     }
 
     paint_build(&mut app, [IVec2::ZERO]);
@@ -567,7 +567,7 @@ fn power_plans_do_not_churn_at_the_edge_of_a_painted_zone() {
         app.update();
     }
     assert!(
-        plans(&mut app, PlannedKind::PowerLine)
+        plans(&mut app, PlannedKind::Filament)
             .iter()
             .any(|(_, cell)| *cell == IVec2::new(7, 2)),
         "painting both sides makes the crossing legal"
@@ -604,7 +604,7 @@ fn a_line_at_the_far_end_of_a_component_seeds_both_kinds_of_power_plan() {
         }
         let kind = if has_remote_station {
             station(&mut app, swarm, IVec2::new(6, 2), 10);
-            PlannedKind::PowerLine
+            PlannedKind::Filament
         } else {
             PlannedKind::PowerStation
         };
@@ -643,7 +643,7 @@ fn a_member_no_line_can_reach_gets_a_station_beside_it_one_plan_at_a_time() {
             .any(|charger| (beside - *charger).abs().element_sum() == 1),
         "the station is planned beside a Charger: {beside}"
     );
-    assert!(plans(&mut app, PlannedKind::PowerLine).is_empty());
+    assert!(plans(&mut app, PlannedKind::Filament).is_empty());
 }
 
 #[test]
@@ -774,10 +774,10 @@ fn a_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() {
 
     let mut app = power_app();
     let mut tuning = app.world_mut().resource_mut::<Tuning>();
-    tuning.power.power_line_health = 24;
+    tuning.power.filament_health = 24;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO]);
-    let kind = PlannedKind::PowerLine;
+    let kind = PlannedKind::Filament;
     let center = nav_cell_center(IVec2::new(2, 2));
     let line = app
         .world_mut()
@@ -793,7 +793,7 @@ fn a_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() {
 
     app.world_mut().get_mut::<Structure>(line).unwrap().health = 12;
     let old = app.world().resource::<Tuning>().clone();
-    let new = old.with_value("power.power_line_health", 16.0).unwrap();
+    let new = old.with_value("power.filament_health", 16.0).unwrap();
     reconcile_economy_tuning(app.world_mut(), &old, &new);
     app.insert_resource(new);
     assert_eq!(app.world().get::<Structure>(line).unwrap().health, 8);
@@ -810,7 +810,7 @@ fn a_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() {
 }
 
 #[test]
-fn power_stations_keep_a_swarm_alive_and_power_lines_do_not() {
+fn power_stations_keep_a_swarm_alive_and_filaments_do_not() {
     for (keeps, survives) in [(true, true), (false, false)] {
         let mut app = common::sim_app_with_elimination();
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);

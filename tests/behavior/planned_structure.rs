@@ -623,7 +623,7 @@ fn every_kind_preserves_aligned_authored_rectangle_through_completion() {
             (actual.scale - transform.scale).length() < 0.001,
             "{kind:?} resized"
         );
-        if kind == PlannedKind::PowerLine {
+        if kind == PlannedKind::Filament {
             assert!(
                 completed.get::<Sprite>().is_none(),
                 "lines use procedural art"

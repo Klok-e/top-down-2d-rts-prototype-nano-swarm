@@ -8,8 +8,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Cargo, Charger, ExtractProgress, HaulerLoad, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, PlannedKind, PlannedStructure, PowerLine, PowerStation,
+        Cargo, Charger, ExtractProgress, Filament, HaulerLoad, LogisticsReservation,
+        MaintenanceAssignment, MaintenanceProgress, PlannedKind, PlannedStructure, PowerStation,
         ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
@@ -184,12 +184,12 @@ fn a_charger_keeps_its_condition_bars_without_an_amount_bar() {
 }
 
 #[test]
-fn a_power_line_shows_only_damaged_health_and_no_construction_bar() {
+fn a_filament_shows_only_damaged_health_and_no_construction_bar() {
     let mut app = build_app();
     let line = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::PowerLine, IVec2::ZERO),
+            PlannedStructure::new(PlannedKind::Filament, IVec2::ZERO),
             Transform::default(),
         ))
         .id();
@@ -198,7 +198,7 @@ fn a_power_line_shows_only_damaged_health_and_no_construction_bar() {
     app.world_mut()
         .entity_mut(line)
         .remove::<PlannedStructure>()
-        .insert((PowerLine, Structure::new(StructureKind::PowerLine)));
+        .insert((Filament, Structure::new(StructureKind::Filament)));
     app.update();
     assert_no_condition_overlay_for(&mut app, line);
     app.world_mut().get_mut::<Structure>(line).unwrap().health -= 1;

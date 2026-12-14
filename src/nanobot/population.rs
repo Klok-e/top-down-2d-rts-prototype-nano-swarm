@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn a_backlog_asks_for_the_workers_that_clear_it_within_the_horizon() {
         let tuning = crate::tuning::Tuning::default();
-        // Twelve Power Lines of 2 s each, plus a 2 s walk to each: 48 s.
+        // Twelve Filaments of 2 s each, plus a 2 s walk to each: 48 s.
         assert_eq!(backlog_workers(12 * 120, 12, &tuning), 2);
         // Four Maintenance visits of half a second, plus the walks: 10 s.
         assert_eq!(backlog_workers(4 * 30, 4, &tuning), 1);

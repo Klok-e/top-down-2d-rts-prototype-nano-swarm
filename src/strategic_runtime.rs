@@ -18,8 +18,8 @@ use crate::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, DefenderRout, GatherQuotas, Health, MatchOutcome, Nanobot, NanobotType,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerLine, PowerNetworks,
+        Charge, Charger, DefenderRout, Filament, GatherQuotas, Health, MatchOutcome, Nanobot,
+        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerNetworks,
         PowerStation, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
         SwarmMember, is_powered,
     },
@@ -232,7 +232,7 @@ fn strategic_intent_system(
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
             Option<&Charger>,
-            (Option<&PowerStation>, Has<PowerLine>),
+            (Option<&PowerStation>, Has<Filament>),
             Option<&PlannedStructure>,
         ),
         Or<(
@@ -240,7 +240,7 @@ fn strategic_intent_system(
             With<Stockpile>,
             With<Charger>,
             With<PowerStation>,
-            With<PowerLine>,
+            With<Filament>,
             With<PlannedStructure>,
         )>,
     >,
@@ -321,11 +321,11 @@ fn strategic_intent_system(
                     Some(PlannedKind::PowerStation) => StructureKind::PowerStation,
                     // A planned route's many lines would swamp the plan plane;
                     // lines show once built.
-                    Some(PlannedKind::PowerLine) => return None,
+                    Some(PlannedKind::Filament) => return None,
                     None if facility.is_some() => StructureKind::Facility,
                     None if charger.is_some() => StructureKind::Charger,
                     None if station.is_some() => StructureKind::PowerStation,
-                    None if line => StructureKind::PowerLine,
+                    None if line => StructureKind::Filament,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
                     None if stockpile.is_some() => StructureKind::Source,
                     None => return None,
