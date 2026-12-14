@@ -1407,7 +1407,7 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     );
     ready_plan(
         &mut app,
-        PlannedKind::PowerLine,
+        PlannedKind::Filament,
         IVec2::new(1, 2),
         enemy,
         opponent,
@@ -1430,7 +1430,7 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     assert_eq!(row["charger_plans_paint_cancelled"], 0);
     assert_eq!(row["chargers_built"], 0);
     assert_eq!(row["power_stations_built"], 0);
-    assert_eq!(row["power_lines_built"], 0);
+    assert_eq!(row["filaments_built"], 0);
     let row = latest_row(&mut app, u64::from(enemy.0));
     assert!(
         app.world().get::<Charger>(completed).is_some(),
@@ -1440,7 +1440,7 @@ fn charger_completion_and_access_cancellation_are_attributed_to_the_plan_owner()
     assert_eq!(row["charger_plans_access_cancelled"], 0);
     assert_eq!(row["chargers_built"], 1);
     assert_eq!(row["power_stations_built"], 1);
-    assert_eq!(row["power_lines_built"], 1);
+    assert_eq!(row["filaments_built"], 1);
     assert_eq!(row["structures_built"], 2);
 }
 
@@ -1457,13 +1457,13 @@ fn power_samples_share_the_no_plugin_power_fallback() {
 }
 
 #[test]
-fn a_destroyed_power_line_is_counted_separately_from_other_structures() {
+fn a_destroyed_filament_is_counted_separately_from_other_structures() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::Structure;
     let mut app = common::sim_app_with_combat();
     record_battle(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let position = Vec2::splat(252.0);
-    let line = common::spawn_power_line(&mut app, player, position);
+    let line = common::spawn_filament(&mut app, player, position);
     app.world_mut().get_mut::<Structure>(line).unwrap().health = 1;
     common::spawn_opponent_swarm_with_nanobots(
         &mut app,
@@ -1473,6 +1473,6 @@ fn a_destroyed_power_line_is_counted_separately_from_other_structures() {
     advance(&mut app, 120);
     assert!(app.world().get_entity(line).is_err());
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["power_lines_lost"], 1);
+    assert_eq!(row["filaments_lost"], 1);
     assert_eq!(row["structures_lost"], 0);
 }

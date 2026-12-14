@@ -1,8 +1,9 @@
 //! Friendly interaction access across the combined construction commitment.
 
 use super::{
-    Charger, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-    PowerLine, ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
+    Charger, Filament, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+    PlannedStructure, ProductionFacility, Structure, SwarmId, SwarmMember,
+    gather::cell_overlaps_circle,
 };
 use crate::{
     intent::{IntentGrid, IntentKind},
@@ -327,7 +328,7 @@ pub struct ConstructionAccess<'w, 's> {
                 With<Charger>,
                 With<PlannedStructure>,
             )>,
-            Without<PowerLine>,
+            Without<Filament>,
         ),
     >,
     swarms: Query<'w, 's, &'static SwarmId>,
@@ -348,7 +349,7 @@ impl ConstructionAccess<'_, '_> {
         AccessLayout::new(
             self.objects
                 .iter()
-                // Planned Power Lines, like built ones, never block movement.
+                // Planned Filaments, like built ones, never block movement.
                 .filter(|(_, _, _, planned, ..)| {
                     planned.is_none_or(|plan| plan.kind.blocks_movement())
                 })

@@ -357,7 +357,7 @@ pub fn production_facility_auto_creation_system(
             With<Stockpile>,
             With<crate::nanobot::Charger>,
             With<crate::nanobot::PowerStation>,
-            With<crate::nanobot::PowerLine>,
+            With<crate::nanobot::Filament>,
         )>,
     >,
     planned_facilities: Query<(&PlannedStructure, &OwnerSwarm)>,

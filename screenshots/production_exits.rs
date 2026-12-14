@@ -6,8 +6,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Commitment, DirectMovementComponent, Health, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PowerLine, PowerNetworks, PowerStation, ProductionFacility, StrategicController, Swarm,
+        Commitment, DirectMovementComponent, Filament, Health, Nanobot, NanobotType, OwnerSwarm,
+        PlannedKind, PowerNetworks, PowerStation, ProductionFacility, StrategicController, Swarm,
         SwarmId, SwarmMember, VelocityComponent,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
@@ -198,9 +198,9 @@ fn prepare(world: &mut World) {
                 .with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))
         .id();
-    let line_kind = PlannedKind::PowerLine;
+    let line_kind = PlannedKind::Filament;
     world.spawn((
-        PowerLine,
+        Filament,
         OwnerSwarm(owner),
         line_kind.footprint_transform(Vec3::new(324., 252., GAMEPLAY_SPRITE_Z)),
     ));

@@ -54,7 +54,7 @@ use crate::ZONE_BLOCK_SIZE;
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
-use crate::nanobot::{Charger, PowerLine, PowerStation, ProductionFacility};
+use crate::nanobot::{Charger, Filament, PowerStation, ProductionFacility};
 use crate::resources::{Stockpile, forget_held_minerals};
 
 use super::combat_presentation::{NonCombatDestruction, StructureCollapsed};
@@ -114,13 +114,13 @@ fn initialize_power_station_condition(
     attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
 }
 
-fn initialize_power_line_condition(
-    added: On<Add, PowerLine>,
+fn initialize_filament_condition(
+    added: On<Add, Filament>,
     mut commands: Commands,
     mut conditions: Query<&mut Structure>,
     tuning: Res<Tuning>,
 ) {
-    let kind = StructureKind::PowerLine;
+    let kind = StructureKind::Filament;
     if let Ok(mut condition) = conditions.get_mut(added.entity) {
         if condition.kind != kind {
             condition.health = condition.health.min(kind.max_health(&tuning));
@@ -143,7 +143,7 @@ impl Structure {
     pub fn needs_maintenance(&self, tuning: &Tuning) -> bool {
         self.is_operational()
             && (!self.is_full_health(tuning)
-                || self.kind != StructureKind::PowerLine
+                || self.kind != StructureKind::Filament
                     && self.ticks_since_maintained >= tuning.maintenance.needs_threshold)
     }
 
@@ -206,10 +206,10 @@ pub struct MaintenanceProgress {
 pub fn structure_degradation_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
-    // Power Lines never age.
+    // Filaments never age.
     mut structures: Query<
         (Entity, &mut Structure, Option<&crate::nanobot::OwnerSwarm>),
-        Without<PowerLine>,
+        Without<Filament>,
     >,
     swarms: Query<&crate::nanobot::SwarmId>,
     mut counters: Option<ResMut<BattleCounters>>,
@@ -508,7 +508,7 @@ pub(crate) fn reconcile_maintenance_tuning(world: &mut World, old: &Tuning, new:
                 crate::tuning::rescale_ticks(structure.health, old_max, new_max).clamp(1, new_max)
             };
         }
-        if structure.kind != StructureKind::PowerLine
+        if structure.kind != StructureKind::Filament
             && (old.maintenance.buffer_ticks != new.maintenance.buffer_ticks
                 || old.maintenance.degradation_interval_ticks
                     != new.maintenance.degradation_interval_ticks)
@@ -575,7 +575,7 @@ impl Plugin for MaintenancePlugin {
             .add_observer(initialize_facility_condition)
             .add_observer(initialize_charger_condition)
             .add_observer(initialize_power_station_condition)
-            .add_observer(initialize_power_line_condition)
+            .add_observer(initialize_filament_condition)
             .add_observer(forget_held_minerals::<Stockpile>)
             .add_observer(forget_held_minerals::<ProductionFacility>)
             .add_observer(forget_held_minerals::<PowerStation>)
