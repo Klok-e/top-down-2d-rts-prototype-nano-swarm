@@ -8,7 +8,7 @@ mod field;
 
 pub use field::{
     Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthRoot, Member, MemberKind,
-    SPREAD_SECONDS, Trunk, WITHER_SECONDS,
+    SPREAD_SECONDS, Trunk,
 };
 
 use bevy::{
@@ -25,12 +25,18 @@ use bevy::{
 
 use crate::{
     nanobot::{
-        Filament, HeldGround, OwnerSwarm, PlannedStructure, PowerNetworkSet, PowerStation,
+        Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, PowerStation,
         ProductionFacility, Root, Structure, Swarm, SwarmId, footprint_cells,
         swarm_presentation_color,
     },
     scenario::map_bounds,
+    tuning::Tuning,
 };
+
+/// Seconds after which a withering Filament is removed.
+fn wither_seconds(tuning: &Tuning) -> f32 {
+    tuning.power.wither_ticks as f32 / crate::SIMULATION_HZ as f32
+}
 
 /// Between the floor and the paint, so paint, structures and Nanobots draw
 /// over the growth.
@@ -47,8 +53,8 @@ impl Plugin for GrowthStatePlugin {
         app.init_resource::<GroundHistory>()
             .insert_resource(GrowthField::empty(map_bounds()))
             .add_systems(
-                FixedUpdate,
-                record_ground_history.after_ignore_deferred(PowerNetworkSet),
+                FixedLast,
+                record_ground_history.after_ignore_deferred(HeldGroundSet),
             )
             .add_systems(PostUpdate, rebuild_growth_field);
     }
@@ -74,15 +80,17 @@ impl Plugin for GrowthPlugin {
 fn record_ground_history(
     ground: Res<HeldGround>,
     time: Res<Time<Fixed>>,
+    tuning: Res<Tuning>,
     mut history: ResMut<GroundHistory>,
 ) {
     if !ground.is_changed() {
         return;
     }
-    if history
-        .bypass_change_detection()
-        .record(ground.cells(), time.elapsed_secs())
-    {
+    if history.bypass_change_detection().record(
+        ground.cells(),
+        time.elapsed_secs(),
+        wither_seconds(&tuning),
+    ) {
         history.set_changed();
     }
 }
@@ -229,7 +237,7 @@ fn spawn_growth_layer(
         params: GrowthParams {
             cell_rect: rect_param(field.cell_rect),
             nav_rect: rect_param(field.nav_rect),
-            clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, WITHER_SECONDS),
+            clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, 60.0),
             player: linear(swarm_presentation_color(SwarmId::PLAYER)),
             other: linear(swarm_presentation_color(SwarmId(1))),
             roots: [Vec4::ZERO; MAX_ROOTS],
@@ -248,6 +256,7 @@ fn update_growth_material(
     layer: Option<Res<GrowthLayer>>,
     field: Res<GrowthField>,
     time: Res<Time<Fixed>>,
+    tuning: Res<Tuning>,
     mut materials: ResMut<Assets<GrowthMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
 ) {
@@ -259,7 +268,8 @@ fn update_growth_material(
     let Some(current) = materials.get(&layer.material) else {
         return;
     };
-    if current.params.clock.x == now && !field.is_changed() {
+    let wither = wither_seconds(&tuning);
+    if current.params.clock.x == now && current.params.clock.w == wither && !field.is_changed() {
         return;
     }
     let material = materials
@@ -267,6 +277,7 @@ fn update_growth_material(
         .expect("growth material checked above");
     material.params.clock.x = now;
     material.params.clock.y = light;
+    material.params.clock.w = wither;
     if field.is_changed() {
         for (handle, words) in [
             (&material.cells, field.cell_words()),

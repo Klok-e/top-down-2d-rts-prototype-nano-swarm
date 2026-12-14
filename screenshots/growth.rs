@@ -10,18 +10,20 @@ use std::path::Path;
 use bevy::prelude::*;
 use image::{GenericImage, RgbaImage};
 use top_down_2d_rts_prototype_nano_swarm::{
-    GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    GAMEPLAY_SPRITE_Z,
     fly_camera::CameraZoom2d,
     growth::{GroundHistory, GrowthField},
-    intent::IntentGrid,
+    intent::{IntentGrid, IntentKind},
     nanobot::{
         Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, Root, StrategicController,
-        Structure, StructureKind, Swarm, SwarmId, footprint_cells, nav_cell_center,
+        Structure, StructureKind, Swarm, SwarmId, footprint_cells, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
     resources::ResourceDeposit,
     scenario::cell_origin,
+    session::SessionRules,
     ui::match_banner::MatchBannerRoot,
+    zones::{ZoneMaterial, ZoneMaterialHandleComponent},
 };
 
 use crate::harness::{SCREENSHOT_DIR, TestContext, TestFlow};
@@ -42,12 +44,23 @@ const OPPONENT_CELLS: [IVec2; 6] = [
     IVec2::new(3, 4),
 ];
 
+/// Paint the swarms hold nothing under: a pending claim and Gather and Build
+/// paint that is switched off.
+const UNHELD_PAINT: [(SwarmId, IVec2, IntentKind); 5] = [
+    (SwarmId::PLAYER, IVec2::new(1, -1), IntentKind::Gather),
+    (SwarmId::PLAYER, IVec2::new(2, -1), IntentKind::Build),
+    (SwarmId::PLAYER, IVec2::new(3, -1), IntentKind::Defend),
+    (OPPONENT, IVec2::new(5, 3), IntentKind::Defend),
+    (OPPONENT, IVec2::new(4, 5), IntentKind::Build),
+];
+
 /// Simulation seconds of each event.
 const LATE_CUT_AT: f32 = 2.0;
 const EARLY_CUT_AT: f32 = 44.0;
 const JOIN_AT: f32 = 50.0;
 const CAPTURE_AT: f32 = 51.5;
 const STRIP_FRAMES: usize = 4;
+const MAP_CENTRE: Vec2 = Vec2::new(6144.0, 6144.0);
 const STRIP_STEP: f32 = 0.25;
 
 fn centre(x: i32, y: i32) -> Vec2 {
@@ -91,19 +104,11 @@ impl Layer<'_> {
         if self.occupied(cell) {
             return;
         }
-        let intent = PlannedKind::Filament.placement_intent();
-        let low = (cell.as_vec2() * CELL_WIDTH / ZONE_BLOCK_SIZE)
-            .floor()
-            .as_ivec2();
-        let high = (((cell + IVec2::ONE).as_vec2() * CELL_WIDTH - 0.01) / ZONE_BLOCK_SIZE)
-            .floor()
-            .as_ivec2();
-        let mut grid = self.world.resource_mut::<IntentGrid>();
-        for y in low.y..=high.y {
-            for x in low.x..=high.x {
-                grid.paint(IVec2::new(x, y), intent, self.swarm);
-            }
-        }
+        self.world.resource_mut::<IntentGrid>().paint(
+            world_to_cell(nav_cell_center(cell)),
+            PlannedKind::Filament.placement_intent(),
+            self.swarm,
+        );
         self.world.spawn((
             Filament,
             OwnerSwarm(self.owner),
@@ -217,6 +222,14 @@ fn setup_scene(world: &mut World) {
     ] {
         opponent.path(&path);
     }
+    let mut grid = world.resource_mut::<IntentGrid>();
+    for (swarm, cell, kind) in UNHELD_PAINT {
+        grid.paint(cell, kind, swarm);
+    }
+}
+
+fn set_viewer(world: &mut World, viewer: Option<SwarmId>) {
+    world.resource_mut::<SessionRules>().player_swarm = viewer;
 }
 
 /// Erase the paint under the player's Filaments in `cell`, so they stop
@@ -276,6 +289,31 @@ fn assert_scene(world: &mut World) {
             .trunk_at(root)
             .is_some_and(|trunk| trunk.root && trunk.live)
     );
+
+    let handle = world
+        .query::<&ZoneMaterialHandleComponent>()
+        .single(world)
+        .unwrap()
+        .handle
+        .clone();
+    let paint = world
+        .resource::<Assets<ZoneMaterial>>()
+        .get(&handle)
+        .unwrap();
+    for (cell, kind, held) in [
+        (IVec2::new(0, 2), IntentKind::Defend, true),
+        (IVec2::new(-1, -1), IntentKind::Gather, true),
+        (IVec2::ZERO, IntentKind::Build, true),
+        (IVec2::new(3, -1), IntentKind::Defend, false),
+        (IVec2::new(1, -1), IntentKind::Gather, false),
+        (IVec2::new(2, -1), IntentKind::Build, false),
+    ] {
+        assert!(
+            paint.shown_at(cell).unwrap().first & kind.bit() != 0,
+            "{kind:?} at {cell}"
+        );
+        assert_eq!(paint.rows_held_at(cell), Some((held, false)), "{cell}");
+    }
 }
 
 fn focus_camera(world: &mut World, center: Vec2, scale: f32) {
@@ -310,6 +348,7 @@ fn steps() -> Vec<Step> {
         Step::RunUntil(CAPTURE_AT),
         Step::Act(assert_scene),
         Step::Shot("growth_close".into(), Vec2::new(420.0, 520.0), 2.3),
+        Step::Shot("growth_paint_player".into(), Vec2::new(900.0, 120.0), 2.0),
         Step::Shot(
             "growth_cut_off_and_seam".into(),
             Vec2::new(700.0, 2700.0),
@@ -317,11 +356,30 @@ fn steps() -> Vec<Step> {
         ),
         Step::Shot("growth_root".into(), Vec2::new(300.0, 330.0), 1.0),
         Step::Shot("growth_middle".into(), Vec2::new(1000.0, 1800.0), 6.0),
+        Step::Shot("growth_far".into(), MAP_CENTRE, 21.0),
         Step::Shot(
-            "growth_far".into(),
-            cell_origin(IVec2::new(12, 12)) - Vec2::splat(256.0),
-            21.0,
+            "growth_paint_far_player".into(),
+            Vec2::new(900.0, 1000.0),
+            9.0,
         ),
+        Step::Act(|world| set_viewer(world, None)),
+        Step::Shot(
+            "growth_paint_spectator".into(),
+            Vec2::new(900.0, 120.0),
+            2.0,
+        ),
+        Step::Shot(
+            "growth_seam_spectator".into(),
+            Vec2::new(1300.0, 2300.0),
+            2.6,
+        ),
+        Step::Shot(
+            "growth_paint_far_spectator".into(),
+            Vec2::new(900.0, 1000.0),
+            9.0,
+        ),
+        Step::Shot("growth_far_spectator".into(), MAP_CENTRE, 21.0),
+        Step::Act(|world| set_viewer(world, Some(SwarmId::PLAYER))),
     ];
     for frame in 0..STRIP_FRAMES {
         steps.push(Step::RunUntil(CAPTURE_AT + STRIP_STEP * frame as f32));
