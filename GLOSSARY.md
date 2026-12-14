@@ -136,6 +136,10 @@ _Avoid_: Owned cell, Swarm Tile
 The one pending cell a swarm is growing into, chosen among its candidates: pending cells that share an edge with its live ground and that its Filaments could reach. A cell the swarm held and lost comes first, then the cell whose centre is nearest the Root, ties by lower row and then lower column. A later candidate replaces it only if the later one is a cell the swarm lost and the Objective is not. It ends when the swarm holds it or it stops being a candidate. It is contested while a living hostile Defender stands in it or another swarm holds it; the swarm lays no Filament in a cell another swarm holds.
 _Avoid_: Target, attack order
 
+**Growth**:
+How held ground is drawn, in its holder's colour for every viewer, from Held Cells, Filaments and Roots alone and never from paint. Fine threads spread from the Filaments over a newly held cell behind a bright front, light travels outward from the Root along live Filaments, and a cut-off cell loses its light and colour and draws back toward its Filaments as its time runs down. It is decoration: only Filaments and Power Stations exist in the simulation.
+_Avoid_: Tint, creep, territory overlay
+
 **Power Network**:
 A swarm's completed, operational Power Stations, Filaments, Chargers and Production Facilities joined through shared Building Footprint edges. A member is powered while its network has a Power Station holding minerals; Chargers and Production Facilities work only while powered. Only the Filaments of the Root's network are live, so the swarm joins every other group of its members to the Root's network wherever a path over claimed cells it holds exists.
 _Avoid_: Grid, power radius

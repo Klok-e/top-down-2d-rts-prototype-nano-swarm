@@ -92,7 +92,7 @@ impl PlannedKind {
         PlannedKind::Filament,
     ];
 
-    pub(crate) const fn placement_intent(self) -> IntentKind {
+    pub const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
             Self::SinkStockpile | Self::ProductionFacility | Self::Charger | Self::PowerStation => {

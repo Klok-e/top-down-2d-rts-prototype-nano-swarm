@@ -34,7 +34,6 @@ const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
 const CHARGER_RING_THICKNESS: f32 = 4.0;
-const FILAMENT_THICKNESS: f32 = 10.0;
 const PLANNED_FILAMENT_THICKNESS: f32 = 6.0;
 const TILE_COLUMNS: u32 = 8;
 
@@ -193,21 +192,9 @@ fn extract_effect_sprites(
 
         for segment in filaments.iter() {
             let along = segment.to - segment.from;
-            let thickness = if segment.planned {
-                PLANNED_FILAMENT_THICKNESS
-            } else {
-                FILAMENT_THICKNESS
-            };
             batch.sized(
                 (segment.from + segment.to) / 2.0,
-                Vec2::new(
-                    if segment.planned {
-                        along.length() * 0.52
-                    } else {
-                        along.length() + thickness / 2.0
-                    },
-                    thickness,
-                ),
+                Vec2::new(along.length() * 0.52, PLANNED_FILAMENT_THICKNESS),
                 along.to_angle(),
                 segment.color,
                 Art::RingSegment,

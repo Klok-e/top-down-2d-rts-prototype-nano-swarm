@@ -78,3 +78,7 @@ Considered options:
 
 - **Cancel a plan when its cell is cut off.** A cut then costs the plans of its cell as well as its strength, and a plan could not wait out a gap that rejoins within seconds.
 - **Require live ground for Maintenance.** A cut would stop Maintenance at once, so a structure would collapse about a minute after a cut that Filaments can still repair, and the minute the spec gives to retake a lost cell would shrink to the cut's duration.
+
+### Drawing held ground
+
+Held ground is drawn as a growth under the paint, in place of the tint above: threads spread from a swarm's Filaments over each Held Cell, light travels outward from the Root along live Filaments, and a cut-off cell pales and draws back toward its Filaments over the default `wither_ticks`. The picture follows the simulation clock and the tick at which each cell was last held, cut off or rejoined, so a paused, fast or headless game draws the same growth for the same state. Its data covers the scenario's map and is rebuilt only when held ground or a Power Network member changes.

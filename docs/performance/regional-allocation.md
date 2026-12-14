@@ -9,6 +9,8 @@ Run the four 5,000-Nanobot workloads with `cargo bench --bench swarm_acceptance`
 | `exhausted_gather_frame` | 5,000 Workers have a broad Gather Zone with no actionable deposits. |
 | `sparse_distant_gather_frame` | The same idle workforce has a single distant Gather cell. |
 
+In every workload each of two swarms also holds 100 Held Cells through a Root and its Filaments, and the growth's data follows held ground as in the game.
+
 ## Acceptance budgets
 
 To run just the acceptance checks, use `NANO_SWARM_ACCEPTANCE_PROOF_ONLY=1 cargo bench --bench swarm_acceptance`. Use the same machine and CPU affinity when comparing revisions.

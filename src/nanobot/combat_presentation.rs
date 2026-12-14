@@ -40,9 +40,7 @@ pub use effects::{
     CombatParticleKind,
 };
 use effects::{CombatEffectRequest, CombatEffectsPlugin};
-pub use filaments::{
-    ActiveFilaments, FilamentSegment, PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, UNPOWERED_LINE_ALPHA,
-};
+pub use filaments::{ActiveFilaments, FilamentSegment, PLANNED_LINE_ALPHA};
 pub use heat::{BattleMarker, CombatHeat};
 use indicators::CombatIndicatorsPlugin;
 pub use indicators::{

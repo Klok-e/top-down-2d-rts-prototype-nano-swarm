@@ -37,8 +37,8 @@ mod defender_combat_readability;
 mod deposit_presentation;
 mod exterior_work;
 mod fill_indicators;
+mod growth;
 mod harness;
-mod held_ground;
 mod local_avoidance;
 mod match_banner;
 mod nanobot_presentation;
@@ -135,7 +135,6 @@ fn main() -> std::process::ExitCode {
             .map_err(Failed::from)
         })
         .with_ignored_flag(true),
-        Trial::test("held_ground", || run(held_ground::held_ground)).with_ignored_flag(true),
         Trial::test("startup_formations", || {
             harness::run_screenshot_test_before_simulation(local_avoidance::startup_formations)
                 .map(|_| ())
@@ -239,6 +238,10 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("fill_indicators", || run(fill_indicators::fill_indicators))
             .with_ignored_flag(true),
+        Trial::test("growth", || {
+            run_with_validation(growth::growth, growth::compose_strip)
+        })
+        .with_ignored_flag(true),
         Trial::test("smoke", || run(smoke::smoke)).with_ignored_flag(true),
         Trial::test("physical_logistics", || {
             run(physical_logistics::physical_logistics)

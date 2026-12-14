@@ -46,6 +46,8 @@ mod gather_owner_filter;
 mod gather_zone;
 #[path = "behavior/gradual_hauler_pickup.rs"]
 mod gradual_hauler_pickup;
+#[path = "behavior/growth.rs"]
+mod growth;
 #[path = "behavior/hauler_corridor.rs"]
 mod hauler_corridor;
 #[path = "behavior/held_ground.rs"]
