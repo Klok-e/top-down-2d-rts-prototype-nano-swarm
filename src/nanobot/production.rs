@@ -358,7 +358,11 @@ pub fn production_facility_auto_creation_system(
         &mut FundedProduction,
     )>,
     existing_targets: Query<
-        &Transform,
+        (
+            &Transform,
+            Has<crate::nanobot::Filament>,
+            Option<&PlannedStructure>,
+        ),
         Or<(
             With<PlannedStructure>,
             With<ProductionFacility>,
@@ -431,7 +435,12 @@ pub fn production_facility_auto_creation_system(
                     Obstacle::deposit(transform.translation.truncate(), deposit.radius)
                 })
                 .collect();
-            obstacles.extend(existing_targets.iter().map(Obstacle::structure));
+            obstacles.extend(existing_targets.iter().map(|(transform, filament, plan)| {
+                super::placement::placement_obstacle(
+                    transform,
+                    filament || super::placement::plans_filament(plan),
+                )
+            }));
             let mut build_cells_by_swarm = HashMap::<SwarmId, Vec<IVec2>>::new();
             for (cell, intent_cell) in grid.iter_active_cells() {
                 for owner in intent_cell.owners(IntentKind::Build) {

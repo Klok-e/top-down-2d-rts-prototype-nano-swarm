@@ -385,15 +385,9 @@ impl PowerShortfalls {
     }
 }
 
-/// How long a shortfall keeps asking for another station: one Charge cycle.
+/// How long a shortfall keeps asking for another station.
 pub fn shortfall_window(tuning: &Tuning) -> Duration {
-    let charge = &tuning.charge;
-    let ticks = if charge.drain_per_tick > 0.0 {
-        (charge.max_charge / charge.drain_per_tick).ceil() as f64
-    } else {
-        0.0
-    };
-    Duration::from_secs_f64(ticks / crate::SIMULATION_HZ)
+    Duration::from_secs_f64(f64::from(tuning.power.power_shortfall_ticks) / crate::SIMULATION_HZ)
 }
 
 fn observe_station_capacity(
@@ -497,6 +491,7 @@ impl Plugin for PowerPlugin {
             .init_resource::<PowerNetworks>()
             .init_resource::<PowerShortfalls>()
             .init_resource::<super::HeldGround>()
+            .init_resource::<super::Objectives>()
             .add_systems(
                 FixedLast,
                 (power_network_system, super::held_ground::held_ground_system)

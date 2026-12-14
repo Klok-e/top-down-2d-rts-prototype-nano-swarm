@@ -208,8 +208,10 @@ tuning_schema! {
         filament_work_ticks: u32 = 375 => ("Filament work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         filament_health: u32 = 100 => ("Filament health", "", 1.0, 1.0, 1.0, 1_000_000.0);
         root_health: u32 = 3000 => ("Root health", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        wither_ticks: u32 = 3600 => ("Withering before removal", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        power_shortfall_ticks: u32 = 5400 => ("Shortfall window for another Power Station", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
     }
-    => ignore [] => added [filament_health, root_health]
+    => ignore [] => added [filament_health, root_health, wither_ticks, power_shortfall_ticks]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

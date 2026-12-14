@@ -147,8 +147,8 @@ fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
 
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherAssignment, PopulationDemandPlugin, ProductionPressure, Structure, StructureKind,
-        SwarmMember, power_auto_creation_system, production_facility_auto_creation_system,
+        GatherAssignment, PopulationDemandPlugin, PowerPlugin, ProductionPressure, Structure,
+        StructureKind, SwarmMember, production_facility_auto_creation_system,
         sink_stockpile_demand_system, source_stockpile_demand_system,
     };
     for swarm in [SwarmId::PLAYER, SwarmId(2)] {
@@ -206,12 +206,14 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                     .add_systems(Update, production_facility_auto_creation_system);
             }
             PlannedKind::PowerStation => {
-                // A facility with no station plans one beside it.
+                // A facility on live ground that no Filament can join plans a
+                // station beside it; the Root holds the cell.
                 let facility = common::spawn_facility_at(&mut app, owner, Vec2::splat(252.0));
                 app.world_mut()
                     .entity_mut(facility)
                     .insert(Structure::new(StructureKind::Basic));
-                app.add_systems(Update, power_auto_creation_system);
+                common::spawn_root(&mut app, owner, Vec2::splat(468.0));
+                app.add_plugins(PowerPlugin);
             }
             PlannedKind::Filament => unreachable!("Filaments never block movement"),
         }

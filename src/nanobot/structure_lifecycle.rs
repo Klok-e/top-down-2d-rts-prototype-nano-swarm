@@ -5,12 +5,12 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, Filament, InteractionRegion, Nanobot,
+    Charger, Commitment, DirectMovementComponent, Filament, HeldGround, InteractionRegion, Nanobot,
     NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
     SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
+    gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
-    placement::footprint_covered_by,
 };
 use crate::{
     intent::IntentGrid,
@@ -54,6 +54,7 @@ fn reconcile_structure_paint_system(
     mut commands: Commands,
     mut counters: Option<ResMut<BattleCounters>>,
     grid: Res<IntentGrid>,
+    ground: Option<Res<HeldGround>>,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -125,14 +126,23 @@ fn reconcile_structure_paint_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        let intent = kind.placement_intent();
         // The Root ignores paint.
-        let covered = root
-            || footprint_covered_by(center, half, |cell| {
-                grid.cell(cell)
-                    .is_some_and(|paint| paint.has_owned(intent, swarm))
-            });
-        if plan.is_some() && !covered {
+        let covered = root || kind.painted(&grid, swarm, center, half);
+        if kind == PlannedKind::Filament
+            && let Some(holder) = ground
+                .as_deref()
+                .and_then(|ground| ground.holder(world_to_cell(center)))
+            && holder != swarm
+            && (plan.is_some()
+                || ground
+                    .as_deref()
+                    .is_some_and(|ground| !ground.was_live(entity)))
+        {
+            // Another swarm holds the cell: plans there are cancelled and
+            // Filaments there that have never been live are removed.
+            cancelled.insert(entity);
+            commands.entity(entity).despawn();
+        } else if plan.is_some() && !covered {
             if kind == PlannedKind::Charger
                 && let Some(counters) = counters.as_deref_mut()
             {

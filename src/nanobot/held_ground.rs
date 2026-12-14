@@ -5,8 +5,10 @@
 //! its swarm's operational Root. A cell is held by a swarm whose Root, or one
 //! of whose Filaments that is live or has been live, stands in it. A Held Cell
 //! is cut off while neither a live Filament nor the operational Root of its
-//! holder stands in it. [`HeldGround`] is recomputed every fixed tick right
-//! after the Power Networks, and every reader of held ground uses it.
+//! holder stands in it. A completed Filament that is not live withers and is
+//! removed after `wither_ticks` consecutive ticks. [`HeldGround`] is
+//! recomputed at the end of every fixed tick, after the tick's construction
+//! and losses, and every reader of held ground uses it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -18,6 +20,7 @@ use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
 use super::power::{Filament, PowerNetworks};
 use super::production::OwnerSwarm;
+use crate::tuning::Tuning;
 
 /// The Power Station a swarm starts with. It holds its cell, makes the
 /// Filaments of its Power Network live, ignores paint, and has `root_health`.
@@ -37,6 +40,10 @@ pub struct HeldGround {
     cells: HashMap<IVec2, HeldCell>,
     live: HashSet<Entity>,
     once_live: HashSet<Entity>,
+    /// Consecutive ticks each withering Filament has withered.
+    withering: HashMap<Entity, u32>,
+    /// Cells each swarm has held and lost since it last held them.
+    lost: HashSet<(IVec2, SwarmId)>,
 }
 
 impl HeldGround {
@@ -84,6 +91,16 @@ impl HeldGround {
     pub fn is_live(&self, filament: Entity) -> bool {
         self.live.contains(&filament)
     }
+
+    /// Whether Filament `filament` is or has been live.
+    pub fn was_live(&self, filament: Entity) -> bool {
+        self.once_live.contains(&filament)
+    }
+
+    /// Whether `swarm` held `cell` and has lost it since.
+    pub fn was_lost_by(&self, cell: IVec2, swarm: SwarmId) -> bool {
+        self.lost.contains(&(cell, swarm))
+    }
 }
 
 /// The holder of each cell: the previous holder while it still qualifies,
@@ -118,16 +135,18 @@ pub(crate) fn publish_held_ground(world: &mut World) {
 
 #[allow(clippy::type_complexity)]
 pub fn held_ground_system(
+    mut commands: Commands,
     // Changed only when a Held Cell or a Filament's liveness changes.
     mut ground: ResMut<HeldGround>,
     networks: Res<PowerNetworks>,
+    tuning: Res<Tuning>,
     roots: Query<
         (Entity, &Transform, &OwnerSwarm, &SupportCondition),
         (With<Root>, Without<PlannedStructure>),
     >,
-    filaments: Query<
-        (Entity, &Transform, &OwnerSwarm),
-        (With<Filament>, Without<PlannedStructure>),
+    mut filaments: Query<
+        (Entity, &Transform, &OwnerSwarm, &mut SupportCondition),
+        (With<Filament>, Without<PlannedStructure>, Without<Root>),
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
 ) {
@@ -154,26 +173,41 @@ pub fn held_ground_system(
         cells,
         live,
         once_live,
+        withering,
+        lost,
     } = ground.bypass_change_detection();
     let mut next_live = HashSet::with_capacity(live.len());
     once_live.retain(|&filament| filaments.contains(filament));
-    for (entity, transform, owner) in &filaments {
+    let mut next_withering = HashMap::with_capacity(withering.len());
+    for (entity, transform, owner, mut condition) in &mut filaments {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
         let cell = cell_of(transform);
-        if root_of
+        let is_live = root_of
             .get(&swarm)
-            .is_some_and(|&root| networks.connected(root, entity))
-        {
+            .is_some_and(|&root| networks.connected(root, entity));
+        if condition.withering == is_live {
+            condition.withering = !is_live;
+        }
+        if is_live {
             next_live.insert(entity);
             once_live.insert(entity);
             sustained.insert((cell, swarm));
+        } else {
+            let ticks = withering.get(&entity).map_or(1, |ticks| ticks + 1);
+            if ticks >= tuning.power.wither_ticks {
+                once_live.remove(&entity);
+                commands.entity(entity).despawn();
+                continue;
+            }
+            next_withering.insert(entity, ticks);
         }
         if once_live.contains(&entity) {
             qualifying.entry(cell).or_default().insert(swarm);
         }
     }
+    *withering = next_withering;
 
     let next_cells = resolve_holders(cells, qualifying)
         .map(|(cell, holder)| {
@@ -181,6 +215,17 @@ pub fn held_ground_system(
             (cell, HeldCell { holder, cut_off })
         })
         .collect::<HashMap<_, _>>();
+    for (&cell, held) in cells.iter() {
+        if next_cells
+            .get(&cell)
+            .is_none_or(|next| next.holder != held.holder)
+        {
+            lost.insert((cell, held.holder));
+        }
+    }
+    for (&cell, held) in &next_cells {
+        lost.remove(&(cell, held.holder));
+    }
     if *cells != next_cells || *live != next_live {
         *cells = next_cells;
         *live = next_live;

@@ -1,7 +1,8 @@
 //! Held ground: the Root holds its cell, live Filaments hold theirs, a cell
 //! cut off from the Root stays held, a Filament that has never been live holds
-//! nothing, and a cell keeps its first holder. The Root ignores paint and has
-//! its own health.
+//! nothing, and a cell keeps its first holder. A Filament needs its swarm's
+//! claim on the cell it stands in and withers away when cut off for too long.
+//! The Root ignores paint and has its own health.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -41,11 +42,25 @@ fn ground_app() -> App {
     app
 }
 
-fn paint_build(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
+fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
     let mut grid = app.world_mut().resource_mut::<IntentGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Build, swarm);
+        grid.paint(cell, IntentKind::Defend, swarm);
     }
+}
+
+fn erase_claim(app: &mut App, swarm: SwarmId, cell: IVec2) {
+    assert!(
+        app.world_mut()
+            .resource_mut::<IntentGrid>()
+            .erase(cell, IntentKind::Defend, swarm)
+    );
+}
+
+fn operational(app: &App, structure: Entity) -> bool {
+    app.world()
+        .get::<Structure>(structure)
+        .is_some_and(Structure::is_operational)
 }
 
 fn filament(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
@@ -70,7 +85,7 @@ struct Line {
 }
 
 fn player_ground(app: &mut App, swarm: Entity) -> Line {
-    paint_build(app, SwarmId::PLAYER, [HOME, SHARED]);
+    claim(app, SwarmId::PLAYER, [HOME, SHARED]);
     common::spawn_root(app, swarm, nav_cell_center(PLAYER_ROOT));
     Line {
         link: filament(app, swarm, PLAYER_LINK),
@@ -81,7 +96,7 @@ fn player_ground(app: &mut App, swarm: Entity) -> Line {
 fn opponent_ground(app: &mut App) -> Line {
     let swarm = common::spawn_opponent_swarm_with_nanobots(app, Vec2::splat(2_000.0), &[]);
     assert_eq!(app.world().get::<SwarmId>(swarm), Some(&OPPONENT));
-    paint_build(app, OPPONENT, [SHARED, OPPONENT_HOME]);
+    claim(app, OPPONENT, [SHARED, OPPONENT_HOME]);
     common::spawn_root(app, swarm, nav_cell_center(OPPONENT_ROOT));
     Line {
         link: filament(app, swarm, OPPONENT_LINK),
@@ -131,7 +146,7 @@ fn a_filament_cut_from_the_root_withers_and_its_cell_is_cut_off_but_still_held()
 fn a_filament_that_has_never_been_live_holds_nothing() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_build(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
     let stray = filament(&mut app, swarm, PLAYER_REACH);
 
     app.update();
@@ -152,27 +167,45 @@ fn a_filament_that_has_never_been_live_holds_nothing() {
 fn of_two_swarms_the_first_holder_keeps_the_cell_while_it_qualifies() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let player = player_ground(&mut app, swarm);
     let opponent = opponent_ground(&mut app);
+    app.update();
+    assert!(live(&app, player.reach) && live(&app, opponent.reach));
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+
+    app.world_mut().despawn(player.link);
+    app.update();
+    app.update();
+    assert!(live(&app, opponent.reach));
+    assert_eq!(
+        held(&app, SHARED),
+        holding(SwarmId::PLAYER, true),
+        "the first holder keeps the cell while its Filament qualifies, cut off or not"
+    );
+
+    app.world_mut().despawn(player.reach);
+    app.update();
+    assert_eq!(
+        held(&app, SHARED),
+        holding(OPPONENT, false),
+        "the other swarm takes the cell once the first holder stops qualifying"
+    );
+}
+
+#[test]
+fn a_filament_that_has_never_been_live_is_removed_from_a_cell_another_swarm_holds() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    opponent_ground(&mut app);
     app.update();
     assert_eq!(held(&app, SHARED), holding(OPPONENT, false));
 
     let player = player_ground(&mut app, swarm);
     app.update();
-    assert!(live(&app, player.reach), "both swarms' Filaments are live");
-    assert_eq!(
-        held(&app, SHARED),
-        holding(OPPONENT, false),
-        "the first holder keeps the cell against a lower id"
-    );
-    assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
-
-    app.world_mut().despawn(opponent.reach);
     app.update();
-    assert_eq!(
-        held(&app, SHARED),
-        holding(SwarmId::PLAYER, false),
-        "the other swarm takes the cell once the first holder stops qualifying"
-    );
+    assert!(app.world().get_entity(player.reach).is_err());
+    assert_eq!(held(&app, SHARED), holding(OPPONENT, false));
+    assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
 }
 
 #[test]
@@ -192,7 +225,7 @@ fn filaments_of_two_swarms_first_live_on_the_same_tick_give_the_cell_to_the_lowe
 fn ground_includes_a_filament_completed_during_the_tick() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_build(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
     common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
     filament(&mut app, swarm, PLAYER_LINK);
     let center = nav_cell_center(PLAYER_REACH);
@@ -219,7 +252,7 @@ fn ground_includes_a_filament_completed_during_the_tick() {
 fn ground_drops_a_root_that_collapses_during_the_tick() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_build(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
     let root = common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
     let reach = filament(&mut app, swarm, PLAYER_REACH);
     filament(&mut app, swarm, PLAYER_LINK);
@@ -289,4 +322,173 @@ fn the_root_has_root_health() {
     let condition = app.world().get::<Structure>(root).unwrap();
     assert_eq!(condition.kind, StructureKind::Root);
     assert_eq!(condition.health, 2_500);
+}
+
+#[test]
+fn a_filament_needs_its_swarms_claim_on_the_cell_it_stands_in() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    {
+        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        for cell in [HOME, SHARED] {
+            grid.paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        }
+    }
+    common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
+    let link = filament(&mut app, swarm, PLAYER_LINK);
+    let reach = filament(&mut app, swarm, PLAYER_REACH);
+    app.update();
+    app.update();
+    assert!(
+        !operational(&app, link),
+        "Build paint does not hold a Filament"
+    );
+    assert_eq!(held(&app, SHARED), None);
+
+    // The reach straddles both cells but stands in SHARED.
+    claim(&mut app, SwarmId::PLAYER, [SHARED]);
+    app.update();
+    app.update();
+    assert!(operational(&app, reach) && !operational(&app, link));
+    assert!(
+        !live(&app, reach),
+        "it reaches the Root only through the link"
+    );
+
+    claim(&mut app, SwarmId::PLAYER, [HOME]);
+    app.update();
+    app.update();
+    assert!(live(&app, link) && live(&app, reach));
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+
+    erase_claim(&mut app, SwarmId::PLAYER, HOME);
+    app.update();
+    app.update();
+    assert!(!operational(&app, link), "the link stops operating at once");
+    assert!(
+        !live(&app, reach),
+        "what reached the Root through it withers"
+    );
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, true));
+    assert_eq!(
+        held(&app, HOME),
+        holding(SwarmId::PLAYER, false),
+        "the Root ignores paint"
+    );
+
+    claim(&mut app, SwarmId::PLAYER, [HOME]);
+    app.update();
+    app.update();
+    assert!(
+        live(&app, link) && live(&app, reach),
+        "repainting rejoins it"
+    );
+}
+
+#[test]
+fn a_filament_withering_for_wither_ticks_is_removed_unless_it_lives_again_first() {
+    let mut app = ground_app();
+    let wither_ticks = 30;
+    app.world_mut().resource_mut::<Tuning>().power.wither_ticks = wither_ticks;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let line = player_ground(&mut app, swarm);
+    app.update();
+
+    app.world_mut().despawn(line.link);
+    for _ in 1..wither_ticks {
+        app.update();
+    }
+    assert!(app.world().get_entity(line.reach).is_ok());
+    let link = filament(&mut app, swarm, PLAYER_LINK);
+    for _ in 0..wither_ticks * 2 {
+        app.update();
+    }
+    assert!(live(&app, line.reach), "living again restarts the count");
+
+    erase_claim(&mut app, SwarmId::PLAYER, HOME);
+    for _ in 1..wither_ticks {
+        app.update();
+    }
+    assert!(app.world().get_entity(line.reach).is_ok());
+    assert!(app.world().get_entity(link).is_ok());
+    app.update();
+    assert!(app.world().get_entity(line.reach).is_err(), "withered away");
+    assert!(app.world().get_entity(link).is_err());
+    assert_eq!(held(&app, SHARED), None);
+    assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
+}
+
+#[test]
+fn a_withering_filament_receives_no_maintenance() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let line = player_ground(&mut app, swarm);
+    app.update();
+    // Without the home claim the link stops operating, and no Filament may
+    // be laid there to rejoin the reach.
+    erase_claim(&mut app, SwarmId::PLAYER, HOME);
+    app.world_mut()
+        .get_mut::<Structure>(line.reach)
+        .unwrap()
+        .health = 50;
+    let worker = common::spawn_worker_at(&mut app, nav_cell_center(PLAYER_REACH) + Vec2::Y * 72.0);
+
+    for _ in 0..120 {
+        app.update();
+    }
+    assert!(operational(&app, line.reach) && !live(&app, line.reach));
+    assert_eq!(
+        app.world().get::<Structure>(line.reach).unwrap().health,
+        50,
+        "nobody repairs a withering Filament"
+    );
+    assert!(app.world().get::<MaintenanceAssignment>(worker).is_none());
+
+    claim(&mut app, SwarmId::PLAYER, [HOME]);
+    for _ in 0..240 {
+        app.update();
+    }
+    let max = app.world().resource::<Tuning>().power.filament_health;
+    assert_eq!(
+        app.world().get::<Structure>(line.reach).unwrap().health,
+        max,
+        "Workers repair it once it is live"
+    );
+}
+
+#[test]
+fn coming_to_hold_a_cell_cancels_other_swarms_plans_and_never_live_filaments_there() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent_swarm =
+        common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    claim(&mut app, OPPONENT, [SHARED]);
+    let stray = filament(&mut app, opponent_swarm, IVec2::new(10, 3));
+    let center = nav_cell_center(IVec2::new(9, 3));
+    let plan = app
+        .world_mut()
+        .spawn((
+            OwnerSwarm(opponent_swarm),
+            PlannedStructure::new(PlannedKind::Filament, SHARED),
+            PlannedKind::Filament.footprint_transform(center.extend(0.0)),
+        ))
+        .id();
+    app.update();
+    app.update();
+    assert!(app.world().get_entity(plan).is_ok() && app.world().get_entity(stray).is_ok());
+
+    player_ground(&mut app, swarm);
+    for _ in 0..3 {
+        app.update();
+    }
+
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+    assert!(
+        app.world().get_entity(plan).is_err(),
+        "the plan is cancelled"
+    );
+    assert!(
+        app.world().get_entity(stray).is_err(),
+        "the never-live Filament is removed"
+    );
 }

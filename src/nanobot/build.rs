@@ -96,6 +96,8 @@ pub struct Structure {
     pub health: u32,
     pub ticks_since_maintained: u32,
     pub paint_suspended: bool,
+    /// A completed Filament that is not live. It receives no Maintenance.
+    pub withering: bool,
 }
 
 impl Structure {
@@ -111,6 +113,7 @@ impl Structure {
             health: kind.max_health(tuning),
             ticks_since_maintained: 0,
             paint_suspended: false,
+            withering: false,
         }
     }
 

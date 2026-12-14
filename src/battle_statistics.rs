@@ -4,11 +4,13 @@ mod mineral_starvation;
 
 use crate::{
     ai_battle::AiBattleConfig,
+    intent::IntentGrid,
     nanobot::{
         Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation,
-        ProductionFacility, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
-        SwarmMember, WithinChargerRadius, is_powered, world_to_cell,
+        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks,
+        PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
+        SwarmEliminationState, SwarmId, SwarmMember, WithinChargerRadius, claimed_cells,
+        is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -279,6 +281,15 @@ pub struct SwarmSample {
     pub held_cells: u64,
     #[serde(default)]
     pub cut_off_cells: u64,
+    #[serde(default)]
+    pub claimed_cells: u64,
+    #[serde(default)]
+    pub pending_cells: u64,
+    /// The Objective's Intent Grid cell, if any.
+    #[serde(default)]
+    pub objective: Option<[i32; 2]>,
+    #[serde(default)]
+    pub objective_contested: bool,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -436,7 +447,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 16,
+                schema_version: 17,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -592,6 +603,10 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "unpowered_facility_seconds": s.unpowered_facility_seconds,
                 "held_cells": s.held_cells,
                 "cut_off_cells": s.cut_off_cells,
+                "claimed_cells": s.claimed_cells,
+                "pending_cells": s.pending_cells,
+                "objective": s.objective,
+                "objective_contested": s.objective_contested,
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
@@ -768,13 +783,26 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         }
     }
     let held_ground = world.get_resource::<HeldGround>();
+    let objectives = world.get_resource::<Objectives>();
+    let grid = world.get_resource::<IntentGrid>();
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
-        swarm.totals = counters.totals_for(SwarmId(*id));
+        let swarm_id = SwarmId(*id);
+        swarm.totals = counters.totals_for(swarm_id);
         if let Some(ground) = held_ground {
-            let cells = ground.held_cells(SwarmId(*id));
+            let cells = ground.held_cells(swarm_id);
             swarm.held_cells = cells.len() as u64;
             swarm.cut_off_cells = cells.iter().filter(|(_, cut_off)| *cut_off).count() as u64;
+        }
+        if let Some(grid) = grid {
+            swarm.claimed_cells = claimed_cells(grid, swarm_id).len() as u64;
+            swarm.pending_cells = held_ground.map_or(swarm.claimed_cells, |ground| {
+                pending_cells(grid, ground, swarm_id).len() as u64
+            });
+        }
+        if let Some(objective) = objectives.and_then(|objectives| objectives.get(swarm_id)) {
+            swarm.objective = Some([objective.cell.x, objective.cell.y]);
+            swarm.objective_contested = objective.contested;
         }
         swarm.unpowered_facility_seconds =
             swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
