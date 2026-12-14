@@ -547,6 +547,16 @@ fn block(app: &mut App, cell: IVec2) {
     ));
 }
 
+/// Make intent cell (0, 0) the swarm's live ground with a Root in a corner of
+/// it that blocks wall off, so that no Filament path joins it to a member.
+fn hold_home(app: &mut App, swarm: Entity) {
+    let root = IVec2::new(6, 0);
+    common::spawn_root(app, swarm, nav_cell_center(root));
+    block(app, root + IVec2::NEG_X);
+    block(app, root + IVec2::Y);
+    app.update();
+}
+
 #[test]
 fn power_plans_do_not_churn_at_the_edge_of_a_painted_zone() {
     let mut app = power_app();
@@ -580,6 +590,7 @@ fn a_line_at_the_far_end_of_a_component_seeds_both_kinds_of_power_plan() {
         let mut app = power_app();
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         paint_build(&mut app, [IVec2::ZERO]);
+        hold_home(&mut app, swarm);
         common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(5, 4)));
         let mut consumers = [
             charger(&mut app, swarm, IVec2::new(2, 2)),
@@ -624,11 +635,17 @@ fn a_line_at_the_far_end_of_a_component_seeds_both_kinds_of_power_plan() {
 fn a_member_no_line_can_reach_gets_a_station_beside_it_one_plan_at_a_time() {
     let mut app = power_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
+    paint_build(&mut app, [IVec2::ZERO]);
+    hold_home(&mut app, swarm);
+    // A wall splits the cell so that no line joins one Charger to the other's
+    // station.
+    for y in 0..7 {
+        block(&mut app, IVec2::new(4, y));
+    }
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(3, 5)));
-    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(17, 5)));
+    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(5, 5)));
     charger(&mut app, swarm, IVec2::new(2, 2));
-    charger(&mut app, swarm, IVec2::new(17, 2));
+    charger(&mut app, swarm, IVec2::new(6, 4));
 
     for _ in 0..60 {
         app.update();
@@ -638,7 +655,7 @@ fn a_member_no_line_can_reach_gets_a_station_beside_it_one_plan_at_a_time() {
     assert_eq!(stations.len(), 1, "a swarm has one unfinished station plan");
     let beside = stations[0].1;
     assert!(
-        [IVec2::new(2, 2), IVec2::new(17, 2)]
+        [IVec2::new(2, 2), IVec2::new(6, 4)]
             .iter()
             .any(|charger| (beside - *charger).abs().element_sum() == 1),
         "the station is planned beside a Charger: {beside}"
@@ -655,6 +672,7 @@ fn a_network_that_ran_out_while_charging_gets_another_station() {
         .pulse_interval_ticks = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO]);
+    hold_home(&mut app, swarm);
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
     let stockpile = common::spawn_stockpile(&mut app, nav_cell_center(IVec2::new(5, 6)), 0, 20);
     app.world_mut()
@@ -723,8 +741,9 @@ fn a_starved_network_without_space_does_not_hide_another_starved_network() {
         .power
         .power_station_capacity;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
-    let mut networks = [IVec2::new(3, 3), IVec2::new(17, 3)].map(|cell| {
+    paint_build(&mut app, [IVec2::ZERO]);
+    hold_home(&mut app, swarm);
+    let mut networks = [IVec2::new(3, 3), IVec2::new(5, 6)].map(|cell| {
         let charger = charger(&mut app, swarm, cell);
         let station = station(&mut app, swarm, cell - IVec2::Y, capacity);
         let defender = common::spawn_defender_at(&mut app, nav_cell_center(cell - IVec2::X * 2));

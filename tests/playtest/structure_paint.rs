@@ -60,6 +60,20 @@ fn apply_paint(app: &mut App, cell: IVec2, kind: IntentKind, action: PlayerInten
     );
 }
 
+/// Hold every cell the tests below build in, and let the ground settle.
+fn hold_building_ground(app: &mut App, owner: Entity) {
+    for cell in [
+        FACILITY_CELL,
+        NEIGHBOR,
+        IVec2::Y,
+        IVec2::new(2, 1),
+        IVec2::new(2, 2),
+    ] {
+        common::hold_cell(app, owner, cell);
+    }
+    app.update();
+}
+
 fn build_paint_across_facility(app: &mut App) {
     for cell in [FACILITY_CELL, NEIGHBOR] {
         apply_paint(app, cell, IntentKind::Build, PlayerIntentAction::Paint);
@@ -73,6 +87,7 @@ fn build_paint_across_facility(app: &mut App) {
 fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing() {
     let (mut app, owner) = sandbox();
     app.init_resource::<BattleCounters>();
+    hold_building_ground(&mut app, owner);
     build_paint_across_facility(&mut app);
     let facility = app
         .world_mut()
@@ -281,6 +296,7 @@ fn charger_builds_beyond_cancelled_sites() {
 #[test]
 fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repainted() {
     let (mut app, owner) = sandbox();
+    hold_building_ground(&mut app, owner);
     build_paint_across_facility(&mut app);
 
     let defender_ticks = {

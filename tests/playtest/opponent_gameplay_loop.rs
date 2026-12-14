@@ -52,7 +52,17 @@ fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_power_it() {
             SwarmId::PLAYER,
         );
     }
-    let station = common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::ONE), 20);
+    // The stocked Root reaches the second cell through completed Filaments, so
+    // both cells are live ground to plan in.
+    let station = common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::ONE));
+    app.world_mut()
+        .get_mut::<PowerStation>(station)
+        .unwrap()
+        .amount = 20;
+    for x in 2..=8 {
+        common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(x, 1)));
+    }
+    app.update();
     let front = Vec2::new(ZONE_BLOCK_SIZE * 1.5, ZONE_BLOCK_SIZE / 2.0);
     for offset in [Vec2::new(-200.0, -150.0), Vec2::new(-200.0, 150.0)] {
         common::spawn_worker_at(&mut app, front + offset);

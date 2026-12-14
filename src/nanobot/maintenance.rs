@@ -54,7 +54,9 @@ use crate::ZONE_BLOCK_SIZE;
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
-use crate::nanobot::{Charger, Filament, PowerStation, ProductionFacility, Root};
+use crate::nanobot::{
+    Charger, Filament, HeldGroundRules, OwnerSwarm, PowerStation, ProductionFacility, Root, SwarmId,
+};
 use crate::resources::{Stockpile, forget_held_minerals};
 
 use super::combat_presentation::{NonCombatDestruction, StructureCollapsed};
@@ -400,14 +402,18 @@ pub fn worker_maintenance_arrive_system(
             Without<MaintenanceProgress>,
         ),
     >,
-    structures: Query<(&Transform, &Structure)>,
+    structures: Query<(&Transform, &Structure, Option<&OwnerSwarm>)>,
+    swarms: Query<&SwarmId>,
+    held: HeldGroundRules,
 ) {
     for (entity, transform, assignment, moving) in &workers {
-        let Ok((target_transform, structure)) = structures.get(assignment.target) else {
+        let Ok((target_transform, structure, owner)) = structures.get(assignment.target) else {
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         };
-        if !structure.is_operational() {
+        if !structure.is_operational()
+            || !holds_footprint(&held, structure, target_transform, owner, &swarms)
+        {
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         }
@@ -461,14 +467,19 @@ pub fn worker_maintenance_work_system(
         ),
         (With<Nanobot>, Without<super::WorkBlocked>),
     >,
-    mut structures: Query<(&mut Structure, &Transform)>,
+    mut structures: Query<(&mut Structure, &Transform, Option<&OwnerSwarm>)>,
+    swarms: Query<&SwarmId>,
+    held: HeldGroundRules,
 ) {
     for (entity, transform, mut progress, lease) in &mut workers {
-        let Ok((mut structure, target_transform)) = structures.get_mut(progress.target) else {
+        let Ok((mut structure, target_transform, owner)) = structures.get_mut(progress.target)
+        else {
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         };
-        if !structure.is_operational() {
+        if !structure.is_operational()
+            || !holds_footprint(&held, &structure, target_transform, owner, &swarms)
+        {
             release_unavailable_maintenance(&mut commands, entity);
             continue;
         }
@@ -499,6 +510,20 @@ pub fn worker_maintenance_work_system(
             release_maintenance_worker(&mut commands, entity);
         }
     }
+}
+
+/// Whether the swarm of `owner` still holds the ground a visit to `structure`
+/// needs; a structure of no swarm needs none.
+fn holds_footprint(
+    held: &HeldGroundRules,
+    structure: &Structure,
+    transform: &Transform,
+    owner: Option<&OwnerSwarm>,
+    swarms: &Query<&SwarmId>,
+) -> bool {
+    owner
+        .and_then(|owner| swarms.get(owner.0).ok())
+        .is_none_or(|&swarm| held.allows_maintenance(structure.kind, transform, swarm))
 }
 
 fn release_unavailable_maintenance(commands: &mut Commands, entity: Entity) {

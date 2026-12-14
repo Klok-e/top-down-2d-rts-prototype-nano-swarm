@@ -33,8 +33,8 @@ use crate::{
 };
 
 use super::{
-    Charger, Filament, OwnerSwarm, PlannedKind, PlannedStructure, PowerNetworks, PowerShortfalls,
-    PowerStation, ProductionFacility, Structure, SupportCondition, Swarm, SwarmId,
+    Charger, Filament, HeldGroundRules, OwnerSwarm, PlannedKind, PlannedStructure, PowerNetworks,
+    PowerShortfalls, PowerStation, ProductionFacility, Structure, SupportCondition, Swarm, SwarmId,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
     placement::footprint_covered_by,
@@ -247,6 +247,7 @@ pub fn power_auto_creation_system(
     access: ConstructionAccess,
     inputs: PowerPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
+    held: HeldGroundRules,
     networks: Option<Res<PowerNetworks>>,
     mut shortfalls: Option<ResMut<PowerShortfalls>>,
     mut planning: Local<PowerPlanning>,
@@ -375,7 +376,8 @@ pub fn power_auto_creation_system(
             if station_planned {
                 continue;
             }
-            let sites = station_sites(&map, &cells, consumer.center);
+            let mut sites = station_sites(&map, &cells, consumer.center);
+            sites.retain(|&cell| station_on_live_ground(&held, swarm, cell));
             let layout = layout.get_or_insert_with(|| access.snapshot());
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
@@ -414,6 +416,7 @@ pub fn power_auto_creation_system(
                     .flat_map(|node| node.cells.iter().copied())
                     .collect::<Vec<_>>();
                 let mut sites = station_sites(&map, &cells, fallback);
+                sites.retain(|&cell| station_on_live_ground(&held, swarm, cell));
                 if !stockpiles.is_empty() {
                     let nearest = |cell: &IVec2| {
                         stockpiles
@@ -450,6 +453,15 @@ pub fn power_auto_creation_system(
             }
         }
     }
+}
+
+/// Whether a Power Station on navigation `cell` stands only on `swarm`'s live
+/// ground.
+fn station_on_live_ground(held: &HeldGroundRules, swarm: SwarmId, cell: IVec2) -> bool {
+    held.footprint_is_live_ground(
+        &PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        swarm,
+    )
 }
 
 enum SiteChoice {

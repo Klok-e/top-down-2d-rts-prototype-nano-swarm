@@ -251,6 +251,7 @@ pub fn sink_stockpile_demand_system(
     terminals: Query<&Transform, crate::nanobot::power::ChargerOrPowerStructure>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
+    held: super::HeldGroundRules,
 ) {
     let mut access_layout = access.snapshot();
     let swarm_by_id: HashMap<SwarmId, Entity> = swarms.iter().map(|(e, id)| (*id, e)).collect();
@@ -364,7 +365,9 @@ pub fn sink_stockpile_demand_system(
 
         let mut local_obstacles = obstacles.clone();
         local_obstacles.extend(newly_planned.iter().map(|pos| Obstacle::planned(*pos)));
+        // A new Sink stands only on live ground.
         let mut sorted_cells = zone_cells.clone();
+        sorted_cells.retain(|&cell| held.is_live_ground(cell, placement_swarm));
         sorted_cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
         // Sites come nearest-first. Payoff is checked before access, from
         // cached paths: a farther site saves even less, so the first reachable

@@ -371,6 +371,7 @@ pub fn production_facility_auto_creation_system(
     planned_facilities: Query<(&PlannedStructure, &OwnerSwarm)>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
+    held: crate::nanobot::HeldGroundRules,
 ) {
     supply.begin_search();
     let mut placement = None;
@@ -435,7 +436,9 @@ pub fn production_facility_auto_creation_system(
             let mut build_cells_by_swarm = HashMap::<SwarmId, Vec<IVec2>>::new();
             for (cell, intent_cell) in grid.iter_active_cells() {
                 for owner in intent_cell.owners(IntentKind::Build) {
-                    build_cells_by_swarm.entry(owner).or_default().push(cell);
+                    if held.is_live_ground(cell, owner) {
+                        build_cells_by_swarm.entry(owner).or_default().push(cell);
+                    }
                 }
             }
             (access.snapshot(), obstacles, build_cells_by_swarm)

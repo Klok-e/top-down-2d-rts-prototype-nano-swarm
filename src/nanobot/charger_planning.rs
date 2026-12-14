@@ -166,6 +166,7 @@ pub fn charger_auto_creation_system(
     access: ConstructionAccess,
     inputs: ChargerPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
+    held: crate::nanobot::HeldGroundRules,
     mut planning: Local<ChargerPlanning>,
 ) {
     let now = time.elapsed();
@@ -233,7 +234,10 @@ pub fn charger_auto_creation_system(
         }
         let mut build_cells = grid
             .iter_active_cells()
-            .filter_map(|(cell, intent)| intent.has_owned(IntentKind::Build, swarm).then_some(cell))
+            .filter_map(|(cell, intent)| {
+                (intent.has_owned(IntentKind::Build, swarm) && held.is_live_ground(cell, swarm))
+                    .then_some(cell)
+            })
             .collect::<Vec<_>>();
         build_cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
         let obstacles = obstacles.get_or_insert_with(|| site_obstacles(&inputs));

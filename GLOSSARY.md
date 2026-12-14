@@ -157,7 +157,7 @@ When an intent category has valid work and available eligible nanobots, the swar
 _Avoid_: Manual assignment, hard quota, perfect allocation
 
 **Planned Structure**:
-A stable, owner-scoped commitment to build one support structure at one location, persisting when its triggering demand recedes. It remains traversable until clearing for completion and resolves by completion, destruction, or cancellation. Loss of the owning swarm's matching intent under any part of its Building Footprint cancels it, as does a failed final access check.
+A stable, owner-scoped commitment to build one support structure at one location, persisting when its triggering demand recedes. It remains traversable until clearing for completion and resolves by completion, destruction, or cancellation. Other than a Filament, it is planned only where every Intent Grid cell under its Building Footprint is the swarm's live ground. Loss of the owning swarm's matching intent under any part of its Building Footprint cancels it, as does a cell under it ceasing to be held by the swarm, or a failed final access check.
 _Avoid_: Blueprint, ghost building, construction order
 
 **Build Cost**:
@@ -173,7 +173,7 @@ The phase after a Planned Structure's construction work in which it bars new ent
 _Avoid_: Forced eviction, instant completion
 
 **Maintenance**:
-Worker time that repairs damage and prevents aging structures from collapsing. A structure loses eligibility for Maintenance if its Building Footprint loses its swarm's matching intent, and a Charger needs a friendly Defender within its radius. Filaments need Maintenance only when damaged.
+Worker time that repairs damage and prevents aging structures from collapsing. A structure other than a Filament receives it only while every cell under its Building Footprint is held by its swarm, cut off or not, and loses eligibility if the footprint loses its swarm's matching intent; a Charger needs a friendly Defender within its radius. A structure off held ground keeps operating until it collapses. The Root keeps receiving it whatever its footprint touches. Filaments need Maintenance only when damaged.
 _Avoid_: Permanent buildings, fire-and-forget construction
 
 **Overlapping Intent**:
@@ -189,7 +189,7 @@ A limited amount of useful work available at a resource, build site, or threat. 
 _Avoid_: Hard assignment slot, infinite work stack
 
 **Work Position**:
-The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel. A Resource Deposit offers a fixed number of Work Positions around its work ring; both assignment and arrival respect that limit.
+The exterior space one Nanobot occupies while performing work. Friendly Nanobots may pass through that space during ordinary travel. A Resource Deposit offers a fixed number of Work Positions around its work ring; both assignment and arrival respect that limit. A swarm's Workers use them, and its Gather paint counts them, only while the swarm holds the cell the deposit stands in.
 
 **Dumb Autonomy**:
 Nanobots are aware of player-painted intent globally, but execute it through simple scoring rather than optimal assignment. Their limitations create player-facing pressure through congestion, travel time, carrying capacity, production ordering, and over/under-painting rather than through failing to notice commands.
