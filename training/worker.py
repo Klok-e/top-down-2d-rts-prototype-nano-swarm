@@ -1,5 +1,6 @@
 """Plays matches in headless Rust worker processes over binary frames."""
 
+from collections import defaultdict
 import fcntl
 import hashlib
 import json
@@ -159,3 +160,47 @@ class Pool:
 
     def __exit__(self, *_):
         self.stop()
+
+
+def play_matches(pool, brains, matches, on_result):
+    """Play `(match, names)` pairs; `names` gives each seat's brain.
+
+    A brain's `choose` maps a batch of observations to one list of edits each.
+    Each result's swarms gain `sent`, the edits their brain chose, which the
+    worker's `edits` count only once the write rules accept them.
+    """
+    queue = list(reversed(matches))
+    remaining = len(queue)
+
+    def start(worker):
+        worker.sent = defaultdict(int)
+        if queue:
+            worker.start(*queue.pop())
+
+    for worker in pool.workers:
+        start(worker)
+    waiting = []
+    while remaining:
+        for worker, (kind, *rest) in pool.poll():
+            if kind == "end":
+                remaining -= 1
+                result = rest[0]
+                for swarm, entry in enumerate(result["swarms"]):
+                    entry["sent"] = worker.sent[swarm]
+                on_result(worker.match, worker.context, result)
+                start(worker)
+            else:
+                waiting.append((worker, rest[1]))
+        groups = defaultdict(list)
+        for entry, (worker, seats) in enumerate(waiting):
+            for slot, seat in enumerate(seats):
+                groups[worker.context[seat.swarm]].append((entry, slot, seat))
+        replies = [[None] * len(seats) for _, seats in waiting]
+        for name, group in groups.items():
+            chosen = brains[name].choose(np.stack([seat.input for *_, seat in group]))
+            for (entry, slot, seat), edits in zip(group, chosen):
+                replies[entry][slot] = edits
+                waiting[entry][0].sent[seat.swarm] += len(edits)
+        for (worker, _), reply in zip(waiting, replies):
+            worker.reply(reply)
+        waiting = []
