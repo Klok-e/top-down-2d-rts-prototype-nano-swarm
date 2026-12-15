@@ -20,9 +20,9 @@
 //! - **Grow:** into each growing cell, nearest the Root first, the swarm plans
 //!   the path from its live Filaments or its Root to the cell's growth point,
 //!   or failing that the reachable navigation cell in it nearest that point,
-//!   with new Filaments only in claimed cells it holds or is growing into. All paths come from one shortest-path tree, so
-//!   they share its branches, and a growing cell its own Filaments already
-//!   reach costs nothing;
+//!   with new Filaments only in claimed cells it holds or is growing into.
+//!   All paths come from one shortest-path tree, so they share its branches,
+//!   and a growing cell its own Filaments already reach costs nothing;
 //! - a network that reached station capacity and then could not pay for a
 //!   member within `power_shortfall_ticks` gets another Power Station on the
 //!   free Build cell beside it nearest the swarm's Stockpiles.
@@ -367,8 +367,8 @@ fn mix(key: u64) -> u64 {
 
 /// The navigation cells of the Filaments a swarm starts with, laid by the
 /// cheapest paths from the Root's footprint `root` into the centre of `link`,
-/// then from there into the centre of `deposit`, around `occupied` cells and `terrain`. `None`
-/// when either step finds no path.
+/// then from there into the centre of `deposit`, around `occupied` cells and
+/// `terrain`. `None` when either step finds no path.
 pub(crate) fn starting_filaments(
     occupied: &HashSet<IVec2>,
     terrain: &[Obstacle],
