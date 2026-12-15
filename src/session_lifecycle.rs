@@ -38,7 +38,6 @@ impl Plugin for SessionLifecyclePlugin {
             .register_required_components::<ProductionFacility, SessionEntity>()
             .register_required_components::<Structure, SessionEntity>()
             .register_required_components::<Stockpile, SessionEntity>()
-            .register_required_components::<crate::nanobot::Charger, SessionEntity>()
             .register_required_components::<crate::nanobot::PowerStation, SessionEntity>()
             .register_required_components::<crate::nanobot::Filament, SessionEntity>()
             .register_required_components::<crate::nanobot::OwnerSwarm, SessionEntity>()

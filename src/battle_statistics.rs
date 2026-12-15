@@ -6,11 +6,10 @@ use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
     nanobot::{
-        Cargo, Charge, Charger, Filament, GatherQuotas, HaulQuotas, Health, HeldGround,
-        MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure,
-        PowerNetworks, PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
-        SwarmEliminationState, SwarmId, SwarmMember, WithinChargerRadius, claimed_cells,
-        is_powered, pending_cells, world_to_cell,
+        Cargo, Filament, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot,
+        NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation,
+        ProductionFacility, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
+        SwarmMember, claimed_cells, is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -48,43 +47,25 @@ pub struct BattleTotals {
     pub effective_damage_total: u64,
     pub effective_damage_nanobots: u64,
     pub effective_damage_structures: u64,
-    #[serde(default)]
-    pub charger_plans_started: u64,
-    #[serde(default)]
-    pub chargers_built: u64,
     pub power_stations_built: u64,
     pub filaments_built: u64,
     pub filaments_lost: u64,
-    pub power_minerals_spent_on_charge: u64,
     pub power_minerals_spent_on_production: u64,
     pub construction_minerals_spent: u64,
     #[serde(skip)]
     unpowered_facility_ticks: u64,
-    #[serde(default)]
-    pub charger_plans_paint_cancelled: u64,
-    #[serde(default)]
-    pub charger_plans_access_cancelled: u64,
-    #[serde(default)]
-    pub charger_pulses: u64,
 }
 
 pub enum BattleEvent {
     Birth,
     Death,
-    ChargerPlanStarted,
-    ChargerBuilt,
     PowerStationBuilt,
     FilamentBuilt,
     FilamentLost,
-    PowerSpentOnCharge(u32),
     PowerSpentOnProduction(u32),
     /// Build Cost minerals a completed structure used up.
     ConstructionSpent(u32),
     UnpoweredFacilityTick,
-    ChargerPlanPaintCancelled,
-    ChargerPlanAccessCancelled,
-    /// A Charger pulse restored Charge to at least one Defender.
-    ChargerPulse,
     Gathered {
         amount: u32,
         deposit: Entity,
@@ -126,15 +107,9 @@ impl BattleCounters {
         match event {
             BattleEvent::Birth => total.births += 1,
             BattleEvent::Death => total.deaths += 1,
-            BattleEvent::ChargerPlanStarted => total.charger_plans_started += 1,
-            BattleEvent::ChargerBuilt => total.chargers_built += 1,
             BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
             BattleEvent::FilamentBuilt => total.filaments_built += 1,
             BattleEvent::FilamentLost => total.filaments_lost += 1,
-            BattleEvent::PowerSpentOnCharge(amount) => {
-                total.power_minerals_spent_on_charge += u64::from(amount);
-                total.minerals_consumed += u64::from(amount);
-            }
             BattleEvent::PowerSpentOnProduction(amount) => {
                 total.power_minerals_spent_on_production += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
@@ -144,9 +119,6 @@ impl BattleCounters {
                 total.minerals_consumed += u64::from(amount);
             }
             BattleEvent::UnpoweredFacilityTick => total.unpowered_facility_ticks += 1,
-            BattleEvent::ChargerPlanPaintCancelled => total.charger_plans_paint_cancelled += 1,
-            BattleEvent::ChargerPlanAccessCancelled => total.charger_plans_access_cancelled += 1,
-            BattleEvent::ChargerPulse => total.charger_pulses += 1,
             BattleEvent::Gathered {
                 amount,
                 deposit,
@@ -270,10 +242,6 @@ pub struct SwarmSample {
     pub mineral_income: u64,
     pub mineral_starved_facility_seconds: f64,
     pub unspent_minerals: u32,
-    pub charged_defenders: u64,
-    pub defenders_within_charger_radius: u64,
-    pub powered_chargers: u64,
-    pub unpowered_chargers: u64,
     pub powered_production_facilities: u64,
     pub unpowered_production_facilities: u64,
     pub unpowered_facility_seconds: f64,
@@ -599,10 +567,6 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "mineral_income": s.mineral_income,
                 "mineral_starved_facility_seconds": s.mineral_starved_facility_seconds,
                 "unspent_minerals": s.unspent_minerals,
-                "charged_defenders": s.charged_defenders,
-                "defenders_within_charger_radius": s.defenders_within_charger_radius,
-                "powered_chargers": s.powered_chargers,
-                "unpowered_chargers": s.unpowered_chargers,
                 "powered_production_facilities": s.powered_production_facilities,
                 "unpowered_production_facilities": s.unpowered_production_facilities,
                 "unpowered_facility_seconds": s.unpowered_facility_seconds,
@@ -614,17 +578,11 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "pending_cells": s.pending_cells,
                 "objective": s.objective,
                 "objective_contested": s.objective_contested,
-                "charger_plans_started": c.charger_plans_started,
-                "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
-                "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
                 "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
                 "construction_minerals_spent": c.construction_minerals_spent,
-                "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
-                "charger_plans_access_cancelled": c.charger_plans_access_cancelled,
-                "charger_pulses": c.charger_pulses,
                 "defend_erased": controller.defend_erased,
                 "spending_capacity": s.spending_capacity,
                 "reserve_target": s.reserve_target,
@@ -675,19 +633,16 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&ProductionFacility>,
         Option<&Stockpile>,
         Option<&PowerStation>,
-        Has<Charger>,
     ), (
         Without<PlannedStructure>,
         Or<(
             With<ProductionFacility>,
             With<Stockpile>,
             With<PowerStation>,
-            With<Charger>,
         )>,
     )>();
     let networks = world.get_resource::<PowerNetworks>();
-    for (entity, owner, condition, facility, stockpile, station, charger) in structures.iter(world)
-    {
+    for (entity, owner, condition, facility, stockpile, station) in structures.iter(world) {
         if condition.is_none_or(|condition| !condition.is_collapsed())
             && let Ok(id) = owners.get(world, owner.0)
         {
@@ -695,13 +650,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             let minerals = buffered_minerals(facility, stockpile, station);
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
             let powered = is_powered(networks, entity);
-            if charger {
-                if powered {
-                    swarm.powered_chargers += 1;
-                } else {
-                    swarm.unpowered_chargers += 1;
-                }
-            }
             if facility.is_some() {
                 if powered {
                     swarm.powered_production_facilities += 1;
@@ -732,14 +680,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(plan.minerals());
         }
     }
-    for (owner, kind, charge, cargo, health, in_radius) in world
+    for (owner, kind, cargo, health) in world
         .query_filtered::<(
             &SwarmMember,
             &NanobotType,
-            Option<&Charge>,
             Option<&Cargo>,
             Option<&Health>,
-            Has<WithinChargerRadius>,
         ), With<Nanobot>>()
         .iter(world)
     {
@@ -755,14 +701,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         match kind {
             NanobotType::Worker => s.workers += 1,
             NanobotType::Hauler => s.haulers += 1,
-            NanobotType::Defender => {
-                s.defenders += 1;
-                if !living {
-                    continue;
-                }
-                s.charged_defenders += u64::from(charge.is_some_and(Charge::is_charged));
-                s.defenders_within_charger_radius += u64::from(in_radius);
-            }
+            NanobotType::Defender => s.defenders += 1,
         }
     }
     let simulation_seconds = run.ticks as f64 * run.summary.timestep_seconds;

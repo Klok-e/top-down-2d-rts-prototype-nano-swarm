@@ -8,8 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         ActionableProjection, Cargo, Commitment, GatherAssignment, GatherQuotas, HaulPlugin,
         LogisticsReservation, MaintenanceAssignment, NanobotType, OpportunityTarget, OwnerSwarm,
-        PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
-        RegionalLease, SpareGathering, Structure, SwarmId, SwarmMember,
+        PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin,
+        ProductionFacility, ProductionPlugin, RegionalLease, SpareGathering, Structure, SwarmId,
+        SwarmMember,
     },
     resources::{ResourceDeposit, Stockpile},
     tuning::Tuning,
@@ -93,10 +94,14 @@ fn lone_idle_worker_gathers_while_distant_construction_is_claimed() {
 
     // A Worker in another allocation region claims long-running construction.
     let plan_cell = IVec2::new(9, 1);
-    let plan = common::spawn_planned_charger_at_cell(&mut app, plan_cell);
-    app.world_mut()
-        .entity_mut(plan)
-        .insert(PlannedStructure::new(PlannedKind::Charger, plan_cell).with_work_budget(100_000));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut app,
+        plan_cell,
+        PlannedKind::ProductionFacility,
+    );
+    app.world_mut().entity_mut(plan).insert(
+        PlannedStructure::new(PlannedKind::ProductionFacility, plan_cell).with_work_budget(100_000),
+    );
     let builder = common::spawn_worker_at(
         &mut app,
         common::cell_world_center(plan_cell) - Vec2::X * 68.0,
@@ -482,7 +487,11 @@ fn unreachable_construction_does_not_block_spare_gathering() {
     );
     mine.divide_navigation();
     mine.advance(30);
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::ZERO);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::ZERO,
+        PlannedKind::ProductionFacility,
+    );
     mine.app
         .world_mut()
         .entity_mut(plan)
@@ -525,7 +534,11 @@ fn an_empty_spare_gatherer_yields_to_reachable_construction() {
     );
     assert_eq!(mine.spare_cargo(), 0);
 
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::new(1, 0));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::new(1, 0),
+        PlannedKind::ProductionFacility,
+    );
     mine.advance(12);
     assert_eq!(
         mine.app
@@ -559,7 +572,11 @@ fn an_empty_spare_gatherer_takes_maintenance_when_construction_is_unreachable() 
     );
     assert_eq!(mine.spare_cargo(), 0);
 
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::ZERO);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::ZERO,
+        PlannedKind::ProductionFacility,
+    );
     let structure = common::spawn_structure_at(&mut mine.app, Vec2::new(-390.0, 256.0));
     mine.app
         .world_mut()
@@ -637,13 +654,15 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         }
     }
 
-    // Higher charge upkeep brings the required staffing up to the ring limit.
-    mine.app
-        .world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .minerals_per_full_charge = 40_000.0;
-    common::spawn_defender_at(&mut mine.app, mine.center - Vec2::Y * 250.0);
+    // Faster funded production raises Spending Capacity to the ring limit.
+    {
+        let world = mine.app.world_mut();
+        world.resource_mut::<Tuning>().production.ticks_per_bot = 60;
+        let mut facilities = world.query::<&mut ProductionFacility>();
+        for mut facility in facilities.iter_mut(world) {
+            facility.current_target = Some(NanobotType::Worker);
+        }
+    }
     mine.advance(6);
 
     let world = mine.app.world();
@@ -672,7 +691,11 @@ fn a_loaded_spare_gatherer_delivers_before_taking_required_work() {
     mine.start_spare_worker();
     mine.advance(64);
     assert!(mine.spare_cargo() > 0, "{}", mine.worker_states());
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::new(1, 0));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::new(1, 0),
+        PlannedKind::ProductionFacility,
+    );
     mine.advance(12);
     assert!(mine.spare_cargo() > 0, "{}", mine.worker_states());
     assert!(

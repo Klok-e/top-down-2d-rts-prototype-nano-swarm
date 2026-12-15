@@ -6,7 +6,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, Commitment, GatherAssignment, GatherQuotas, Health, LogisticsReservation, Nanobot,
+        Commitment, GatherAssignment, GatherQuotas, Health, LogisticsReservation, Nanobot,
         NanobotType, OpportunityCategory, OwnerSwarm, PlannedStructure, PopulationDemand,
         ProductionFacility, RegionalLease, SpareGathering, Swarm, SwarmId, SwarmMember,
         VelocityComponent,
@@ -122,7 +122,6 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             .query_filtered::<Entity, Or<(
                 With<Stockpile>,
                 With<ProductionFacility>,
-                With<Charger>,
                 With<PlannedStructure>,
             )>>()
             .iter(world)

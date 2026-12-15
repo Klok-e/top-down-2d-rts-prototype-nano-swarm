@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    GatherQuotas, Health, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PowerStation,
-    STOP_THRESHOLD, SupportCondition, Swarm, SwarmId, SwarmMember, interaction::CandidateParts,
+    GatherQuotas, Health, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, STOP_THRESHOLD,
+    SupportCondition, Swarm, SwarmId, SwarmMember, interaction::CandidateParts,
 };
 
 const WINDOW_SECONDS: u64 = 20;
@@ -104,16 +104,6 @@ pub struct ExpansionSupply<'w, 's> {
             Option<&'static SupportCondition>,
         ),
     >,
-    stations: Query<
-        'w,
-        's,
-        (
-            &'static PowerStation,
-            &'static Transform,
-            &'static OwnerSwarm,
-            Option<&'static SupportCondition>,
-        ),
-    >,
 }
 
 struct Source {
@@ -161,7 +151,7 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        let mut spending = facilities
+        let spending = facilities
             .iter()
             .map(|&(_, kind)| {
                 f64::from(tuning.production.cycle_cost(kind)) * WINDOW_TICKS as f64
@@ -187,7 +177,6 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        let charge = f64::from(economy.charge_demand) * WINDOW_SECONDS as f64;
         let logistics = &tuning.logistics;
         let carry = logistics.hauler_carry_capacity.max(1);
         let mut sources = self
@@ -235,7 +224,7 @@ impl ExpansionSupply<'_, '_> {
                 },
             )
             .collect::<Vec<_>>();
-        let total_spending = facility_spending + charge;
+        let total_spending = facility_spending;
         if !covers(
             sources.iter().map(|(_, source)| source.minerals).sum(),
             total_spending + expansion,
@@ -253,18 +242,6 @@ impl ExpansionSupply<'_, '_> {
             return None;
         }
 
-        if charge > 0.0 {
-            spending.push(charge);
-        }
-        let stations = self
-            .stations
-            .iter()
-            .filter_map(|(_, transform, station_owner, condition)| {
-                (station_owner.0 == owner && condition.is_none_or(SupportCondition::is_operational))
-                    .then_some(transform)
-            })
-            .collect::<Vec<_>>();
-
         sources.sort_unstable_by_key(|(entity, _)| *entity);
         let mut sources = sources
             .into_iter()
@@ -277,27 +254,6 @@ impl ExpansionSupply<'_, '_> {
                     Some(false) => {}
                     None => source.pending_spending.push(index),
                 }
-            }
-            if charge == 0.0 {
-                continue;
-            }
-            // Until a Power Station is available, reserve charge demand where the current economy can use it.
-            let mut connected = !source.spending.is_empty() && stations.is_empty();
-            let mut pending = !source.pending_spending.is_empty() && stations.is_empty();
-            for terminal in &stations {
-                match can_supply(&self.navigation, source, terminal) {
-                    Some(true) => {
-                        connected = true;
-                        break;
-                    }
-                    Some(false) => {}
-                    None => pending = true,
-                }
-            }
-            if connected {
-                source.spending.push(facilities.len());
-            } else if pending {
-                source.pending_spending.push(facilities.len());
             }
         }
         // Skip the placement search if even the most favorable pending links cannot cover current spending.

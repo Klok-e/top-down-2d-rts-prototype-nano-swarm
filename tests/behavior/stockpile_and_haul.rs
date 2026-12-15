@@ -300,7 +300,7 @@ fn hauler_delivers_full_load_to_sink() {
 #[test]
 fn hauler_transports_source_to_sink_end_to_end() {
     // Acceptance: "Resources move physically between deposits,
-    // stockpiles, facilities, chargers, and needs". This test
+    // stockpiles, facilities, and needs". This test
     // pins the source-stockpile -> sink-stockpile hauler leg
     // (leg 2 of the tiered chain). The hauler is the transport,
     // and material is conserved across the move (it just moves

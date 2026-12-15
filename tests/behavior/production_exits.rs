@@ -217,7 +217,7 @@ fn retained_output_keeps_one_funded_cycle_and_is_lost_with_its_facility() {
         assert_eq!(retained.current_target, Some(NanobotType::Defender));
         assert_eq!(
             retained.input_amount, 40,
-            "only one forty-mineral cycle is charged while exits are blocked"
+            "only one forty-mineral cycle is paid while exits are blocked"
         );
         assert!(
             !retained.is_busy(&Tuning::default().production),
@@ -357,7 +357,7 @@ fn clearing_footprint_blocks_the_only_free_production_exit() {
     let clearing = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO),
+            PlannedStructure::new(PlannedKind::PowerStation, IVec2::ZERO),
             StructureClearing::validated(Vec2::new(180., 36.), 0),
             Transform::from_xyz(108., 36., 0.).with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))

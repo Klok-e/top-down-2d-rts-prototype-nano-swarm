@@ -338,7 +338,7 @@ fn real_support_structure_flashes_at_bolt_arrival_and_recovers_in_place() {
     let structure = common::spawn_owned_completed_structure(
         &mut app,
         opponent,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
         structure_transform,
         None,
     );
@@ -509,7 +509,7 @@ fn only_degradation_collapse_reports_noncombat_structure_destruction() {
     let removed_during_cleanup = common::spawn_owned_completed_structure(
         &mut app,
         opponent,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
         Transform::from_translation((position + Vec2::Y * 192.0).extend(0.0)),
         None,
     );
