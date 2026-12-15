@@ -33,6 +33,16 @@ fn move_hostile(app: &mut App, entity: Entity, position: Vec2) {
         .translation = position.extend(0.0);
 }
 
+/// Send `hostile` out in a Wave, so a Defender off its Held Cells acts on it.
+fn out_in_a_wave(app: &mut App, hostile: Entity) {
+    app.world_mut().entity_mut(hostile).insert(
+        top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
+            muster: IVec2::new(-5, -5),
+            returning_to: None,
+        },
+    );
+}
+
 /// An app in which the player holds `cells`, the first with its Root.
 fn held_app(cells: &[IVec2]) -> App {
     let mut app = common::sim_app_with_held_ground();
@@ -274,7 +284,9 @@ fn with_no_held_cell_a_rout_goes_to_the_nearest_safe_cell_with_a_completed_struc
     );
     app.update();
     let center = common::cell_world_center(cell);
-    common::spawn_stationary_defender_at(&mut app, center - Vec2::X * 160.0, OPPONENT);
+    let hostile =
+        common::spawn_stationary_defender_at(&mut app, center - Vec2::X * 160.0, OPPONENT);
+    out_in_a_wave(&mut app, hostile);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut().entity_mut(defender).insert(Health {
         current: 20,
@@ -322,7 +334,8 @@ fn with_no_held_cell_a_rout_passes_a_nearer_structure_within_the_rout_radius_of_
         hostile.distance(common::cell_world_center(unsafe_cell)) < radius,
         "the hostile stands within the Rout radius of the nearer structure's cell"
     );
-    common::spawn_stationary_defender_at(&mut app, hostile, OPPONENT);
+    let hostile = common::spawn_stationary_defender_at(&mut app, hostile, OPPONENT);
+    out_in_a_wave(&mut app, hostile);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut().entity_mut(defender).insert(Health {
         current: 20,

@@ -10,12 +10,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
         ActiveCombatBolts, ActiveCombatEffects, Commitment, DefenderAttackCooldown, Health,
         Nanobot, NanobotType, NanobotVisual, OpponentSwarm, OwnerSwarm,
         PLANNED_STRUCTURE_FOOTPRINT, PlannedKind, Structure, StructureKind, SwarmId, SwarmMember,
-        completed_visual_color,
+        completed_visual_color, nav_cell_center, world_to_cell,
     },
+    navigation::CELL_WIDTH,
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
 };
 
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities, hold_ground};
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -228,6 +229,21 @@ fn setup_scene(world: &mut World, target: Target) {
         .query_filtered::<(Entity, &SwarmId), With<OpponentSwarm>>()
         .single(world)
         .unwrap();
+    // The player holds the cell, so its Defender acts on the hostile in it.
+    let player = world
+        .query_filtered::<(Entity, &SwarmId), Without<OpponentSwarm>>()
+        .iter(world)
+        .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
+        .unwrap();
+    let root = (Vec2::new(0.15, 5.15) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+        .floor()
+        .as_ivec2();
+    assert_eq!(
+        world_to_cell(nav_cell_center(root)),
+        world_to_cell(center),
+        "the Root stands in the combat cell"
+    );
+    hold_ground(world, player, root, &[]);
     let attacker_root =
         Transform::from_translation((center + Vec2::new(-55.0, 0.0)).extend(GAMEPLAY_SPRITE_Z));
     let attacker = world

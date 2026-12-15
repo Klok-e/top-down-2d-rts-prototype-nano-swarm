@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
     nanobot::{
-        Cargo, Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks,
-        PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
-        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, is_gathered,
-        is_powered, pending_cells, world_to_cell,
+        Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
+        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm,
+        PlannedStructure, PowerNetworks, PowerStation, ProductionFacility, Structure, Swarm,
+        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves,
+        claimed_cells, is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -41,6 +41,9 @@ pub struct BattleStatisticsConfig {
 pub struct BattleTotals {
     pub births: u64,
     pub deaths: u64,
+    pub worker_deaths: u64,
+    pub hauler_deaths: u64,
+    pub defender_deaths: u64,
     pub minerals_gathered: u64,
     pub minerals_consumed: u64,
     pub structures_built: u64,
@@ -59,7 +62,7 @@ pub struct BattleTotals {
 
 pub enum BattleEvent {
     Birth,
-    Death,
+    Death(NanobotType),
     PowerStationBuilt,
     FilamentBuilt,
     FilamentLost,
@@ -107,7 +110,14 @@ impl BattleCounters {
         let total = self.totals.entry(swarm.0).or_default();
         match event {
             BattleEvent::Birth => total.births += 1,
-            BattleEvent::Death => total.deaths += 1,
+            BattleEvent::Death(kind) => {
+                total.deaths += 1;
+                *match kind {
+                    NanobotType::Worker => &mut total.worker_deaths,
+                    NanobotType::Hauler => &mut total.hauler_deaths,
+                    NanobotType::Defender => &mut total.defender_deaths,
+                } += 1;
+            }
             BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
             BattleEvent::FilamentBuilt => total.filaments_built += 1,
             BattleEvent::FilamentLost => total.filaments_lost += 1,
@@ -565,6 +575,9 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "defenders": s.defenders,
                 "births": c.births,
                 "deaths": c.deaths,
+                "worker_deaths": c.worker_deaths,
+                "hauler_deaths": c.hauler_deaths,
+                "defender_deaths": c.defender_deaths,
                 "minerals_gathered": c.minerals_gathered,
                 "minerals_consumed": c.minerals_consumed,
                 "structures_built": c.structures_built,
@@ -717,11 +730,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&Cargo>,
         Option<&Health>,
         &Transform,
-        Option<&GarrisonPost>,
+        Has<GarrisonPost>,
         Has<WaveMember>,
+        Has<DefenderRout>,
     ), With<Nanobot>>();
     let objectives = world.get_resource::<Objectives>();
-    for (owner, kind, cargo, health, transform, post, out) in nanobots.iter(world) {
+    for (owner, kind, cargo, health, transform, posted, out, routing) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -739,20 +753,22 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if !living {
                     continue;
                 }
-                if post.is_some() {
+                if posted {
                     s.garrison_defenders += 1;
                 } else if out {
                     s.wave_defenders += 1;
                 } else {
                     s.reserve_defenders += 1;
                 }
-                let objective = objectives.and_then(|objectives| objectives.get(owner.0));
-                s.gathered_defenders += u64::from(is_gathered(
-                    objective,
-                    post,
+                let standing = DefenderStanding {
+                    posted,
                     out,
-                    transform.translation.truncate(),
-                ));
+                    routing,
+                    position: transform.translation.truncate(),
+                };
+                s.gathered_defenders += u64::from(
+                    standing.is_gathered(objectives.and_then(|objectives| objectives.get(owner.0))),
+                );
             }
         }
     }

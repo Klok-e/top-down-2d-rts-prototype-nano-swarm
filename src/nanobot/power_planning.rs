@@ -519,12 +519,17 @@ pub fn power_auto_creation_system(
         .zip(networks.as_deref())
         .map(|(shortfalls, networks)| shortfalls.recent(networks, now, shortfall_window(&tuning)))
         .unwrap_or_default();
-    let defended = inputs
+    // Living Defenders by the cell they stand in and their swarm.
+    let mut defended = HashMap::<(IVec2, SwarmId), u32>::new();
+    for (transform, member, ..) in inputs
         .defenders
         .iter()
         .filter(|(_, _, kind, health)| **kind == NanobotType::Defender && health.current > 0)
-        .map(|(transform, member, ..)| (world_to_cell(transform.translation.truncate()), member.0))
-        .collect::<HashSet<_>>();
+    {
+        *defended
+            .entry((world_to_cell(transform.translation.truncate()), member.0))
+            .or_default() += 1;
+    }
 
     let mut swarms = inputs.swarms.iter().collect::<Vec<_>>();
     swarms.sort_unstable_by_key(|(_, id)| **id);
@@ -600,12 +605,14 @@ pub fn power_auto_creation_system(
         };
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
-        let contested = |cell| {
-            held_by_other(cell)
-                || defended
-                    .iter()
-                    .any(|&(defended, defender)| defended == cell && defender != swarm)
+        let hostile_defenders = |cell| {
+            defended
+                .iter()
+                .filter(|&(&(defended, defender), _)| defended == cell && defender != swarm)
+                .map(|(_, &count)| count)
+                .sum::<u32>()
         };
+        let contested = |cell| held_by_other(cell) || hostile_defenders(cell) > 0;
         let objective = root.and_then(|(root, _)| {
             let tick = elapsed_fixed_ticks(&time);
             let mut pending = super::claims::pending_cells(&grid, ground, swarm);
@@ -648,6 +655,7 @@ pub fn power_auto_creation_system(
                 objective.map(|(cell, muster)| Objective {
                     cell,
                     contested: contested(cell),
+                    hostile_defenders: hostile_defenders(cell),
                     muster,
                 }),
             );

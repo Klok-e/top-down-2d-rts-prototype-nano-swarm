@@ -10,7 +10,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
         NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
         PowerStation, RegionalAllocationPlugin, ResolvedCombatFact, Root, Structure, StructureKind,
-        Swarm, SwarmBundle, SwarmId, SwarmMember, nav_cell_center, world_to_cell,
+        Swarm, SwarmBundle, SwarmId, SwarmMember, WaveMember, nav_cell_center, world_to_cell,
     },
     navigation::{BODY_RADIUS, CELL_WIDTH},
     reachability::SwarmReachabilityMap,
@@ -58,6 +58,12 @@ impl Scene {
             Self::BenchBattle => 6.0,
         };
         (Vec2::new(0.0, y) + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE
+    }
+
+    /// Where the opponent's army meets the player's Wave in the standard
+    /// variant: the player's army's centre.
+    pub fn fight_center(self) -> Vec2 {
+        self.center() - Vec2::X * self.offset()
     }
 
     fn offset(self) -> f32 {
@@ -145,7 +151,9 @@ fn hold_block(
 }
 
 /// Spawn two armies of Defenders, each standing on ground the other swarm
-/// holds, so each army is a Threat to the other side and both close in.
+/// holds. The player's army is out in a Wave, so it acts on every hostile
+/// Nanobot, and the opponent's answers it as a Threat and fights it wherever
+/// they meet.
 pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
     let opponent = world
         .query_filtered::<&SwarmId, With<OpponentSwarm>>()
@@ -193,7 +201,7 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
             let radius = 44.0 * (index + 0.5).sqrt();
             let angle = index * 2.399_963;
             let position = center + Vec2::from_angle(angle) * radius;
-            world.spawn((
+            let mut defender = world.spawn((
                 NanobotBundle {
                     nanobot_type: NanobotType::Defender,
                     health,
@@ -203,6 +211,12 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
                 Commitment::Idle,
                 Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
             ));
+            if swarm == SwarmId::PLAYER {
+                defender.insert(WaveMember {
+                    muster: world_to_cell(center),
+                    returning_to: None,
+                });
+            }
         }
     }
 }

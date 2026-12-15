@@ -212,7 +212,7 @@ pub fn defender_retreat_system(
 
         if let Some(mut rout) = rout {
             if tick.saturating_sub(rout.started_tick) >= u64::from(tuning.combat.rout_min_ticks)
-                && !engagements.hostile_near(position, swarm, 2.0 * radius)
+                && !engagements.acted_on_near(entity, 2.0 * radius)
             {
                 commands
                     .entity(entity)
@@ -232,7 +232,7 @@ pub fn defender_retreat_system(
         }
 
         if engaged {
-            if engagements.outnumbered(position, swarm, radius, tuning.combat.rout_ratio) {
+            if engagements.outnumbered(entity, radius, tuning.combat.rout_ratio) {
                 let ticks = understrength_ticks.entry(entity).or_default();
                 *ticks = ticks.saturating_add(1);
                 if *ticks >= tuning.combat.rout_confirm_ticks {

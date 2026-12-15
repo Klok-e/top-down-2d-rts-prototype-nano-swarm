@@ -367,10 +367,22 @@ impl DefenderIndex {
     }
 
     /// Whether any Defender outside `swarm` is within `radius`.
+    #[cfg(test)]
     pub(super) fn any_hostile(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
+        self.any_hostile_where(position, swarm, radius, &|_| true)
+    }
+
+    /// [`Self::any_hostile`] among the hostiles `admits` accepts.
+    pub(super) fn any_hostile_where(
+        &self,
+        position: Vec2,
+        swarm: SwarmId,
+        radius: f32,
+        admits: &dyn Fn(&EngagementDefender) -> bool,
+    ) -> bool {
         let within = self.within(position, radius, self.coarse_radius(radius));
         self.visit_near(position, radius, |candidate| {
-            if candidate.swarm != swarm && within(candidate) {
+            if candidate.swarm != swarm && within(candidate) && admits(self.defender(candidate)) {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -382,12 +394,25 @@ impl DefenderIndex {
     /// The closest Defender outside `swarm` that a coarse scan of `coarse_radius`
     /// buckets keeps within `radius`, with its squared distance. Equal distances
     /// break by combat key, then by the coarse scan's visiting order.
+    #[cfg(test)]
     pub(super) fn nearest_hostile(
         &self,
         position: Vec2,
         swarm: SwarmId,
         radius: f32,
         coarse_radius: Option<i32>,
+    ) -> Option<(f32, &EngagementDefender)> {
+        self.nearest_hostile_where(position, swarm, radius, coarse_radius, &|_| true)
+    }
+
+    /// [`Self::nearest_hostile`] among the hostiles `admits` accepts.
+    pub(super) fn nearest_hostile_where(
+        &self,
+        position: Vec2,
+        swarm: SwarmId,
+        radius: f32,
+        coarse_radius: Option<i32>,
+        admits: &dyn Fn(&EngagementDefender) -> bool,
     ) -> Option<(f32, &EngagementDefender)> {
         let within = self.within(
             position,
@@ -396,7 +421,7 @@ impl DefenderIndex {
         );
         let mut best: Option<(f32, Candidate)> = None;
         let consider = |best: &mut Option<(f32, Candidate)>, candidate: &Candidate| {
-            if candidate.swarm == swarm || !within(candidate) {
+            if candidate.swarm == swarm || !within(candidate) || !admits(self.defender(candidate)) {
                 return;
             }
             let distance = position.distance_squared(candidate.position);
@@ -539,6 +564,38 @@ impl DefenderIndex {
         for candidate in matches {
             if candidate.swarm != swarm {
                 hostile += candidate.strength;
+            } else if !candidate.routing {
+                friendly += candidate.strength;
+            }
+        }
+        hostile > 0.0 && ((friendly / hostile) as f32) < ratio
+    }
+
+    /// [`Self::outnumbered`] counting only the hostiles `admits` accepts, summed
+    /// exactly as the coarse scan orders Defenders.
+    pub(super) fn outnumbered_where(
+        &self,
+        position: Vec2,
+        swarm: SwarmId,
+        radius: f32,
+        ratio: f32,
+        admits: &dyn Fn(&EngagementDefender) -> bool,
+    ) -> bool {
+        let within = self.within(position, radius, self.coarse_radius(radius));
+        let mut matches = Vec::new();
+        self.visit_near(position, radius, |candidate| {
+            if within(candidate) {
+                matches.push(*candidate);
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        matches.sort_unstable_by(coarse_order);
+        let (mut friendly, mut hostile) = (0.0, 0.0);
+        for candidate in matches {
+            if candidate.swarm != swarm {
+                if admits(self.defender(&candidate)) {
+                    hostile += candidate.strength;
+                }
             } else if !candidate.routing {
                 friendly += candidate.strength;
             }
@@ -804,6 +861,8 @@ mod tests {
             strength,
             routing: false,
             evacuating: false,
+            actor: None,
+            hostile: None,
         }
     }
 

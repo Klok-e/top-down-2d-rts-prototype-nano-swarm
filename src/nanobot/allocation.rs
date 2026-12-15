@@ -18,7 +18,9 @@ use crate::resources::ResourceKind;
 pub use allocator::*;
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
-pub use garrisons::{DefenderRoles, DefenderTargets, GarrisonPost, garrisoned_cells, is_gathered};
+pub use garrisons::{
+    DefenderRoles, DefenderStanding, DefenderTargets, GarrisonPost, garrisoned_cells,
+};
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;

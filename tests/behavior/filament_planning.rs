@@ -113,6 +113,7 @@ fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_objectives_c
         Some(Objective {
             cell: EAST,
             contested: false,
+            hostile_defenders: 0,
             muster: HOME
         })
     );
@@ -208,6 +209,7 @@ fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
         Some(Objective {
             cell: EAST,
             contested: true,
+            hostile_defenders: 0,
             muster: HOME
         }),
         "the held claim is the Objective and is contested"
@@ -233,6 +235,7 @@ fn a_hostile_defender_contests_the_objective_without_stopping_growth() {
         Some(Objective {
             cell: EAST,
             contested: true,
+            hostile_defenders: 1,
             muster: HOME
         })
     );

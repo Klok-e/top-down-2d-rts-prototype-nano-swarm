@@ -300,6 +300,7 @@ mod tests {
         let objective = Objective {
             cell: IVec2::new(3, 2),
             contested: true,
+            hostile_defenders: 0,
             muster: IVec2::new(2, 2),
         };
         let mut objectives = Objectives::default();

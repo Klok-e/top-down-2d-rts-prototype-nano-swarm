@@ -50,6 +50,8 @@ mod hauler_corridor;
 mod held_ground;
 #[path = "behavior/held_ground_buff.rs"]
 mod held_ground_buff;
+#[path = "behavior/hostiles_acted_on.rs"]
+mod hostiles_acted_on;
 #[path = "behavior/idle_spread.rs"]
 mod idle_spread;
 #[path = "behavior/intent_brush.rs"]

@@ -19,8 +19,9 @@ use crate::{
     ai::get_world_from_zone,
     intent::IntentGrid,
     nanobot::{
-        CombatIdentity, DefenderRout, GarrisonPost, Health, HeldGround, Nanobot, NanobotType,
-        Objectives, SwarmId, SwarmMember, combat_key, pending_cells, world_to_cell,
+        CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
+        NanobotType, Objective, Objectives, SwarmId, SwarmMember, combat_key, pending_cells,
+        world_to_cell,
     },
     tuning::{Tuning, elapsed_fixed_ticks},
 };
@@ -114,6 +115,50 @@ pub fn wave_target(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId, tunin
 /// `ready_fraction`, rounded up, and at least one Defender.
 pub fn ready_count(target: u32, ready_fraction: f32) -> u32 {
     ((target as f32 * ready_fraction).ceil() as u32).max(1)
+}
+
+/// What a Wave for a contested Objective asks of the Reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaveNeeds {
+    /// The Reserve target: the Wave target, or the odds if greater, at most
+    /// `wave_cap`.
+    pub reserve: u32,
+    /// The gathered count that sets a new Wave out: the ready count of the
+    /// Wave target, or the odds if greater.
+    pub ready: u32,
+    /// Whether the Reserve can reach `ready`: the odds need no more than
+    /// `wave_cap`.
+    pub reachable: bool,
+}
+
+impl WaveNeeds {
+    /// The needs of a Wave with `wave_target`, against `hostile_defenders`
+    /// standing in its Objective: the odds are `wave_odds` times them,
+    /// rounded up.
+    pub fn of(wave_target: u32, hostile_defenders: u32, tuning: &Tuning) -> Self {
+        let combat = &tuning.combat;
+        let odds = (hostile_defenders as f32 * combat.wave_odds).ceil() as u32;
+        Self {
+            reserve: wave_target.max(odds).min(combat.wave_cap),
+            ready: ready_count(wave_target, combat.wave_ready_fraction).max(odds),
+            reachable: odds <= combat.wave_cap,
+        }
+    }
+
+    /// The needs of `swarm`'s Wave for `objective`.
+    pub fn for_objective(
+        grid: &IntentGrid,
+        ground: &HeldGround,
+        swarm: SwarmId,
+        objective: Objective,
+        tuning: &Tuning,
+    ) -> Self {
+        Self::of(
+            wave_target(grid, ground, swarm, tuning),
+            objective.hostile_defenders,
+            tuning,
+        )
+    }
 }
 
 /// A Wave is broken once fewer than half of the Defenders that have set out
@@ -234,12 +279,18 @@ pub(super) fn wave_system(
                     defenders.wave.push(out);
                 }
             }
-            None if posted || routing => {}
             None => {
-                let objective = objectives
-                    .as_deref()
-                    .and_then(|objectives| objectives.get(swarm));
-                if objective.is_some_and(|objective| world_to_cell(position) == objective.muster) {
+                let standing = DefenderStanding {
+                    posted,
+                    out: false,
+                    routing,
+                    position,
+                };
+                if standing.is_gathered(
+                    objectives
+                        .as_deref()
+                        .and_then(|objectives| objectives.get(swarm)),
+                ) {
                     defenders.gathered.push(entity);
                 }
             }
@@ -324,10 +375,9 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                Some(ready_count(
-                    wave_target(&grid, ground, swarm, &tuning),
-                    tuning.combat.wave_ready_fraction,
-                ))
+                // An attack whose odds need more than wave_cap waits.
+                let needs = WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning);
+                needs.reachable.then_some(needs.ready)
             }
             None => None,
         });

@@ -26,6 +26,7 @@ use std::path::Path;
 use libtest_mimic::{Arguments, Conclusion, Failed, Trial};
 
 mod background_terrain;
+mod border_garrisons;
 mod brush_feedback;
 mod build_zone_placement;
 mod combat_presentation;
@@ -222,6 +223,10 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("build_zone_placement", || {
             run(build_zone_placement::build_zone_placement)
+        })
+        .with_ignored_flag(true),
+        Trial::test("border_garrisons", || {
+            run(border_garrisons::border_garrisons)
         })
         .with_ignored_flag(true),
         Trial::test("held_ground_buff", || {

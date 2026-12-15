@@ -31,10 +31,10 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        DefenderRoles, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand,
-        ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
-        WaveMember, Waves, claimed_cells, pending_cells,
+        DefenderRoles, DefenderRout, DefenderStanding, GarrisonPost, GatherQuotas, HaulQuotas,
+        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
+        SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1195,20 +1195,24 @@ fn collect_agent_state(
             &NanobotType,
             Option<&Health>,
             &Transform,
-            Option<&GarrisonPost>,
+            Has<GarrisonPost>,
             Has<WaveMember>,
+            Has<DefenderRout>,
         ), With<Nanobot>>();
         query
             .iter(world)
             .filter(|(_, kind, health, ..)| {
                 **kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0)
             })
-            .map(|(member, _, _, transform, post, out)| {
+            .map(|(member, _, _, transform, posted, out, routing)| {
                 (
                     member.0,
-                    transform.translation.truncate(),
-                    post.copied(),
-                    out,
+                    DefenderStanding {
+                        posted,
+                        out,
+                        routing,
+                        position: transform.translation.truncate(),
+                    },
                 )
             })
             .collect::<Vec<_>>()
@@ -1270,8 +1274,8 @@ fn collect_agent_state(
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
         let objective = objectives.and_then(|objectives| objectives.get(id));
         let mut roles = DefenderRoles::default();
-        for (_, position, post, out) in defenders.iter().filter(|(swarm, ..)| *swarm == id) {
-            roles.count(objective, post.as_ref(), *out, *position);
+        for (_, standing) in defenders.iter().filter(|(swarm, _)| *swarm == id) {
+            roles.count(objective, *standing);
         }
         let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
         serde_json::json!({

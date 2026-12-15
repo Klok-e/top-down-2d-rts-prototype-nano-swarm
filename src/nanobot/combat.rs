@@ -6,9 +6,11 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
 
 use crate::nanobot::{
-    CombatIdentity, CombatIdentityPlugin, Health, HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm,
-    Structure, StructureKind, Swarm, SwarmId, SwarmMember, combat_key, effective_attack,
-    effective_defense,
+    CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround, HeldGroundBuff,
+    Nanobot, NanobotType, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
+    WaveMember, Waves,
+    acts_on::{Actor, Hostile, acts_on},
+    combat_key, effective_attack, effective_defense, world_to_cell,
 };
 use crate::spatial::PackedSpatialBuckets;
 use crate::structure_sprites::StructureVisual;
@@ -87,6 +89,9 @@ struct Combatant {
     kind: NanobotType,
     buffed: bool,
     cooldown: Option<DefenderAttackCooldown>,
+    /// Out in a Wave, returning members included.
+    wave: bool,
+    answering: Option<Entity>,
 }
 
 impl Combatant {
@@ -150,6 +155,25 @@ impl CombatTarget {
         match self {
             Self::Nanobot(target) => target.position,
             Self::Structure(target) => target.position,
+        }
+    }
+
+    /// The target as the rule of which hostiles a Defender acts on sees it.
+    fn hostile(self, ground: &HeldGround) -> Hostile {
+        let cell = world_to_cell(self.position());
+        let (structure, wave_defender) = match self {
+            Self::Nanobot(target) => (false, target.kind == NanobotType::Defender && target.wave),
+            Self::Structure(_) => (true, false),
+        };
+        Hostile {
+            entity: match self {
+                Self::Nanobot(target) => target.entity,
+                Self::Structure(target) => target.entity,
+            },
+            cell,
+            holder: ground.holder(cell),
+            structure,
+            wave_defender,
         }
     }
 
@@ -253,6 +277,7 @@ pub fn defender_combat_system(
                 Has<HeldGroundBuff>,
                 Option<&mut DefenderAttackCooldown>,
                 Option<&CombatIdentity>,
+                (Has<WaveMember>, Option<&DefenderResponse>),
             ),
             With<Nanobot>,
         >,
@@ -268,9 +293,12 @@ pub fn defender_combat_system(
         Query<&mut Structure>,
     )>,
     swarms: Query<&SwarmId, With<Swarm>>,
+    (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
     mut commands: Commands,
-    mut facts: MessageWriter<ResolvedCombatFact>,
-    mut counters: Option<ResMut<BattleCounters>>,
+    (mut facts, mut counters): (
+        MessageWriter<ResolvedCombatFact>,
+        Option<ResMut<BattleCounters>>,
+    ),
 ) {
     let tick = fixed_time.as_deref().map_or(0, elapsed_fixed_ticks);
     let snapshot = combatants
@@ -278,14 +306,18 @@ pub fn defender_combat_system(
         .iter()
         .filter(|(_, _, _, _, health, ..)| health.current > 0)
         .map(
-            |(entity, transform, member, kind, _, buffed, cooldown, identity)| Combatant {
-                entity,
-                key: combat_key(entity, identity),
-                position: transform.translation.truncate(),
-                swarm: member.0,
-                kind: *kind,
-                buffed,
-                cooldown: cooldown.copied(),
+            |(entity, transform, member, kind, _, buffed, cooldown, identity, (wave, response))| {
+                Combatant {
+                    entity,
+                    key: combat_key(entity, identity),
+                    position: transform.translation.truncate(),
+                    swarm: member.0,
+                    kind: *kind,
+                    buffed,
+                    cooldown: cooldown.copied(),
+                    wave,
+                    answering: response.map(|response| response.target),
+                }
             },
         )
         .collect::<Vec<_>>();
@@ -339,6 +371,22 @@ pub fn defender_combat_system(
             .flatten()
             .copied()
             .filter(|target| target.swarm() != attacker.swarm)
+            .filter(|target| {
+                ground.as_deref().is_none_or(|ground| {
+                    acts_on(
+                        Actor {
+                            swarm: attacker.swarm,
+                            wave: attacker.wave,
+                            objective: waves
+                                .as_deref()
+                                .and_then(|waves| waves.out(attacker.swarm))
+                                .map(|wave| wave.objective),
+                            answering: attacker.answering,
+                        },
+                        target.hostile(ground),
+                    )
+                })
+            })
             .filter_map(|target| {
                 let distance = attacker.position.distance_squared(target.position());
                 (distance <= range_squared).then_some((distance, target))
@@ -410,7 +458,7 @@ pub fn defender_combat_system(
         let mut attackers = combatants.p0();
         cooldown_updates.sort_unstable_by_key(|(key, ..)| *key);
         for (_, entity, cooldown) in cooldown_updates {
-            if let Ok((.., Some(mut current), _)) = attackers.get_mut(entity) {
+            if let Ok((.., Some(mut current), _, _)) = attackers.get_mut(entity) {
                 *current = cooldown;
             } else {
                 commands.entity(entity).insert(cooldown);

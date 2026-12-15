@@ -13,9 +13,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Commitment, DefenderRoles, DefenderTargets, GarrisonPost, Health, HeldGround, Nanobot,
-        NanobotBundle, NanobotType, Objective, Objectives, SwarmId, SwarmMember, VelocityComponent,
-        Wave, WaveMember, Waves,
+        Commitment, DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost,
+        Health, HeldGround, Nanobot, NanobotBundle, NanobotType, Objective, Objectives, SwarmId,
+        SwarmMember, VelocityComponent, Wave, WaveMember, Waves,
     },
     objective_markers::{MarkerKind, ObjectiveMarker, ObjectiveState},
     session::SessionRules,
@@ -97,18 +97,27 @@ fn wave_out(world: &World) -> Option<Wave> {
 fn settled(world: &mut World) -> bool {
     let objective = objective(world);
     let mut roles = DefenderRoles::default();
-    for (kind, member, transform, post, out) in world
+    for (kind, member, transform, posted, out, routing) in world
         .query_filtered::<(
             &NanobotType,
             &SwarmMember,
             &Transform,
-            Option<&GarrisonPost>,
+            Has<GarrisonPost>,
             Has<WaveMember>,
+            Has<DefenderRout>,
         ), With<Nanobot>>()
         .iter(world)
     {
         if *kind == NanobotType::Defender && member.0 == SwarmId::PLAYER {
-            roles.count(objective, post, out, transform.translation.truncate());
+            roles.count(
+                objective,
+                DefenderStanding {
+                    posted,
+                    out,
+                    routing,
+                    position: transform.translation.truncate(),
+                },
+            );
         }
     }
     let owed = DefenderTargets::of(

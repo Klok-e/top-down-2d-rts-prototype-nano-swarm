@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        DefenderResponse, DefenderRout, DirectMovementComponent, GarrisonPost, Health, NanobotType,
-        Objectives, PopulationDemand, PopulationDemandPlugin, SwarmId, SwarmMember, is_gathered,
-        world_to_cell,
+        DefenderResponse, DefenderRout, DefenderStanding, DirectMovementComponent, GarrisonPost,
+        Health, NanobotType, Objectives, PopulationDemand, PopulationDemandPlugin, SwarmId,
+        SwarmMember, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -435,7 +435,15 @@ fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
             EAST,
             "the Reserve waits in the Muster Cell"
         );
-        assert!(is_gathered(Some(found), None, false, position));
+        assert!(
+            DefenderStanding {
+                posted: false,
+                out: false,
+                routing: false,
+                position
+            }
+            .is_gathered(Some(found))
+        );
     }
 }
 
