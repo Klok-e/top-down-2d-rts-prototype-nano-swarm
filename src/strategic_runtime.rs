@@ -19,10 +19,11 @@ use crate::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        DefenderRout, Filament, GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome,
-        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure,
-        PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, RegionalAllocationSet,
-        Root, Structure, Swarm, SwarmId, SwarmMember, is_powered,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
+        GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType,
+        Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerNetworks,
+        PowerStation, ProductionFacility, RegionalAllocationSet, Root, Structure, Swarm, SwarmId,
+        SwarmMember, WaveMember, Waves, is_powered,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -254,6 +255,7 @@ fn strategic_intent_system(
             &Health,
             Has<HeldGroundBuff>,
             Has<DefenderRout>,
+            (Has<GarrisonPost>, Has<WaveMember>),
         ),
         With<Nanobot>,
     >,
@@ -278,7 +280,7 @@ fn strategic_intent_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, networks, ground, objectives): (
+    (ledger, gather_quotas, demand, outcome, driver, networks, ground, objectives, waves): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
@@ -287,6 +289,7 @@ fn strategic_intent_system(
         Option<Res<PowerNetworks>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
+        Option<Res<Waves>>,
     ),
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
@@ -312,18 +315,39 @@ fn strategic_intent_system(
         return;
     }
 
+    let objective_of = |swarm: SwarmId| {
+        objectives
+            .as_ref()
+            .and_then(|objectives| objectives.get(swarm))
+    };
+    // Counted as agent control counts them.
+    let mut defender_roles = BTreeMap::<SwarmId, DefenderRoles>::new();
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(entity, member, kind, transform, health, buffed, routing)| BotState {
-                id: entity.to_bits(),
-                owner: member.0,
-                kind: *kind,
-                position: transform.translation.truncate(),
-                health: health.current,
-                max_health: health.max,
-                buffed,
-                available: !routing,
+            |(entity, member, kind, transform, health, buffed, routing, (posted, out))| {
+                let position = transform.translation.truncate();
+                if *kind == NanobotType::Defender && health.current > 0 {
+                    defender_roles.entry(member.0).or_default().count(
+                        objective_of(member.0),
+                        DefenderStanding {
+                            posted,
+                            out,
+                            routing,
+                            position,
+                        },
+                    );
+                }
+                BotState {
+                    id: entity.to_bits(),
+                    owner: member.0,
+                    kind: *kind,
+                    position,
+                    health: health.current,
+                    max_health: health.max,
+                    buffed,
+                    available: !routing,
+                }
             },
         )
         .collect();
@@ -416,11 +440,18 @@ fn strategic_intent_system(
                     .as_ref()
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
-            objective: objectives
-                .as_ref()
-                .and_then(|objectives| objectives.get(*id))
-                .map(|objective| objective.cell),
+            objective: objective_of(*id),
             root_health: root_health.get(id).copied().unwrap_or_default(),
+            defenders: defender_roles.get(id).copied().unwrap_or_default(),
+            wave_ready: DefenderTargets::of(
+                &grid,
+                ground.as_deref(),
+                objective_of(*id),
+                waves.as_deref(),
+                *id,
+                &tuning,
+            )
+            .wave_ready,
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
