@@ -1283,3 +1283,66 @@ fn an_objective_held_by_structures_or_a_garrison_of_four_keeps_the_old_ready_cou
     // With only the opponent's structures in it, see
     // a_wave_for_one_claimed_enemy_cell_sets_out_at_three_quarters_of_wave_min.
 }
+
+fn posts(app: &mut App) -> Vec<(Entity, Option<IVec2>)> {
+    let world = app.world_mut();
+    let mut posts = world
+        .query::<(Entity, &NanobotType, &SwarmMember, Option<&GarrisonPost>)>()
+        .iter(world)
+        .filter(|(_, kind, member, _)| {
+            **kind == NanobotType::Defender && member.0 == SwarmId::PLAYER
+        })
+        .map(|(entity, .., post)| (entity, post.map(|post| post.cell)))
+        .collect::<Vec<_>>();
+    posts.sort_by_key(|(entity, _)| *entity);
+    posts
+}
+
+#[test]
+fn a_reserve_the_odds_drew_keeps_its_defenders_while_the_objective_is_clear() {
+    let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
+    tuning(&mut app).combat.wave_min = 4;
+    // Four hostile Defenders raise the Reserve target from four to six.
+    let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    garrisons(&mut app, [4, 4, 4], true);
+    advance(&mut app, 2);
+    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    let drawn = posts(&mut app);
+    for hostile in hostiles {
+        app.world_mut().despawn(hostile);
+    }
+    until_contested(&mut app, false, 600);
+    advance(&mut app, 10);
+    assert_eq!(
+        posts(&mut app),
+        drawn,
+        "the clear Objective returns nothing"
+    );
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    advance(&mut app, 10);
+    assert_eq!(posts(&mut app), drawn, "and the next contest draws nothing");
+}
+
+#[test]
+fn returning_members_count_toward_wave_cap() {
+    let Scene { mut app, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_cap = 8;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    stationary_in(&mut app, MUSTER, 4);
+    app.update();
+    assert_eq!(out(&mut app).len(), 4);
+    // Four members of an earlier Wave, still returning, bring it to wave_cap.
+    for member in stationary_in(&mut app, WEST, 4) {
+        app.world_mut().entity_mut(member).insert(WaveMember {
+            muster: MUSTER,
+            returning_to: Some(MUSTER),
+        });
+    }
+    stationary_in(&mut app, MUSTER, 4);
+    advance(&mut app, 5);
+    assert_eq!(out(&mut app).len(), 4, "no group joins at wave_cap");
+}

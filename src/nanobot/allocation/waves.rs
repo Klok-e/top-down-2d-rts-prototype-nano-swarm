@@ -376,7 +376,9 @@ pub(super) fn wave_system(
             None => None,
         });
         let wave_out = waves.out.contains_key(&swarm);
-        let capped = defenders.wave.len() as u32 >= tuning.combat.wave_cap;
+        // Returning members stay out in the Wave for every rule.
+        let capped =
+            (defenders.wave.len() + defenders.returning.len()) as u32 >= tuning.combat.wave_cap;
         if let (Some(objective), Some(ready)) = (objective, ready)
             && gathered >= ready
             && !(wave_out && capped)

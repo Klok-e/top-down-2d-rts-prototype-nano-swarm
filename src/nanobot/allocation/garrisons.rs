@@ -180,10 +180,11 @@ impl PostCandidate {
 }
 
 /// From the time its Objective is contested until that Objective ends, a
-/// swarm's Reserve comes first, up to `target`, what the Wave can still take:
-/// no vacancy takes a Reserve Defender below it, and if `draw`, while the
-/// Objective is contested, Garrisons above `floor` give Defenders to it,
-/// nearest the Muster Cell `muster` first.
+/// swarm's Reserve comes first, up to `target`, what the Wave can still take.
+/// While the Objective is contested (`draw`), no vacancy takes a Reserve
+/// Defender below the target and Garrisons above `floor` give Defenders to
+/// it, nearest the Muster Cell `muster` first; while it is clear, no vacancy
+/// takes a Reserve Defender at all.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReserveFirst {
     pub target: usize,
@@ -263,8 +264,13 @@ pub(crate) fn review_posts(
             reserve += 1;
         }
     }
-    // The Reserve Defenders a vacancy may take.
-    let mut spare = reserve.saturating_sub(reserve_first.map_or(0, |first| first.target));
+    // The Reserve Defenders a vacancy may take: while the Objective is
+    // clear, none, so the Reserve keeps what it has until the Objective ends.
+    let mut spare = match reserve_first {
+        Some(first) if !first.draw => 0,
+        Some(first) => reserve.saturating_sub(first.target),
+        None => reserve,
+    };
     let emptiest = |garrisons: &HashMap<IVec2, Vec<usize>>| {
         owed.iter()
             .copied()
@@ -717,7 +723,7 @@ mod tests {
             target: 2,
             floor: 4,
             muster: IVec2::new(1, 1),
-            draw: false,
+            draw: true,
         };
         let mut defenders = posted(&owed, &[3]);
         defenders.push(defender(10, at(IVec2::new(1, 1)), None));
@@ -732,5 +738,15 @@ mod tests {
         let posts = review_posts(&owed, &defenders, 4, Some(first));
         assert_eq!(counts(&owed, &posts), [4]);
         assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 2);
+        let clear = ReserveFirst {
+            draw: false,
+            ..first
+        };
+        let posts = review_posts(&owed, &defenders, 4, Some(clear));
+        assert_eq!(
+            counts(&owed, &posts),
+            [3],
+            "a clear Objective keeps them all"
+        );
     }
 }
