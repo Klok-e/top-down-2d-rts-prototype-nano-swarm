@@ -201,6 +201,12 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                 app.add_systems(Update, sink_stockpile_demand_system);
             }
             PlannedKind::ProductionFacility => {
+                // The claim asks for Defenders.
+                app.world_mut().resource_mut::<IntentGrid>().paint(
+                    IVec2::ZERO,
+                    IntentKind::Defend,
+                    swarm,
+                );
                 app.add_plugins(PopulationDemandPlugin)
                     .init_resource::<ProductionPressure>()
                     .add_systems(Update, production_facility_auto_creation_system);

@@ -46,7 +46,7 @@ use super::{
     Charger, Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember,
-    claims::{Objective, Objectives, choose_objective},
+    claims::{Objective, Objectives, choose_objective, muster_cell},
     components::Health,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
@@ -583,33 +583,36 @@ pub fn power_auto_creation_system(
             reuse: &reusable,
         };
 
+        let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let objective = root.and_then(|(root, _)| {
             let pending = super::claims::pending_cells(&grid, ground, swarm);
-            let live_ground = |cell| ground.is_live_ground(cell, swarm);
             let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
             let current = objectives
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm))
                 .map(|objective| objective.cell);
-            choose_objective(
+            let cell = choose_objective(
                 current,
                 &candidates,
                 |cell| ground.was_lost_by(cell, swarm),
                 root.center,
-            )
+            )?;
+            Some((cell, muster_cell(cell, live_ground, root.center)?))
         });
         if let Some(objectives) = objectives.as_deref_mut() {
             objectives.set(
                 swarm,
-                objective.map(|cell| Objective {
+                objective.map(|(cell, muster)| Objective {
                     cell,
                     contested: held_by_other(cell)
                         || defended
                             .iter()
                             .any(|&(defended, defender)| defended == cell && defender != swarm),
+                    muster,
                 }),
             );
         }
+        let objective = objective.map(|(cell, _)| cell);
 
         let mut station_planned = station_plans.contains(&swarm);
         for (component, group) in groups.iter().enumerate() {

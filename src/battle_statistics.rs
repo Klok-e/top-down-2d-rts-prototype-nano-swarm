@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
     nanobot::{
-        Cargo, Charge, Charger, Filament, GatherQuotas, HaulQuotas, Health, HeldGround,
-        MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure,
+        Cargo, Charge, Charger, Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health,
+        HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure,
         PowerNetworks, PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
         SwarmEliminationState, SwarmId, SwarmMember, WithinChargerRadius, claimed_cells,
-        is_powered, pending_cells, world_to_cell,
+        is_gathered, is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -295,6 +295,17 @@ pub struct SwarmSample {
     pub objective: Option<[i32; 2]>,
     #[serde(default)]
     pub objective_contested: bool,
+    /// The Muster Cell's Intent Grid cell, while there is an Objective.
+    #[serde(default)]
+    pub muster_cell: Option<[i32; 2]>,
+    /// Living Defenders posted to Garrisons, in the Reserve, and of the
+    /// Reserve gathered in the Muster Cell.
+    #[serde(default)]
+    pub garrison_defenders: u64,
+    #[serde(default)]
+    pub reserve_defenders: u64,
+    #[serde(default)]
+    pub gathered_defenders: u64,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -614,6 +625,10 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "pending_cells": s.pending_cells,
                 "objective": s.objective,
                 "objective_contested": s.objective_contested,
+                "muster_cell": s.muster_cell,
+                "garrison_defenders": s.garrison_defenders,
+                "reserve_defenders": s.reserve_defenders,
+                "gathered_defenders": s.gathered_defenders,
                 "charger_plans_started": c.charger_plans_started,
                 "chargers_built": c.chargers_built,
                 "power_stations_built": c.power_stations_built,
@@ -732,17 +747,17 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(plan.minerals());
         }
     }
-    for (owner, kind, charge, cargo, health, in_radius) in world
-        .query_filtered::<(
-            &SwarmMember,
-            &NanobotType,
-            Option<&Charge>,
-            Option<&Cargo>,
-            Option<&Health>,
-            Has<WithinChargerRadius>,
-        ), With<Nanobot>>()
-        .iter(world)
-    {
+    let mut nanobots = world.query_filtered::<(
+        &SwarmMember,
+        &NanobotType,
+        Option<&Charge>,
+        Option<&Cargo>,
+        Option<&Health>,
+        Has<WithinChargerRadius>,
+        (&Transform, Option<&GarrisonPost>),
+    ), With<Nanobot>>();
+    let objectives = world.get_resource::<Objectives>();
+    for (owner, kind, charge, cargo, health, in_radius, (transform, post)) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -762,6 +777,17 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 }
                 s.charged_defenders += u64::from(charge.is_some_and(Charge::is_charged));
                 s.defenders_within_charger_radius += u64::from(in_radius);
+                if post.is_some() {
+                    s.garrison_defenders += 1;
+                } else {
+                    s.reserve_defenders += 1;
+                }
+                let objective = objectives.and_then(|objectives| objectives.get(owner.0));
+                s.gathered_defenders += u64::from(is_gathered(
+                    objective,
+                    post,
+                    transform.translation.truncate(),
+                ));
             }
         }
     }
@@ -822,6 +848,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         if let Some(objective) = objectives.and_then(|objectives| objectives.get(swarm_id)) {
             swarm.objective = Some([objective.cell.x, objective.cell.y]);
             swarm.objective_contested = objective.contested;
+            swarm.muster_cell = Some([objective.muster.x, objective.muster.y]);
         }
         swarm.unpowered_facility_seconds =
             swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;

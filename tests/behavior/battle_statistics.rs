@@ -623,7 +623,11 @@ fn battle_samples_measure_unfunded_demand_and_charged_defenders_per_swarm() {
             charge.current = 0.0;
         }
     }
-    for x in 0..8 {
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_size = 1;
+    for x in 0..4 {
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 0),
             IntentKind::Defend,
@@ -1479,7 +1483,7 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
         intent::{IntentGrid, IntentKind},
-        nanobot::{PowerPlugin, nav_cell_center},
+        nanobot::{GarrisonPost, PowerPlugin, nav_cell_center},
     };
 
     let mut app = common::minimal_app();
@@ -1511,6 +1515,22 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     assert_eq!(row["pending_cells"], 1);
     assert_eq!(row["objective"], serde_json::json!([2, 0]));
     assert_eq!(row["objective_contested"], false);
+    assert_eq!(row["muster_cell"], serde_json::json!([1, 0]));
+
+    let posted = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    app.world_mut()
+        .entity_mut(posted)
+        .insert(GarrisonPost { cell: IVec2::ZERO });
+    common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::X));
+    common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["garrison_defenders"], 1);
+    assert_eq!(row["reserve_defenders"], 2);
+    assert_eq!(
+        row["gathered_defenders"], 1,
+        "the Reserve Defender in the Muster Cell"
+    );
 
     app.world_mut().despawn(link);
     advance(&mut app, 60);

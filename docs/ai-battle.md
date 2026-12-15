@@ -108,6 +108,8 @@ Power and Charge fields are recorded for each swarm.
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
+| `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
+| `garrison_defenders`, `reserve_defenders`, `gathered_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, and of the Reserve gathered in the Muster Cell, at sample time. |
 | `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
 | `defenders_within_charger_radius` | Living Defenders receiving the defense bonus from an operational, powered friendly Charger at sample time. Each Defender counts once. |
 | `charged_defenders` | Living Defenders with any Charge remaining at sample time. |

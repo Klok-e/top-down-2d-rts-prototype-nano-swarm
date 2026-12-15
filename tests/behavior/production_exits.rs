@@ -15,10 +15,14 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     };
     let mut app = common::sim_app_with_production();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 0.;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().resource_mut::<IntentGrid>().paint(
         IVec2::new(2, 2),
-        IntentKind::Corridor,
+        IntentKind::Defend,
         SwarmId::PLAYER,
     );
     let retained = app

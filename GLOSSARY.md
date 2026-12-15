@@ -28,16 +28,12 @@ _Avoid_: Unit, soldier, worker
 A swarm-owned spatial region inside its Swarm-Reachable Map that expresses what kind of work should happen there. Intent is binary per swarm, kind, and location: painting adds only that swarm's orders, erasing removes only its orders, and combat never captures or erases them; unowned paint does not exist. Brushes skip unreachable cells, while programmatic attempts to create them are rejected.
 _Avoid_: Group zone, activity zone, command area
 
-**Swarm Tile**:
-A cell containing at least one intent layer owned by a swarm. Independent paint of the same or different kinds can make the cell territory for multiple swarms, counting once for each swarm.
-_Avoid_: Visible intent cell, occupied cell, shared intent cell
-
 **Threat**:
-A hostile nanobot or structure physically present on a Swarm Tile. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority.
+A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. Paint alone makes no Threat. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only
 
 **Pursuit Halo**:
-The one-cell-wide band surrounding Swarm Tiles, including cells that touch only at a corner. It permits an existing defense response to continue briefly outside swarm territory but does not make nearby hostile entities Threats by itself or constrain Defender travel routes.
+The one-cell-wide band surrounding a swarm's Held Cells, including cells that touch only at a corner. It permits an existing defense response to continue briefly outside held ground but does not make nearby hostile entities Threats by itself or constrain Defender travel routes.
 _Avoid_: Swarm territory, detection range, unlimited pursuit
 
 **Gather Zone**:
@@ -65,7 +61,7 @@ A swarm's intent marking space where automatic construction may place support st
 _Avoid_: Construction group, builder assignment, manual building placement
 
 **Defend Zone**:
-An intent zone whose cells the swarm claims: it grows its Filaments into each claimed cell and keeps it. The zone also distributes available Defenders at equal density and supports continuous density-driven, procedural roaming within and between its cells. It positions rather than bounds defense or creates population demand: Threats override staging, paint changes rebalance the cohort, and fallback staging uses Swarm Tiles or current cells.
+An intent zone whose cells the swarm claims: it grows its Filaments into each claimed cell and keeps it. Each claimed cell asks for Defenders: a Garrison once held, a share of the Reserve while pending. The zone places no Defender itself; paint edits reach posts only at the next review of posts.
 _Avoid_: Fighter group, combat squad, attack zone
 
 **Stockpile**:
@@ -131,6 +127,18 @@ _Avoid_: Supplied ground, connected ground
 **Claimed cell**:
 A cell under a swarm's Defend paint: the swarm is asked to grow into it and keep it. A claimed cell is pending until the swarm holds it. Erasing a claim gives its Filaments up: they wither and are removed unless the claim is repainted in time.
 _Avoid_: Owned cell, Swarm Tile
+
+**Garrison**:
+The Defenders posted to a cell that is both claimed and held; every such cell is owed `garrison_size` of them, cut off or not. Garrisons fill before the Reserve and evenly: no cell gets a second Defender while another has none. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules: a vacancy takes the nearest Reserve Defender, or with no Reserve the nearest Defender of the fullest Garrison. A player cannot select, address or move a Garrison.
+_Avoid_: Squad, guard post, defend group
+
+**Reserve**:
+A swarm's Defenders not posted to a Garrison. While the swarm has an Objective the Reserve travels to the Muster Cell and waits there; otherwise it stages evenly over the swarm's Held Cells, and with no Held Cell each Reserve Defender stays in its current cell.
+_Avoid_: Reserve Target, spare Defenders, idle army
+
+**Muster Cell**:
+The cell of a swarm's live ground that shares an edge with its Objective and whose centre is nearest the Root, ties by lower row and then lower column. A Reserve Defender standing in it counts as gathered.
+_Avoid_: Rally point, staging cell
 
 **Objective**:
 The one pending cell a swarm is growing into, chosen among its candidates: pending cells that share an edge with its live ground and that its Filaments could reach. A cell the swarm held and lost comes first, then the cell whose centre is nearest the Root, ties by lower row and then lower column. A later candidate replaces it only if the later one is a cell the swarm lost and the Objective is not. It ends when the swarm holds it or it stops being a candidate. It is contested while a living hostile Defender stands in it or another swarm holds it; the swarm lays no Filament in a cell another swarm holds.
@@ -238,11 +246,11 @@ Shared space between Nanobots of the same swarm during ordinary travel or depart
 A soft route cost based on paths other Nanobots in the same swarm are currently following. A busy route remains usable.
 
 **Defender**:
-A nanobot that protects its swarm by firing on nearby hostiles and pursuing Threats across Swarm Tiles and their Pursuit Halo. It holds a fighting distance from nearby hostile Defenders and otherwise stages and roams in Defend Zones when free.
+A nanobot that protects its swarm by firing on nearby hostiles and pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It holds a fighting distance from nearby hostile Defenders and otherwise, when free, roams in its Garrison's cell or moves with the Reserve.
 _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:
-A Defender's sustained retreat from a locally stronger hostile force to a safe Defend cell or Swarm Tile. It releases its pursuit response and rejoins defense once its minimum retreat time and clearance conditions are met.
+A Defender's sustained retreat from a locally stronger hostile force to the nearest safe Held Cell of its swarm, or with no Held Cell to the nearest safe cell with one of its swarm's completed structures. It releases its pursuit response but keeps its Garrison post, and rejoins defense once its minimum retreat time and clearance conditions are met.
 _Avoid_: elimination
 
 **Work Backlog**:
@@ -250,7 +258,7 @@ One-off work a swarm has queued: Planned Structures to build, structures to main
 _Avoid_: Temporary demand, transient demand, work queue
 
 **Population Demand**:
-The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the greater of half the swarm's unique Swarm Tile count rounded up and its active Threat count. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
+The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the Garrisons owed to the swarm's claimed and held cells plus a Reserve of `garrison_size` for each pending cell, or its active Threat count if that is greater; paint of other kinds asks for no Defenders. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
 _Avoid_: Population cap, unit quota
 
 **Income**:

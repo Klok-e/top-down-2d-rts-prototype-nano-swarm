@@ -295,14 +295,6 @@ impl IntentGrid {
             .map(|point| (point, &self.cells[self.index(point)]))
     }
 
-    /// Unique cells containing any of `swarm`'s intent, in row-major order.
-    /// Overlapping cells independently belong to each owner.
-    pub fn swarm_tiles(&self, swarm: SwarmId) -> Vec<IVec2> {
-        self.iter_active_cells()
-            .filter_map(|(point, cell)| (cell.owned_mask(swarm) != 0).then_some(point))
-            .collect()
-    }
-
     fn insert_active(&mut self, point: IVec2) {
         let key = |candidate: &IVec2| (candidate.y, candidate.x);
         if let Err(index) = self
@@ -519,29 +511,6 @@ mod tests {
         assert_eq!(grid.revision(), 4);
         assert_eq!(grid.drain_render_dirty(), vec![point]);
         assert_eq!(grid.drain_projection_dirty(), vec![point]);
-    }
-
-    #[test]
-    fn every_kind_establishes_territory_for_all_its_owners_once() {
-        let mut grid = IntentGrid::new(8, 8);
-        let first = IVec2::new(-1, 0);
-        let overlap = IVec2::ZERO;
-        let last = IVec2::new(1, 0);
-        grid.paint(last, IntentKind::Corridor, SwarmId(7));
-        grid.paint(first, IntentKind::Gather, SwarmId(7));
-        grid.paint(first, IntentKind::Build, SwarmId(7));
-        for swarm in [SwarmId(7), SwarmId(9), SwarmId(2)] {
-            grid.paint(overlap, IntentKind::Defend, swarm);
-        }
-
-        assert_eq!(grid.swarm_tiles(SwarmId(7)), vec![first, overlap, last]);
-        assert_eq!(grid.swarm_tiles(SwarmId(9)), vec![overlap]);
-        assert_eq!(grid.swarm_tiles(SwarmId(2)), vec![overlap]);
-        assert!(grid.swarm_tiles(SwarmId(3)).is_empty());
-
-        grid.erase(overlap, IntentKind::Defend, SwarmId(7));
-        assert_eq!(grid.swarm_tiles(SwarmId(7)), vec![first, last]);
-        assert_eq!(grid.swarm_tiles(SwarmId(9)), vec![overlap]);
     }
 
     #[test]

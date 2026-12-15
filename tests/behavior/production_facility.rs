@@ -217,11 +217,15 @@ fn damaged_facility_does_not_commit_until_operational() {
 #[test]
 fn funded_cycles_count_as_coverage_for_other_facilities() {
     let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    for x in 0..4 {
+    for x in 0..2 {
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 0),
-            IntentKind::Corridor,
+            IntentKind::Defend,
             SwarmId::PLAYER,
         );
     }

@@ -1,7 +1,7 @@
 //! Scripted Sandbox playtests through player paint: a claim grows into a Held
-//! Cell, an erased claim withers away unless repainted in time, and a
-//! one-cell-wide line of ground that is cut withers until the swarm rejoins
-//! it.
+//! Cell, claims beside the start each get a Garrison once held, an erased
+//! claim withers away unless repainted in time, and a one-cell-wide line of
+//! ground that is cut withers until the swarm rejoins it.
 
 use std::collections::HashSet;
 
@@ -12,8 +12,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ChargePlugin, CombatPlugin, Filament, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
-        MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
+        ChargePlugin, CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell,
+        HeldGround, MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
         PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, SwarmId,
         configure_structure_paint, world_to_cell,
     },
@@ -132,6 +132,66 @@ fn filaments_in(app: &mut App, cell: IVec2) -> HashSet<Entity> {
         .filter(|(_, transform)| world_to_cell(transform.translation.truncate()) == cell)
         .map(|(entity, _)| entity)
         .collect()
+}
+
+/// Living Defenders posted to the Garrison of `cell`.
+fn garrison(app: &mut App, cell: IVec2) -> usize {
+    let world = app.world_mut();
+    world
+        .query::<&GarrisonPost>()
+        .iter(world)
+        .filter(|post| post.cell == cell)
+        .count()
+}
+
+#[test]
+fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
+    const WEST: IVec2 = IVec2::new(-1, 0);
+    let mut app = sandbox(3600);
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
+
+    claim(&mut app, EAST);
+    claim(&mut app, WEST);
+
+    assert!(
+        run_until(&mut app, 240, |app| {
+            held(app, EAST) == live(false) && held(app, WEST) == live(false)
+        }),
+        "Filaments grow into both claims: {:?}, {:?}",
+        held(&app, EAST),
+        held(&app, WEST)
+    );
+    let mut full = false;
+    for _ in 0..240 * SECONDS {
+        if garrison(&mut app, EAST) == garrison_size && garrison(&mut app, WEST) == garrison_size {
+            full = true;
+            break;
+        }
+        app.update();
+    }
+    assert!(
+        full,
+        "each claimed cell gets a full Garrison: east {}, west {}",
+        garrison(&mut app, EAST),
+        garrison(&mut app, WEST)
+    );
+    for _ in 0..30 * SECONDS {
+        app.update();
+    }
+    for cell in [EAST, WEST] {
+        let world = app.world_mut();
+        let standing = world
+            .query::<(&GarrisonPost, &Transform)>()
+            .iter(world)
+            .filter(|(post, _)| post.cell == cell)
+            .map(|(_, transform)| world_to_cell(transform.translation.truncate()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            standing,
+            vec![cell; garrison_size],
+            "the Garrison of {cell} stands in it"
+        );
+    }
 }
 
 #[test]

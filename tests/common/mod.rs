@@ -1164,3 +1164,90 @@ pub fn spawn_root(app: &mut App, owner: Entity, position: Vec2) -> Entity {
         ))
         .id()
 }
+
+/// `sim_app` + Power Networks, held ground and Filament planning, so Roots
+/// and Filaments hold ground and claims have an Objective.
+pub fn sim_app_with_held_ground() -> App {
+    let mut app = sim_app();
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin);
+    app
+}
+
+/// The Root and Filaments that [`hold_cells`] spawned, with each Filament
+/// under the Intent Grid cell it stands in.
+pub struct HeldCellsFixture {
+    pub owner: Entity,
+    pub root: Entity,
+    pub filaments: std::collections::HashMap<IVec2, Vec<Entity>>,
+}
+
+impl HeldCellsFixture {
+    /// Remove the Filaments standing in `cell`, so it is no longer held and
+    /// the cells beyond it are cut off.
+    pub fn release(&mut self, app: &mut App, cell: IVec2) {
+        for filament in self.filaments.remove(&cell).unwrap_or_default() {
+            app.world_mut().despawn(filament);
+        }
+    }
+
+    /// Lay Filaments from the centre of held `from` to the centre of `to`,
+    /// which shares an edge with it, so the owner holds `to` as well.
+    pub fn extend(&mut self, app: &mut App, from: IVec2, to: IVec2) {
+        assert_eq!((to - from).abs().element_sum(), 1, "cells share an edge");
+        self.lay(app, nav_centre(from), nav_centre(to));
+    }
+
+    fn lay(&mut self, app: &mut App, from: IVec2, to: IVec2) {
+        use top_down_2d_rts_prototype_nano_swarm::nanobot::{nav_cell_center, world_to_cell};
+        let step = (to - from).signum();
+        let mut nav = from;
+        while nav != to {
+            nav += step;
+            let position = nav_cell_center(nav);
+            let filament = spawn_filament(app, self.owner, position);
+            self.filaments
+                .entry(world_to_cell(position))
+                .or_default()
+                .push(filament);
+        }
+    }
+}
+
+/// The navigation cell at the centre of Intent Grid `cell`.
+fn nav_centre(cell: IVec2) -> IVec2 {
+    use top_down_2d_rts_prototype_nano_swarm::navigation::CELL_WIDTH;
+    (cell_world_center(cell) / CELL_WIDTH).floor().as_ivec2()
+}
+
+/// Spawn `owner`'s Root in `cells[0]`, below the cell's centre, and Filaments
+/// along straight lines from it to that centre and between the centres of
+/// edge-sharing cells, so `owner` holds every cell of `cells` as live ground
+/// from the next published held ground. Each cell must share an edge with an
+/// earlier one.
+pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFixture {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::nav_cell_center;
+    let root_nav = nav_centre(cells[0]) - IVec2::new(0, 3);
+    let mut fixture = HeldCellsFixture {
+        owner,
+        root: spawn_root(app, owner, nav_cell_center(root_nav)),
+        filaments: std::collections::HashMap::new(),
+    };
+    fixture.lay(app, root_nav, nav_centre(cells[0]));
+    for (index, &cell) in cells.iter().enumerate().skip(1) {
+        let parent = cells[..index]
+            .iter()
+            .copied()
+            .find(|parent| (cell - *parent).abs().element_sum() == 1)
+            .expect("each held cell shares an edge with an earlier one");
+        fixture.extend(app, parent, cell);
+    }
+    fixture
+}
+
+/// Paint `swarm`'s Defend claim on each of `cells`.
+pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
+    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    for cell in cells {
+        grid.paint(cell, IntentKind::Defend, swarm);
+    }
+}

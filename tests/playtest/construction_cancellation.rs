@@ -26,6 +26,12 @@ fn cancelled_facility_restarts_pressure_then_plans_one_alternative() {
             SwarmId::PLAYER,
         );
     }
+    // The claim asks for Defenders.
+    app.world_mut().resource_mut::<IntentGrid>().paint(
+        IVec2::Y,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     let site = Transform::from_xyz(252., 252., 0.).with_scale(Vec3::new(1.125, 1.125, 1.));
     let plan = app
         .world_mut()

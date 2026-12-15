@@ -275,6 +275,8 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
     let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(0, 0);
     paint_owned(&mut app, cell, IntentKind::Build);
+    // The claim asks for Defenders.
+    paint_owned(&mut app, cell, IntentKind::Defend);
 
     for _ in 0..Tuning::default().production.pressure_ticks + 100 {
         app.update();
@@ -469,6 +471,7 @@ fn scenario_seed_facility_remains_a_completed_production_facility() {
     let swarm_center = Vec2::new(0.0, 0.0);
     let _swarm = common::spawn_swarm_at(&mut app, swarm_center);
     paint_owned(&mut app, IVec2::ZERO, IntentKind::Build);
+    paint_owned(&mut app, IVec2::ZERO, IntentKind::Defend);
     let seed = common::spawn_facility_at(&mut app, _swarm, swarm_center);
     let _stockpile = common::spawn_stockpile(
         &mut app,

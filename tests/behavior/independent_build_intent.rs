@@ -13,6 +13,14 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
+/// Claim a cell away from the Build paint for each of `swarms`, so each asks
+/// for Defenders.
+fn claim_for_defender_demand(app: &mut App, swarms: &[SwarmId]) {
+    for &swarm in swarms {
+        common::claim_cells(app, swarm, [IVec2::new(0, 3)]);
+    }
+}
+
 #[test]
 fn overlapping_build_orders_construct_separate_owned_facilities() {
     let mut app = common::sim_app_with_production_planned();
@@ -26,6 +34,7 @@ fn overlapping_build_orders_construct_separate_owned_facilities() {
     app.world_mut()
         .entity_mut(enemy_worker)
         .insert(SwarmMember::new(SwarmId(7)));
+    claim_for_defender_demand(&mut app, &[SwarmId::PLAYER, SwarmId(7)]);
     // One Build cell holds a single 3x3 facility, so the orders share two cells.
     for cell in [IVec2::new(2, 0), IVec2::new(3, 0)] {
         for swarm in [SwarmId::PLAYER, SwarmId(7)] {
@@ -106,6 +115,7 @@ fn enemy_only_build_does_not_supply_player_construction() {
     let mut app = common::sim_app_with_production();
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-256.0, -256.0));
+    claim_for_defender_demand(&mut app, &[SwarmId::PLAYER, SwarmId(7)]);
     let cell = IVec2::new(2, 0);
     app.world_mut()
         .resource_mut::<IntentGrid>()
@@ -158,6 +168,7 @@ fn enemy_facility_blocks_its_footprint_but_not_the_rest_of_shared_build_zone() {
         .spawn((Swarm {}, SwarmId(7), Transform::default()))
         .id();
     common::spawn_worker_at(&mut app, Vec2::new(-256.0, -256.0));
+    claim_for_defender_demand(&mut app, &[SwarmId::PLAYER, SwarmId(7)]);
     let cell = IVec2::new(2, 0);
     for shared in [cell, IVec2::new(3, 0)] {
         for swarm in [SwarmId::PLAYER, SwarmId(7)] {

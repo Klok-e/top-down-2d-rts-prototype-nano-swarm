@@ -186,7 +186,10 @@ tuning_schema! {
         nanobot_max_health: u32 = 100 => ("Nanobot max health", "", 1.0, 1.0, 1.0, 1_000_000.0);
         base_attack: f32 = 26.0 => ("Base attack", "", 1.0, 1.0, 0.0, 1_000_000.0);
         base_defense: f32 = 10.0 => ("Base defense", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        garrison_size: u32 = 4 => ("Garrison size", "", 1.0, 1.0, 0.0, 1_000.0);
+        garrison_review_ticks: u32 = 300 => ("Garrison review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
     }
+    => ignore [] => added [garrison_size, garrison_review_ticks]
     charge: ChargeTuning {
         max_charge: f32 = 1.0 => ("Max charge", "", 1.0, 0.05, 0.000001, MAX_CHARGE_AMOUNT);
         drain_per_tick: f32 = 0.000125 => ("Charge drain", "/s", 60.0, 0.001, 0.0, 1.0);

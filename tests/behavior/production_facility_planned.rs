@@ -48,6 +48,8 @@ fn zero_facilities_recovers_one_owned_plan_after_the_recovery_delay() {
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
     paint(&mut app, IVec2::ZERO, IntentKind::Build);
     paint(&mut app, IVec2::X, IntentKind::Build);
+    // A claim asks for Defenders.
+    paint(&mut app, IVec2::ZERO, IntentKind::Defend);
 
     for _ in 0..Tuning::default().production.pressure_ticks - 1 {
         app.update();
@@ -513,8 +515,14 @@ fn an_exit_block_restarts_the_funded_streak() {
 fn covered_demand_breaks_saturation_even_with_minerals() {
     let mut game = Expansion::new(100);
     game.observe_supply(80);
-    // Build paint alone asks for one Defender.
+    // A claim asks for one Defender.
+    game.app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
     paint(&mut game.app, BUILD_CELL, IntentKind::Build);
+    paint(&mut game.app, BUILD_CELL, IntentKind::Defend);
     game.start();
     game.advance(3 * CYCLE_TICKS + 10);
     assert_eq!(game.births(), 1);

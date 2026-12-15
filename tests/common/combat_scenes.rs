@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use bevy::{ecs::message::MessageCursor, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
+    intent::IntentGrid,
     nanobot::{
-        Charge, CombatPlugin, Commitment, DefenderRout, Health, Nanobot, NanobotBundle,
-        NanobotPlugin, NanobotType, OpponentSwarm, RegionalAllocationPlugin, ResolvedCombatFact,
-        SwarmBundle, SwarmId, SwarmMember,
+        Charge, CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
+        NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
+        PowerStation, RegionalAllocationPlugin, ResolvedCombatFact, Root, Structure, StructureKind,
+        Swarm, SwarmBundle, SwarmId, SwarmMember, nav_cell_center,
     },
-    navigation::BODY_RADIUS,
+    navigation::{BODY_RADIUS, CELL_WIDTH},
     reachability::SwarmReachabilityMap,
     resources::ResourceLedger,
     spatial::FixedSpatialBuckets,
@@ -86,20 +87,71 @@ impl Variant {
     }
 }
 
+/// The navigation cell at the centre of Intent Grid `cell`.
+fn nav_centre(cell: IVec2) -> IVec2 {
+    (top_down_2d_rts_prototype_nano_swarm::ai::get_world_from_zone(cell) / CELL_WIDTH)
+        .floor()
+        .as_ivec2()
+}
+
+/// Hold the block of Intent Grid cells `columns` by `rows` for `owner`: its
+/// Root below the centre of the block's first cell and Filaments along a
+/// spine up the first column and along every row, so `owner` holds the whole
+/// block as live ground from the next published held ground. Returns the
+/// Filaments under the Intent Grid cell each stands in.
+pub fn hold_block(
+    world: &mut World,
+    owner: Entity,
+    columns: std::ops::RangeInclusive<i32>,
+    rows: std::ops::RangeInclusive<i32>,
+) -> HashMap<IVec2, Vec<Entity>> {
+    let first = IVec2::new(*columns.start(), *rows.start());
+    let root = nav_centre(first) - IVec2::new(0, 3);
+    let tuning = world.resource::<Tuning>().clone();
+    world.spawn((
+        Root,
+        PowerStation::full(&tuning),
+        Structure::with_tuning(StructureKind::Root, &tuning),
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(root).extend(0.0)),
+    ));
+    let spine_top = nav_centre(IVec2::new(first.x, *rows.end()));
+    let mut filaments = (root.y + 1..=spine_top.y)
+        .map(|y| IVec2::new(root.x, y))
+        .collect::<Vec<_>>();
+    for row in rows {
+        let west = nav_centre(IVec2::new(*columns.start(), row));
+        let east = nav_centre(IVec2::new(*columns.end(), row));
+        filaments.extend((west.x + 1..=east.x).map(|x| IVec2::new(x, west.y)));
+    }
+    let mut by_cell = HashMap::<IVec2, Vec<Entity>>::new();
+    for nav in filaments {
+        let position = nav_cell_center(nav);
+        let filament = world
+            .spawn((
+                Filament,
+                OwnerSwarm(owner),
+                Structure::new(StructureKind::Filament),
+                PlannedKind::Filament.footprint_transform(position.extend(0.0)),
+            ))
+            .id();
+        by_cell
+            .entry(top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(position))
+            .or_default()
+            .push(filament);
+    }
+    by_cell
+}
+
+/// Spawn two armies of Defenders, each standing on ground the other swarm
+/// holds, so each army is a Threat to the other side and both close in.
 pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
     let opponent = world
         .query_filtered::<&SwarmId, With<OpponentSwarm>>()
         .single(world)
         .copied()
         .expect("the combat scene needs exactly one opponent swarm");
-    let mut grid = IntentGrid::new(64, 64);
-    for y in 3..=12 {
-        for x in -6..=6 {
-            let cell = IVec2::new(x, y);
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-            grid.paint(cell, IntentKind::Defend, opponent);
-        }
-    }
+    let grid = IntentGrid::new(64, 64);
 
     let offset = Vec2::X * scene.offset();
     let offset = if variant == Variant::Mirrored {
@@ -107,6 +159,23 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
     } else {
         offset
     };
+    let swarm_entity = |world: &mut World, id: SwarmId| {
+        world
+            .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+            .iter(world)
+            .find_map(|(entity, swarm)| (*swarm == id).then_some(entity))
+            .expect("the combat scene spawns both swarms")
+    };
+    let player_entity = swarm_entity(world, SwarmId::PLAYER);
+    let opponent_entity = swarm_entity(world, opponent);
+    let (west, east) = if offset.x > 0.0 {
+        (opponent_entity, player_entity)
+    } else {
+        (player_entity, opponent_entity)
+    };
+    hold_block(world, west, -6..=-1, 3..=12);
+    hold_block(world, east, 1..=6, 3..=12);
+
     let mut armies = [(SwarmId::PLAYER, -offset), (opponent, offset)];
     let homes = armies.map(|(swarm, delta)| (swarm, scene.center() + delta));
     let reachability = SwarmReachabilityMap::new(&grid, [], homes)
@@ -156,10 +225,16 @@ pub fn scene_app() -> App {
         .insert_resource(fixed_time)
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
+        .insert_resource(
+            top_down_2d_rts_prototype_nano_swarm::structure_sprites::StructureSprites::from_single_handle(
+                Handle::default(),
+            ),
+        )
         .add_plugins((
             NanobotPlugin::default(),
             CombatPlugin,
             RegionalAllocationPlugin,
+            PowerPlugin,
         ));
     app.world_mut().spawn(SwarmBundle::default());
     app.world_mut().spawn((
