@@ -34,3 +34,7 @@ So that the maintainer can play Standard against a scripted plan before the Stra
 - The driver polls for each new decision, applies the plan's edits at most four per decision, and starts over when the match changes.
 
 Considered: building the plan's `View` from the agent control state snapshot. Rejected: the snapshot lacks reachable and open ground, home and deposit planes and the board rotation, so a second decoder would have to reproduce the encoder and could drift from what the plans see in the table.
+
+## The Charger and Charge inputs are retired
+
+With Chargers and Charge removed ([ADR 0065](0065-held-ground-buff-without-charge.md)), the game no longer encodes the planes `OwnCharger`, `HostileCharger`, `OwnCharge` and `HostileCharge` or the scalars `OwnCharge`, `OwnChargers`, `HostileCharge` and `HostileChargers`. It lists them as retired, so the released policy, which names them, reads zeros there and keeps playing. A model trained on the observation from now on does not name them; retraining from the released policy drops their weights.

@@ -55,7 +55,6 @@ layout!(
         OwnFacility,
         OwnSource,
         OwnSink,
-        OwnCharger,
         OwnStation,
         OwnLine,
         OwnPlan,
@@ -68,7 +67,6 @@ layout!(
         HostileFacility,
         HostileSource,
         HostileSink,
-        HostileCharger,
         HostileStation,
         HostileLine,
         HostilePlan,
@@ -79,11 +77,9 @@ layout!(
         OwnHaulers,
         OwnDefenders,
         OwnAvailable,
-        OwnCharge,
         HostileWorkers,
         HostileHaulers,
         HostileDefenders,
-        HostileCharge,
         PastOwnDefenders,
         PastHostileDefenders,
         RecentPaint,
@@ -104,13 +100,11 @@ layout!(
         OwnDefenders,
         OwnStrength,
         OwnAvailable,
-        OwnCharge,
         OwnBanked,
         OwnIncome,
         OwnFacilities,
         OwnSources,
         OwnSinks,
-        OwnChargers,
         OwnStations,
         OwnLines,
         OwnPower,
@@ -121,13 +115,11 @@ layout!(
         HostileDefenders,
         HostileStrength,
         HostileAvailable,
-        HostileCharge,
         HostileBanked,
         HostileIncome,
         HostileFacilities,
         HostileSources,
         HostileSinks,
-        HostileChargers,
         HostileStations,
         HostileLines,
         HostilePower,
@@ -145,10 +137,16 @@ layout!(
     }
 );
 
-/// Planes the game no longer encodes that a model may still read, as zeros.
-pub const RETIRED_PLANES: &[&str] = &[];
+/// Planes the game no longer encodes that a model may still read, as zeros:
+/// the Charger and Charge inputs of Chargers, which held ground replaced.
+pub const RETIRED_PLANES: &[&str] = &["OwnCharger", "OwnCharge", "HostileCharger", "HostileCharge"];
 /// Scalars the game no longer encodes that a model may still read, as zeros.
-pub const RETIRED_SCALARS: &[&str] = &[];
+pub const RETIRED_SCALARS: &[&str] = &[
+    "OwnCharge",
+    "OwnChargers",
+    "HostileCharge",
+    "HostileChargers",
+];
 
 /// The names of the inputs an observation encodes, in storage order, and of
 /// the retired inputs a model may still name.
@@ -649,7 +647,6 @@ fn encode_scalars(
             log(total.bots[NanobotType::Defender as usize] as f32, 200.0),
             log(total.strength, 200.0),
             log(total.available, 200.0),
-            0,
             log(banked as f32, 2000.0),
             log(income, 50.0),
             log(
@@ -661,7 +658,6 @@ fn encode_scalars(
                 32.0,
             ),
             log(total.structures[StructureKind::Sink as usize] as f32, 32.0),
-            0,
             log(
                 total.structures[StructureKind::PowerStation as usize] as f32,
                 32.0,
