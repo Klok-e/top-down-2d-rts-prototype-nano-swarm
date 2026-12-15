@@ -305,3 +305,25 @@ fn update_growth_material(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The renderer drops a shader that fails to compile without a word, so
+    /// the layer would silently stop drawing.
+    #[test]
+    fn the_growth_shader_is_valid_wgsl() {
+        let source = include_str!("../assets/shaders/growth.wgsl").replace(
+            "#import bevy_sprite::mesh2d_vertex_output::VertexOutput",
+            "struct VertexOutput { @builtin(position) position: vec4<f32>, \
+             @location(0) world_position: vec4<f32> }",
+        );
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("the growth shader validates");
+    }
+}

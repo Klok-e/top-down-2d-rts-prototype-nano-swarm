@@ -579,7 +579,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
         if inside > 0.0 {
             // Threads, filling in behind the front while the cell spreads.
-            var th = Threads(0.0, 0.0, 0.0);
+            var th = Threads(0.0, 0.0);
             if has_trunk {
                 let behind = mix(1.0, smoothstep(30.0, 110.0, front), growing);
                 th = segment_threads(trunks.own[first], d2 - d1, edge, px);

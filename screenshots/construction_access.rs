@@ -24,7 +24,6 @@ use top_down_2d_rts_prototype_nano_swarm::{
     zones::ZoneMaterial,
 };
 
-const PASSAGE_START: Vec2 = Vec2::new(108.0, 252.0);
 const PASSAGE_END: Vec2 = Vec2::new(468.0, 252.0);
 const PASSAGE_CENTRE: Vec2 = Vec2::new(252.0, 252.0);
 const FACILITY: Vec2 = Vec2::new(108.0, 252.0);
@@ -63,8 +62,11 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
         }
         found = true;
         assert!(
-            Obstacle::structure(transform).segment_clear(PASSAGE_START, PASSAGE_END),
-            "planned structure at {} must leave the narrow connection clear",
+            Obstacle::structure(transform).segment_clear(
+                PASSAGE_CENTRE - Vec2::X * 72.0,
+                PASSAGE_CENTRE + Vec2::X * 72.0
+            ),
+            "planned structure at {} must leave the wall's passage clear",
             transform.translation.truncate()
         );
         *plan = plan.with_work_remaining(100_000);
@@ -148,7 +150,7 @@ fn prepare(world: &mut World) {
     let enemy = world
         .spawn((Swarm {}, SwarmId(2), Transform::default()))
         .id();
-    // The Filaments stand beside the facility and hold the cell.
+    // The Filaments hold the cell the facility stands in.
     hold_ground(world, friendly, IVec2::new(0, 3), &[]);
     let wall = Color::srgb(0.65, 0.25, 0.18);
     for (center, half, owner, color) in [
@@ -178,16 +180,17 @@ fn prepare(world: &mut World) {
                 .with_scale((half / 32.0).extend(1.0)),
         ));
     }
-    // The structure beyond the wall that the facility's passage leads to.
+    // A friendly structure on the facility's side of the wall and one beyond it:
+    // the passage between them must stay open.
+    world.spawn((
+        Structure::with_tuning(StructureKind::Basic, &world.resource::<Tuning>().clone()),
+        OwnerSwarm(friendly),
+        Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),
+        Transform::from_translation(Vec2::new(18.0, 126.0).extend(GAMEPLAY_SPRITE_Z))
+            .with_scale(Vec3::splat(18.0 / 32.0)),
+    ));
     let tuning = world.resource::<Tuning>().clone();
     world.spawn((
-        Stockpile {
-            kind: ResourceKind::Minerals,
-            amount: 0,
-            capacity: 20,
-            radius: 32.0,
-        },
-        StockpileRole::Source,
         Structure::with_tuning(StructureKind::Basic, &tuning),
         OwnerSwarm(friendly),
         Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),

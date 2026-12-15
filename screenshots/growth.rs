@@ -175,7 +175,7 @@ fn setup_scene(world: &mut World) {
     {
         world.entity_mut(controller).remove::<StrategicController>();
     }
-    let (owner, root) = swarm(world, SwarmId::PLAYER);
+    let (owner, home) = swarm(world, SwarmId::PLAYER);
     let c = centre;
     let mut player = Layer {
         world,
@@ -183,7 +183,7 @@ fn setup_scene(world: &mut World) {
         swarm: SwarmId::PLAYER,
     };
     for path in [
-        vec![root, c(0, 0)],
+        vec![home, c(0, 0)],
         vec![c(0, 0), c(-1, 0), c(-1, -1)],
         vec![c(0, 0), c(0, -1)],
         vec![c(0, 0), c(1, 0)],
@@ -206,15 +206,15 @@ fn setup_scene(world: &mut World) {
         player.path(&path);
     }
 
-    let (owner, root) = swarm(world, OPPONENT);
+    let (owner, home) = swarm(world, OPPONENT);
     let mut opponent = Layer {
         world,
         owner,
         swarm: OPPONENT,
     };
-    let corner = Vec2::new(c(2, 3).x, root.y);
+    let corner = Vec2::new(c(2, 3).x, home.y);
     for path in [
-        vec![root, corner, c(2, 3)],
+        vec![home, corner, c(2, 3)],
         vec![c(2, 3), c(1, 3), c(1, 4)],
         vec![c(2, 3), c(2, 4)],
         vec![c(2, 3), c(3, 3), c(3, 4)],
@@ -347,7 +347,7 @@ fn steps() -> Vec<Step> {
             Vec2::new(700.0, 2700.0),
             2.6,
         ),
-        Step::Shot("growth_root".into(), Vec2::new(300.0, 330.0), 1.0),
+        Step::Shot("growth_home".into(), Vec2::new(300.0, 330.0), 1.0),
         Step::Shot("growth_middle".into(), Vec2::new(1000.0, 1800.0), 6.0),
         Step::Shot("growth_far".into(), MAP_CENTRE, 21.0),
         Step::Shot(

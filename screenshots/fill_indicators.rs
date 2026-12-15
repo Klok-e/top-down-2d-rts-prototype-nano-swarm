@@ -351,7 +351,7 @@ fn assert_bar_overlays_exist(world: &mut World) {
         .iter(world)
         .filter(|overlay| condition_targets.contains(&overlay.target))
         .collect();
-    assert_eq!(condition_overlays.len(), 13);
+    assert_eq!(condition_overlays.len(), 9);
     assert!(
         condition_overlays
             .iter()

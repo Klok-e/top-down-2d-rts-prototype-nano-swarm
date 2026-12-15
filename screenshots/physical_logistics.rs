@@ -169,6 +169,14 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
         source_remaining: 12,
         destination_remaining: 12,
     });
+    world.spawn(LogisticsReservation {
+        source: sink,
+        destination: facility,
+        kind: ResourceKind::Minerals,
+        amount: 8,
+        source_remaining: 8,
+        destination_remaining: 8,
+    });
 
     PhysicalLogisticsTargets {
         operational: [source, facility],
