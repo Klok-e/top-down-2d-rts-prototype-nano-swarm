@@ -3,7 +3,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
-        OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, world_to_cell,
+        OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, WaveMember,
+        world_to_cell,
     },
     ui::match_banner::{MatchBannerRoot, MatchBannerText},
 };
@@ -96,6 +97,11 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
                 SwarmMember::new(opponent),
                 Transform::from_translation(position + Vec3::X * 65.0),
                 DefenderAttackCooldown::new(0),
+                // Out in a Wave, it acts on the Worker on the player's ground.
+                WaveMember {
+                    muster: world_to_cell(position.truncate()),
+                    returning_to: None,
+                },
             ));
         }
         4 => {
