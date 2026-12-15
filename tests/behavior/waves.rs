@@ -1465,3 +1465,30 @@ fn two_facing_reserves_fight_and_the_larger_ones_wave_takes_its_objective() {
         "and cleared the opponent from its Objective"
     );
 }
+
+#[test]
+fn a_wave_weighs_a_hostile_reserve_beside_its_objective() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    // A Garrison of four in the Objective, and six more in the cell beside it.
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::Y, 6);
+    assert_eq!(hostile_defenders(&app), 10);
+    stationary_in(&mut app, MUSTER, 6);
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "six, the odds against the Garrison alone, wait"
+    );
+    stationary_in(&mut app, MUSTER, 9);
+    app.update();
+    assert_eq!(
+        out(&mut app).len(),
+        15,
+        "fifteen, the odds against both, set out"
+    );
+}
