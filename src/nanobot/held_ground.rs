@@ -214,6 +214,64 @@ pub(crate) fn publish_held_ground(world: &mut World) {
         .expect("held ground publishes");
 }
 
+type RootsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Transform,
+        &'static OwnerSwarm,
+        &'static SupportCondition,
+    ),
+    (With<Root>, Without<PlannedStructure>),
+>;
+
+/// The operational Root each swarm's Filaments must reach to be live.
+fn operational_roots(
+    roots: &RootsQuery,
+    swarms: &Query<&SwarmId, With<Swarm>>,
+) -> HashMap<SwarmId, Entity> {
+    let mut by_swarm = HashMap::new();
+    let mut roots = roots.iter().collect::<Vec<_>>();
+    roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
+    for (entity, _, owner, condition) in roots {
+        if let Ok(&swarm) = swarms.get(owner.0)
+            && condition.is_operational()
+        {
+            by_swarm.entry(swarm).or_insert(entity);
+        }
+    }
+    by_swarm
+}
+
+/// Mark each Filament that does not share a Power Network with its swarm's
+/// operational Root as withering, as of the Power Networks of this tick, so
+/// that systems reading the flag before [`held_ground_system`] runs see a
+/// Filament cut off this tick. It counts no withering ticks.
+#[allow(clippy::type_complexity)]
+pub fn refresh_withering_system(
+    networks: Res<PowerNetworks>,
+    roots: RootsQuery,
+    mut filaments: Query<
+        (Entity, &OwnerSwarm, &mut SupportCondition),
+        (With<Filament>, Without<PlannedStructure>, Without<Root>),
+    >,
+    swarms: Query<&SwarmId, With<Swarm>>,
+) {
+    let root_of = operational_roots(&roots, &swarms);
+    for (entity, owner, mut condition) in &mut filaments {
+        let Ok(swarm) = swarms.get(owner.0) else {
+            continue;
+        };
+        let withering = !root_of
+            .get(swarm)
+            .is_some_and(|&root| networks.connected(root, entity));
+        if condition.withering != withering {
+            condition.withering = withering;
+        }
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub fn held_ground_system(
     mut commands: Commands,
@@ -221,10 +279,7 @@ pub fn held_ground_system(
     mut ground: ResMut<HeldGround>,
     networks: Res<PowerNetworks>,
     tuning: Res<Tuning>,
-    roots: Query<
-        (Entity, &Transform, &OwnerSwarm, &SupportCondition),
-        (With<Root>, Without<PlannedStructure>),
-    >,
+    roots: RootsQuery,
     mut filaments: Query<
         (Entity, &Transform, &OwnerSwarm, &mut SupportCondition),
         (With<Filament>, Without<PlannedStructure>, Without<Root>),
@@ -235,10 +290,10 @@ pub fn held_ground_system(
     let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
     // Cells where a swarm's operational Root or live Filament stands.
     let mut sustained = HashSet::<(IVec2, SwarmId)>::new();
-    let mut root_of = HashMap::<SwarmId, Entity>::new();
+    let root_of = operational_roots(&roots, &swarms);
     let mut roots = roots.iter().collect::<Vec<_>>();
     roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, transform, owner, condition) in roots {
+    for (_, transform, owner, condition) in roots {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
@@ -246,7 +301,6 @@ pub fn held_ground_system(
         qualifying.entry(cell).or_default().insert(swarm);
         if condition.is_operational() {
             sustained.insert((cell, swarm));
-            root_of.entry(swarm).or_insert(entity);
         }
     }
 

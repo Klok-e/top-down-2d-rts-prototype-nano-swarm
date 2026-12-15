@@ -26,9 +26,6 @@ use crate::{
 
 /// Seconds a newly held cell takes to grow over from its Filaments.
 pub const SPREAD_SECONDS: f32 = 4.0;
-/// Seconds a cut-off cell takes to draw back to its Filaments: the spec's
-/// default `wither_ticks` of 3600 at 60 ticks per second.
-pub const WITHER_SECONDS: f32 = 60.0;
 
 /// Chebyshev distance, in navigation cells, within which a trunk can grow
 /// threads into a navigation cell. Covers the corners of an Intent Grid cell
@@ -97,6 +94,9 @@ pub struct GrowthCell {
     pub since: f32,
     /// [`Self::cover`] when the cell took its current state.
     pub start: f32,
+    /// Seconds a cut-off cell takes to draw back to its Filaments: the
+    /// `wither_ticks` after which they are removed.
+    pub wither_seconds: f32,
 }
 
 impl GrowthCell {
@@ -106,7 +106,7 @@ impl GrowthCell {
     pub fn cover(&self, now: f32) -> f32 {
         let age = (now - self.since).max(0.0);
         if self.cut_off {
-            (self.start - age / WITHER_SECONDS).max(0.0)
+            (self.start - age / self.wither_seconds.max(1e-3)).max(0.0)
         } else {
             (self.start + age / SPREAD_SECONDS).min(1.0)
         }
@@ -128,13 +128,15 @@ impl GroundHistory {
         self.cells.get(&cell).copied()
     }
 
-    /// Follow `ground` at simulation time `now`. A cell whose holder or cut-off
-    /// state changes starts again from its present cover; a cell taken by
-    /// another swarm starts bare. Returns whether anything changed.
+    /// Follow `ground` at simulation time `now`, with cut-off ground taking
+    /// `wither_seconds` to draw back. A cell whose holder or cut-off state
+    /// changes starts again from its present cover; a cell taken by another
+    /// swarm starts bare. Returns whether anything changed.
     pub fn record(
         &mut self,
         ground: impl IntoIterator<Item = (IVec2, HeldCell)>,
         now: f32,
+        wither_seconds: f32,
     ) -> bool {
         let mut previous = std::mem::take(&mut self.cells);
         let changed_session = now < self.last;
@@ -152,12 +154,14 @@ impl GroundHistory {
                         cut_off: held.cut_off,
                         since: now,
                         start: quantize(old.cover(now)),
+                        wither_seconds,
                     },
                     _ => GrowthCell {
                         holder: held.holder,
                         cut_off: held.cut_off,
                         since: now,
                         start: 0.0,
+                        wither_seconds,
                     },
                 };
                 (cell, growth)
@@ -548,6 +552,7 @@ mod tests {
     use super::*;
 
     const ENEMY: SwarmId = SwarmId(1);
+    const WITHER_SECONDS: f32 = 60.0;
 
     fn held(holder: SwarmId, cut_off: bool) -> HeldCell {
         HeldCell { holder, cut_off }
@@ -558,14 +563,14 @@ mod tests {
         let cell = IVec2::new(2, 3);
         let mut history = GroundHistory::default();
 
-        assert!(history.record([(cell, held(SwarmId::PLAYER, false))], 10.0));
+        assert!(history.record([(cell, held(SwarmId::PLAYER, false))], 10.0, WITHER_SECONDS));
         let growing = history.cell(cell).unwrap();
         assert_eq!(growing.cover(10.0), 0.0);
         assert_eq!(growing.cover(10.0 + SPREAD_SECONDS / 2.0), 0.5);
         assert_eq!(growing.cover(100.0), 1.0);
-        assert!(!history.record([(cell, held(SwarmId::PLAYER, false))], 11.0));
+        assert!(!history.record([(cell, held(SwarmId::PLAYER, false))], 11.0, WITHER_SECONDS));
 
-        history.record([(cell, held(SwarmId::PLAYER, true))], 20.0);
+        history.record([(cell, held(SwarmId::PLAYER, true))], 20.0, WITHER_SECONDS);
         let withering = history.cell(cell).unwrap();
         assert_eq!(withering.cover(20.0), 1.0);
         assert!((withering.cover(20.0 + WITHER_SECONDS / 4.0) - 0.75).abs() < 1e-6);
@@ -573,6 +578,7 @@ mod tests {
         history.record(
             [(cell, held(SwarmId::PLAYER, false))],
             20.0 + WITHER_SECONDS / 4.0,
+            WITHER_SECONDS,
         );
         let rejoined = history.cell(cell).unwrap();
         assert!(
@@ -580,14 +586,14 @@ mod tests {
             "rejoined ground grows back from where it had drawn back to"
         );
 
-        history.record([(cell, held(ENEMY, false))], 40.0);
+        history.record([(cell, held(ENEMY, false))], 40.0, WITHER_SECONDS);
         assert_eq!(history.cell(cell).unwrap().cover(40.0), 0.0);
-        history.record([], 41.0);
+        history.record([], 41.0, WITHER_SECONDS);
         assert_eq!(history.cell(cell), None);
 
-        history.record([(cell, held(SwarmId::PLAYER, false))], 50.0);
+        history.record([(cell, held(SwarmId::PLAYER, false))], 50.0, WITHER_SECONDS);
         assert!(
-            history.record([(cell, held(SwarmId::PLAYER, false))], 0.5),
+            history.record([(cell, held(SwarmId::PLAYER, false))], 0.5, WITHER_SECONDS),
             "a clock that runs backwards starts a new session"
         );
         assert_eq!(history.cell(cell).unwrap().cover(0.5), 0.0);

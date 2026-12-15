@@ -200,10 +200,12 @@ fn a_filament_that_has_never_been_live_is_removed_from_a_cell_another_swarm_hold
     app.update();
     assert_eq!(held(&app, SHARED), holding(OPPONENT, false));
 
-    let player = player_ground(&mut app, swarm);
+    // A reach with no link never joins the Root's network.
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED]);
+    common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
+    let reach = filament(&mut app, swarm, PLAYER_REACH);
     app.update();
-    app.update();
-    assert!(app.world().get_entity(player.reach).is_err());
+    assert!(app.world().get_entity(reach).is_err());
     assert_eq!(held(&app, SHARED), holding(OPPONENT, false));
     assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
 }
@@ -478,17 +480,55 @@ fn coming_to_hold_a_cell_cancels_other_swarms_plans_and_never_live_filaments_the
     assert!(app.world().get_entity(plan).is_ok() && app.world().get_entity(stray).is_ok());
 
     player_ground(&mut app, swarm);
-    for _ in 0..3 {
-        app.update();
-    }
+    app.update();
 
-    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+    assert_eq!(
+        held(&app, SHARED),
+        holding(SwarmId::PLAYER, false),
+        "the tick awards the cell"
+    );
     assert!(
         app.world().get_entity(plan).is_err(),
-        "the plan is cancelled"
+        "the plan is cancelled in the tick that awards the cell"
     );
     assert!(
         app.world().get_entity(stray).is_err(),
-        "the never-live Filament is removed"
+        "the never-live Filament is removed in the tick that awards the cell"
+    );
+}
+
+#[test]
+fn a_filament_cut_off_this_tick_receives_no_maintenance_this_tick() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let line = player_ground(&mut app, swarm);
+    app.update();
+    app.world_mut()
+        .get_mut::<Structure>(line.reach)
+        .unwrap()
+        .health = 50;
+    let worker = common::spawn_worker_at(&mut app, nav_cell_center(PLAYER_REACH) + Vec2::Y * 72.0);
+    let mut working = false;
+    for _ in 0..120 {
+        app.update();
+        working = app
+            .world()
+            .get::<MaintenanceProgress>(worker)
+            .is_some_and(|progress| progress.target == line.reach);
+        if working {
+            break;
+        }
+    }
+    assert!(working, "a Worker is maintaining the live Filament");
+    let health = app.world().get::<Structure>(line.reach).unwrap().health;
+
+    app.world_mut().despawn(line.link);
+    app.update();
+
+    assert!(!live(&app, line.reach), "the Filament is cut off");
+    assert_eq!(
+        app.world().get::<Structure>(line.reach).unwrap().health,
+        health,
+        "the tick that cuts a Filament off repairs nothing"
     );
 }

@@ -492,6 +492,7 @@ impl Plugin for PowerPlugin {
                 (
                     power_network_system,
                     super::held_ground::held_ground_system,
+                    super::structure_lifecycle::remove_displaced_filaments_system,
                     super::held_ground_buff::held_ground_buff_system,
                     ApplyDeferred,
                 )
@@ -521,6 +522,14 @@ impl Plugin for PowerPlugin {
                     .after(super::structure_lifecycle::StructurePaintSet)
                     .before(super::NanobotSimulationSet::Combat),
             )
+            // Maintenance sees which Filaments this tick's networks cut off.
+            .add_systems(
+                FixedUpdate,
+                super::held_ground::refresh_withering_system
+                    .after(PowerNetworkSet)
+                    .before(super::NanobotSimulationSet::Maintenance),
+            )
+            // Plans exist before planned-structure work reads them.
             .add_systems(
                 FixedUpdate,
                 super::power_auto_creation_system

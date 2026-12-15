@@ -40,10 +40,11 @@ fn growth_app() -> App {
     app
 }
 
-fn paint_build(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
+/// Claim `cells` for `swarm`: Filaments stand only on their swarm's claims.
+fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
     let mut grid = app.world_mut().resource_mut::<IntentGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Build, swarm);
+        grid.paint(cell, IntentKind::Defend, swarm);
     }
 }
 
@@ -53,14 +54,14 @@ struct Ground {
 
 fn both_swarms(app: &mut App) -> (Entity, Ground) {
     let player = common::spawn_swarm_at(app, Vec2::ZERO);
-    paint_build(app, SwarmId::PLAYER, [HOME, REACH_CELL]);
+    claim(app, SwarmId::PLAYER, [HOME, REACH_CELL]);
     common::spawn_root(app, player, nav_cell_center(PLAYER_ROOT));
     let link = common::spawn_filament(app, player, nav_cell_center(PLAYER_LINK));
     common::spawn_filament(app, player, nav_cell_center(PLAYER_REACH));
 
     let opponent = common::spawn_opponent_swarm_with_nanobots(app, Vec2::splat(2_000.0), &[]);
     assert_eq!(app.world().get::<SwarmId>(opponent), Some(&OPPONENT));
-    paint_build(app, OPPONENT, [OPPONENT_HOME]);
+    claim(app, OPPONENT, [OPPONENT_HOME]);
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(PAINTED_ONLY, IntentKind::Defend, OPPONENT);
