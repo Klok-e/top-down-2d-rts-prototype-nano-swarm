@@ -60,7 +60,7 @@
         wave_min: 12,
         wave_cap: 48,
         wave_ready_fraction: 0.75,
-        wave_odds: 1.5,
+        wave_odds: 2.0,
         objective_retry_ticks: 3600,
     ),
     held_ground: (

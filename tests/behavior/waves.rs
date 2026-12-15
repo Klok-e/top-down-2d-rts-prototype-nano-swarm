@@ -50,6 +50,8 @@ fn scene_with(enemy_cells: &[IVec2], claimed: &[IVec2], combat: bool) -> Scene {
         app.add_plugins(CombatPlugin);
     }
     tuning(&mut app).combat.garrison_review_ticks = u32::MAX;
+    // The odds these tests count out; the shipped odds have their own test.
+    tuning(&mut app).combat.wave_odds = 1.5;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent_swarm = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
     let enemy = *app.world().get::<SwarmId>(opponent_swarm).unwrap();
@@ -881,7 +883,11 @@ fn a_defender_in_a_rout_is_not_gathered() {
     // in its south-east corner, beyond the rout radius.
     let corner = common::cell_world_center(MUSTER) + Vec2::splat(200.0) * Vec2::new(-1.0, 1.0);
     let routed = common::spawn_stationary_defender_at(&mut app, corner, SwarmId::PLAYER);
-    rout(&mut app, routed, enemy);
+    // The hostiles leave once it routs, so they are no odds against the Wave;
+    // the Rout lasts its minimum time.
+    for hostile in rout(&mut app, routed, enemy) {
+        app.world_mut().despawn(hostile);
+    }
     let far = common::cell_world_center(MUSTER) + Vec2::splat(200.0) * Vec2::new(1.0, -1.0);
     let others = (0..3)
         .map(|index| {

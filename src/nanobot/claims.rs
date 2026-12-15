@@ -15,7 +15,8 @@ use crate::intent::{IntentGrid, IntentKind};
 
 /// The cell a swarm is growing into, whether it is contested (a living
 /// hostile Defender stands in it or another swarm holds it), the living
-/// hostile Defenders standing in it, and the Muster Cell in which the swarm's
+/// hostile Defenders in it and in the one-cell band around it, who will
+/// fight its Wave, and the Muster Cell in which the swarm's
 /// Reserve gathers for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Objective {

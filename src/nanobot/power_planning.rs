@@ -613,6 +613,14 @@ pub fn power_auto_creation_system(
                 .sum::<u32>()
         };
         let contested = |cell| held_by_other(cell) || hostile_defenders(cell) > 0;
+        // Everything that will fight a Wave: the hostile Defenders in the
+        // Objective and in the one-cell band around it.
+        let defenders_in_reach = |cell: IVec2| {
+            (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| cell + IVec2::new(dx, dy)))
+                .map(hostile_defenders)
+                .sum::<u32>()
+        };
         let objective = root.and_then(|(root, _)| {
             let tick = elapsed_fixed_ticks(&time);
             let mut pending = super::claims::pending_cells(&grid, ground, swarm);
@@ -655,7 +663,7 @@ pub fn power_auto_creation_system(
                 objective.map(|(cell, muster)| Objective {
                     cell,
                     contested: contested(cell),
-                    hostile_defenders: hostile_defenders(cell),
+                    hostile_defenders: defenders_in_reach(cell),
                     muster,
                 }),
             );

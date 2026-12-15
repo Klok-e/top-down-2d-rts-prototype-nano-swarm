@@ -387,9 +387,12 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
+                // In the Objective and the one-cell band around it.
                 let hostile_defenders = standing
                     .iter()
-                    .filter(|&(&(cell, other), _)| cell == objective.cell && other != swarm)
+                    .filter(|&(&(cell, other), _)| {
+                        (cell - objective.cell).abs().max_element() <= 1 && other != swarm
+                    })
                     .map(|(_, &count)| count)
                     .sum();
                 Some(
@@ -465,6 +468,7 @@ mod tests {
     #[test]
     fn the_odds_round_up_from_their_decimal_product() {
         let mut tuning = Tuning::default();
+        tuning.combat.wave_odds = 1.5;
         let ready = |tuning: &Tuning, hostiles| WaveNeeds::of(1, hostiles, tuning).ready;
         assert_eq!(ready(&tuning, 3), 5, "4.5 rounds up");
         tuning.combat.wave_odds = 1.2;
