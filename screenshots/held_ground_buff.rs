@@ -6,10 +6,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     fly_camera::CameraZoom2d,
+    intent::{IntentGrid, IntentKind},
     nanobot::{
-        Commitment, Health, HeldGround, HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm,
-        PowerStation, Root, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
-        VelocityComponent, nav_cell_center, world_to_cell,
+        Commitment, Filament, Health, HeldGround, HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm,
+        Structure, StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent, nav_cell_center,
+        world_to_cell,
     },
     terrain::RockFormation,
     tuning::Tuning,
@@ -83,15 +84,16 @@ fn setup_scene(world: &mut World) {
         .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
         .expect("default scenario must contain the player swarm");
     let tuning = world.resource::<Tuning>().clone();
-    // The Root stands in CELL, making CELL live ground.
+    world
+        .resource_mut::<IntentGrid>()
+        .paint(LIVE_CELL, IntentKind::Defend, SwarmId::PLAYER);
     let root_nav = IVec2::new(2, 37);
     assert_eq!(world_to_cell(nav_cell_center(root_nav)), LIVE_CELL);
     world.spawn((
-        Root,
-        PowerStation::full(&tuning),
-        Structure::with_tuning(StructureKind::Root, &tuning),
+        Filament,
+        Structure::with_tuning(StructureKind::Filament, &tuning),
         OwnerSwarm(player),
-        top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::PowerStation
+        top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Filament
             .footprint_transform(nav_cell_center(root_nav).extend(0.0)),
     ));
     let center = cell_center(CELL);

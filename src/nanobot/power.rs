@@ -523,11 +523,11 @@ impl Plugin for PowerPlugin {
                     .after(super::structure_lifecycle::StructurePaintSet)
                     .before(super::NanobotSimulationSet::Combat),
             )
-            // Maintenance sees which Filaments this tick's networks cut off.
+            // Maintenance sees which Filaments this tick's claim edits cut off.
             .add_systems(
                 FixedUpdate,
                 super::held_ground::refresh_withering_system
-                    .after(PowerNetworkSet)
+                    .after(super::structure_lifecycle::StructurePaintSet)
                     .before(super::NanobotSimulationSet::Maintenance),
             )
             // Plans exist before planned-structure work reads them.

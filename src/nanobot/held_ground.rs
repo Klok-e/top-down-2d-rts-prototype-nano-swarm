@@ -1,14 +1,7 @@
-//! Held ground: the Intent Grid cells each swarm holds through its Root and
-//! its Filaments.
-//!
-//! A Filament is live while it is operational and shares a Power Network with
-//! its swarm's operational Root. A cell is held by a swarm whose Root, or one
-//! of whose Filaments that is live or has been live, stands in it. A Held Cell
-//! is cut off while neither a live Filament nor the operational Root of its
-//! holder stands in it. A completed Filament that is not live withers and is
-//! removed after `wither_ticks` consecutive ticks. [`HeldGround`] is
-//! recomputed at the end of every fixed tick, after the tick's construction
-//! and losses, and every reader of held ground uses it.
+//! Completed Filaments hold ground. Each swarm's largest edge-connected group
+//! of claimed Held Cells is live, with ties keeping the incumbent. A Filament
+//! outside its live ground withers. Held Ground is published after the fixed
+//! tick's construction and losses.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -20,15 +13,11 @@ use super::components::{Swarm, SwarmId};
 use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
 use super::placement::footprint_intent_cells;
-use super::power::{Filament, PowerNetworks};
+use super::power::{EDGE_NEIGHBOURS, Filament};
 use super::production::OwnerSwarm;
+use crate::intent::{IntentGrid, IntentKind};
 use crate::navigation::Obstacle;
 use crate::tuning::Tuning;
-
-/// The Power Station a swarm starts with. It holds its cell, makes the
-/// Filaments of its Power Network live, ignores paint, and has `root_health`.
-#[derive(Debug, Component, Clone, Copy, Default)]
-pub struct Root;
 
 /// A Held Cell's holder and whether the cell is cut off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +31,6 @@ pub struct HeldCell {
 pub struct HeldGround {
     cells: HashMap<IVec2, HeldCell>,
     live: HashSet<Entity>,
-    once_live: HashSet<Entity>,
     /// Consecutive ticks each withering Filament has withered.
     withering: HashMap<Entity, u32>,
     /// Cells each swarm has held and lost since it last held them.
@@ -115,11 +103,6 @@ impl HeldGround {
         self.live.contains(&filament)
     }
 
-    /// Whether Filament `filament` is or has been live.
-    pub fn was_live(&self, filament: Entity) -> bool {
-        self.once_live.contains(&filament)
-    }
-
     /// Whether `swarm` held `cell` and has lost it since.
     pub fn was_lost_by(&self, cell: IVec2, swarm: SwarmId) -> bool {
         self.lost.contains(&(cell, swarm))
@@ -166,8 +149,7 @@ impl HeldGroundRules<'_> {
 
     /// Whether a completed structure of `kind` with the footprint of
     /// `transform` receives Maintenance from `swarm`: every cell under it is
-    /// held. Filaments stand on their own cell's rules, and the Root keeps
-    /// its Maintenance whatever its footprint touches.
+    /// held. Filaments stand on their own cell's rules.
     pub fn allows_maintenance(
         &self,
         kind: StructureKind,
@@ -175,7 +157,7 @@ impl HeldGroundRules<'_> {
         swarm: SwarmId,
     ) -> bool {
         match kind {
-            StructureKind::Filament | StructureKind::Root => true,
+            StructureKind::Filament => true,
             StructureKind::Basic => self.footprint_is_held(transform, swarm),
         }
     }
@@ -215,170 +197,235 @@ fn resolve_holders(
 /// Publish held ground for the structures standing now, so readers see a new
 /// session's ground before its first fixed tick.
 pub(crate) fn publish_held_ground(world: &mut World) {
-    if !world.contains_resource::<HeldGround>() || !world.contains_resource::<PowerNetworks>() {
+    if !world.contains_resource::<HeldGround>() {
         return;
     }
     world.flush();
-    world
-        .run_system_cached(super::power::power_network_system)
-        .expect("power networks publish");
+    if world.contains_resource::<super::PowerNetworks>() {
+        world
+            .run_system_cached(super::power::power_network_system)
+            .expect("power networks publish");
+    }
     world
         .run_system_cached(held_ground_system)
         .expect("held ground publishes");
 }
 
-type RootsQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Transform,
-        &'static OwnerSwarm,
-        &'static SupportCondition,
-    ),
-    (With<Root>, Without<PlannedStructure>),
->;
-
-type RootEntry<'a> = (Entity, &'a Transform, &'a OwnerSwarm, &'a SupportCondition);
-
-/// The Roots standing now, in stable entity order.
-fn sorted_roots<'a>(roots: impl Iterator<Item = RootEntry<'a>>) -> Vec<RootEntry<'a>> {
-    let mut roots = roots.collect::<Vec<_>>();
-    roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    roots
+#[allow(clippy::type_complexity)]
+#[derive(SystemParam)]
+pub(crate) struct GroundInputs<'w, 's> {
+    grid: Res<'w, IntentGrid>,
+    swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
+    filaments: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Transform,
+            &'static OwnerSwarm,
+            &'static mut SupportCondition,
+        ),
+        (With<Filament>, Without<PlannedStructure>),
+    >,
+    structures: Query<
+        'w,
+        's,
+        (&'static Transform, &'static OwnerSwarm),
+        (
+            With<SupportCondition>,
+            Without<Filament>,
+            Without<PlannedStructure>,
+        ),
+    >,
 }
 
-/// The operational Root each swarm's Filaments must reach to be live.
-fn operational_roots(
-    roots: &[RootEntry<'_>],
-    swarms: &Query<&SwarmId, With<Swarm>>,
-) -> HashMap<SwarmId, Entity> {
-    let mut by_swarm = HashMap::new();
-    for &(entity, _, owner, condition) in roots {
-        if let Ok(&swarm) = swarms.get(owner.0)
-            && condition.is_operational()
-        {
-            by_swarm.entry(swarm).or_insert(entity);
+impl GroundInputs<'_, '_> {
+    fn cells(&self, ground: &HeldGround, removed: &HashSet<Entity>) -> HashMap<IVec2, HeldCell> {
+        let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
+        for (entity, transform, owner, _) in &self.filaments {
+            if !removed.contains(&entity)
+                && let Ok(&swarm) = self.swarms.get(owner.0)
+            {
+                qualifying
+                    .entry(cell_of(transform))
+                    .or_default()
+                    .insert(swarm);
+            }
         }
+        let mut cells = resolve_holders(&ground.cells, qualifying)
+            .map(|(cell, holder)| {
+                (
+                    cell,
+                    HeldCell {
+                        holder,
+                        cut_off: true,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let mut claimed: HashMap<IVec2, SwarmId> = cells
+            .iter()
+            .filter(|&(&cell, held)| {
+                self.grid
+                    .cell(cell)
+                    .is_some_and(|paint| paint.has_owned(IntentKind::Defend, held.holder))
+            })
+            .map(|(&cell, held)| (cell, held.holder))
+            .collect();
+        let mut structures = HashMap::<IVec2, usize>::new();
+        for (transform, owner) in &self.structures {
+            let cell = cell_of(transform);
+            if self.swarms.get(owner.0).ok() == claimed.get(&cell) && claimed.contains_key(&cell) {
+                *structures.entry(cell).or_default() += 1;
+            }
+        }
+        let mut largest = HashMap::<SwarmId, GroundGroup>::new();
+        // Consume each claimed Held Cell once. The ranking is independent of
+        // map order, including when the incumbent splits.
+        for (&seed, held) in &cells {
+            let Some(swarm) = claimed.remove(&seed) else {
+                continue;
+            };
+            let mut group = GroundGroup {
+                cells: vec![seed],
+                lowest: (seed.y, seed.x),
+                ..default()
+            };
+            let mut next = 0;
+            while let Some(&cell) = group.cells.get(next) {
+                next += 1;
+                group.incumbent |= ground.is_live_ground(cell, held.holder);
+                group.structures += structures.get(&cell).copied().unwrap_or(0);
+                group.lowest = group.lowest.min((cell.y, cell.x));
+                for step in EDGE_NEIGHBOURS {
+                    let neighbour = cell + step;
+                    if claimed.get(&neighbour) == Some(&swarm) {
+                        claimed.remove(&neighbour);
+                        group.cells.push(neighbour);
+                    }
+                }
+            }
+            if largest
+                .get(&swarm)
+                .is_none_or(|other| group.rank() > other.rank())
+            {
+                largest.insert(swarm, group);
+            }
+        }
+        for group in largest.values() {
+            for cell in &group.cells {
+                cells.get_mut(cell).expect("a live cell is held").cut_off = false;
+            }
+        }
+        cells
     }
-    by_swarm
 }
 
-/// Whether Filament `filament` of `swarm` shares a Power Network with the
-/// swarm's operational Root.
+#[derive(Default)]
+struct GroundGroup {
+    cells: Vec<IVec2>,
+    incumbent: bool,
+    structures: usize,
+    lowest: (i32, i32),
+}
+
+impl GroundGroup {
+    fn rank(&self) -> impl Ord {
+        (
+            self.cells.len(),
+            self.incumbent,
+            self.structures,
+            std::cmp::Reverse(self.lowest),
+        )
+    }
+}
+
+fn cell_of(transform: &Transform) -> IVec2 {
+    world_to_cell(transform.translation.truncate())
+}
+
 fn filament_is_live(
-    root_of: &HashMap<SwarmId, Entity>,
-    networks: &PowerNetworks,
+    cells: &HashMap<IVec2, HeldCell>,
+    transform: &Transform,
     swarm: SwarmId,
-    filament: Entity,
+    condition: &SupportCondition,
 ) -> bool {
-    root_of
-        .get(&swarm)
-        .is_some_and(|&root| networks.connected(root, filament))
+    condition.is_operational()
+        && cells.get(&cell_of(transform))
+            == Some(&HeldCell {
+                holder: swarm,
+                cut_off: false,
+            })
 }
 
-/// Mark each Filament that does not share a Power Network with its swarm's
-/// operational Root as withering, as of the Power Networks of this tick, so
-/// that systems reading the flag before [`held_ground_system`] runs see a
-/// Filament cut off this tick. It counts no withering ticks.
-#[allow(clippy::type_complexity)]
-pub fn refresh_withering_system(
-    networks: Res<PowerNetworks>,
-    roots: RootsQuery,
-    mut filaments: Query<
-        (Entity, &OwnerSwarm, &mut SupportCondition),
-        (With<Filament>, Without<PlannedStructure>, Without<Root>),
-    >,
-    swarms: Query<&SwarmId, With<Swarm>>,
-) {
-    let roots = sorted_roots(roots.iter());
-    let root_of = operational_roots(&roots, &swarms);
-    for (entity, owner, mut condition) in &mut filaments {
-        let Ok(swarm) = swarms.get(owner.0) else {
-            continue;
-        };
-        let withering = !filament_is_live(&root_of, &networks, *swarm, entity);
-        if condition.withering != withering {
-            condition.withering = withering;
+/// Refresh Maintenance's view after claim edits, without counting a second tick.
+pub(crate) fn refresh_withering_system(ground: Res<HeldGround>, mut inputs: GroundInputs) {
+    let cells = inputs.cells(&ground, &HashSet::new());
+    for (_, transform, owner, mut condition) in &mut inputs.filaments {
+        if let Ok(&swarm) = inputs.swarms.get(owner.0) {
+            let withering = !filament_is_live(&cells, transform, swarm, &condition);
+            if condition.withering != withering {
+                condition.withering = withering;
+            }
         }
     }
 }
 
-#[allow(clippy::type_complexity)]
-pub fn held_ground_system(
+pub(crate) fn held_ground_system(
     mut commands: Commands,
-    // Changed only when a Held Cell or a Filament's liveness changes.
     mut ground: ResMut<HeldGround>,
-    networks: Res<PowerNetworks>,
     tuning: Res<Tuning>,
-    roots: RootsQuery,
-    mut filaments: Query<
-        (Entity, &Transform, &OwnerSwarm, &mut SupportCondition),
-        (With<Filament>, Without<PlannedStructure>, Without<Root>),
-    >,
-    swarms: Query<&SwarmId, With<Swarm>>,
+    mut inputs: GroundInputs,
 ) {
-    let cell_of = |transform: &Transform| world_to_cell(transform.translation.truncate());
-    let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
-    // Cells where a swarm's operational Root or live Filament stands.
-    let mut sustained = HashSet::<(IVec2, SwarmId)>::new();
-    let roots = sorted_roots(roots.iter());
-    let root_of = operational_roots(&roots, &swarms);
-    for &(_, transform, owner, condition) in &roots {
-        let Ok(&swarm) = swarms.get(owner.0) else {
-            continue;
-        };
-        let cell = cell_of(transform);
-        qualifying.entry(cell).or_default().insert(swarm);
-        if condition.is_operational() {
-            sustained.insert((cell, swarm));
+    let mut removed = HashSet::new();
+    let mut next_cells = inputs.cells(&ground, &removed);
+    // Expiration can uncover a new largest group. Recompute only when a
+    // Filament disappears, and advance the counters once, after the result.
+    loop {
+        let before = removed.len();
+        for (entity, transform, owner, condition) in &inputs.filaments {
+            let Ok(&swarm) = inputs.swarms.get(owner.0) else {
+                continue;
+            };
+            if !filament_is_live(&next_cells, transform, swarm, condition)
+                && ground.withering.get(&entity).map_or(1, |ticks| ticks + 1)
+                    >= tuning.power.wither_ticks
+                && removed.insert(entity)
+            {
+                commands.entity(entity).despawn();
+            }
         }
+        if removed.len() == before {
+            break;
+        }
+        next_cells = inputs.cells(&ground, &removed);
     }
-
     let HeldGround {
         cells,
         live,
-        once_live,
         withering,
         lost,
     } = ground.bypass_change_detection();
     let mut next_live = HashSet::with_capacity(live.len());
-    once_live.retain(|&filament| filaments.contains(filament));
     let mut next_withering = HashMap::with_capacity(withering.len());
-    for (entity, transform, owner, mut condition) in &mut filaments {
-        let Ok(&swarm) = swarms.get(owner.0) else {
+    for (entity, transform, owner, mut condition) in &mut inputs.filaments {
+        let Ok(&swarm) = inputs.swarms.get(owner.0) else {
             continue;
         };
-        let cell = cell_of(transform);
-        let is_live = filament_is_live(&root_of, &networks, swarm, entity);
+        if removed.contains(&entity) {
+            continue;
+        }
+        let is_live = filament_is_live(&next_cells, transform, swarm, &condition);
         if condition.withering == is_live {
             condition.withering = !is_live;
         }
         if is_live {
             next_live.insert(entity);
-            once_live.insert(entity);
-            sustained.insert((cell, swarm));
         } else {
-            let ticks = withering.get(&entity).map_or(1, |ticks| ticks + 1);
-            if ticks >= tuning.power.wither_ticks {
-                once_live.remove(&entity);
-                commands.entity(entity).despawn();
-                continue;
-            }
-            next_withering.insert(entity, ticks);
-        }
-        if once_live.contains(&entity) {
-            qualifying.entry(cell).or_default().insert(swarm);
+            next_withering.insert(entity, withering.get(&entity).map_or(1, |ticks| ticks + 1));
         }
     }
     *withering = next_withering;
-
-    let next_cells = resolve_holders(cells, qualifying)
-        .map(|(cell, holder)| {
-            let cut_off = !sustained.contains(&(cell, holder));
-            (cell, HeldCell { holder, cut_off })
-        })
-        .collect::<HashMap<_, _>>();
     for (&cell, held) in cells.iter() {
         if next_cells
             .get(&cell)

@@ -58,6 +58,7 @@ fn scene_with(enemy_cells: &[IVec2], claimed: &[IVec2], combat: bool) -> Scene {
     let player = common::hold_cells(&mut app, swarm, &[WEST, MIDDLE, MUSTER]);
     let opponent = (!enemy_cells.is_empty())
         .then(|| common::hold_cells(&mut app, opponent_swarm, enemy_cells));
+    common::claim_cells(&mut app, enemy, enemy_cells.iter().copied());
     common::claim_cells(
         &mut app,
         SwarmId::PLAYER,
@@ -146,7 +147,6 @@ fn place(app: &mut App, entity: Entity, position: Vec2) {
 /// laid from MUSTER into OBJECTIVE.
 fn take_objective(scene: &mut Scene) {
     let opponent = scene.opponent.take().expect("the opponent holds the cell");
-    scene.app.world_mut().despawn(opponent.root);
     for filament in opponent.filaments.into_values().flatten() {
         scene.app.world_mut().despawn(filament);
     }
@@ -420,7 +420,12 @@ fn a_cell_barred_after_its_wave_broke_is_no_objective_but_keeps_growing() {
 #[test]
 fn a_wave_whose_claim_is_erased_fights_on_until_the_cell_is_clear_and_lays_no_filaments() {
     // Only the opponent's Filaments hold the Objective; its Root stands beyond.
-    let Scene { mut app, enemy, .. } = scene(&[OBJECTIVE + IVec2::X, OBJECTIVE], &[OBJECTIVE]);
+    let Scene {
+        mut app,
+        enemy,
+        player,
+        ..
+    } = scene(&[OBJECTIVE + IVec2::X, OBJECTIVE], &[OBJECTIVE]);
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::CombatPlugin);
     {
         let mut tuning = tuning(&mut app);
@@ -445,10 +450,15 @@ fn a_wave_whose_claim_is_erased_fights_on_until_the_cell_is_clear_and_lays_no_fi
     let filament_plans_in_objective = |app: &mut App| {
         let world = app.world_mut();
         world
-            .query::<(&PlannedStructure, &Transform)>()
+            .query::<(
+                &PlannedStructure,
+                &Transform,
+                &top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm,
+            )>()
             .iter(world)
-            .filter(|(plan, transform)| {
-                plan.kind == PlannedKind::Filament
+            .filter(|(plan, transform, owner)| {
+                owner.0 == player.owner
+                    && plan.kind == PlannedKind::Filament
                     && world_to_cell(transform.translation.truncate()) == OBJECTIVE
             })
             .count()
@@ -1116,7 +1126,7 @@ fn a_wave_with_fewer_than_garrison_size_alive_hands_them_all_over_and_a_review_f
 }
 
 #[test]
-fn a_wave_whose_root_dies_ends_and_its_members_rejoin_the_reserve() {
+fn a_wave_whose_swarm_loses_live_ground_ends_and_its_members_rejoin_the_reserve() {
     let Scene {
         mut app, player, ..
     } = one_enemy_cell();
@@ -1128,7 +1138,9 @@ fn a_wave_whose_root_dies_ends_and_its_members_rejoin_the_reserve() {
     stationary_in(&mut app, MUSTER, 4);
     app.update();
     assert_eq!(out(&mut app).len(), 4);
-    app.world_mut().despawn(player.root);
+    for filament in player.filaments.into_values().flatten() {
+        app.world_mut().despawn(filament);
+    }
     advance(&mut app, 30);
     assert!(
         waves(&app).out(SwarmId::PLAYER).is_none(),
@@ -1597,6 +1609,7 @@ fn of_two_cells_beside_the_objective_the_one_with_room_is_the_muster_cell() {
     let open = OBJECTIVE + IVec2::Y;
     player.extend(&mut app, MUSTER, MUSTER + IVec2::Y);
     player.extend(&mut app, MUSTER + IVec2::Y, open);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [MUSTER + IVec2::Y, open]);
     advance(&mut app, 12);
     assert_eq!(muster(&app), Some(MUSTER), "the nearer, with both open");
     rocky_muster(&mut app);

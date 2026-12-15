@@ -46,7 +46,6 @@ enum Ground {
 struct Fixture {
     app: App,
     swarm: Entity,
-    link: Option<Entity>,
     reach: Option<Entity>,
 }
 
@@ -73,14 +72,13 @@ impl Fixture {
         // The cell of the Root and its Filaments is painted, but no structure can
         // be planned in it, so plans can only stand in `GROUND`.
         common::spawn_rock_rectangle(&mut app, Vec2::splat(256.0), Vec2::splat(256.0));
-        common::spawn_root(&mut app, swarm, nav_cell_center(ROOT));
-        let link = common::spawn_filament(&mut app, swarm, nav_cell_center(LINK));
+        common::spawn_filament(&mut app, swarm, nav_cell_center(ROOT));
+        common::spawn_filament(&mut app, swarm, nav_cell_center(LINK));
         let reach = common::spawn_filament(&mut app, swarm, nav_cell_center(REACH));
         app.update();
         let mut fixture = Self {
             app,
             swarm,
-            link: Some(link),
             reach: Some(reach),
         };
         match ground {
@@ -91,10 +89,13 @@ impl Fixture {
         fixture
     }
 
-    /// Cut `GROUND` off from the Root: it stays held.
+    /// Release the claim; `GROUND` is still held, but cut off.
     fn cut_off(&mut self) {
-        let link = self.link.take().expect("the link stands");
-        self.app.world_mut().despawn(link);
+        self.app.world_mut().resource_mut::<IntentGrid>().erase(
+            GROUND,
+            IntentKind::Defend,
+            SwarmId::PLAYER,
+        );
         self.app.update();
         assert!(self.held(GROUND, true), "the cell is held and cut off");
     }
@@ -122,17 +123,14 @@ impl Fixture {
     /// the one that holds it.
     fn hold_east(&mut self) -> Entity {
         self.paint(IntentKind::Defend, [EAST]);
-        let mut tail = None;
-        for x in 8..=14 {
-            tail = Some(common::spawn_filament(
-                &mut self.app,
-                self.swarm,
-                nav_cell_center(IVec2::new(x, 1)),
-            ));
-        }
+        let tail = common::spawn_filament(
+            &mut self.app,
+            self.swarm,
+            nav_cell_center(IVec2::new(14, 1)),
+        );
         self.app.update();
         assert!(self.held(EAST, false), "the cell east is live ground");
-        tail.expect("Filaments were laid")
+        tail
     }
 
     fn held(&self, cell: IVec2, cut_off: bool) -> bool {

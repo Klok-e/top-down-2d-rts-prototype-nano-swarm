@@ -355,8 +355,13 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
         IntentKind::Build,
         SwarmId::PLAYER,
     );
-    // The Filaments up to the cell above also join the facility to the Root.
     common::hold_cells(&mut app, player, &[IVec2::ZERO, IVec2::Y]);
+    common::spawn_power_station(
+        &mut app,
+        player,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nav_cell_center(IVec2::new(4, 7)),
+        40,
+    );
 
     app.update();
     app.update();

@@ -239,7 +239,8 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                 app.world_mut()
                     .entity_mut(facility)
                     .insert(Structure::new(StructureKind::Basic));
-                common::spawn_root(&mut app, owner, Vec2::splat(468.0));
+                common::spawn_filament(&mut app, owner, Vec2::splat(468.0));
+                common::claim_cells(&mut app, swarm, [IVec2::ZERO]);
                 app.add_plugins(PowerPlugin);
             }
             PlannedKind::Filament => unreachable!("Filaments never block movement"),

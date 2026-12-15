@@ -183,6 +183,7 @@ fn defender_on_live_ground() -> (App, Vec2) {
         .add_plugins(PowerPlugin);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::hold_cell(&mut app, player, IVec2::ZERO);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
     let centre = common::cell_world_center(IVec2::ZERO);
     let defender = common::spawn_defender_at(&mut app, centre);
     // A working Defender holds its position instead of roaming its cell.

@@ -9,8 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        HeldGround, MaintenancePlugin, OwnerSwarm, PlannedKind, PowerPlugin, ProductionFacility,
-        Structure, StructureKind, SwarmId, configure_structure_paint, nav_cell_center,
+        MaintenancePlugin, PowerPlugin, SwarmId, configure_structure_paint, nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -93,15 +92,11 @@ fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) 
     }
 }
 
-struct Ground {
-    link: Entity,
-}
-
-fn both_swarms(app: &mut App) -> (Entity, Ground) {
+fn both_swarms(app: &mut App) {
     let player = common::spawn_swarm_at(app, Vec2::ZERO);
     claim(app, SwarmId::PLAYER, [HOME, REACH_CELL]);
-    common::spawn_root(app, player, nav_cell_center(PLAYER_ROOT));
-    let link = common::spawn_filament(app, player, nav_cell_center(PLAYER_LINK));
+    common::spawn_filament(app, player, nav_cell_center(PLAYER_ROOT));
+    common::spawn_filament(app, player, nav_cell_center(PLAYER_LINK));
     common::spawn_filament(app, player, nav_cell_center(PLAYER_REACH));
 
     let opponent = common::spawn_opponent_swarm_with_nanobots(app, Vec2::splat(2_000.0), &[]);
@@ -110,13 +105,18 @@ fn both_swarms(app: &mut App) -> (Entity, Ground) {
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(PAINTED_ONLY, IntentKind::Defend, OPPONENT);
-    common::spawn_root(app, opponent, nav_cell_center(OPPONENT_ROOT));
+    common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_ROOT));
     common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_REACH));
-    (player, Ground { link })
 }
 
 fn now(app: &App) -> f32 {
     app.world().resource::<Time<Fixed>>().elapsed_secs()
+}
+
+fn release(app: &mut App, cell: IVec2) {
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .erase(cell, IntentKind::Defend, SwarmId::PLAYER);
 }
 
 fn cover(app: &App, cell: IVec2) -> f32 {
@@ -142,12 +142,11 @@ fn the_growth_shows_both_swarms_ground_from_held_ground_and_never_from_paint() {
         None,
         "paint alone grows nothing"
     );
-    let root = field.trunk_at(PLAYER_ROOT).expect("the Root is drawn");
-    assert!(root.root && root.live);
+    assert!(field.trunk_at(PLAYER_ROOT).unwrap().live);
     let reach = field
         .trunk_at(PLAYER_REACH)
         .expect("a live Filament is a trunk");
-    assert!(reach.live && reach.depth == 2);
+    assert!(reach.live);
     assert_eq!(
         field.trunk_at(OPPONENT_REACH).map(|trunk| trunk.colour),
         Some(Colour::Other)
@@ -157,7 +156,7 @@ fn the_growth_shows_both_swarms_ground_from_held_ground_and_never_from_paint() {
 #[test]
 fn ground_spreads_from_when_it_is_held_and_withers_from_when_it_is_cut_off() {
     let mut app = growth_app();
-    let (player, ground) = both_swarms(&mut app);
+    both_swarms(&mut app);
     app.update();
     let held_at = now(&app);
     assert_eq!(
@@ -173,7 +172,7 @@ fn ground_spreads_from_when_it_is_held_and_withers_from_when_it_is_cut_off() {
     let spread = cover(&app, REACH_CELL);
     assert!((0.0..1.0).contains(&spread) && spread > 0.2, "{spread}");
 
-    app.world_mut().despawn(ground.link);
+    release(&mut app, REACH_CELL);
     app.update();
     let cut_at = now(&app);
     let field = app.world().resource::<GrowthField>();
@@ -192,7 +191,7 @@ fn ground_spreads_from_when_it_is_held_and_withers_from_when_it_is_cut_off() {
     );
     assert!(now(&app) > cut_at);
 
-    common::spawn_filament(&mut app, player, nav_cell_center(PLAYER_LINK));
+    claim(&mut app, SwarmId::PLAYER, [REACH_CELL]);
     app.update();
     let rejoined = cover(&app, REACH_CELL);
     assert!(
@@ -211,7 +210,7 @@ fn ground_spreads_from_when_it_is_held_and_withers_from_when_it_is_cut_off() {
 #[test]
 fn the_growth_data_is_rebuilt_when_ground_changes_and_not_every_frame() {
     let mut app = growth_app();
-    let (_, ground) = both_swarms(&mut app);
+    both_swarms(&mut app);
     app.update();
     let built = app.world().resource_ref::<GrowthField>().last_changed();
 
@@ -224,7 +223,7 @@ fn the_growth_data_is_rebuilt_when_ground_changes_and_not_every_frame() {
         "steady ground keeps its data"
     );
 
-    app.world_mut().despawn(ground.link);
+    release(&mut app, REACH_CELL);
     app.update();
     assert_ne!(
         app.world().resource_ref::<GrowthField>().last_changed(),
@@ -235,11 +234,11 @@ fn the_growth_data_is_rebuilt_when_ground_changes_and_not_every_frame() {
 #[test]
 fn a_live_change_of_the_wither_time_moves_no_cover() {
     let mut app = layer_app();
-    let (player, ground) = both_swarms(&mut app);
+    both_swarms(&mut app);
     for _ in 0..60 {
         app.update();
     }
-    app.world_mut().despawn(ground.link);
+    release(&mut app, REACH_CELL);
     for _ in 0..60 {
         app.update();
     }
@@ -258,7 +257,7 @@ fn a_live_change_of_the_wither_time_moves_no_cover() {
     }
     let withered = cover_drawn(&mut app, REACH_CELL);
     assert!(withered < after - 0.03, "{withered} after {after}");
-    common::spawn_filament(&mut app, player, nav_cell_center(PLAYER_LINK));
+    claim(&mut app, SwarmId::PLAYER, [REACH_CELL]);
     app.update();
     let rejoined = cover_drawn(&mut app, REACH_CELL);
     assert!(
@@ -288,7 +287,7 @@ fn field_bytes(app: &App) -> Vec<Vec<u8>> {
 #[test]
 fn the_growth_buffers_carry_the_field_after_each_change() {
     let mut app = layer_app();
-    let (_, ground) = both_swarms(&mut app);
+    both_swarms(&mut app);
     app.update();
     let first = uploaded(&mut app);
     assert!(
@@ -296,87 +295,12 @@ fn the_growth_buffers_carry_the_field_after_each_change() {
         "the buffers carry the built field"
     );
 
-    app.world_mut().despawn(ground.link);
+    release(&mut app, REACH_CELL);
     app.update();
     let second = uploaded(&mut app);
     assert!(second != first, "the cut changes the field");
     assert!(
         second == field_bytes(&app),
         "the buffers carry the field after the cut"
-    );
-}
-
-/// A Production Facility on navigation cells (8..=10, 0..=2), in the
-/// player's intent cell (1, 0).
-fn spawn_facility(app: &mut App, owner: Entity) -> Entity {
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        REACH_CELL,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    app.world_mut()
-        .spawn((
-            ProductionFacility::new(),
-            Structure::new(StructureKind::Basic),
-            OwnerSwarm(owner),
-            PlannedKind::ProductionFacility
-                .footprint_transform(nav_cell_center(IVec2::new(9, 1)).extend(0.0)),
-        ))
-        .id()
-}
-
-#[test]
-fn the_light_crosses_operating_members_alone_and_follows_one_that_stops() {
-    let mut app = growth_app();
-    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    claim(&mut app, SwarmId::PLAYER, [HOME, REACH_CELL]);
-    common::spawn_root(&mut app, player, nav_cell_center(PLAYER_ROOT));
-    // From the Root east to the facility, then around it to its far side.
-    for cell in [
-        (6, 1),
-        (7, 1),
-        (7, 2),
-        (7, 3),
-        (8, 3),
-        (9, 3),
-        (10, 3),
-        (11, 3),
-        (11, 2),
-        (11, 1),
-    ] {
-        common::spawn_filament(&mut app, player, nav_cell_center(cell.into()));
-    }
-    spawn_facility(&mut app, player);
-    let far_side = IVec2::new(11, 1);
-    for _ in 0..3 {
-        app.update();
-    }
-    let depth = |app: &App| {
-        let trunk = app
-            .world()
-            .resource::<GrowthField>()
-            .trunk_at(far_side)
-            .unwrap();
-        assert!(trunk.live);
-        trunk.depth
-    };
-    assert_eq!(depth(&app), 6, "the path crosses the operating facility");
-    let ground_changed = app.world().resource_ref::<HeldGround>().last_changed();
-
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        REACH_CELL,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    app.update();
-    assert_eq!(
-        app.world().resource_ref::<HeldGround>().last_changed(),
-        ground_changed,
-        "the loop keeps the far side held"
-    );
-    assert_eq!(
-        depth(&app),
-        10,
-        "the path goes around a facility that stopped"
     );
 }

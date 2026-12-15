@@ -1,8 +1,7 @@
 use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
-        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, Root, SwarmId,
-        swarm_presentation_color,
+        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, SwarmId, swarm_presentation_color,
     },
     tuning::Tuning,
 };
@@ -47,7 +46,7 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
     // with it, the Reserve would leave to stage over its Held Cells.
     let ground = app
         .world_mut()
-        .query_filtered::<Entity, Or<(With<Root>, With<Filament>)>>()
+        .query_filtered::<Entity, With<Filament>>()
         .iter(app.world())
         .collect::<Vec<_>>();
     for entity in ground {

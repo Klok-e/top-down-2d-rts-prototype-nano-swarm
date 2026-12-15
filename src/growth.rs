@@ -27,8 +27,7 @@ use bevy::{
 use crate::{
     nanobot::{
         Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, PowerStation,
-        ProductionFacility, Root, Structure, Swarm, SwarmId, footprint_cells,
-        swarm_presentation_color,
+        ProductionFacility, Structure, Swarm, SwarmId, footprint_cells, swarm_presentation_color,
     },
     scenario::map_bounds,
     tuning::Tuning,
@@ -131,7 +130,6 @@ struct MemberTurnover<'w, 's> {
             Added<Filament>,
             Added<PowerStation>,
             Added<ProductionFacility>,
-            Added<Root>,
         )>,
     >,
     removed: (
@@ -170,7 +168,6 @@ fn rebuild_growth_field(
             &Transform,
             &OwnerSwarm,
             Has<Filament>,
-            Has<Root>,
             Option<&Structure>,
         ),
         (
@@ -182,8 +179,6 @@ fn rebuild_growth_field(
     mut field: ResMut<GrowthField>,
 ) {
     let turned_over = turnover.happened();
-    // Whether a member operates decides the path from the Root, as it decides
-    // its Power Network.
     let operating = |condition: Option<&Structure>| condition.is_none_or(Structure::is_operational);
     let mut stopped = members
         .iter()
@@ -198,14 +193,12 @@ fn rebuild_growth_field(
     }
     let members = members
         .iter()
-        .filter_map(|(entity, transform, owner, filament, root, condition)| {
+        .filter_map(|(entity, transform, owner, filament, condition)| {
             let swarm = *swarms.get(owner.0).ok()?;
             let kind = if filament {
                 MemberKind::Filament {
                     live: ground.is_live(entity),
                 }
-            } else if root {
-                MemberKind::Root
             } else {
                 MemberKind::Other
             };

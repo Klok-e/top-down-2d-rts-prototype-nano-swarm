@@ -19,13 +19,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation,
-        ProductionFacility, Root, Structure, StructureKind, SwarmId, footprint_intent_cells,
+        ProductionFacility, Structure, StructureKind, SwarmId, footprint_intent_cells,
         nav_cell_center,
     },
     navigation::Obstacle,
     offscreen_frames::OffscreenFrames,
     resources::StockpileRole,
-    structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
@@ -77,21 +76,8 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
 pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[IVec2]) {
     let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
     let tuning = world.resource::<Tuning>().clone();
-    let image = world
-        .resource::<StructureSprites>()
-        .handle(PlannedKind::PowerStation, StructureVisualState::Completed)
-        .expect("Power Station art");
-    world.spawn((
-        Root,
-        PowerStation::full(&tuning),
-        OwnerSwarm(owner),
-        StructureVisual::completed(PlannedKind::PowerStation).components(
-            image,
-            PlannedKind::PowerStation.footprint_transform(nav_cell_center(root).extend(1.0)),
-        ),
-    ));
     let mut at = root;
-    let mut path = Vec::new();
+    let mut path = vec![root];
     for &waypoint in waypoints {
         while at != waypoint {
             if at.x != waypoint.x {

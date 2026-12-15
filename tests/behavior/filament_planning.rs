@@ -53,7 +53,7 @@ fn filament(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
 fn player(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -> Entity {
     let swarm = common::spawn_swarm_at(app, Vec2::ZERO);
     claim(app, claims);
-    common::spawn_root(app, swarm, nav_cell_center(ROOT));
+    common::spawn_filament(app, swarm, nav_cell_center(ROOT));
     swarm
 }
 
@@ -140,7 +140,7 @@ fn build_planned(app: &mut App, owner: Entity) {
 }
 
 #[test]
-fn growth_lays_one_path_from_the_root_to_the_claims_growth_point() {
+fn growth_lays_one_path_from_live_filaments_to_the_claims_growth_point() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
     settle(&mut app);
@@ -184,7 +184,7 @@ fn growing_east_of_home_shifted_by(shift: i32) -> (App, IVec2) {
     let nav_offset = IVec2::new(shift * 64 / 9, 0);
     let swarm = common::spawn_swarm_at(&mut app, get_world_from_zone(HOME + offset));
     claim(&mut app, [HOME + offset, EAST + offset]);
-    common::spawn_root(&mut app, swarm, nav_cell_center(ROOT + nav_offset));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(ROOT + nav_offset));
     settle(&mut app);
     (app, nav_offset)
 }
@@ -337,7 +337,7 @@ fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
     player(&mut app, [HOME, EAST, NORTH]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
-    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
+    common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
     assert_eq!(
@@ -449,7 +449,7 @@ fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
     player(&mut app, [HOME, EAST]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
-    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
+    common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
     assert_eq!(
@@ -532,58 +532,6 @@ fn planned_filaments_are_cancelled_only_when_their_claim_is_erased() {
 }
 
 #[test]
-fn rejoin_joins_a_cut_off_group_over_claimed_ground_the_swarm_holds() {
-    let mut app = planning_app();
-    let swarm = player(&mut app, [HOME, EAST]);
-    let line = [6, 7, 8, 9, 10].map(|x| filament(&mut app, swarm, IVec2::new(x, 3)));
-    filament(&mut app, swarm, IVec2::new(5, 2));
-    filament(&mut app, swarm, IVec2::new(5, 3));
-    settle(&mut app);
-    assert!(
-        planned(&mut app).is_empty(),
-        "EAST is held: nothing to grow"
-    );
-
-    app.world_mut().despawn(line[2]);
-    settle(&mut app);
-
-    assert_eq!(
-        planned(&mut app),
-        [IVec2::new(8, 3)],
-        "the cheapest path closes the gap in the cut-off cell"
-    );
-}
-
-#[test]
-fn rejoin_never_lays_filaments_in_a_cell_the_swarm_does_not_hold() {
-    let mut app = planning_app();
-    let swarm = player(&mut app, [HOME, EAST]);
-    // A stocked Power Station in FAR_EAST forms its own Power Network; only
-    // EAST lies between it and the Root. Its footprint straddles both cells.
-    paint(
-        &mut app,
-        SwarmId::PLAYER,
-        IntentKind::Build,
-        [EAST, FAR_EAST],
-    );
-    common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::new(14, 3)), 10);
-    settle(&mut app);
-    let grow = planned(&mut app);
-    assert!(
-        !grow.contains(&IVec2::new(13, 3)),
-        "nothing joins the station through pending EAST: {grow:?}"
-    );
-
-    build_planned(&mut app, swarm);
-    settle(&mut app);
-    let rejoin = planned(&mut app);
-    assert!(
-        rejoin.contains(&IVec2::new(13, 3)) && rejoin.iter().all(|cell| stands_in(*cell) == EAST),
-        "once EAST is held, Rejoin reaches the station across it: {rejoin:?}"
-    );
-}
-
-#[test]
 fn a_facility_on_live_ground_that_no_path_can_join_gets_a_station_beside_it() {
     let mut app = planning_app();
     let swarm = player(&mut app, [HOME]);
@@ -662,7 +610,7 @@ fn two_swarms_growing_into_one_cell_at_once_plan_different_navigation_cells() {
     let player = player(&mut app, [HOME, EAST]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     paint(&mut app, OPPONENT, IntentKind::Defend, [EAST, FAR_EAST]);
-    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(16, 3)));
+    common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(16, 3)));
     settle(&mut app);
 
     let plans = planned_by_owner(&mut app);

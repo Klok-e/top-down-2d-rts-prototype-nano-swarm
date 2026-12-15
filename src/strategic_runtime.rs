@@ -22,7 +22,7 @@ use crate::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
         GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType,
         Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerNetworks,
-        PowerStation, ProductionFacility, RegionalAllocationSet, Root, Structure, Swarm, SwarmId,
+        PowerStation, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
         SwarmMember, WaveMember, Waves, is_powered,
     },
     navigation::Obstacle,
@@ -267,7 +267,7 @@ fn strategic_intent_system(
             Option<&Structure>,
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
-            (Option<&PowerStation>, Has<Filament>, Has<Root>),
+            (Option<&PowerStation>, Has<Filament>),
             Option<&PlannedStructure>,
         ),
         Or<(
@@ -355,7 +355,6 @@ fn strategic_intent_system(
 
     let mut banked = BTreeMap::<SwarmId, u32>::new();
     let mut idle = BTreeMap::<SwarmId, bool>::new();
-    let mut root_health = BTreeMap::<SwarmId, f32>::new();
     let mut structure_states: Vec<StructureState> = structures
         .iter()
         .filter_map(
@@ -366,7 +365,7 @@ fn strategic_intent_system(
                 condition,
                 facility,
                 (stockpile, role),
-                (station, line, root),
+                (station, line),
                 plan,
             )| {
                 let owner = *owners.get(&owner.0)?;
@@ -402,9 +401,6 @@ fn strategic_intent_system(
                 let condition = condition.map_or(1.0, |condition| {
                     condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
                 });
-                if root && plan.is_none() {
-                    root_health.insert(owner, condition);
-                }
                 let (center, half) = Obstacle::structure(transform).bounds();
                 Some(StructureState {
                     id: entity.to_bits(),
@@ -441,7 +437,7 @@ fn strategic_intent_system(
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
             objective: objective_of(*id),
-            root_health: root_health.get(id).copied().unwrap_or_default(),
+            root_health: 0.0,
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
             wave_ready: DefenderTargets::of(
                 &grid,

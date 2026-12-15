@@ -1,6 +1,5 @@
-//! Plan Filaments and Power Stations: grow each swarm's ground into its
-//! growing cells, keep its Filaments joined to its Root, and power its
-//! Production Facilities.
+//! Plan Filaments into Growing Cells, and Power Stations for Production
+//! Facilities.
 //!
 //! Planning sees built and planned structures together, so a member whose
 //! planned path or station is under construction is not planned for again.
@@ -11,14 +10,11 @@
 //! - the Objective is kept while it is a candidate, or chosen among the
 //!   swarm's contested candidates; every candidate no other swarm holds is a
 //!   growing cell;
-//! - **Rejoin:** every connected group of its Filaments, Power Stations and
-//!   Production Facilities outside its Root's Power Network gets a path to it,
-//!   with new Filaments only in cells the swarm claims and holds;
-//! - a group with a Production Facility on live ground and no station, that no
-//!   path can join, gets a Power Station on the free Build cell beside it
+//! - a group with a Production Facility on live ground and no station gets a
+//!   Power Station on the free Build cell beside it
 //!   nearest its center;
-//! - **Grow:** into each growing cell, nearest the Root first, the swarm plans
-//!   the path from its live Filaments or its Root to the cell's growth point,
+//! - **Grow:** into each growing cell, nearest home first, the swarm plans
+//!   the path from its live Filaments to the cell's growth point,
 //!   or failing that the reachable navigation cell in it nearest that point,
 //!   with new Filaments only in claimed cells it holds or is growing into.
 //!   All paths come from one shortest-path tree, so they share its branches,
@@ -50,8 +46,8 @@ use crate::{
 
 use super::{
     Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-    PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
-    SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
+    PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Structure, SupportCondition,
+    Swarm, SwarmId, SwarmMember, Waves,
     claims::{
         DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
         muster_cell, nearest_root, weighed_defenders,
@@ -70,7 +66,7 @@ const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 #[allow(clippy::type_complexity)]
 pub struct PowerPlanningInputs<'w, 's> {
     structure_sprites: Res<'w, StructureSprites>,
-    swarms: Query<'w, 's, (Entity, &'static SwarmId), With<Swarm>>,
+    swarms: Query<'w, 's, (Entity, &'static SwarmId, Option<&'static Transform>), With<Swarm>>,
     structures: Query<
         'w,
         's,
@@ -80,12 +76,7 @@ pub struct PowerPlanningInputs<'w, 's> {
             Option<&'static OwnerSwarm>,
             Option<&'static PlannedStructure>,
             Option<&'static SupportCondition>,
-            (
-                Has<ProductionFacility>,
-                Has<PowerStation>,
-                Has<Filament>,
-                Has<Root>,
-            ),
+            (Has<ProductionFacility>, Has<PowerStation>, Has<Filament>),
         ),
         Or<(
             With<PlannedStructure>,
@@ -130,7 +121,6 @@ struct Node {
     role: NodeRole,
     /// Built, not planned.
     built: bool,
-    root: bool,
     cells: Vec<IVec2>,
     center: Vec2,
     half: Vec2,
@@ -312,6 +302,7 @@ fn explore(
 
 /// Cheapest path of Filament cells from beside `start` to a cell beside any
 /// of `goal_cells`.
+#[cfg(test)]
 fn line_path(
     map: &CellMap,
     rule: &PathRule,
@@ -546,14 +537,14 @@ pub fn power_auto_creation_system(
     let swarm_of = |owner: Option<&OwnerSwarm>| {
         owner
             .and_then(|owner| inputs.swarms.get(owner.0).ok())
-            .map(|(_, &id)| id)
+            .map(|(_, &id, _)| id)
     };
     let mut occupied = HashSet::new();
     let mut nodes = HashMap::<SwarmId, Vec<Node>>::new();
     let mut station_plans = HashSet::<SwarmId>::new();
     let mut ordered = inputs.structures.iter().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, transform, owner, plan, condition, (facility, station, line, root)) in ordered {
+    for (entity, transform, owner, plan, condition, (facility, station, line)) in ordered {
         let cells = footprint_cells(transform).collect::<Vec<_>>();
         occupied.extend(cells.iter().copied());
         let Some(swarm) = swarm_of(owner) else {
@@ -580,7 +571,6 @@ pub fn power_auto_creation_system(
             entity,
             role,
             built: plan.is_none(),
-            root,
             cells,
             center,
             half,
@@ -617,11 +607,12 @@ pub fn power_auto_creation_system(
     }
 
     let mut swarms = inputs.swarms.iter().collect::<Vec<_>>();
-    swarms.sort_unstable_by_key(|(_, id)| **id);
+    swarms.sort_unstable_by_key(|(_, id, _)| **id);
     let mut layout = None;
     // Plans made earlier in this review, of every swarm planned so far.
     let mut planned = HashSet::new();
-    for (owner, &swarm) in swarms {
+    for (owner, &swarm, transform) in swarms {
+        let home = transform.map_or(Vec2::ZERO, |transform| transform.translation.truncate());
         let Some(nodes) = nodes.get(&swarm) else {
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
@@ -655,19 +646,6 @@ pub fn power_auto_creation_system(
         for (node, &component) in nodes.iter().zip(&components) {
             groups[component].push(node);
         }
-        let root = nodes
-            .iter()
-            .zip(&components)
-            .find(|(node, _)| node.root && node.built);
-        let root_group = root.map(|(_, &component)| component);
-        let root_cells = root_group
-            .map(|component| {
-                groups[component]
-                    .iter()
-                    .flat_map(|node| node.cells.iter().copied())
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
         let mut map = CellMap {
             occupied: &occupied,
             planned: std::mem::take(&mut planned),
@@ -678,13 +656,9 @@ pub fn power_auto_creation_system(
                 .collect(),
             terrain: &terrain,
         };
-        // Grow starts from the Root and the live Filaments.
         let live_start = nodes
             .iter()
-            .filter(|node| {
-                node.built
-                    && (node.root || node.role == NodeRole::Line && ground.is_live(node.entity))
-            })
+            .filter(|node| node.built && node.role == NodeRole::Line && ground.is_live(node.entity))
             .flat_map(|node| node.cells.iter().copied())
             .collect::<Vec<_>>();
         let held_rule = PathRule {
@@ -700,13 +674,9 @@ pub fn power_auto_creation_system(
                 .as_deref()
                 .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
         };
-        let candidates = if root.is_some() {
-            let pending = super::claims::pending_cells(&grid, ground, swarm);
-            candidates(&map, &held_rule, &live_start, &pending, &live_ground)
-        } else {
-            Vec::new()
-        };
-        let objective = root.and_then(|(root, _)| {
+        let pending = super::claims::pending_cells(&grid, ground, swarm);
+        let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
+        let objective = (|| {
             let current = objectives
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm));
@@ -736,16 +706,16 @@ pub fn power_auto_creation_system(
                     current.map(|current| current.cell),
                     &eligible,
                     |cell| ground.was_lost_by(cell, swarm),
-                    root.center,
+                    home,
                     committed.is_some(),
                 )?,
             };
             let muster =
-                muster_cell(cell, live_ground, |cell| map.room(cell), root.center).or(committed
+                muster_cell(cell, live_ground, |cell| map.room(cell), home).or(committed
                     .filter(|current| current.cell == cell)
                     .map(|current| current.muster))?;
             Some((cell, muster))
-        });
+        })();
         if let Some(objectives) = objectives.as_deref_mut() {
             objectives.set(
                 swarm,
@@ -768,24 +738,11 @@ pub fn power_auto_creation_system(
         }
 
         let mut station_planned = station_plans.contains(&swarm);
-        for (component, group) in groups.iter().enumerate() {
-            if Some(component) == root_group {
-                continue;
-            }
+        for group in &groups {
             let cells = group
                 .iter()
                 .flat_map(|node| node.cells.iter().copied())
                 .collect::<Vec<_>>();
-            if !root_cells.is_empty()
-                && let Some(path) = line_path(&map, &held_rule, &cells, &root_cells)
-            {
-                for cell in path {
-                    if map.plan_line(cell) {
-                        spawn_line_plan(&mut commands, owner, cell, &tuning);
-                    }
-                }
-                continue;
-            }
             if station_planned || group.iter().any(|node| node.role == NodeRole::Station) {
                 continue;
             }
@@ -820,7 +777,7 @@ pub fn power_auto_creation_system(
             }
         }
 
-        if let Some((root, _)) = root {
+        if !growing.is_empty() {
             let growing_set = growing.iter().copied().collect::<HashSet<_>>();
             let grow = |cell| {
                 claimed(cell) && (ground.is_held_by(cell, swarm) || growing_set.contains(&cell))
@@ -833,7 +790,7 @@ pub fn power_auto_creation_system(
             let mut order = growing;
             // A growing cell the swarm's own lines already reach needs nothing.
             order.retain(|cell| !reached.contains(cell));
-            order.sort_by(nearest_root(root.center));
+            order.sort_by(nearest_root(home));
             // One shortest-path tree serves every growing cell, so their paths
             // share its branches and no navigation cell is planned twice.
             let explored =

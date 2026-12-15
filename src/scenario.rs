@@ -113,7 +113,7 @@ fn paint_initial_intent(
 }
 
 /// A swarm's authored start: its cells, its home structures, and the
-/// Filaments that join its Root to its home deposit's cell.
+/// Filaments that run from home to its home deposit's cell.
 struct HomeStart {
     home: IVec2,
     deposit: IVec2,
@@ -123,7 +123,7 @@ struct HomeStart {
     /// deposit's cell that needs fewer starting Filaments.
     link: IVec2,
     facility: Transform,
-    root: Transform,
+    station: Transform,
     /// Navigation cells of the starting Filaments.
     filaments: Vec<IVec2>,
 }
@@ -139,17 +139,17 @@ impl HomeStart {
         };
         let facility = PlannedKind::ProductionFacility
             .footprint_transform((cell_origin(home) + facility_offset).extend(GAMEPLAY_SPRITE_Z));
-        // The Root shares the facility's footprint edge on the side away from
+        // The station shares the facility's footprint edge on the side away from
         // the flank.
-        let root_offset = PlannedKind::ProductionFacility.footprint_half_extent()
+        let station_offset = PlannedKind::ProductionFacility.footprint_half_extent()
             + PlannedKind::PowerStation.footprint_half_extent();
-        let root = PlannedKind::PowerStation.footprint_transform(
-            (facility.translation.truncate() - Vec2::Y * direction as f32 * root_offset)
+        let station = PlannedKind::PowerStation.footprint_transform(
+            (facility.translation.truncate() - Vec2::Y * direction as f32 * station_offset)
                 .extend(GAMEPLAY_SPRITE_Z),
         );
-        let root_cells = footprint_cells(&root).collect::<Vec<_>>();
+        let station_cells = footprint_cells(&station).collect::<Vec<_>>();
         let occupied = footprint_cells(&facility)
-            .chain(root_cells.iter().copied())
+            .chain(station_cells.iter().copied())
             .collect::<HashSet<_>>();
         let terrain = rocks
             .iter()
@@ -163,18 +163,18 @@ impl HomeStart {
             .into_iter()
             .filter_map(|link| {
                 let filaments =
-                    starting_filaments(&occupied, &terrain, &root_cells, [home, link, deposit])?;
+                    starting_filaments(&occupied, &terrain, &station_cells, [home, link, deposit])?;
                 Some((link, filaments))
             })
             .min_by_key(|(link, filaments)| (filaments.len(), link.y, link.x))
-            .expect("starting Filaments join the Root to the home deposit's cell");
+            .expect("starting Filaments run from home to the home deposit's cell");
         Self {
             home,
             deposit,
             flank: home + IVec2::Y * direction,
             link,
             facility,
-            root,
+            station,
             filaments,
         }
     }
@@ -362,9 +362,8 @@ struct HomeTextures {
     power_station: Handle<Image>,
 }
 
-/// Spawn the home Production Facility, the swarm's Root, a full Power Station
-/// sharing an edge with it, and the starting Filaments. Starting structures
-/// are free.
+/// Spawn the home Production Facility, a full Power Station sharing an edge
+/// with it, and the starting Filaments. Starting structures are free.
 fn spawn_home_structures(
     commands: &mut Commands<'_, '_>,
     owner: Entity,
@@ -381,11 +380,10 @@ fn spawn_home_structures(
     ));
     let buffer = crate::nanobot::PowerStation::full(tuning);
     commands.spawn((
-        crate::nanobot::Root,
         buffer,
         OwnerSwarm(owner),
         StructureVisual::completed(PlannedKind::PowerStation)
-            .components(textures.power_station.clone(), start.root),
+            .components(textures.power_station.clone(), start.station),
     ));
     for &cell in &start.filaments {
         commands.spawn((
@@ -699,7 +697,7 @@ mod tests {
         for start in [player, opponent] {
             let alternative = start.home + start.deposit - start.link;
             let occupied = footprint_cells(&start.facility)
-                .chain(footprint_cells(&start.root))
+                .chain(footprint_cells(&start.station))
                 .collect::<HashSet<_>>();
             let terrain = rocks()
                 .into_iter()
@@ -708,11 +706,11 @@ mod tests {
                     STARTING_WORK_RADIUS,
                 )])
                 .collect::<Vec<_>>();
-            let root = footprint_cells(&start.root).collect::<Vec<_>>();
+            let station = footprint_cells(&start.station).collect::<Vec<_>>();
             let other = starting_filaments(
                 &occupied,
                 &terrain,
-                &root,
+                &station,
                 [start.home, alternative, start.deposit],
             );
             assert!(other.is_none_or(|other| other.len() > start.filaments.len()));
@@ -720,7 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn starting_filaments_run_from_the_root_through_the_link_cell_into_the_deposit_cell() {
+    fn starting_filaments_run_from_home_through_the_link_into_the_deposit_cell() {
         for start in [player_start(), opponent_start()] {
             let cells = start
                 .filaments
@@ -733,12 +731,13 @@ mod tests {
                 "{:?}",
                 start.filaments
             );
-            let root = footprint_cells(&start.root).collect::<Vec<_>>();
+            let station = footprint_cells(&start.station).collect::<Vec<_>>();
             let first = start.filaments[0];
             assert!(
-                root.iter()
+                station
+                    .iter()
                     .any(|cell| (*cell - first).abs().element_sum() == 1),
-                "the first Filament shares an edge with the Root"
+                "the first Filament shares an edge with the starting station"
             );
             assert!(
                 start

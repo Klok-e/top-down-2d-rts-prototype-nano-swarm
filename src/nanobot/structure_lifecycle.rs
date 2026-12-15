@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use super::{
     Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules, InteractionRegion,
-    Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Root, Structure, SwarmId,
+    Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
     SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     gather::world_to_cell,
@@ -63,7 +63,7 @@ fn reconcile_structure_paint_system(
             Option<&mut Structure>,
             Has<ProductionFacility>,
             Option<&StockpileRole>,
-            (Has<PowerStation>, Has<Filament>, Has<Root>),
+            (Has<PowerStation>, Has<Filament>),
         ),
         Or<(
             With<PlannedStructure>,
@@ -76,16 +76,8 @@ fn reconcile_structure_paint_system(
     workers: ConstructionWorkers,
 ) {
     let mut cancelled = HashSet::new();
-    for (
-        entity,
-        transform,
-        owner,
-        plan,
-        condition,
-        facility,
-        stockpile_role,
-        (station, line, root),
-    ) in &mut structures
+    for (entity, transform, owner, plan, condition, facility, stockpile_role, (station, line)) in
+        &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
@@ -106,8 +98,7 @@ fn reconcile_structure_paint_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        // The Root ignores paint.
-        let covered = root || kind.painted(&grid, swarm, center, half);
+        let covered = kind.painted(&grid, swarm, center, half);
         // A plan other than a Filament's stands only on ground its swarm holds.
         let held_ground = kind == PlannedKind::Filament || held.footprint_is_held(transform, swarm);
         if plan.is_some() && !(covered && held_ground) {
@@ -167,7 +158,7 @@ fn release_workers_of(
 }
 
 /// Another swarm holds the cell: Filament plans there are cancelled and
-/// Filaments there that have never been live are removed. Runs once held
+/// completed Filaments there are removed. Runs once held
 /// ground is published, so a loser never outlives the tick that awards the
 /// cell.
 #[allow(clippy::type_complexity)]
@@ -195,7 +186,6 @@ pub(crate) fn remove_displaced_filaments_system(
         if ground
             .holder(world_to_cell(center))
             .is_some_and(|holder| holder != swarm)
-            && (plan.is_some() || !ground.was_live(entity))
         {
             cancelled.insert(entity);
             commands.entity(entity).despawn();

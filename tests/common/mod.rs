@@ -1007,39 +1007,17 @@ pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
         .id()
 }
 
-/// Spawn `owner`'s Root: a completed, full Power Station on the navigation
-/// cell holding `position`.
-pub fn spawn_root(app: &mut App, owner: Entity, position: Vec2) -> Entity {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{PlannedKind, Root};
-    let tuning = app.world().resource::<Tuning>();
-    let (station, condition) = (
-        PowerStation::full(tuning),
-        Structure::with_tuning(StructureKind::Root, tuning),
-    );
-    app.world_mut()
-        .spawn((
-            Root,
-            station,
-            condition,
-            OwnerSwarm(owner),
-            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
-        ))
-        .id()
-}
-
-/// `sim_app` + Power Networks, held ground and Filament planning, so Roots
-/// and Filaments hold ground and claims have an Objective.
+/// `sim_app` + held ground and Filament planning.
 pub fn sim_app_with_held_ground() -> App {
     let mut app = sim_app();
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin);
     app
 }
 
-/// The Root and Filaments that [`hold_cells`] spawned, with each Filament
-/// under the Intent Grid cell it stands in.
+/// The Filaments that [`hold_cells`] spawned, by the Intent Grid cell each
+/// stands in.
 pub struct HeldCellsFixture {
     pub owner: Entity,
-    pub root: Entity,
     pub filaments: std::collections::HashMap<IVec2, Vec<Entity>>,
 }
 
@@ -1081,20 +1059,18 @@ fn nav_centre(cell: IVec2) -> IVec2 {
     (cell_world_center(cell) / CELL_WIDTH).floor().as_ivec2()
 }
 
-/// Spawn `owner`'s Root in `cells[0]`, below the cell's centre, and Filaments
-/// along straight lines from it to that centre and between the centres of
-/// edge-sharing cells, so `owner` holds every cell of `cells` as live ground
-/// from the next published held ground. Each cell must share an edge with an
-/// earlier one.
+/// Lay Filaments along straight lines between the centres of edge-sharing
+/// cells. Does not paint claims. Each cell must share an edge with an earlier
+/// one.
 pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFixture {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::nav_cell_center;
-    let root_nav = nav_centre(cells[0]) - IVec2::new(0, 3);
+    let first_nav = nav_centre(cells[0]) - IVec2::new(0, 3);
+    let first = spawn_filament(app, owner, nav_cell_center(first_nav));
     let mut fixture = HeldCellsFixture {
         owner,
-        root: spawn_root(app, owner, nav_cell_center(root_nav)),
-        filaments: std::collections::HashMap::new(),
+        filaments: std::collections::HashMap::from([(cells[0], vec![first])]),
     };
-    fixture.lay(app, root_nav, nav_centre(cells[0]));
+    fixture.lay(app, first_nav, nav_centre(cells[0]));
     for (index, &cell) in cells.iter().enumerate().skip(1) {
         let parent = cells[..index]
             .iter()
@@ -1114,10 +1090,7 @@ pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item 
     }
 }
 
-/// Hold intent cell `cell` for `owner` without laying the Filaments that
-/// would reach it: a Root stands in the cell, one navigation cell in from its
-/// south-west corner. Test scaffolding only: a swarm has one Root, and held
-/// ground is current once a tick has run.
+/// Hold `cell` with one Filament near its south-west corner.
 pub fn hold_cell(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE, nanobot::nav_cell_center, navigation::CELL_WIDTH,
@@ -1125,5 +1098,5 @@ pub fn hold_cell(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
     let corner = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
         .ceil()
         .as_ivec2();
-    spawn_root(app, owner, nav_cell_center(corner + IVec2::ONE))
+    spawn_filament(app, owner, nav_cell_center(corner + IVec2::ONE))
 }

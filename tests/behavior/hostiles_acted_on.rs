@@ -27,8 +27,8 @@ const OPEN: IVec2 = IVec2::new(1, 3);
 struct Border {
     app: App,
     enemy: SwarmId,
-    /// The opponent's Root, in ACROSS.
-    enemy_root: Entity,
+    /// The opponent's Filament, in ACROSS.
+    enemy_filament: Entity,
 }
 
 /// The player claims and holds WEST, MIDDLE and BORDER; the opponent holds
@@ -45,7 +45,7 @@ fn border() -> Border {
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
     common::hold_cells(&mut app, player, &[WEST, MIDDLE, BORDER]);
-    let enemy_root = common::hold_cells(&mut app, opponent, &[ACROSS]).root;
+    let enemy_filament = common::hold_cell(&mut app, opponent, ACROSS);
     common::claim_cells(&mut app, SwarmId::PLAYER, [WEST, MIDDLE, BORDER]);
     for _ in 0..12 {
         app.update();
@@ -53,7 +53,7 @@ fn border() -> Border {
     Border {
         app,
         enemy,
-        enemy_root,
+        enemy_filament,
     }
 }
 
@@ -262,7 +262,7 @@ fn a_wave_member_acts_on_every_hostile_nanobot_but_no_structure_outside_its_obje
 fn a_wave_member_acts_on_a_hostile_structure_in_its_objective() {
     let Border {
         mut app,
-        enemy_root,
+        enemy_filament,
         ..
     } = border();
     {
@@ -286,16 +286,16 @@ fn a_wave_member_acts_on_a_hostile_structure_in_its_objective() {
             .all(|member| app.world().get::<WaveMember>(*member).is_some()),
         "the four gathered set out"
     );
-    let root = position(&app, enemy_root);
+    let root = position(&app, enemy_filament);
     for (index, member) in members.into_iter().enumerate() {
         app.world_mut()
             .get_mut::<Transform>(member)
             .unwrap()
             .translation = (root + Vec2::from_angle(index as f32) * 80.0).extend(0.0);
     }
-    let before = structure_health(&app, enemy_root);
+    let before = structure_health(&app, enemy_filament);
     advance(&mut app, 60);
-    assert!(structure_health(&app, enemy_root) < before);
+    assert!(structure_health(&app, enemy_filament) < before);
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_mustering_reserve_leaves_the_garrison_worker_and_structure_in_its_objective
     let Border {
         mut app,
         enemy,
-        enemy_root,
+        enemy_filament,
     } = border();
     player_mustering_for_across(&mut app);
     let reserve = [-30.0, 0.0, 30.0]
@@ -425,7 +425,7 @@ fn a_mustering_reserve_leaves_the_garrison_worker_and_structure_in_its_objective
     let structure = common::spawn_structure_at(&mut app, at_border(60.0) - Vec2::Y * 40.0);
     let opponent = app
         .world()
-        .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm>(enemy_root)
+        .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm>(enemy_filament)
         .unwrap()
         .0;
     app.world_mut().entity_mut(structure).insert(

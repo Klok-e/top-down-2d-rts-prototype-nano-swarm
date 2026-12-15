@@ -25,7 +25,6 @@ const REACH: IVec2 = IVec2::new(7, 1);
 
 struct Ground {
     app: App,
-    link: Entity,
 }
 
 fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
@@ -43,16 +42,13 @@ fn ground_app(with_filaments: bool) -> Ground {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = app.world_mut().spawn((Swarm {}, OPPONENT)).id();
     claim(&mut app, SwarmId::PLAYER, [HOME, LIVE]);
-    common::spawn_root(&mut app, player, nav_cell_center(ROOT));
-    let link = if with_filaments {
-        let link = common::spawn_filament(&mut app, player, nav_cell_center(LINK));
+    common::spawn_filament(&mut app, player, nav_cell_center(ROOT));
+    if with_filaments {
+        common::spawn_filament(&mut app, player, nav_cell_center(LINK));
         common::spawn_filament(&mut app, player, nav_cell_center(REACH));
-        link
-    } else {
-        Entity::PLACEHOLDER
-    };
-    // The opponent's Root holds ENEMY as its live ground.
-    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(17, 3)));
+    }
+    claim(&mut app, OPPONENT, [ENEMY]);
+    common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(17, 3)));
     app.update();
     assert!(
         app.world()
@@ -72,7 +68,7 @@ fn ground_app(with_filaments: bool) -> Ground {
                 .is_live_ground(HOME, SwarmId::PLAYER)
         );
     }
-    Ground { app, link }
+    Ground { app }
 }
 
 fn spawn_defender(app: &mut App, position: Vec2, swarm: SwarmId) -> Entity {
@@ -158,7 +154,11 @@ fn the_opponents_defender_gets_the_buff_on_its_own_live_ground() {
 #[test]
 fn no_buff_on_cut_off_unheld_or_another_swarms_ground() {
     let mut ground = ground_app(true);
-    ground.app.world_mut().despawn(ground.link);
+    ground.app.world_mut().resource_mut::<IntentGrid>().erase(
+        LIVE,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     ground.app.update();
     let held = ground.app.world().resource::<HeldGround>().cell(LIVE);
     assert!(
@@ -207,7 +207,11 @@ fn the_buff_ends_when_the_ground_under_a_defender_is_cut_off() {
     ground.app.update();
     assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_some());
 
-    ground.app.world_mut().despawn(ground.link);
+    ground.app.world_mut().resource_mut::<IntentGrid>().erase(
+        LIVE,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     ground.app.update();
     assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_none());
     let worker = hostile_worker(

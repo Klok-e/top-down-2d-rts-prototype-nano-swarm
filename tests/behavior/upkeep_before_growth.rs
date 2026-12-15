@@ -52,6 +52,7 @@ impl Fixture {
         configure_structure_paint(&mut app);
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         common::hold_cell(&mut app, swarm, GROUND);
+        common::claim_cells(&mut app, SwarmId::PLAYER, [GROUND]);
         app.update();
         Self { app, swarm }
     }

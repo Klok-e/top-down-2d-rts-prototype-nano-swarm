@@ -13,8 +13,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
         HeldGround, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
-        Objectives, OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, RegionalAllocationPlugin,
-        RegionalAllocationSet, ResolvedCombatFact, Root, Structure, StructureKind, Swarm, SwarmId,
+        Objectives, OwnerSwarm, PlannedKind, PowerPlugin, RegionalAllocationPlugin,
+        RegionalAllocationSet, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
         SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
         world_to_cell,
     },
@@ -292,16 +292,7 @@ fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
             x += step;
         }
     }
-    let tuning = app.world().resource::<Tuning>().clone();
-    let (root, filaments) = path.split_first().expect("a path of Filaments");
-    app.world_mut().spawn((
-        Root,
-        PowerStation::full(&tuning),
-        Structure::with_tuning(StructureKind::Root, &tuning),
-        OwnerSwarm(owner),
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(*root).extend(0.0)),
-    ));
-    for &cell in filaments {
+    for cell in path {
         app.world_mut().spawn((
             Filament,
             OwnerSwarm(owner),

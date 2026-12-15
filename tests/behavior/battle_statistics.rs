@@ -1496,10 +1496,10 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
     // The player's Root in intent cell (0, 0) with Filaments into (1, 0), and
     // the opponent's lone Root in (1, 1).
-    common::spawn_root(&mut app, player, nav_cell_center(IVec2::new(5, 1)));
-    let link = common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
+    common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(5, 1)));
+    common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(7, 1)));
-    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
+    common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
     {
         let mut grid = app.world_mut().resource_mut::<IntentGrid>();
         for cell in [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)] {
@@ -1511,7 +1511,7 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 0);
-    assert_eq!(row["filaments"], 2);
+    assert_eq!(row["filaments"], 3);
     assert_eq!(row["withering_filaments"], 0);
     assert_eq!(row["claimed_cells"], 3);
     assert_eq!(row["pending_cells"], 1);
@@ -1538,16 +1538,20 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
         "without a Muster Cell nobody is gathered"
     );
 
-    app.world_mut().despawn(link);
+    app.world_mut().resource_mut::<IntentGrid>().erase(
+        IVec2::X,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
     assert_eq!(row["cut_off_cells"], 1);
-    assert_eq!(row["filaments"], 1);
+    assert_eq!(row["filaments"], 3);
     assert_eq!(row["withering_filaments"], 1);
     let other = latest_row(&mut app, u64::from(enemy.0));
     assert_eq!(other["held_cells"], 1);
-    assert_eq!(other["cut_off_cells"], 0);
+    assert_eq!(other["cut_off_cells"], 1);
     assert_eq!(other["claimed_cells"], 0);
     assert_eq!(other["objective"], serde_json::Value::Null);
 }
@@ -1637,6 +1641,7 @@ fn a_reserve_defender_in_a_rout_is_not_gathered() {
     let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
     common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
     common::hold_cells(&mut app, opponent, &[objective]);
+    common::claim_cells(&mut app, enemy, [objective]);
     common::claim_cells(
         &mut app,
         SwarmId::PLAYER,

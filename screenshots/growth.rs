@@ -15,7 +15,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     growth::{GroundHistory, GrowthField},
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, Root, StrategicController,
+        Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, PowerStation, StrategicController,
         Structure, StructureKind, Swarm, SwarmId, footprint_cells, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
@@ -143,7 +143,7 @@ fn swarm(world: &mut World, id: SwarmId) -> (Entity, Vec2) {
         .find_map(|(entity, swarm)| (*swarm == id).then_some(entity))
         .expect("both swarms start");
     let root = world
-        .query_filtered::<(&OwnerSwarm, &Transform), With<Root>>()
+        .query_filtered::<(&OwnerSwarm, &Transform), With<PowerStation>>()
         .iter(world)
         .find_map(|(root_owner, transform)| {
             (root_owner.0 == owner).then_some(transform.translation.truncate())
@@ -284,11 +284,7 @@ fn assert_scene(world: &mut World) {
         cover(SPREADING)
     );
     let field = world.resource::<GrowthField>();
-    assert!(
-        field
-            .trunk_at(root)
-            .is_some_and(|trunk| trunk.root && trunk.live)
-    );
+    assert!(field.trunk_at(root).is_none_or(|trunk| !trunk.root));
 
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()

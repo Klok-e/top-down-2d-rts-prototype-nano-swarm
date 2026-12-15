@@ -10,11 +10,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, Filament, FundedProduction, HaulerAssignment, LogisticsReservation,
-        MaintenancePlugin, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PopulationDemand, PopulationDemandPlugin, PowerNetworks, PowerPlugin, PowerStation,
-        ProductionFacility, ProductionPlugin, Structure, StructureClearing, StructureKind,
-        SwarmEliminationState, SwarmId, SwarmMember, configure_structure_paint, nav_cell_center,
+        Cargo, FundedProduction, HaulerAssignment, LogisticsReservation, MaintenancePlugin,
+        Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
+        PopulationDemandPlugin, PowerNetworks, PowerPlugin, PowerStation, ProductionFacility,
+        ProductionPlugin, Structure, StructureClearing, StructureKind, SwarmEliminationState,
+        SwarmId, SwarmMember, configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
     resources::{ResourceKind, ResourceLedger, StockpileRole},
@@ -54,8 +54,8 @@ fn paint_and_claim(app: &mut App, cells: impl IntoIterator<Item = IVec2> + Clone
     }
 }
 
-fn root(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
-    common::spawn_root(app, owner, nav_cell_center(cell))
+fn seed_filament(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
+    common::spawn_filament(app, owner, nav_cell_center(cell))
 }
 
 fn station(app: &mut App, owner: Entity, cell: IVec2, amount: u32) -> Entity {
@@ -454,44 +454,6 @@ fn filaments_never_block_movement_but_stations_do() {
     assert!(!station_open);
 }
 
-#[test]
-fn an_unpowered_consumer_rejoins_the_roots_network_reusing_own_lines() {
-    let mut app = power_app();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_and_claim(&mut app, [IVec2::ZERO]);
-    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(3, 5)));
-    let fed = consumer(&mut app, swarm, IVec2::new(1, 1));
-    root(&mut app, swarm, IVec2::new(6, 1));
-    let existing = line(&mut app, swarm, IVec2::new(3, 1));
-
-    // The first review sees HOME held.
-    for _ in 0..7 {
-        app.update();
-    }
-
-    let planned = plans(&mut app, PlannedKind::Filament)
-        .into_iter()
-        .map(|(_, cell)| cell)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        planned,
-        [IVec2::new(2, 1), IVec2::new(4, 1), IVec2::new(5, 1)],
-        "the cheapest path reuses the existing line"
-    );
-    assert!(app.world().get::<Filament>(existing).is_some());
-    assert!(plans(&mut app, PlannedKind::PowerStation).is_empty());
-
-    for _ in 0..10 {
-        app.update();
-    }
-    assert_eq!(
-        plans(&mut app, PlannedKind::Filament).len(),
-        3,
-        "planned lines count as connected, so nothing is planned twice"
-    );
-    assert!(!powered(&app, fed), "plans power nothing until built");
-}
-
 fn block(app: &mut App, cell: IVec2) -> Entity {
     app.world_mut()
         .spawn((
@@ -502,68 +464,12 @@ fn block(app: &mut App, cell: IVec2) -> Entity {
 }
 
 #[test]
-fn a_line_at_the_far_end_of_a_component_seeds_both_kinds_of_power_plan() {
-    for root_reachable in [false, true] {
-        let mut app = power_app();
-        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        paint_and_claim(&mut app, [IVec2::ZERO]);
-        common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(5, 4)));
-        let mut consumers = [
-            consumer(&mut app, swarm, IVec2::new(2, 2)),
-            consumer(&mut app, swarm, IVec2::new(3, 2)),
-        ];
-        consumers.sort_by_key(|entity| entity.to_bits());
-        for (entity, x) in consumers.into_iter().zip(2..=3) {
-            app.world_mut()
-                .get_mut::<Transform>(entity)
-                .unwrap()
-                .translation = nav_cell_center(IVec2::new(x, 2)).extend(0.0);
-        }
-        line(&mut app, swarm, IVec2::new(4, 2));
-        for cell in [
-            IVec2::new(1, 2),
-            IVec2::new(2, 1),
-            IVec2::new(2, 3),
-            IVec2::new(3, 1),
-            IVec2::new(3, 3),
-        ] {
-            block(&mut app, cell);
-        }
-        let kind = if root_reachable {
-            root(&mut app, swarm, IVec2::new(6, 2));
-            PlannedKind::Filament
-        } else {
-            // Walled in, the Root holds HOME but no path reaches it.
-            root(&mut app, swarm, IVec2::new(5, 6));
-            for cell in [
-                IVec2::new(5, 5),
-                IVec2::new(4, 6),
-                IVec2::new(6, 6),
-                IVec2::new(5, 7),
-            ] {
-                block(&mut app, cell);
-            }
-            PlannedKind::PowerStation
-        };
-        for _ in 0..35 {
-            app.update();
-        }
-        assert!(
-            plans(&mut app, kind)
-                .iter()
-                .any(|(_, cell)| (*cell - IVec2::new(4, 2)).abs().element_sum() == 1),
-            "{kind:?} should be reachable beside the line"
-        );
-    }
-}
-
-#[test]
 fn a_member_on_live_ground_no_path_can_join_gets_a_station_beside_it_one_plan_at_a_time() {
     let mut app = power_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    // Without claims no Filament can be laid, but the Root holds HOME.
     paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
-    root(&mut app, swarm, IVec2::new(6, 6));
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
+    seed_filament(&mut app, swarm, IVec2::new(6, 6));
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(3, 5)));
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(17, 5)));
     let home = [IVec2::new(1, 1), IVec2::new(1, 5)];
@@ -596,6 +502,7 @@ fn a_network_that_ran_out_powering_production_gets_another_station() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO]);
     common::hold_cell(&mut app, swarm, IVec2::ZERO);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
     let stockpile = common::spawn_stockpile(&mut app, nav_cell_center(IVec2::new(5, 6)), 0, 20);
     app.world_mut()
@@ -676,6 +583,7 @@ fn a_shortfall_asks_for_another_station_only_within_power_shortfall_ticks_of_bei
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         paint_build(&mut app, [IVec2::ZERO]);
         common::hold_cell(&mut app, swarm, IVec2::ZERO);
+        common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
         common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
         let consumer = facility(&mut app, swarm, IVec2::new(3, 3));
         app.world_mut()
@@ -713,8 +621,9 @@ fn a_starved_network_without_space_does_not_hide_another_starved_network() {
         .power_station_capacity;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
-    for cell in [IVec2::ZERO, IVec2::new(2, 0)] {
+    for cell in [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)] {
         common::hold_cell(&mut app, swarm, cell);
+        common::claim_cells(&mut app, SwarmId::PLAYER, [cell]);
     }
     let blocked_consumer = facility(&mut app, swarm, IVec2::new(3, 3));
     let blocked_station = station(&mut app, swarm, IVec2::new(5, 3), capacity);
@@ -786,7 +695,7 @@ fn a_live_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() 
     tuning.power.filament_health = 24;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_and_claim(&mut app, [IVec2::ZERO]);
-    root(&mut app, swarm, IVec2::new(2, 3));
+    seed_filament(&mut app, swarm, IVec2::new(2, 3));
     let kind = PlannedKind::Filament;
     let center = nav_cell_center(IVec2::new(2, 2));
     let line = app
@@ -1008,6 +917,7 @@ fn a_shortfall_station_is_planned_only_where_its_whole_footprint_is_live_ground(
     // the nearest ones to it.
     paint_build(&mut app, [IVec2::ZERO, IVec2::X]);
     common::hold_cell(&mut app, swarm, IVec2::ZERO);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
     let stockpile = common::spawn_stockpile(&mut app, nav_cell_center(IVec2::new(13, 2)), 0, 20);
     app.world_mut()

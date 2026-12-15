@@ -9,8 +9,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
         NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
-        PowerStation, RegionalAllocationPlugin, ResolvedCombatFact, Root, Structure, StructureKind,
-        Swarm, SwarmBundle, SwarmId, SwarmMember, WaveMember, nav_cell_center, world_to_cell,
+        RegionalAllocationPlugin, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmBundle,
+        SwarmId, SwarmMember, WaveMember, nav_cell_center, world_to_cell,
     },
     navigation::{BODY_RADIUS, CELL_WIDTH},
     reachability::SwarmReachabilityMap,
@@ -117,16 +117,8 @@ fn hold_block(
         .expect("the block's owner is a swarm");
     let first = IVec2::new(*columns.start(), *rows.start());
     let root = nav_centre(first) - IVec2::new(0, 3);
-    let tuning = world.resource::<Tuning>().clone();
-    world.spawn((
-        Root,
-        PowerStation::full(&tuning),
-        Structure::with_tuning(StructureKind::Root, &tuning),
-        OwnerSwarm(owner),
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(root).extend(0.0)),
-    ));
     let spine_top = nav_centre(IVec2::new(first.x, *rows.end()));
-    let mut filaments = (root.y + 1..=spine_top.y)
+    let mut filaments = (root.y..=spine_top.y)
         .map(|y| IVec2::new(root.x, y))
         .collect::<Vec<_>>();
     for row in rows {

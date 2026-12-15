@@ -695,8 +695,8 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         claim(&mut app, cell);
     }
     // The Root in intent cell (0, 0) and Filaments reaching into (1, 0).
-    common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
-    let link = common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(7, 1)));
     let (control, plugin) = AgentControlCorePlugin::channel(4);
     app.add_plugins(plugin);
@@ -746,7 +746,11 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         "three Defenders spread over two Garrisons of four"
     );
 
-    app.world_mut().despawn(link);
+    app.world_mut().resource_mut::<IntentGrid>().erase(
+        IVec2::X,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
     app.update();
     let state = state_get(&mut app, &control, 3, 0, None, false);
     assert_eq!(
