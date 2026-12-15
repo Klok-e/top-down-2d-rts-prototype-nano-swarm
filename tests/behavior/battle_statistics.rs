@@ -219,7 +219,7 @@ fn headless_frame_timing_follows_the_generic_unbounded_option() {
 fn samples_preserve_gross_events_and_stop_counters_after_draw() {
     use top_down_2d_rts_prototype_nano_swarm::{
         battle_statistics::{BattleCounters, BattleEvent},
-        nanobot::SwarmId,
+        nanobot::{NanobotType, SwarmId},
     };
     let mut app = battle();
     app.update();
@@ -227,7 +227,7 @@ fn samples_preserve_gross_events_and_stop_counters_after_draw() {
         let mut counters = app.world_mut().resource_mut::<BattleCounters>();
         for event in [
             BattleEvent::Birth,
-            BattleEvent::Death,
+            BattleEvent::Death(NanobotType::Hauler),
             BattleEvent::Gathered {
                 amount: 30,
                 deposit: Entity::PLACEHOLDER,
@@ -250,6 +250,15 @@ fn samples_preserve_gross_events_and_stop_counters_after_draw() {
             "gross {field} must survive a net-zero interval"
         );
     }
+    assert_eq!(
+        [
+            &row["worker_deaths"],
+            &row["hauler_deaths"],
+            &row["defender_deaths"]
+        ],
+        [0, 1, 0],
+        "deaths are counted by Nanobot Type too"
+    );
     assert_eq!(row["minerals_gathered"], 30);
     assert_eq!(row["minerals_consumed"], 30);
     assert_eq!(row["effective_damage_total"], 0);

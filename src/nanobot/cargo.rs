@@ -91,19 +91,28 @@ impl LogisticsReservation {
 #[allow(clippy::type_complexity)]
 pub fn nanobot_death_cleanup_system(
     mut commands: Commands,
-    dead: Query<(Entity, &Health, &SwarmMember, Option<&Cargo>), (With<Nanobot>, Changed<Health>)>,
+    dead: Query<
+        (
+            Entity,
+            &Health,
+            &SwarmMember,
+            &super::NanobotType,
+            Option<&Cargo>,
+        ),
+        (With<Nanobot>, Changed<Health>),
+    >,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
     destruction: Option<Res<Messages<NonCombatDestruction>>>,
 ) {
     let mut deaths = dead
         .iter()
-        .filter(|(_, health, _, _)| health.current == 0)
+        .filter(|(_, health, ..)| health.current == 0)
         .collect::<Vec<_>>();
-    deaths.sort_unstable_by_key(|(entity, _, _, _)| entity.to_bits());
-    for (entity, _, swarm, cargo) in deaths {
+    deaths.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
+    for (entity, _, swarm, kind, cargo) in deaths {
         if let Some(counters) = counters.as_deref_mut() {
-            counters.record(swarm.0, BattleEvent::Death);
+            counters.record(swarm.0, BattleEvent::Death(*kind));
         }
         if let Some(cargo) = cargo {
             ledger.remove_for(swarm.0, cargo.kind, cargo.amount);

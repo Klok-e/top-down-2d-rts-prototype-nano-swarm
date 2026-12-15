@@ -41,6 +41,9 @@ pub struct BattleStatisticsConfig {
 pub struct BattleTotals {
     pub births: u64,
     pub deaths: u64,
+    pub worker_deaths: u64,
+    pub hauler_deaths: u64,
+    pub defender_deaths: u64,
     pub minerals_gathered: u64,
     pub minerals_consumed: u64,
     pub structures_built: u64,
@@ -59,7 +62,7 @@ pub struct BattleTotals {
 
 pub enum BattleEvent {
     Birth,
-    Death,
+    Death(NanobotType),
     PowerStationBuilt,
     FilamentBuilt,
     FilamentLost,
@@ -107,7 +110,14 @@ impl BattleCounters {
         let total = self.totals.entry(swarm.0).or_default();
         match event {
             BattleEvent::Birth => total.births += 1,
-            BattleEvent::Death => total.deaths += 1,
+            BattleEvent::Death(kind) => {
+                total.deaths += 1;
+                *match kind {
+                    NanobotType::Worker => &mut total.worker_deaths,
+                    NanobotType::Hauler => &mut total.hauler_deaths,
+                    NanobotType::Defender => &mut total.defender_deaths,
+                } += 1;
+            }
             BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
             BattleEvent::FilamentBuilt => total.filaments_built += 1,
             BattleEvent::FilamentLost => total.filaments_lost += 1,
@@ -565,6 +575,9 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "defenders": s.defenders,
                 "births": c.births,
                 "deaths": c.deaths,
+                "worker_deaths": c.worker_deaths,
+                "hauler_deaths": c.hauler_deaths,
+                "defender_deaths": c.defender_deaths,
                 "minerals_gathered": c.minerals_gathered,
                 "minerals_consumed": c.minerals_consumed,
                 "structures_built": c.structures_built,
