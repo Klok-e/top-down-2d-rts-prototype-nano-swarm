@@ -18,6 +18,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         ResolvedCombatDeath, ResolvedCombatFact, ResolvedCombatHit, StructureCombatAppearance,
         StructureKind, SwarmId,
     },
+    offscreen_frames::OffscreenFrames,
     scenario_selection::ScenarioSelection,
     tuning::Tuning,
     zones::get_zone_pos_from_world,
@@ -27,6 +28,11 @@ const VIEWPORT: UVec2 = UVec2::new(640, 360);
 const CENTER: Vec2 = Vec2::splat(ZONE_BLOCK_SIZE);
 const ZOOM: f32 = 6.0;
 
+/// Every update of these tests is read through the render world's view.
+fn draw_every_frame(mut frames: ResMut<OffscreenFrames>) {
+    frames.request();
+}
+
 fn shake_app() -> (App, AgentControlHandle, Entity) {
     let mut app = build_app_with_presentation(Presentation::Offscreen {
         width: VIEWPORT.x,
@@ -34,6 +40,7 @@ fn shake_app() -> (App, AgentControlHandle, Entity) {
     });
     let (control, plugin) = AgentControlCorePlugin::channel(1);
     app.add_plugins(plugin)
+        .add_systems(First, draw_every_frame)
         .insert_resource(ScenarioSelection::default())
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             16,

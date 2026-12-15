@@ -94,7 +94,7 @@ class Driver:
             raise GameBusy(str(error)) from error
 
     def wait(self, ticks):
-        self.request("frame.wait", {"frames": 1, "fixed_ticks": ticks})
+        self.request("frame.wait", {"fixed_ticks": ticks})
 
     def step(self):
         """Act on the swarm's latest decision if it is new, then wait for the next one."""
