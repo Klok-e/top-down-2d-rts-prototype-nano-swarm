@@ -1,15 +1,16 @@
-//! Filament planning: Grow lays Filaments from the Root into the Objective,
-//! Rejoin joins cut-off groups over held ground, a Production Facility no
-//! path can join gets a Power Station, and claims choose the Objective.
+//! Filament planning: Grow lays Filaments from the swarm's ground into every
+//! uncontested candidate at once, Rejoin joins cut-off groups over held
+//! ground, a Production Facility no path can join gets a Power Station, and
+//! the Objective is the one contested candidate.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        HeldGround, MaintenancePlugin, Objective, Objectives, OwnerSwarm, PlannedKind,
-        PlannedStructure, PowerPlugin, ProductionFacility, Structure, StructureKind, SwarmId,
-        configure_structure_paint, nav_cell_center, world_to_cell,
+        GrowingCells, HeldGround, MaintenancePlugin, Objective, Objectives, OwnerSwarm,
+        PlannedKind, PlannedStructure, PowerPlugin, ProductionFacility, Structure, StructureKind,
+        SwarmId, configure_structure_paint, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
 };
@@ -87,6 +88,42 @@ fn objective(app: &App) -> Option<Objective> {
     app.world().resource::<Objectives>().get(SwarmId::PLAYER)
 }
 
+fn growing(app: &App) -> Vec<IVec2> {
+    app.world()
+        .resource::<GrowingCells>()
+        .get(SwarmId::PLAYER)
+        .to_vec()
+}
+
+/// The intent cells the player's planned Filaments stand in.
+fn planned_into(app: &mut App) -> std::collections::HashSet<IVec2> {
+    planned(app).into_iter().map(stands_in).collect()
+}
+
+/// The player holding HOME and EAST through a built row of Filaments from
+/// the Root, claiming `claims` besides.
+fn player_holding_east(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -> Entity {
+    let swarm = player(app, [HOME, EAST]);
+    claim(app, claims);
+    filament(app, swarm, IVec2::new(5, 2));
+    for x in 5..=10 {
+        filament(app, swarm, IVec2::new(x, 3));
+    }
+    swarm
+}
+
+fn hostile_defender_in(app: &mut App, cell: IVec2) -> Entity {
+    common::spawn_stationary_defender_at(app, get_world_from_zone(cell), OPPONENT)
+}
+
+/// A blocking structure on navigation cell `cell`.
+fn block(app: &mut App, cell: IVec2) {
+    app.world_mut().spawn((
+        Structure::new(StructureKind::Basic),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
+    ));
+}
+
 /// Replace every planned Filament with a completed one.
 fn build_planned(app: &mut App, owner: Entity) {
     let world = app.world_mut();
@@ -103,20 +140,17 @@ fn build_planned(app: &mut App, owner: Entity) {
 }
 
 #[test]
-fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_objectives_centre() {
+fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_claims_centre() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
     settle(&mut app);
 
     assert_eq!(
         objective(&app),
-        Some(Objective {
-            cell: EAST,
-            contested: false,
-            hostile_defenders: 0,
-            muster: HOME
-        })
+        None,
+        "an uncontested claim is no Objective"
     );
+    assert_eq!(growing(&app), [EAST]);
     let path = planned(&mut app);
     assert!(
         path.iter()
@@ -130,41 +164,161 @@ fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_objectives_c
 }
 
 #[test]
-fn a_claim_is_held_once_its_filaments_are_built_and_the_objective_moves_on() {
+fn every_uncontested_candidate_grows_in_the_same_review_and_is_held_without_waiting() {
     let mut app = planning_app();
-    let swarm = player(&mut app, [HOME, EAST, FAR_EAST]);
+    let corner = IVec2::ONE;
+    let swarm = player_holding_east(&mut app, []);
     settle(&mut app);
-    assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
-    assert!(
-        planned(&mut app)
-            .iter()
-            .all(|cell| stands_in(*cell) != FAR_EAST),
-        "a pending cell beside no live ground is no candidate"
-    );
-
-    build_planned(&mut app, swarm);
-    settle(&mut app);
-
     assert!(
         app.world()
             .resource::<HeldGround>()
             .is_live_ground(EAST, SwarmId::PLAYER)
     );
+    assert!(planned(&mut app).is_empty());
+
+    claim(&mut app, [NORTH, corner, FAR_EAST]);
+    // One review.
+    for _ in 0..7 {
+        app.update();
+    }
+    let into = planned_into(&mut app);
+    assert!(
+        [NORTH, corner, FAR_EAST]
+            .iter()
+            .all(|cell| into.contains(cell)),
+        "every candidate is planned for in the same review: {into:?}"
+    );
+    assert_eq!(growing(&app), [FAR_EAST, NORTH, corner]);
+    assert_eq!(objective(&app), None);
+
+    build_planned(&mut app, swarm);
+    settle(&mut app);
+    for cell in [NORTH, corner, FAR_EAST] {
+        assert!(
+            app.world()
+                .resource::<HeldGround>()
+                .is_live_ground(cell, SwarmId::PLAYER),
+            "{cell} is held"
+        );
+    }
+}
+
+#[test]
+fn candidates_whose_paths_share_navigation_cells_plan_each_cell_once() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST, NORTH]);
+    // The Root's only way out is the corridor north through (5, 2) and (5, 3).
+    for cell in [
+        IVec2::new(4, 1),
+        IVec2::new(6, 1),
+        IVec2::new(5, 0),
+        IVec2::new(4, 2),
+        IVec2::new(6, 2),
+        IVec2::new(4, 3),
+        IVec2::new(6, 3),
+    ] {
+        block(&mut app, cell);
+    }
+    settle(&mut app);
+
+    assert_eq!(growing(&app), [EAST, NORTH]);
+    let cells = planned(&mut app);
     assert_eq!(
-        objective(&app).map(|objective| objective.cell),
-        Some(FAR_EAST)
+        planned_into(&mut app),
+        [HOME, EAST, NORTH].into_iter().collect()
+    );
+    let corridor = cells
+        .iter()
+        .filter(|cell| [IVec2::new(5, 2), IVec2::new(5, 3)].contains(cell))
+        .count();
+    assert_eq!(
+        corridor, 2,
+        "both paths run through the corridor: {cells:?}"
+    );
+    let mut unique = cells.clone();
+    unique.dedup();
+    assert_eq!(unique, cells, "no navigation cell is planned twice");
+}
+
+#[test]
+fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST, NORTH]);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
+    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
+    settle(&mut app);
+
+    assert_eq!(
+        objective(&app).map(|objective| (objective.cell, objective.contested)),
+        Some((EAST, true))
+    );
+    assert_eq!(growing(&app), [NORTH], "the held claim is not grown into");
+    let into = planned_into(&mut app);
+    assert!(
+        !into.contains(&EAST),
+        "no Filament in a cell another swarm holds"
     );
     assert!(
-        planned(&mut app)
-            .iter()
-            .any(|cell| stands_in(*cell) == FAR_EAST)
+        into.contains(&NORTH),
+        "the uncontested claim grows meanwhile"
     );
 }
 
 #[test]
-fn the_objective_is_the_candidate_nearest_the_root_and_a_lost_cell_comes_first() {
+fn a_hostile_defender_makes_a_growing_cell_the_objective_only_when_there_is_none() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST, NORTH]);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    settle(&mut app);
+    assert_eq!(objective(&app), None);
+
+    hostile_defender_in(&mut app, NORTH);
+    settle(&mut app);
+    assert_eq!(
+        objective(&app).map(|objective| (objective.cell, objective.contested)),
+        Some((NORTH, true)),
+        "a hostile Defender contests a growing cell, which becomes the Objective"
+    );
+    assert!(
+        planned_into(&mut app).contains(&NORTH),
+        "and it keeps growing"
+    );
+
+    hostile_defender_in(&mut app, EAST);
+    settle(&mut app);
+    assert_eq!(
+        objective(&app).map(|objective| objective.cell),
+        Some(NORTH),
+        "with an Objective, a second contested cell is not one"
+    );
+    assert!(growing(&app).contains(&EAST), "it goes on growing");
+}
+
+#[test]
+fn an_objective_that_turns_clear_stays_the_objective_and_grows() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST, NORTH]);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    let intruder = hostile_defender_in(&mut app, NORTH);
+    settle(&mut app);
+    assert_eq!(objective(&app).map(|objective| objective.cell), Some(NORTH));
+
+    app.world_mut().despawn(intruder);
+    settle(&mut app);
+    let kept = objective(&app).expect("the Objective stays while it is clear");
+    assert_eq!((kept.cell, kept.contested), (NORTH, false));
+    assert!(growing(&app).contains(&NORTH));
+    assert!(planned_into(&mut app).contains(&NORTH));
+}
+
+#[test]
+fn the_objective_is_the_contested_candidate_nearest_the_root_and_a_lost_cell_comes_first() {
+    let mut app = planning_app();
+    player(&mut app, [HOME, EAST, NORTH]);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    hostile_defender_in(&mut app, EAST);
+    hostile_defender_in(&mut app, NORTH);
     settle(&mut app);
     assert_eq!(
         objective(&app).map(|objective| objective.cell),
@@ -174,6 +328,7 @@ fn the_objective_is_the_candidate_nearest_the_root_and_a_lost_cell_comes_first()
 
     let mut app = planning_app();
     let swarm = player(&mut app, [HOME, NORTH]);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     // Hold NORTH through a column of Filaments, then lose it.
     let column = (2..=7)
         .map(|y| filament(&mut app, swarm, IVec2::new(5, y)))
@@ -186,12 +341,14 @@ fn the_objective_is_the_candidate_nearest_the_root_and_a_lost_cell_comes_first()
     );
     app.world_mut().despawn(*column.last().unwrap());
     claim(&mut app, [EAST]);
+    hostile_defender_in(&mut app, EAST);
+    hostile_defender_in(&mut app, NORTH);
     settle(&mut app);
 
     assert_eq!(
         objective(&app).map(|objective| objective.cell),
         Some(NORTH),
-        "a cell the swarm held and lost replaces the Objective"
+        "a contested cell the swarm held and lost comes first"
     );
 }
 

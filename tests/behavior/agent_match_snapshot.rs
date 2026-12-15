@@ -710,6 +710,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "cut_off_cells": [],
             "claimed_cells": [[0, 0], [1, 0]],
             "pending_cells": [],
+            "growing_cells": [],
             "objective": null,
             "muster_cell": null,
             "defenders": { "garrison": 0, "reserve": 0, "gathered": 0, "wave": 0 },
@@ -730,10 +731,15 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         json!([[2, 0]])
     );
     assert_eq!(
-        state["swarms"][0]["ground"]["objective"],
-        json!({ "cell": [2, 0], "contested": false })
+        state["swarms"][0]["ground"]["growing_cells"],
+        json!([[2, 0]])
     );
-    assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!([1, 0]));
+    assert_eq!(
+        state["swarms"][0]["ground"]["objective"],
+        json!(null),
+        "growth into a clear claim has no Objective"
+    );
+    assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!(null));
     assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
         json!({ "garrison": 3, "reserve": 0, "gathered": 0, "wave": 0 }),

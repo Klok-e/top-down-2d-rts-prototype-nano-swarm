@@ -1,8 +1,10 @@
 //! Claims: a swarm's Defend paint asks it to grow into a cell and keep it.
 //!
-//! A claimed cell is pending until the swarm holds it. The Objective is the
-//! one pending cell the swarm is growing into, chosen among its candidates by
-//! the Filament planner and published in [`Objectives`] with its Muster Cell.
+//! A claimed cell is pending until the swarm holds it. The swarm grows into
+//! every candidate no other swarm holds at once, published in
+//! [`GrowingCells`]. The Objective is the one contested candidate the swarm
+//! musters for, chosen by the Filament planner and published in
+//! [`Objectives`] with its Muster Cell.
 
 use std::collections::HashMap;
 
@@ -105,6 +107,33 @@ impl Objectives {
     }
 }
 
+/// Each swarm's growing cells, as of the latest Filament planning review:
+/// its candidates that no other swarm holds, into which it grows at once.
+#[derive(Resource, Debug, Default)]
+pub struct GrowingCells {
+    by_swarm: HashMap<SwarmId, Vec<IVec2>>,
+}
+
+impl GrowingCells {
+    /// `swarm`'s growing cells, by row then column.
+    pub fn get(&self, swarm: SwarmId) -> &[IVec2] {
+        self.by_swarm.get(&swarm).map_or(&[], Vec::as_slice)
+    }
+
+    /// Publish `swarm`'s growing cells, sorted by row then column.
+    pub(crate) fn set(&mut self, swarm: SwarmId, mut cells: Vec<IVec2>) {
+        cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+        if self.get(swarm) == cells.as_slice() {
+            return;
+        }
+        if cells.is_empty() {
+            self.by_swarm.remove(&swarm);
+        } else {
+            self.by_swarm.insert(swarm, cells);
+        }
+    }
+}
+
 /// `swarm`'s claimed cells, by row then column.
 pub fn claimed_cells(grid: &IntentGrid, swarm: SwarmId) -> Vec<IVec2> {
     let mut cells = grid
@@ -163,7 +192,7 @@ pub(crate) fn muster_cell(
 
 /// Orders cells by the distance of their centres from `root`, ties by lower
 /// row and then lower column.
-fn nearest_root(root: Vec2) -> impl Fn(&IVec2, &IVec2) -> std::cmp::Ordering {
+pub(crate) fn nearest_root(root: Vec2) -> impl Fn(&IVec2, &IVec2) -> std::cmp::Ordering {
     move |a, b| {
         let distance = |cell: &IVec2| crate::ai::get_world_from_zone(*cell).distance_squared(root);
         distance(a)

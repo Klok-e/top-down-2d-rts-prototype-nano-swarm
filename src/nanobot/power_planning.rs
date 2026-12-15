@@ -1,5 +1,5 @@
 //! Plan Filaments and Power Stations: grow each swarm's ground into its
-//! Objective, keep its Filaments joined to its Root, and power its
+//! growing cells, keep its Filaments joined to its Root, and power its
 //! Production Facilities.
 //!
 //! Planning sees built and planned structures together, so a member whose
@@ -8,17 +8,21 @@
 //! the swarm's own Filaments free to reuse; a path's new Filaments are planned
 //! all at once. Each review, per swarm:
 //!
-//! - the Objective is kept, or chosen among the swarm's candidates;
+//! - the Objective is kept while it is a candidate, or chosen among the
+//!   swarm's contested candidates; every candidate no other swarm holds is a
+//!   growing cell;
 //! - **Rejoin:** every connected group of its Filaments, Power Stations and
 //!   Production Facilities outside its Root's Power Network gets a path to it,
 //!   with new Filaments only in cells the swarm claims and holds;
 //! - a group with a Production Facility on live ground and no station, that no
 //!   path can join, gets a Power Station on the free Build cell beside it
 //!   nearest its center;
-//! - **Grow:** while no other swarm holds the Objective, the swarm plans the
-//!   path from its live Filaments or its Root to the free navigation cell in
-//!   the Objective nearest the Objective's centre, with new Filaments only in
-//!   claimed cells it holds or the Objective;
+//! - **Grow:** into each growing cell, nearest the Root first, the swarm plans
+//!   the path from its live Filaments or its Root to the free navigation cell
+//!   in it nearest its centre, with new Filaments only in claimed cells it
+//!   holds or is growing into. Later paths reuse the Filaments earlier ones
+//!   planned; a growing cell its own Filaments already reach is skipped, and
+//!   at most `GROW_SEARCHES_PER_REVIEW` paths are searched in one review;
 //! - a network that reached station capacity and then could not pay for a
 //!   member within `power_shortfall_ticks` gets another Power Station on the
 //!   free Build cell beside it nearest the swarm's Stockpiles.
@@ -49,8 +53,8 @@ use super::{
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
     claims::{
-        DefendersByCell, Objective, Objectives, choose_objective, is_contested, muster_cell,
-        weighed_defenders,
+        DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
+        muster_cell, nearest_root, weighed_defenders,
     },
     components::Health,
     construction_access::ConstructionAccess,
@@ -61,6 +65,10 @@ use super::{
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
+/// Growing cells that no own Filament reaches yet whose path one review
+/// searches for, nearest the Root first; a large claim spreads its planning
+/// over a few reviews.
+const GROW_SEARCHES_PER_REVIEW: usize = 8;
 
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
@@ -362,6 +370,24 @@ pub(crate) fn starting_filaments(
     Some(filaments)
 }
 
+/// The Intent Grid cells in which the swarm's own built or planned Filaments
+/// joined to `start` stand.
+fn reached_cells(map: &CellMap, start: &[IVec2]) -> HashSet<IVec2> {
+    let mut seen = start.iter().copied().collect::<HashSet<_>>();
+    let mut queue = start.iter().copied().collect::<VecDeque<_>>();
+    let mut reached = HashSet::new();
+    while let Some(cell) = queue.pop_front() {
+        for step in EDGE_NEIGHBOURS {
+            let next = cell + step;
+            if map.own_lines.contains(&next) && seen.insert(next) {
+                reached.insert(stands_in(next));
+                queue.push_back(next);
+            }
+        }
+    }
+    reached
+}
+
 /// Pending cells beside `live_ground` that the Grow rule could reach from
 /// `start` if they were clear, by row then column.
 fn candidates(
@@ -442,7 +468,7 @@ pub fn power_auto_creation_system(
     inputs: PowerPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
-    mut objectives: Option<ResMut<Objectives>>,
+    (mut objectives, mut growing_cells): (Option<ResMut<Objectives>>, Option<ResMut<GrowingCells>>),
     networks: Option<Res<PowerNetworks>>,
     mut shortfalls: Option<ResMut<PowerShortfalls>>,
     mut planning: Local<PowerPlanning>,
@@ -544,6 +570,9 @@ pub fn power_auto_creation_system(
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
             }
+            if let Some(growing_cells) = growing_cells.as_deref_mut() {
+                growing_cells.set(swarm, Vec::new());
+            }
             continue;
         };
         let owned = |cell: IVec2, kind| {
@@ -609,7 +638,7 @@ pub fn power_auto_creation_system(
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let contested = |cell| is_contested(&defended, ground, swarm, cell);
-        let objective = root.and_then(|(root, _)| {
+        let candidates = if root.is_some() {
             let tick = elapsed_fixed_ticks(&time);
             let mut pending = super::claims::pending_cells(&grid, ground, swarm);
             pending.retain(|&cell| {
@@ -617,10 +646,23 @@ pub fn power_auto_creation_system(
                     .as_deref()
                     .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
             });
-            let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
+            candidates(&map, &held_rule, &live_start, &pending, &live_ground)
+        } else {
+            Vec::new()
+        };
+        let objective = root.and_then(|(root, _)| {
             let current = objectives
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm));
+            // A new Objective is a contested candidate; one already chosen
+            // stays while it is a candidate, contested or clear.
+            let eligible = candidates
+                .iter()
+                .copied()
+                .filter(|&cell| {
+                    contested(cell) || current.is_some_and(|current| current.cell == cell)
+                })
+                .collect::<Vec<_>>();
             // A Wave that has set out commits the swarm to its Objective.
             let committed = current.filter(|current| {
                 waves
@@ -634,7 +676,7 @@ pub fn power_auto_creation_system(
                 Some(current) if !claimed(current.cell) && contested(current.cell) => current.cell,
                 _ => choose_objective(
                     current.map(|current| current.cell),
-                    &candidates,
+                    &eligible,
                     |cell| ground.was_lost_by(cell, swarm),
                     root.center,
                     committed.is_some(),
@@ -656,7 +698,15 @@ pub fn power_auto_creation_system(
                 }),
             );
         }
-        let objective = objective.map(|(cell, _)| cell);
+        // Every candidate no other swarm holds grows at once.
+        let growing = candidates
+            .iter()
+            .copied()
+            .filter(|&cell| !held_by_other(cell))
+            .collect::<Vec<_>>();
+        if let Some(growing_cells) = growing_cells.as_deref_mut() {
+            growing_cells.set(swarm, growing.clone());
+        }
 
         let mut station_planned = station_plans.contains(&swarm);
         for (component, group) in groups.iter().enumerate() {
@@ -711,19 +761,35 @@ pub fn power_auto_creation_system(
             }
         }
 
-        if let Some(objective) = objective
-            && !held_by_other(objective)
-        {
-            let grow =
-                |cell| claimed(cell) && (ground.is_held_by(cell, swarm) || cell == objective);
+        if let Some((root, _)) = root {
+            let growing_set = growing.iter().copied().collect::<HashSet<_>>();
+            let grow = |cell| {
+                claimed(cell) && (ground.is_held_by(cell, swarm) || growing_set.contains(&cell))
+            };
             let rule = PathRule {
                 new: &grow,
                 reuse: &reusable,
             };
-            if let Some(path) = grow_path(&map, &rule, &live_start, objective) {
-                for cell in path {
-                    if map.plan_line(cell) {
-                        spawn_line_plan(&mut commands, owner, cell, &tuning);
+            let mut reached = reached_cells(&map, &live_start);
+            let mut order = growing;
+            order.sort_by(nearest_root(root.center));
+            let mut searched = 0;
+            for cell in order {
+                // A candidate the swarm's own lines already reach costs nothing.
+                if reached.contains(&cell) {
+                    continue;
+                }
+                if searched == GROW_SEARCHES_PER_REVIEW {
+                    break;
+                }
+                searched += 1;
+                let Some(path) = grow_path(&map, &rule, &live_start, cell) else {
+                    continue;
+                };
+                for line in path {
+                    reached.insert(stands_in(line));
+                    if map.plan_line(line) {
+                        spawn_line_plan(&mut commands, owner, line, &tuning);
                     }
                 }
             }

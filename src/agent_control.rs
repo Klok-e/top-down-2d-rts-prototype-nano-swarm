@@ -31,10 +31,11 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, GarrisonPost, GatherQuotas, HaulQuotas,
-        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
-        SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, pending_cells,
+        DefenderRoles, DefenderRout, DefenderStanding, GarrisonPost, GatherQuotas, GrowingCells,
+        HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
+        pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1251,6 +1252,7 @@ fn collect_agent_state(
     };
     let held_ground = world.get_resource::<HeldGround>();
     let objectives = world.get_resource::<Objectives>();
+    let growing_cells = world.get_resource::<GrowingCells>();
     let waves = world.get_resource::<Waves>();
     let grid = world.get_resource::<IntentGrid>();
     let ground = |id| {
@@ -1283,6 +1285,9 @@ fn collect_agent_state(
             "cut_off_cells": held(true),
             "claimed_cells": coordinates(claimed),
             "pending_cells": coordinates(pending),
+            "growing_cells": coordinates(
+                growing_cells.map_or_else(Vec::new, |growing| growing.get(id).to_vec())
+            ),
             "objective": objective.map(|objective| {
                 serde_json::json!({
                     "cell": [objective.cell.x, objective.cell.y],

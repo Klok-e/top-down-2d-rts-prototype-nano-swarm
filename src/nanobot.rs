@@ -46,7 +46,7 @@ pub use allocation::*;
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
-pub use claims::{Objective, Objectives, claimed_cells, pending_cells};
+pub use claims::{GrowingCells, Objective, Objectives, claimed_cells, pending_cells};
 pub use combat::*;
 pub(crate) use combat_identity::combat_key;
 pub use combat_identity::{CombatIdentity, CombatIdentityPlugin};
@@ -225,6 +225,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<PowerShortfalls>(world);
     reset_resource::<HeldGround>(world);
     reset_resource::<Objectives>(world);
+    reset_resource::<GrowingCells>(world);
     reset_resource::<expansion_supply::ExpansionHistory>(world);
     reset_resource::<FacilityClaimTimes>(world);
     reset_resource::<construction_access::CancelledSites>(world);
