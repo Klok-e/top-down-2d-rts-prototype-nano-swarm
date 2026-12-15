@@ -68,6 +68,8 @@ mod nanobot_presentation;
 mod no_instant_spawning;
 #[path = "behavior/opponent_swarm.rs"]
 mod opponent_swarm;
+#[path = "behavior/outside_opponent.rs"]
+mod outside_opponent;
 #[path = "behavior/per_swarm_intent_ownership.rs"]
 mod per_swarm_intent_ownership;
 #[path = "behavior/physical_worker_gather.rs"]

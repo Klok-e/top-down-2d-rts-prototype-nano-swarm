@@ -22,6 +22,12 @@ Press **F2** to open the live tuning panel. Expand a group and edit its numeric 
 
 The game loads the complete [balance configuration](config/balance.ron) before creating a scenario. Missing, malformed, or invalid configuration prevents startup. The default path is anchored to the project root; `--tuning-file PATH` selects another file for both loading and saving. Tuning survives scenario restarts and future launches.
 
+Play Standard against a scripted plan of the [plan table](docs/verification/plan-table.md) instead of the Strategic Controller. The command starts the windowed game with the Opponent Swarm left to the plan, which plays every match you start from the menu, and ends when you close the game. Name a plan (`turtle`, `expand`, `lance`, `front` or `cutter`; `front` by default), and pass game options after `--`. Run it with a Python that has NumPy:
+
+```bash
+python3 training/play_against_plan.py expand
+```
+
 Run an accelerated headless AI Battle. It keeps statistics in memory and serves them over the agent control interface until you send `shutdown`:
 
 ```bash

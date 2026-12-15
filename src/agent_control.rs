@@ -27,6 +27,7 @@ pub use transport::{AgentControlConfig, AgentControlPlugin, AgentControlServerEr
 
 use crate::{
     MainCamera,
+    brush_policy::{IntentEdit, IntentEditAction, PLANES, SCALARS, SIDE},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
@@ -35,9 +36,13 @@ use crate::{
         Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
-    reachability::SwarmReachabilityMap,
+    reachability::{
+        IntentWriteAction, IntentWriteError, SwarmReachabilityMap, apply_reachable_intent,
+    },
     resources::{ResourceKind, ResourceLedger},
     session::SessionRules,
+    session_lifecycle::SessionGeneration,
+    strategic_runtime::StrategicController,
     ui::intent_layer_panel::{IntentLayerButton, IntentLayerPanelRoot},
     zones::{PlayerIntentAction, PlayerIntentError, apply_player_intent},
 };
@@ -50,7 +55,7 @@ const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
 pub const AGENT_PROTOCOL_VERSION: u32 = 5;
-pub const SUPPORTED_METHODS: [&str; 16] = [
+pub const SUPPORTED_METHODS: [&str; 17] = [
     "session.hello",
     "state.get",
     "perf.hitches",
@@ -62,6 +67,7 @@ pub const SUPPORTED_METHODS: [&str; 16] = [
     "tuning.toggle",
     "intent.select",
     "map.apply",
+    "observation.get",
     "camera.set",
     "camera.pan",
     "frame.wait",
@@ -170,6 +176,11 @@ pub enum AgentCommand {
         intent: ProtocolIntent,
         x: i32,
         y: i32,
+        /// The swarm whose paint changes; the player's when absent.
+        swarm: Option<u32>,
+    },
+    ObservationGet {
+        swarm: u32,
     },
 }
 
@@ -835,6 +846,39 @@ fn execute_agent_command(
             intent,
             x,
             y,
+            swarm: Some(swarm),
+        } if world
+            .resource::<SessionRules>()
+            .player_swarm
+            .is_none_or(|player| player.0 != swarm) =>
+        {
+            match apply_outside_intent(
+                world,
+                SwarmId(swarm),
+                IVec2::new(x, y),
+                intent.into(),
+                action,
+            ) {
+                Ok(result) => result,
+                Err((code, message)) => {
+                    return AgentResponse::failure(request.id, clock, code, message);
+                }
+            }
+        }
+        AgentCommand::ObservationGet { swarm } => {
+            match outside_observation(world, SwarmId(swarm)) {
+                Ok(result) => result,
+                Err((code, message)) => {
+                    return AgentResponse::failure(request.id, clock, code, message);
+                }
+            }
+        }
+        AgentCommand::MapApply {
+            action,
+            intent,
+            x,
+            y,
+            ..
         } => {
             let outcome = world
                 .get_resource::<MatchOutcome>()
@@ -926,6 +970,100 @@ fn execute_agent_command(
         }
     };
     AgentResponse::success(request.id, clock, result)
+}
+
+type CommandFailure = (&'static str, String);
+
+/// The controller of `swarm` when an outside driver chooses its edits.
+fn outside_controller(
+    world: &mut World,
+    swarm: SwarmId,
+) -> Result<Mut<'_, StrategicController>, CommandFailure> {
+    let mut controllers = world.query::<&mut StrategicController>();
+    controllers
+        .iter_mut(world)
+        .find(|controller| controller.owner() == swarm && controller.is_outside())
+        .ok_or_else(|| {
+            (
+                "swarm_not_driven",
+                format!("swarm {} is not left to an outside driver", swarm.0),
+            )
+        })
+}
+
+/// Paint or erase for a swarm left to an outside driver, under the write rules
+/// of the Strategic Controller's edits.
+fn apply_outside_intent(
+    world: &mut World,
+    swarm: SwarmId,
+    cell: IVec2,
+    kind: IntentKind,
+    action: ProtocolMapAction,
+) -> Result<serde_json::Value, CommandFailure> {
+    outside_controller(world, swarm)?;
+    let unavailable = |name: &str| ("runtime_unavailable", format!("{name} is unavailable"));
+    let reachability = world
+        .get_resource::<SwarmReachabilityMap>()
+        .cloned()
+        .ok_or_else(|| unavailable("SwarmReachabilityMap"))?;
+    let (write, edit) = match action {
+        ProtocolMapAction::Paint => (IntentWriteAction::Paint, IntentEditAction::Paint),
+        ProtocolMapAction::Erase => (IntentWriteAction::Erase, IntentEditAction::Erase),
+    };
+    let mut grid = world
+        .get_resource_mut::<IntentGrid>()
+        .ok_or_else(|| unavailable("IntentGrid"))?;
+    let changed = apply_reachable_intent(&mut grid, &reachability, swarm, cell, kind, write)
+        .map_err(|error| {
+            let code = match error {
+                IntentWriteError::OutOfBounds => "out_of_bounds",
+                IntentWriteError::Unreachable => "unreachable_intent_cell",
+            };
+            (code, error.to_string())
+        })?;
+    if changed {
+        outside_controller(world, swarm)?.note_outside_edit(IntentEdit {
+            cell,
+            kind,
+            action: edit,
+        });
+    }
+    Ok(serde_json::json!({ "changed": changed }))
+}
+
+/// The observation a model reads for a swarm left to an outside driver, as of
+/// its latest decision.
+fn outside_observation(
+    world: &mut World,
+    swarm: SwarmId,
+) -> Result<serde_json::Value, CommandFailure> {
+    let session = world
+        .get_resource::<SessionGeneration>()
+        .map_or(0, |generation| generation.0);
+    let controller = outside_controller(world, swarm)?;
+    let (tick, input, board) = controller.latest_observation().ok_or((
+        "observation_unavailable",
+        format!("swarm {} has not decided yet", swarm.0),
+    ))?;
+    let first = board.cell(0);
+    let mut hex = String::with_capacity(2 * input.len());
+    for byte in input {
+        use std::fmt::Write;
+        write!(hex, "{byte:02x}").expect("writing to a string succeeds");
+    }
+    Ok(serde_json::json!({
+        "swarm": swarm.0,
+        "session": session,
+        "tick": tick,
+        "board": {
+            "side": SIDE,
+            "first_cell": [first.x, first.y],
+            "step": board.cell(1).x - first.x,
+        },
+        "planes": PLANES,
+        "scalars": SCALARS,
+        "input": hex,
+    }))
 }
 
 fn collect_agent_state(
@@ -1663,6 +1801,14 @@ struct MapApplyParams {
     intent: ProtocolIntent,
     x: i32,
     y: i32,
+    #[serde(default)]
+    swarm: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservationGetParams {
+    swarm: u32,
 }
 
 #[derive(Deserialize)]
@@ -1916,6 +2062,14 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 intent: params.intent,
                 x: params.x,
                 y: params.y,
+                swarm: params.swarm,
+            }
+        }
+        "observation.get" => {
+            let params = serde_json::from_value::<ObservationGetParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::ObservationGet {
+                swarm: params.swarm,
             }
         }
         "process.shutdown" => {
