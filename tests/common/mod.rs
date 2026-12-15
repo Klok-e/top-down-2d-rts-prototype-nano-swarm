@@ -1251,3 +1251,17 @@ pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item 
         grid.paint(cell, IntentKind::Defend, swarm);
     }
 }
+
+/// Hold intent cell `cell` for `owner` without laying the Filaments that
+/// would reach it: a Root stands in the cell, one navigation cell in from its
+/// south-west corner. Test scaffolding only: a swarm has one Root, and held
+/// ground is current once a tick has run.
+pub fn hold_cell(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        ZONE_BLOCK_SIZE, nanobot::nav_cell_center, navigation::CELL_WIDTH,
+    };
+    let corner = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+        .ceil()
+        .as_ivec2();
+    spawn_root(app, owner, nav_cell_center(corner + IVec2::ONE))
+}

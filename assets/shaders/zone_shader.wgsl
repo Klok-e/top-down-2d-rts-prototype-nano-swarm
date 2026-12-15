@@ -10,77 +10,71 @@ var<uniform> height: u32;
 var<uniform> palette: array<vec4<f32>, 4>;
 @group(2) @binding(6)
 var<uniform> spectator: u32;
-@group(2) @binding(7)
-var<uniform> holder_palette: array<vec4<f32>, 2>;
 
-const PAINT_BITS: u32 = 255u;
-const HELD_ALPHA: f32 = 0.16;
+const GATHER: u32 = 0u;
+const BUILD: u32 = 1u;
+const DEFEND: u32 = 2u;
+// Above the two rows of kinds: the first row's swarm holds the cell, or a
+// swarm of the second row does.
+const FIRST_HOLDS: u32 = 256u;
+const SECOND_HOLDS: u32 = 512u;
 
-fn intent_color(layers: u32, local_x: f32) -> vec3<f32> {
+struct Swatch {
+    kind: u32,
+    // Left and right edge of the swatch, as fractions of the cell.
+    left: f32,
+    right: f32,
+}
+
+// The swatch of `layers` under `local_x`: the row is divided into equal
+// swatches of its kinds, in palette order.
+fn swatch(layers: u32, local_x: f32) -> Swatch {
     let count = countOneBits(layers);
-    var remaining = min(u32(local_x * f32(count)), count - 1u);
+    let slot = min(u32(local_x * f32(count)), count - 1u);
+    var remaining = slot;
     for (var kind = 0u; kind < 4u; kind++) {
         if (layers & (1u << kind)) != 0u {
             if remaining == 0u {
-                return palette[kind].rgb;
+                return Swatch(kind, f32(slot) / f32(count), f32(slot + 1u) / f32(count));
             }
             remaining -= 1u;
         }
     }
-    return vec3<f32>(0.0);
-}
-
-fn paint_at(index: u32) -> u32 {
-    return zone_map[index] & PAINT_BITS;
+    return Swatch(0u, 0.0, 1.0);
 }
 
 fn perimeter(value: u32, x: u32, y: u32, local: vec2<f32>, pixel: vec2<f32>) -> f32 {
     var border = 0.0;
-    if local.x < pixel.x * 1.6 && (x == 0u || paint_at(y * width + x - 1u) != value) {
+    if local.x < pixel.x * 1.6 && (x == 0u || zone_map[y * width + x - 1u] != value) {
         border = max(border, 1.0 - smoothstep(pixel.x * 0.5, pixel.x * 1.6, local.x));
     }
-    if 1.0 - local.x < pixel.x * 1.6 && (x + 1u >= width || paint_at(y * width + x + 1u) != value) {
+    if 1.0 - local.x < pixel.x * 1.6 && (x + 1u >= width || zone_map[y * width + x + 1u] != value) {
         border = max(border, 1.0 - smoothstep(pixel.x * 0.5, pixel.x * 1.6, 1.0 - local.x));
     }
-    if local.y < pixel.y * 1.6 && (y == 0u || paint_at((y - 1u) * width + x) != value) {
+    if local.y < pixel.y * 1.6 && (y == 0u || zone_map[(y - 1u) * width + x] != value) {
         border = max(border, 1.0 - smoothstep(pixel.y * 0.5, pixel.y * 1.6, local.y));
     }
-    if 1.0 - local.y < pixel.y * 1.6 && (y + 1u >= height || paint_at((y + 1u) * width + x) != value) {
+    if 1.0 - local.y < pixel.y * 1.6 && (y + 1u >= height || zone_map[(y + 1u) * width + x] != value) {
         border = max(border, 1.0 - smoothstep(pixel.y * 0.5, pixel.y * 1.6, 1.0 - local.y));
     }
     return border;
 }
 
-/// Paint of one cell; transparent where the viewer sees none.
-fn paint(value: u32, x: u32, y: u32, grid: vec2<f32>, pixel: vec2<f32>) -> vec4<f32> {
-    if value == 0u {
-        return vec4<f32>(0.0);
+// A small mark of `kind` centred on `centre`: a disc for Gather, a square
+// for Build and a diamond for Corridor.
+fn mark(kind: u32, local: vec2<f32>, centre: vec2<f32>, pixel: vec2<f32>) -> f32 {
+    let q = abs(local - centre);
+    let size = 0.045;
+    var d = 0.0;
+    if kind == GATHER {
+        d = length(q) - size;
+    } else if kind == BUILD {
+        d = max(q.x, q.y) - size * 0.85;
+    } else {
+        d = (q.x + q.y) - size * 1.2;
     }
-    // Kind masks: the first swarm's in bits 0..=3 and, for spectators, every
-    // other swarm's in bits 4..=7.
-    let first = value & 15u;
-    let second = value >> 4u;
-
-    // Each swarm gets its own row when both paint the cell. Divide each row
-    // into equal swatches of its active kinds, in palette order.
-    let local = clamp(grid - vec2<f32>(f32(x), f32(y)), vec2<f32>(0.0), vec2<f32>(1.0));
-    let overlap = first != 0u && second != 0u;
-    let use_second = first == 0u || (overlap && local.y >= 0.5);
-    let color = intent_color(select(first, second, use_second), local.x);
-
-    // A player sees only their own orders, as solid fill. Spectators see both
-    // swarms hatched in opposite directions.
-    var fill = 0.11;
-    if spectator != 0u {
-        let direction = select(-1.0, 1.0, use_second);
-        let stripe = abs(fract((local.x + local.y * direction) * 4.0) - 0.5);
-        let softness = clamp((pixel.x + pixel.y) * 2.0, 0.01, 0.15);
-        let hatch = 1.0 - smoothstep(0.21 - softness, 0.21 + softness, stripe);
-        fill = mix(0.038, 0.17, hatch);
-    }
-    let alpha = mix(fill, 0.46, perimeter(value, x, y, local, pixel));
-    let divider = select(0.0, 1.0 - smoothstep(pixel.y * 0.55, pixel.y * 1.55, abs(local.y - 0.5)), overlap);
-    return vec4<f32>(mix(color, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider));
+    let soft = max(pixel.x, pixel.y);
+    return 1.0 - smoothstep(-soft, soft, d);
 }
 
 @fragment
@@ -89,17 +83,55 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = max(fwidth(grid), vec2<f32>(0.00001));
     let x = min(u32(grid.x), width - 1u);
     let y = min(u32(grid.y), height - 1u);
-    let word = zone_map[y * width + x];
-    let painted = paint(word & PAINT_BITS, x, y, grid, pixel);
-
-    // Held ground lies under the paint as a plain tint in its holder's colour:
-    // bit 8 for the player swarm, bit 9 for any other.
-    let held = (word >> 8u) & 3u;
-    if held == 0u {
-        return painted;
+    let value = zone_map[y * width + x];
+    // Kind masks: the first swarm's in bits 0..=3 and, for spectators, every
+    // other swarm's in bits 4..=7.
+    let first = value & 15u;
+    let second = (value >> 4u) & 15u;
+    if first == 0u && second == 0u {
+        return vec4<f32>(0.0);
     }
-    let tint = holder_palette[select(0u, 1u, held == 2u)].rgb;
-    let alpha = painted.a + HELD_ALPHA * (1.0 - painted.a);
-    let color = (painted.rgb * painted.a + tint * HELD_ALPHA * (1.0 - painted.a)) / alpha;
-    return vec4<f32>(color, alpha);
+
+    // Each swarm gets its own row when both paint the cell.
+    let local = clamp(grid - vec2<f32>(f32(x), f32(y)), vec2<f32>(0.0), vec2<f32>(1.0));
+    let overlap = first != 0u && second != 0u;
+    let use_second = first == 0u || (overlap && local.y >= 0.5);
+    let layers = select(first, second, use_second);
+    let held = (value & select(FIRST_HOLDS, SECOND_HOLDS, use_second)) != 0u;
+    let sw = swatch(layers, local.x);
+    var color = palette[sw.kind].rgb;
+    let border = perimeter(value, x, y, local, pixel);
+    let soft = clamp((pixel.x + pixel.y) * 2.0, 0.01, 0.15);
+
+    // A spectator tells the second swarm's waiting and switched-off paint
+    // by its stripes running the other way.
+    let direction = select(1.0, -1.0, use_second && spectator != 0u);
+    var alpha = 0.0;
+    if held {
+        // On the swarm's own ground paint leaves the growth untinted: a held
+        // claim all but disappears, and other orders keep an outline and a
+        // mark of their kind.
+        if sw.kind == DEFEND {
+            alpha = border * 0.14;
+        } else {
+            let row_top = select(0.0, 0.5, overlap && use_second);
+            let centre = vec2<f32>(sw.left + min(0.09, (sw.right - sw.left) * 0.5), row_top + 0.09);
+            alpha = max(border * 0.5, mark(sw.kind, local, centre, pixel) * 0.7);
+        }
+    } else if sw.kind == DEFEND {
+        // A pending claim: hatched, an order still waiting.
+        let stripe = abs(fract((local.x + local.y * direction) * 5.0) - 0.5);
+        let hatch = 1.0 - smoothstep(0.17 - soft, 0.17 + soft, stripe);
+        alpha = max(mix(0.05, 0.24, hatch), border * 0.6);
+    } else if sw.kind == GATHER || sw.kind == BUILD {
+        // Gather and Build where the swarm holds nothing are switched off:
+        // grey, faint and dashed.
+        color = mix(color, vec3<f32>(dot(color, vec3<f32>(0.3, 0.55, 0.15))), 0.5) * 0.85;
+        let dash = step(0.5, fract((local.x + local.y * direction) * 8.0));
+        alpha = max(0.08, border * 0.6 * dash);
+    } else {
+        alpha = mix(0.11, 0.46, border);
+    }
+    let divider = select(0.0, 1.0 - smoothstep(pixel.y * 0.55, pixel.y * 1.55, abs(local.y - 0.5)), overlap);
+    return vec4<f32>(mix(color, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider));
 }

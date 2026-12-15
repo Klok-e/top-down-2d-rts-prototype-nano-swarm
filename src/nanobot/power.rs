@@ -494,7 +494,11 @@ impl Plugin for PowerPlugin {
             .init_resource::<super::Objectives>()
             .add_systems(
                 FixedLast,
-                (power_network_system, super::held_ground::held_ground_system)
+                (
+                    power_network_system,
+                    super::held_ground::held_ground_system,
+                    super::structure_lifecycle::remove_displaced_filaments_system,
+                )
                     .chain()
                     .in_set(HeldGroundSet)
                     .after(super::cargo::nanobot_death_cleanup_system)
@@ -511,6 +515,13 @@ impl Plugin for PowerPlugin {
                     .before(super::charge::charger_coverage_system)
                     .before(super::production::production_facility_pick_target_system)
                     .before(super::production::production_facility_work_system),
+            )
+            // Maintenance sees which Filaments this tick's networks cut off.
+            .add_systems(
+                FixedUpdate,
+                super::held_ground::refresh_withering_system
+                    .after(PowerNetworkSet)
+                    .before(super::NanobotSimulationSet::Maintenance),
             )
             // Plans exist before planned-structure work reads them, after the
             // Charger plans whose lines they lay.

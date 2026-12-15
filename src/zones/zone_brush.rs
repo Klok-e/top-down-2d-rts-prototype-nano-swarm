@@ -13,7 +13,7 @@ use bevy::{
 use crate::{
     ZONE_BLOCK_SIZE,
     intent::{IntentCell, IntentGrid, IntentKind},
-    nanobot::{HeldGround, MatchOutcome, SwarmId, swarm_presentation_color},
+    nanobot::{HeldGround, MatchOutcome, SwarmId},
     reachability::{
         IntentWriteAction, IntentWriteError, SwarmReachabilityMap, apply_reachable_intent,
     },
@@ -43,25 +43,17 @@ pub struct ZoneMaterial {
     palette: [Vec4; IntentKind::COUNT],
     #[uniform(6)]
     spectator: u32,
-    /// Tints of ground held by [`SwarmId::PLAYER`] and by any other swarm.
-    #[uniform(7)]
-    holder_palette: [Vec4; 2],
     /// The session's player swarm, or `None` when a spectator views every swarm.
     viewer: Option<SwarmId>,
-    /// Holder of each held cell by storage index. Every viewer sees every
-    /// swarm's held ground.
+    /// Holder of each held cell by storage index, so that each row of paint
+    /// is drawn against its own swarm's ground.
     held: HashMap<usize, SwarmId>,
 }
 
-/// Shader bits above the two paint rows: held by the player swarm, or by
-/// another swarm.
-const HELD_BY_PLAYER: u32 = 1 << (2 * IntentKind::COUNT);
-const HELD_BY_OTHER: u32 = HELD_BY_PLAYER << 1;
-
-fn linear_rgba(color: Color) -> Vec4 {
-    let color = color.to_linear();
-    Vec4::new(color.red, color.green, color.blue, color.alpha)
-}
+/// Shader bits above the two paint rows: the first row's swarm holds the
+/// cell, or (for a spectator) a swarm of the second row does.
+const FIRST_HOLDS: u32 = 1 << (2 * IntentKind::COUNT);
+const SECOND_HOLDS: u32 = FIRST_HOLDS << 1;
 
 impl ZoneMaterial {
     pub fn new(width: u32, height: u32, buffers: &mut Assets<ShaderStorageBuffer>) -> ZoneMaterial {
@@ -71,10 +63,11 @@ impl ZoneMaterial {
             zone_data: vec![ZonePointData::default(); cells],
             width,
             height,
-            palette: IntentKind::ALL.map(|kind| linear_rgba(zone_color(kind))),
+            palette: IntentKind::ALL.map(|kind| {
+                let color = zone_color(kind).to_linear();
+                Vec4::new(color.red, color.green, color.blue, color.alpha)
+            }),
             spectator: 0,
-            holder_palette: [SwarmId::PLAYER, SwarmId(1)]
-                .map(|swarm| linear_rgba(swarm_presentation_color(swarm))),
             viewer: Some(SwarmId::PLAYER),
             held: HashMap::new(),
         }
@@ -85,13 +78,17 @@ impl ZoneMaterial {
         self.index(point).map(|index| self.zone_data[index])
     }
 
-    /// The swarm whose held-ground tint the overlay shows at intent-grid `point`.
-    pub fn holder_shown_at(&self, point: IVec2) -> Option<SwarmId> {
-        self.held.get(&self.index(point)?).copied()
+    /// Whether the swarm of each row of paint at intent-grid `point` holds
+    /// the cell: the first row's (the viewer's, or [`SwarmId::PLAYER`]'s for a
+    /// spectator) and, for a spectator only, any other swarm's.
+    pub fn rows_held_at(&self, point: IVec2) -> Option<(bool, bool)> {
+        let index = self.index(point)?;
+        let word = self.held_bits(index);
+        Some((word & FIRST_HOLDS != 0, word & SECOND_HOLDS != 0))
     }
 
-    /// Show `holders` as the held ground, replacing what was shown. Returns
-    /// whether anything changed.
+    /// Judge paint against `holders`, every Held Cell with its holder.
+    /// Returns whether anything changed.
     pub fn show_held(&mut self, holders: impl IntoIterator<Item = (IVec2, SwarmId)>) -> bool {
         let held = holders
             .into_iter()
@@ -100,6 +97,18 @@ impl ZoneMaterial {
         let changed = held != self.held;
         self.held = held;
         changed
+    }
+
+    fn held_bits(&self, index: usize) -> u32 {
+        let Some(&holder) = self.held.get(&index) else {
+            return 0;
+        };
+        match self.viewer {
+            Some(player) if holder == player => FIRST_HOLDS,
+            Some(_) => 0,
+            None if holder == SwarmId::PLAYER => FIRST_HOLDS,
+            None => SECOND_HOLDS,
+        }
     }
 
     /// Show every cell of `grid` to `viewer`, a player swarm or a spectator (`None`).
@@ -119,12 +128,8 @@ impl ZoneMaterial {
             .iter()
             .map(|point| point.packed())
             .collect::<Vec<_>>();
-        for (&index, &holder) in &self.held {
-            packed[index] |= if holder == SwarmId::PLAYER {
-                HELD_BY_PLAYER
-            } else {
-                HELD_BY_OTHER
-            };
+        for &index in self.held.keys() {
+            packed[index] |= self.held_bits(index);
         }
         buffers
             .get_mut(&self.zone_map)
@@ -247,9 +252,9 @@ pub fn apply_player_intent(
 }
 
 /// Drains render-dirty cells from [`IntentGrid`] and mirrors what the session's
-/// viewer sees of them, and every swarm's held ground, into the
-/// [`ZoneMaterial`] GPU buffer, rebuilding every cell when the viewer changes.
-/// Projection dirty state remains available to simulation consumers.
+/// viewer sees of them, with whether each row's swarm holds the cell, into the
+/// [`ZoneMaterial`] GPU buffer, rebuilding every cell when the viewer changes. Projection dirty state remains available to
+/// simulation consumers.
 pub fn mirror_intent_to_zone_material_system(
     mut zone_mats: ResMut<Assets<ZoneMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
@@ -387,32 +392,97 @@ mod tests {
         );
     }
 
+    /// What the overlay shows at `cell`: the visible paint of each row and
+    /// whether each row's swarm holds the cell.
+    fn shown(material: &ZoneMaterial, cell: IVec2) -> (ZonePointData, (bool, bool)) {
+        (
+            material.shown_at(cell).unwrap(),
+            material.rows_held_at(cell).unwrap(),
+        )
+    }
+
     #[test]
-    fn every_viewer_sees_both_swarms_held_ground_and_never_from_paint() {
-        let grid = contested_grid();
-        let mut buffers = Assets::<ShaderStorageBuffer>::default();
-        let mut material = ZoneMaterial::new(5, 5, &mut buffers);
-        let player_held = IVec2::new(-1, 0);
-        let enemy_held = IVec2::new(0, 0);
-
-        assert!(material.show_held([(player_held, SwarmId::PLAYER), (enemy_held, ENEMY)]));
-        assert!(
-            !material.show_held([(enemy_held, ENEMY), (player_held, SwarmId::PLAYER)]),
-            "the same held ground changes nothing"
-        );
-        for viewer in [Some(SwarmId::PLAYER), Some(ENEMY), None] {
-            material.rebuild(&grid, viewer);
-            assert_eq!(material.holder_shown_at(player_held), Some(SwarmId::PLAYER));
-            assert_eq!(material.holder_shown_at(enemy_held), Some(ENEMY));
-            assert_eq!(
-                material.holder_shown_at(ENEMY_ONLY),
-                None,
-                "paint alone holds nothing"
-            );
+    fn paint_is_judged_against_its_own_swarms_ground_and_a_player_sees_nothing_of_the_enemy() {
+        // From west to east: the player's held claim, pending claim, active
+        // and inactive Gather, active and inactive Build; the enemy holds the
+        // cells of the player's inactive Gather and Build.
+        let held_claim = IVec2::new(-2, 0);
+        let pending_claim = IVec2::new(-1, 0);
+        let active_gather = IVec2::new(0, 0);
+        let inactive_gather = IVec2::new(1, 0);
+        let active_build = IVec2::new(2, 0);
+        let inactive_build = IVec2::new(-2, 1);
+        let mut grid = IntentGrid::new(6, 6);
+        for (cell, kind) in [
+            (held_claim, IntentKind::Defend),
+            (pending_claim, IntentKind::Defend),
+            (active_gather, IntentKind::Gather),
+            (inactive_gather, IntentKind::Gather),
+            (active_build, IntentKind::Build),
+            (inactive_build, IntentKind::Build),
+        ] {
+            grid.paint(cell, kind, SwarmId::PLAYER);
         }
+        grid.paint(inactive_gather, IntentKind::Defend, ENEMY);
+        grid.paint(pending_claim, IntentKind::Build, ENEMY);
+        let mut buffers = Assets::<ShaderStorageBuffer>::default();
+        let mut material = ZoneMaterial::new(6, 6, &mut buffers);
+        material.show_held([
+            (held_claim, SwarmId::PLAYER),
+            (active_gather, SwarmId::PLAYER),
+            (active_build, SwarmId::PLAYER),
+            (inactive_gather, ENEMY),
+            (inactive_build, ENEMY),
+        ]);
+        let only = |kind: IntentKind| rows(&[kind], &[]);
 
-        assert!(material.show_held([(enemy_held, ENEMY)]));
-        assert_eq!(material.holder_shown_at(player_held), None);
+        material.rebuild(&grid, Some(SwarmId::PLAYER));
+        assert_eq!(
+            shown(&material, held_claim),
+            (only(IntentKind::Defend), (true, false))
+        );
+        assert_eq!(
+            shown(&material, pending_claim),
+            (only(IntentKind::Defend), (false, false))
+        );
+        assert_eq!(
+            shown(&material, active_gather),
+            (only(IntentKind::Gather), (true, false))
+        );
+        assert_eq!(
+            shown(&material, inactive_gather),
+            (only(IntentKind::Gather), (false, false)),
+            "the enemy's claim and its holding of the cell stay out of the player's view"
+        );
+        assert_eq!(
+            shown(&material, active_build),
+            (only(IntentKind::Build), (true, false))
+        );
+        assert_eq!(
+            shown(&material, inactive_build),
+            (only(IntentKind::Build), (false, false))
+        );
+
+        material.rebuild(&grid, None);
+        assert_eq!(
+            shown(&material, inactive_gather),
+            (
+                rows(&[IntentKind::Gather], &[IntentKind::Defend]),
+                (false, true)
+            ),
+            "a spectator sees the enemy's held claim over the player's inactive Gather"
+        );
+        assert_eq!(
+            shown(&material, pending_claim),
+            (
+                rows(&[IntentKind::Defend], &[IntentKind::Build]),
+                (false, false)
+            )
+        );
+        assert_eq!(
+            shown(&material, held_claim),
+            (only(IntentKind::Defend), (true, false))
+        );
     }
 
     #[test]

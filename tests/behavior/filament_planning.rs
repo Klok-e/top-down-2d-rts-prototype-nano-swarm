@@ -7,8 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        HeldGround, MaintenancePlugin, Objective, Objectives, PlannedKind, PlannedStructure,
-        PowerPlugin, ProductionFacility, Structure, StructureKind, SwarmId,
+        HeldGround, MaintenancePlugin, Objective, Objectives, OwnerSwarm, PlannedKind,
+        PlannedStructure, PowerPlugin, ProductionFacility, Structure, StructureKind, SwarmId,
         configure_structure_paint, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
@@ -385,4 +385,49 @@ fn a_facility_on_live_ground_that_no_path_can_join_gets_a_station_beside_it() {
         .collect::<Vec<_>>();
     assert_eq!(stations.len(), 1, "{stations:?}");
     assert_eq!(stands_in(stations[0]), HOME);
+}
+
+/// Navigation cells of every planned Filament, with the swarm that owns it.
+fn planned_by_owner(app: &mut App) -> Vec<(IVec2, Entity)> {
+    let world = app.world_mut();
+    let mut plans = world
+        .query::<(&PlannedStructure, &Transform, &OwnerSwarm)>()
+        .iter(world)
+        .filter(|(plan, ..)| plan.kind == PlannedKind::Filament)
+        .map(|(_, transform, owner)| {
+            let cell = (transform.translation.truncate() / CELL_WIDTH)
+                .floor()
+                .as_ivec2();
+            (cell, owner.0)
+        })
+        .collect::<Vec<_>>();
+    plans.sort_unstable_by_key(|(cell, _)| (cell.y, cell.x));
+    plans
+}
+
+#[test]
+fn two_swarms_growing_into_one_cell_at_once_plan_different_navigation_cells() {
+    let mut app = planning_app();
+    let player = player(&mut app, [HOME, EAST]);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST, FAR_EAST]);
+    common::spawn_root(&mut app, opponent, nav_cell_center(IVec2::new(16, 3)));
+    settle(&mut app);
+
+    let plans = planned_by_owner(&mut app);
+    for owner in [player, opponent] {
+        assert!(
+            plans
+                .iter()
+                .any(|(cell, plan_owner)| *plan_owner == owner && stands_in(*cell) == EAST),
+            "each swarm plans into EAST: {plans:?}"
+        );
+    }
+    let mut cells = plans.iter().map(|(cell, _)| *cell).collect::<Vec<_>>();
+    cells.dedup();
+    assert_eq!(
+        cells.len(),
+        plans.len(),
+        "no navigation cell is planned twice: {plans:?}"
+    );
 }

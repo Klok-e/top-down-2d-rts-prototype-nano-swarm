@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn garrisons_fill_evenly_before_the_reserve() {
         let owed = [IVec2::ZERO, IVec2::X, IVec2::Y];
-        let defenders = (0..5)
+        let defenders = (1..=5)
             .map(|id| defender(id, at(IVec2::ZERO), None))
             .collect::<Vec<_>>();
         assert_eq!(
@@ -271,7 +271,7 @@ mod tests {
             [2, 2, 1]
         );
 
-        let defenders = (0..14)
+        let defenders = (1..=14)
             .map(|id| defender(id, at(IVec2::ZERO), None))
             .collect::<Vec<_>>();
         let posts = review_posts(&owed, &defenders, 4);

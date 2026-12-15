@@ -63,7 +63,7 @@ pub use gather_quota::*;
 pub use haul::*;
 pub use haul_quota::*;
 pub(crate) use held_ground::publish_held_ground;
-pub use held_ground::{HeldCell, HeldGround, Root};
+pub use held_ground::{HeldCell, HeldGround, HeldGroundRules, Root};
 pub use interaction::*;
 pub use maintenance::*;
 pub use motion_presentation::PresentedNanobot;

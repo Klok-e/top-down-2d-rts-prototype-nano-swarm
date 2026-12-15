@@ -4,22 +4,31 @@ mod combat_scenes;
 use std::time::{Duration, Instant};
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use combat_scenes::{Scene, Variant, headless_scene, hold_block};
+use combat_scenes::{Scene, Variant, headless_scene};
 use criterion::{Criterion, Throughput};
 use top_down_2d_rts_prototype_nano_swarm::{
+    ZONE_BLOCK_SIZE,
+    growth::GrowthStatePlugin,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Health, Nanobot,
-        NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType, Objectives, PowerPlugin,
-        RegionalAllocationPlugin, RegionalAllocationSet, ResolvedCombatFact, Swarm, SwarmId,
-        SwarmMember, idle_spread_system, move_velocity_system, separation_system, world_to_cell,
+        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
+        HeldGround, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
+        Objectives, OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, RegionalAllocationPlugin,
+        RegionalAllocationSet, ResolvedCombatFact, Root, Structure, StructureKind, Swarm, SwarmId,
+        SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
+        world_to_cell,
     },
+    navigation::CELL_WIDTH,
     resources::ResourceLedger,
     scenario::default_rock_geometry,
+    structure_sprites::StructureSprites,
     tuning::Tuning,
 };
 
 const BOT_COUNT: usize = 5_000;
+/// Held Cells each swarm holds through its Filaments, as a square block.
+const HELD_CELLS_SIDE: i32 = 10;
+const OPPONENT: SwarmId = SwarmId(11);
 const WARMUP_FRAMES: usize = 60;
 const ACCEPTANCE_SAMPLE_FRAMES: usize = 600;
 const FRAME_P95_BUDGET: Duration = Duration::from_micros(16_700);
@@ -176,23 +185,17 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         .insert_resource(IntentGrid::new(1000, 1000))
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
-        .insert_resource(
-            top_down_2d_rts_prototype_nano_swarm::structure_sprites::StructureSprites::from_single_handle(
-                Handle::default(),
-            ),
-        )
+        .insert_resource(StructureSprites::from_single_handle(Handle::default()))
         .add_plugins(NanobotPlugin::default())
         .add_plugins(CombatPlugin)
         .add_plugins(RegionalAllocationPlugin)
-        .add_plugins(PowerPlugin);
-    let player = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
+        .add_plugins((PowerPlugin, GrowthStatePlugin));
 
     match scenario {
-        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap => {
-            // Every hostile Defender stands in one of 100 cells the player
-            // holds.
-            hold_block(app.world_mut(), player, 0..=9, 0..=9);
-        }
+        // The player's block holds every cell the Nanobots start in, so each
+        // hostile Defender is a Threat. The opponent holds no ground, or its
+        // Reserve would leave for it.
+        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap => {}
         AcceptanceScenario::ExhaustedGather => {
             let mut grid = app.world_mut().resource_mut::<IntentGrid>();
             for y in -8..8 {
@@ -202,25 +205,22 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
             }
         }
         AcceptanceScenario::UnengagedStaging => {
-            // The player holds (-8, 0) and, cut off, (8, 0); its claim on
-            // (-9, 0) makes that cell its Objective, so its Reserve gathers
-            // in the Muster Cell (-8, 0). No Garrison is owed.
+            // The claim on (-1, 0) makes it the Objective, so the Reserve
+            // gathers in the Muster Cell (0, 0). No Garrison is owed.
             app.world_mut()
                 .resource_mut::<Tuning>()
                 .combat
                 .garrison_size = 0;
-            let mut line = hold_block(app.world_mut(), player, -8..=8, 0..=0);
-            app.update();
-            for x in -7..=7 {
-                for filament in line.remove(&IVec2::new(x, 0)).unwrap_or_default() {
-                    app.world_mut().despawn(filament);
-                }
-            }
             let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            for x in [-9, -8] {
-                grid.paint(IVec2::new(x, 0), IntentKind::Defend, SwarmId::PLAYER);
+            for cell in [IVec2::NEG_X, IVec2::ZERO] {
+                grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
             }
         }
+    }
+
+    lay_held_ground(&mut app, SwarmId::PLAYER, IVec2::ZERO);
+    if !holds_no_opponent_ground(scenario) {
+        lay_held_ground(&mut app, OPPONENT, IVec2::new(12, 12));
     }
 
     if scenario == AcceptanceScenario::ThreatResponseOnRockMap {
@@ -243,7 +243,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
                     && scenario != AcceptanceScenario::UnengagedStaging
                     && i % 2 == 1
                 {
-                    SwarmId(11)
+                    OPPONENT
                 } else {
                     SwarmId::PLAYER
                 },
@@ -257,6 +257,67 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
+/// A Root and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// from `corner`: one line along each row of cells, joined at alternate ends.
+fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    let centre = |cell: IVec2| {
+        ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+            .floor()
+            .as_ivec2()
+    };
+    let mut path = Vec::new();
+    for row in 0..HELD_CELLS_SIDE {
+        let (from, to) = if row % 2 == 0 {
+            (0, HELD_CELLS_SIDE - 1)
+        } else {
+            (HELD_CELLS_SIDE - 1, 0)
+        };
+        let start = centre(corner + IVec2::new(from, row));
+        let end = centre(corner + IVec2::new(to, row));
+        if let Some(&last) = path.last() {
+            let last: IVec2 = last;
+            path.extend((last.y + 1..start.y).map(|y| IVec2::new(last.x, y)));
+        }
+        let step = (end.x - start.x).signum();
+        let mut x = start.x;
+        loop {
+            path.push(IVec2::new(x, start.y));
+            if x == end.x {
+                break;
+            }
+            x += step;
+        }
+    }
+    let tuning = app.world().resource::<Tuning>().clone();
+    let (root, filaments) = path.split_first().expect("a path of Filaments");
+    app.world_mut().spawn((
+        Root,
+        PowerStation::full(&tuning),
+        Structure::with_tuning(StructureKind::Root, &tuning),
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(*root).extend(0.0)),
+    ));
+    for &cell in filaments {
+        app.world_mut().spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        ));
+    }
+}
+
+fn holds_no_opponent_ground(scenario: AcceptanceScenario) -> bool {
+    matches!(
+        scenario,
+        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap
+    )
+}
+
 fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
     let population = app
         .world_mut()
@@ -264,6 +325,21 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
         .iter(app.world())
         .count();
     assert_eq!(population, BOT_COUNT, "benchmark warmup must preserve load");
+    let ground = app.world().resource::<HeldGround>();
+    let swarms = if holds_no_opponent_ground(scenario) {
+        &[SwarmId::PLAYER][..]
+    } else {
+        &[SwarmId::PLAYER, OPPONENT]
+    };
+    for &swarm in swarms {
+        let held = ground.held_cells(swarm);
+        assert!(
+            held.len() >= (HELD_CELLS_SIDE * HELD_CELLS_SIDE) as usize
+                && held.iter().all(|(_, cut_off)| !cut_off),
+            "each swarm holds its block of live ground: {swarm:?} {}",
+            held.len()
+        );
+    }
     if matches!(
         scenario,
         AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap
@@ -441,23 +517,22 @@ fn unengaged_staging_edit_proof() {
         timings.separation.clear();
     }
 
-    let target_cell = IVec2::new(8, 0);
     assert_eq!(
         app.world()
             .resource::<Objectives>()
             .get(SwarmId::PLAYER)
             .map(|objective| objective.muster),
-        Some(IVec2::new(-8, 0)),
+        Some(IVec2::ZERO),
         "the Reserve gathers in the Muster Cell before the edit"
     );
     app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::new(-9, 0),
+        IVec2::NEG_X,
         IntentKind::Defend,
         SwarmId::PLAYER,
     );
     // The Objective ends at the next Filament planning review, after that
     // tick's staging; on the following tick the Reserve stages evenly over
-    // the two Held Cells.
+    // the player's Held Cells.
     let mut reviewed = 0;
     while app
         .world()
@@ -473,22 +548,25 @@ fn unengaged_staging_edit_proof() {
     app.update();
     let frame = started.elapsed();
     let allocation = app.world().resource::<AcceptanceTimings>().allocation[reviewed];
-    let target_counts = app
+    let held = app
+        .world()
+        .resource::<HeldGround>()
+        .held_cells(SwarmId::PLAYER)
+        .len();
+    let mut per_cell = std::collections::HashMap::<IVec2, usize>::new();
+    for movement in app
         .world_mut()
         .query::<&DirectMovementComponent>()
         .iter(app.world())
-        .fold([0_usize; 2], |mut counts, movement| {
-            match world_to_cell(movement.xy) {
-                IVec2 { x: -8, y: 0 } => counts[0] += 1,
-                cell if cell == target_cell => counts[1] += 1,
-                _ => {}
-            }
-            counts
-        });
-    assert_eq!(
-        target_counts,
-        [BOT_COUNT / 2, BOT_COUNT / 2],
-        "ending the Objective must balance all 5,000 Reserve Defenders over the Held Cells",
+    {
+        *per_cell.entry(world_to_cell(movement.xy)).or_default() += 1;
+    }
+    assert_eq!(per_cell.len(), held, "every Held Cell stages Defenders");
+    assert!(
+        per_cell
+            .values()
+            .all(|&count| count.abs_diff(BOT_COUNT / held) <= 1),
+        "ending the Objective must spread all 5,000 Reserve Defenders evenly over the Held Cells",
     );
     let mut assignments = app
         .world_mut()

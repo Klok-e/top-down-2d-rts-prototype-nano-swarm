@@ -660,6 +660,7 @@ fn a_network_that_ran_out_while_charging_gets_another_station() {
         .pulse_interval_ticks = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO]);
+    common::hold_cell(&mut app, swarm, IVec2::ZERO);
     common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
     let stockpile = common::spawn_stockpile(&mut app, nav_cell_center(IVec2::new(5, 6)), 0, 20);
     app.world_mut()
@@ -731,6 +732,7 @@ fn a_shortfall_asks_for_another_station_only_within_power_shortfall_ticks_of_bei
             .power_station_capacity;
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         paint_build(&mut app, [IVec2::ZERO]);
+        common::hold_cell(&mut app, swarm, IVec2::ZERO);
         common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
         charger(&mut app, swarm, IVec2::new(3, 3));
         let full = station(&mut app, swarm, IVec2::new(3, 2), capacity);
@@ -768,6 +770,9 @@ fn a_starved_network_without_space_does_not_hide_another_starved_network() {
         .power_station_capacity;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     paint_build(&mut app, [IVec2::ZERO, IVec2::new(2, 0)]);
+    for cell in [IVec2::ZERO, IVec2::new(2, 0)] {
+        common::hold_cell(&mut app, swarm, cell);
+    }
     let mut networks = [IVec2::new(3, 3), IVec2::new(17, 3)].map(|cell| {
         let charger = charger(&mut app, swarm, cell);
         let station = station(&mut app, swarm, cell - IVec2::Y, capacity);
