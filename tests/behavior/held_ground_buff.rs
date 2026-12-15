@@ -125,6 +125,24 @@ fn the_buff_raises_attack_and_defense_on_live_ground() {
 }
 
 #[test]
+fn the_opponents_defender_gets_the_buff_on_its_own_live_ground() {
+    let mut ground = ground_app(true);
+    let center = common::cell_world_center(ENEMY);
+    let defender = spawn_defender(&mut ground.app, center, OPPONENT);
+    let worker = common::spawn_worker_at(&mut ground.app, center + Vec2::X * 80.0);
+    ground.app.update();
+    assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_some());
+    assert_eq!(first_hit(&mut ground.app, defender, worker, true), 39);
+
+    // On the player's live ground the same Defender is unbuffed.
+    let center = common::cell_world_center(LIVE);
+    let defender = spawn_defender(&mut ground.app, center, OPPONENT);
+    let worker = common::spawn_worker_at(&mut ground.app, center + Vec2::X * 80.0);
+    assert_eq!(first_hit(&mut ground.app, defender, worker, true), 26);
+    assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_none());
+}
+
+#[test]
 fn no_buff_on_cut_off_unheld_or_another_swarms_ground() {
     let mut ground = ground_app(true);
     ground.app.world_mut().despawn(ground.link);

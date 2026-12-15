@@ -272,6 +272,43 @@ fn source_stockpile_placement_rejects_production_facility_overlap() {
 }
 
 #[test]
+fn source_stockpile_placement_rejects_power_station_overlap() {
+    // Same shape as the Production Facility overlap test, with a Power Station
+    // standing on the site the planner takes when nothing is in the way.
+    let mut app = common::sim_app_with_gather();
+    let cell = IVec2::new(0, 0);
+    let center = common::cell_world_center(cell);
+    paint_gather(&mut app, cell);
+    let swarm = common::spawn_swarm_at(&mut app, center);
+    let _worker = common::spawn_worker_at(&mut app, center + Vec2::new(0.0, -100.0));
+    let _deposit = common::spawn_deposit(
+        &mut app,
+        common::DepositFixture {
+            world_pos: center,
+            amount: 100,
+            capacity: 1000,
+            radius: 32.0,
+        },
+    );
+    let station_pos = Vec2::new(468.0, 252.0);
+    common::spawn_power_station(&mut app, swarm, station_pos, 0);
+    let _hauler = common::spawn_hauler_at(&mut app, center);
+
+    for _ in 0..DEMAND_TICK_BUDGET {
+        app.update();
+    }
+
+    let pos = planned_source_stockpile_position(&mut app)
+        .expect("Planned Source Stockpile must still be created at a non-overlapping candidate");
+    assert!(
+        pos.distance(station_pos) >= SOURCE_STOCKPILE_OBSTACLE_GAP,
+        "Source Stockpile placement must reject candidates that overlap a \
+         Power Station; got pos={pos:?}, station={station_pos:?}, \
+         threshold={SOURCE_STOCKPILE_OBSTACLE_GAP}"
+    );
+}
+
+#[test]
 fn source_stockpile_placement_respects_scaled_facility_footprint() {
     let mut app = common::sim_app_with_gather();
     let cell = IVec2::ZERO;
