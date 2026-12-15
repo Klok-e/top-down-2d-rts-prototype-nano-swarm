@@ -126,9 +126,9 @@ fn format_spectator_details(state: SwarmHudState) -> String {
 }
 
 /// Defenders against demand, and the Garrisons and the Reserve against what
-/// is asked of them. While a Wave is out, how many of it are alive; otherwise,
-/// while the Objective is contested, the gathered Reserve against the number
-/// that sets the Wave out.
+/// is asked of them. While a Wave is out, how many of it are alive, and while
+/// the Objective is contested, the gathered Reserve against the number that
+/// sets the Wave out.
 fn format_defenders(state: SwarmHudState) -> String {
     let mut text = format!(
         "Defenders: {} / {}\n  Garrisons: {} / {}\n  Reserve: {} / {}",
@@ -141,6 +141,12 @@ fn format_defenders(state: SwarmHudState) -> String {
     );
     if state.wave_out {
         text.push_str(&format!("\n  Wave: out, {} alive", state.roles.wave));
+        if state.contested {
+            text.push_str(&format!(
+                ", gathering {} / {}",
+                state.roles.gathered, state.targets.wave_ready,
+            ));
+        }
     } else if state.contested {
         text.push_str(&format!(
             "\n  Wave: gathering {} / {}",
@@ -818,11 +824,16 @@ mod tests {
         let text = panel_with_objective(true, true);
         assert!(
             text.contains(
-                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Reserve: 2 / 12\n  Wave: out, 2 alive\n"
+                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Reserve: 2 / 12\n  Wave: out, 2 alive, gathering 1 / 9\n"
             ),
             "{text}"
         );
-        assert!(!text.contains("gathering"), "{text}");
+        let clear = panel_with_objective(false, true);
+        assert!(
+            clear.contains("\n  Wave: out, 2 alive\n"),
+            "a Wave out on a clear Objective keeps its line: {clear}"
+        );
+        assert!(!clear.contains("gathering"), "{clear}");
     }
 
     #[test]
