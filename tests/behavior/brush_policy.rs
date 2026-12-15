@@ -13,16 +13,24 @@ use std::{
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
-    brush_policy::{BrushModel, CELLS, InputNames, ModelError, PLANES, SCALARS, gameplay_balance},
+    brush_policy::{
+        Board, BrushAction, BrushModel, CELLS, InputNames, ModelError, PLANES, SCALARS,
+        gameplay_balance,
+    },
     build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{MatchOutcome, SwarmId},
     reachability::SwarmReachabilityMap,
+    scenario::{
+        OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL,
+        PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, PLAYER_LINK_CELL, cell_origin,
+    },
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     session_lifecycle::StartScenario,
     strategic_runtime::{
-        ControllerKind, ControllerTelemetry, DefaultController, StrategicController,
+        BrushDecision, BrushDriver, ControllerKind, ControllerTelemetry, DefaultController,
+        DriveBrush, StrategicController,
     },
     tuning::{Tuning, TuningStore},
 };
@@ -69,7 +77,7 @@ fn load_model(
 }
 
 /// The fixture network for the game's observation.
-fn model() -> Arc<BrushModel> {
+pub(crate) fn model() -> Arc<BrushModel> {
     let (planes, scalars) = fixture_inputs();
     Arc::new(load_model(&planes, &scalars, InputNames::ENCODED).unwrap())
 }
@@ -106,7 +114,16 @@ fn position(names: &[&str], name: &str) -> u8 {
     names.iter().position(|&it| it == name).unwrap() as u8
 }
 
-fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
+pub(crate) fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
+    let mut app = unfinished_match_app(scenario, seed, model);
+    // Cleanup without a runner: the test updates the app itself.
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// A match app that still takes plugins.
+pub(crate) fn unfinished_match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
     let mut app = build_app_with_presentation(Presentation::SimulationOnly);
     let mut selection = ScenarioSelection::default();
     selection.current = scenario;
@@ -115,15 +132,12 @@ fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
         .insert_resource(SimulationSeed(seed))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1))
         .insert_resource(DefaultController(ControllerKind::Policy(model)));
-    // Cleanup without a runner: the test updates the app itself.
-    app.finish();
-    app.cleanup();
     app
 }
 
-type Paint = BTreeSet<(i32, i32, usize)>;
+pub(crate) type Paint = BTreeSet<(i32, i32, usize)>;
 
-fn paint(app: &App, swarm: SwarmId) -> Paint {
+pub(crate) fn paint(app: &App, swarm: SwarmId) -> Paint {
     app.world()
         .resource::<IntentGrid>()
         .iter_active_cells()
@@ -258,6 +272,76 @@ fn the_released_policy_was_trained_on_the_shipped_balance() {
     let model = BrushModel::released();
     let (_, tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
     assert!(model.matches_balance(&tuning));
+}
+
+/// Keeps each swarm's latest observation and makes no edits.
+struct Recorder(Arc<std::sync::Mutex<std::collections::BTreeMap<u32, Vec<u8>>>>);
+
+impl DriveBrush for Recorder {
+    fn decide(&mut self, _: u64, decisions: Vec<BrushDecision>) -> Vec<Vec<BrushAction>> {
+        let mut latest = self.0.lock().unwrap();
+        for decision in &decisions {
+            latest.insert(decision.owner.0, decision.input.clone());
+        }
+        vec![Vec::new(); decisions.len()]
+    }
+}
+
+#[test]
+fn each_swarm_observes_its_starting_ground_objective_and_full_root_at_the_start_of_a_match() {
+    let latest = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let mut app = unfinished_match_app(Scenario::AiBattle, 1, model());
+    app.insert_resource(DefaultController(ControllerKind::Driven))
+        .insert_resource(BrushDriver::new(Recorder(latest.clone())));
+    app.finish();
+    app.cleanup();
+    for _ in 0..90 {
+        app.update();
+    }
+    let latest = latest.lock().unwrap();
+    let starts = [
+        (
+            [PLAYER_CELL, PLAYER_LINK_CELL, PLAYER_DEPOSIT_CELL],
+            PLAYER_BUILD_FLANK_CELL,
+        ),
+        (
+            [OPPONENT_CELL, OPPONENT_LINK_CELL, OPPONENT_DEPOSIT_CELL],
+            OPPONENT_BUILD_FLANK_CELL,
+        ),
+    ];
+    for (swarm, (own, flank)) in starts.iter().enumerate() {
+        let (hostile, _) = starts[1 - swarm];
+        let input = &latest[&(swarm as u32)];
+        let board = Board::for_home(cell_origin(own[0]));
+        let shown = |name: &str| {
+            let plane = PLANES.iter().position(|&it| it == name).unwrap();
+            (0..CELLS)
+                .filter(|&index| input[plane * CELLS + index] > 0)
+                .map(|index| board.cell(index))
+                .map(|cell| (cell.x, cell.y))
+                .collect::<BTreeSet<_>>()
+        };
+        let cells = |cells: &[IVec2]| {
+            cells
+                .iter()
+                .map(|cell| (cell.x, cell.y))
+                .collect::<BTreeSet<_>>()
+        };
+        let scalar = |name: &str| {
+            input[PLANES.len() * CELLS + SCALARS.iter().position(|&it| it == name).unwrap()]
+        };
+        assert_eq!(shown("OwnHeld"), cells(own), "swarm {swarm}");
+        assert_eq!(shown("HostileHeld"), cells(&hostile), "swarm {swarm}");
+        assert!(shown("OwnCutOff").is_empty(), "swarm {swarm}");
+        assert_eq!(
+            shown("OwnObjective"),
+            cells(&[*flank]),
+            "swarm {swarm} grows into its home flank first, and sees no other Objective"
+        );
+        assert_eq!((scalar("OwnRoot"), scalar("HostileRoot")), (255, 255));
+        assert_eq!(scalar("OwnHeld"), scalar("HostileHeld"));
+        assert!(scalar("OwnHeld") > 0);
+    }
 }
 
 #[test]

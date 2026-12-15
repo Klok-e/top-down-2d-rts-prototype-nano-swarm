@@ -136,7 +136,8 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `tuning.set` | `key`, numeric `value` | Applied key, value, and revision |
 | `tuning.toggle` | optional `group` | Editor `open` state |
 | `intent.select` | `intent` | Selects an intent directly |
-| `map.apply` | `action`, `intent`, `x`, `y` | Whether intent state changed |
+| `map.apply` | `action`, `intent`, `x`, `y`, optional `swarm` | Whether intent state changed |
+| `observation.get` | `swarm` | The observation a trained model reads for a swarm left to an outside driver |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
 | `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
@@ -216,6 +217,13 @@ Nanobot records expose `id`, `owner`, `type`, `position`, `health`, `movement`, 
 Structure records expose `id`, `owner` (resolved swarm ID), `owner_entity_id`, `position`, `kind`, `health`, and `maintenance_age_ticks`, plus optional `power_station`, `stockpile`, `production_facility`, `build_site`, and `planned_structure` buffer/progress facts. Kinds include `power_station` and `filament`, and planned kinds include the same names. `powered` reports whether a completed Production Facility, Power Station, or Filament belongs to a power network with a stocked station; it is `null` for plans and other structures. `power_station` reports `amount`, `capacity`, and the fractional `mineral_credit`. `planned_structure` reports `completed_work`, `total_work`, the Build Cost as `mineral_cost`, the `minerals` delivered toward it, and `active_worker_id`. Deposit records expose `id`, `position`, `kind`, `amount`, and `capacity`. Absent optional components are `null`.
 
 These are observed component facts, which may coexist, rather than a guessed exclusive status. Compare snapshots using their response clocks: a single unassigned, empty, or pending observation does not establish a sustained stall.
+
+## Outside driver
+
+`--outside-opponent` leaves the Opponent Swarm of every Standard match the process starts, from the command line or the menu, to a driver outside the game. Its Strategic Controller then makes no edits: at each decision, every 30 fixed ticks, it only encodes the swarm's observation. Other scenarios are unaffected. `training/opponent_driver.py` is such a driver; it plays a scripted plan of the [plan table](../verification/plan-table.md).
+
+- `map.apply` with `swarm` naming the Opponent Swarm paints or erases that swarm's own paint under the Strategic Controller's write rules: painting needs ground the swarm can reach (`unreachable_intent_cell` otherwise), erasing removes only that swarm's paint, and other swarms' paint is never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm, or none, keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
+- `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Intent Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
 
 ## Player Equivalence
 

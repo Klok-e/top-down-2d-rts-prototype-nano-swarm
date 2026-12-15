@@ -24,7 +24,7 @@ use crate::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
-    strategic_runtime::{ControllerTelemetry, DefaultController},
+    strategic_runtime::{ControllerKind, ControllerTelemetry, DefaultController, OutsideOpponent},
     structure_sprites::{POWER_STATION_TEXTURE, PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
@@ -581,6 +581,7 @@ pub(crate) fn configure_controllers(
     mut commands: Commands,
     selection: Res<crate::scenario_selection::ScenarioSelection>,
     default: Option<Res<DefaultController>>,
+    outside: Option<Res<OutsideOpponent>>,
     seed: Res<crate::session::SimulationSeed>,
     generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
     tuning: Res<crate::tuning::Tuning>,
@@ -588,9 +589,15 @@ pub(crate) fn configure_controllers(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
 ) {
     let automatic_player = selection.current.definition().automatic_player;
+    let outside_opponent =
+        outside.is_some() && selection.current == crate::scenario_selection::Scenario::Standard;
     for (entity, &id, opponent) in &swarms {
         if opponent || automatic_player {
-            let kind = default.as_ref().map(|default| default.0.clone());
+            let kind = if opponent && outside_opponent {
+                Some(ControllerKind::Outside)
+            } else {
+                default.as_ref().map(|default| default.0.clone())
+            };
             let seed = seed
                 .0
                 .wrapping_add(generation.as_ref().map_or(0, |g| g.0) << 8);
