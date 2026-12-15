@@ -10,7 +10,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Charge, CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
         NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
         PowerStation, RegionalAllocationPlugin, ResolvedCombatFact, Root, Structure, StructureKind,
-        Swarm, SwarmBundle, SwarmId, SwarmMember, nav_cell_center,
+        Swarm, SwarmBundle, SwarmId, SwarmMember, nav_cell_center, world_to_cell,
     },
     navigation::{BODY_RADIUS, CELL_WIDTH},
     reachability::SwarmReachabilityMap,
@@ -95,16 +95,20 @@ fn nav_centre(cell: IVec2) -> IVec2 {
 }
 
 /// Hold the block of Intent Grid cells `columns` by `rows` for `owner`: its
-/// Root below the centre of the block's first cell and Filaments along a
-/// spine up the first column and along every row, so `owner` holds the whole
-/// block as live ground from the next published held ground. Returns the
-/// Filaments under the Intent Grid cell each stands in.
-pub fn hold_block(
+/// Root below the centre of the block's first cell and Filaments, with their
+/// placement paint in `grid`, along a spine up the first column and along
+/// every row, so `owner` holds the whole block as live ground from the next
+/// published held ground.
+fn hold_block(
     world: &mut World,
+    grid: &mut IntentGrid,
     owner: Entity,
     columns: std::ops::RangeInclusive<i32>,
     rows: std::ops::RangeInclusive<i32>,
-) -> HashMap<IVec2, Vec<Entity>> {
+) {
+    let swarm = *world
+        .get::<SwarmId>(owner)
+        .expect("the block's owner is a swarm");
     let first = IVec2::new(*columns.start(), *rows.start());
     let root = nav_centre(first) - IVec2::new(0, 3);
     let tuning = world.resource::<Tuning>().clone();
@@ -124,23 +128,20 @@ pub fn hold_block(
         let east = nav_centre(IVec2::new(*columns.end(), row));
         filaments.extend((west.x + 1..=east.x).map(|x| IVec2::new(x, west.y)));
     }
-    let mut by_cell = HashMap::<IVec2, Vec<Entity>>::new();
     for nav in filaments {
         let position = nav_cell_center(nav);
-        let filament = world
-            .spawn((
-                Filament,
-                OwnerSwarm(owner),
-                Structure::new(StructureKind::Filament),
-                PlannedKind::Filament.footprint_transform(position.extend(0.0)),
-            ))
-            .id();
-        by_cell
-            .entry(top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(position))
-            .or_default()
-            .push(filament);
+        grid.paint(
+            world_to_cell(position),
+            PlannedKind::Filament.placement_intent(),
+            swarm,
+        );
+        world.spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(position.extend(0.0)),
+        ));
     }
-    by_cell
 }
 
 /// Spawn two armies of Defenders, each standing on ground the other swarm
@@ -151,7 +152,7 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
         .single(world)
         .copied()
         .expect("the combat scene needs exactly one opponent swarm");
-    let grid = IntentGrid::new(64, 64);
+    let mut grid = IntentGrid::new(64, 64);
 
     let offset = Vec2::X * scene.offset();
     let offset = if variant == Variant::Mirrored {
@@ -173,13 +174,12 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
     } else {
         (player_entity, opponent_entity)
     };
-    hold_block(world, west, -6..=-1, 3..=12);
-    hold_block(world, east, 1..=6, 3..=12);
-
     let mut armies = [(SwarmId::PLAYER, -offset), (opponent, offset)];
     let homes = armies.map(|(swarm, delta)| (swarm, scene.center() + delta));
     let reachability = SwarmReachabilityMap::new(&grid, [], homes)
         .expect("both army centers are reachable in the empty arena");
+    hold_block(world, &mut grid, west, -6..=-1, 3..=12);
+    hold_block(world, &mut grid, east, 1..=6, 3..=12);
     world.insert_resource(grid);
     world.insert_resource(reachability);
     if variant == Variant::ReversedSpawn {
