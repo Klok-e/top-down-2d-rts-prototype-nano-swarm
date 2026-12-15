@@ -298,6 +298,59 @@ fn a_wave_member_acts_on_a_hostile_structure_in_its_objective() {
     assert!(structure_health(&app, enemy_root) < before);
 }
 
+#[test]
+fn a_wave_out_for_one_cell_leaves_a_hostile_structure_in_another_alone() {
+    let Border { mut app, enemy, .. } = border();
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    // The player claims ACROSS, cell A, so its Reserve gathers in BORDER.
+    common::claim_cells(&mut app, SwarmId::PLAYER, [ACROSS]);
+    let members = [-60.0, -20.0, 20.0, 60.0].map(|dy| {
+        defender(
+            &mut app,
+            common::cell_world_center(BORDER) + Vec2::Y * dy,
+            SwarmId::PLAYER,
+        )
+    });
+    advance(&mut app, 2);
+    let wave = app
+        .world()
+        .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::Waves>()
+        .out(SwarmId::PLAYER)
+        .expect("the four gathered set out");
+    assert_eq!(wave.objective, ACROSS);
+    // A hostile structure in cell B, beside ACROSS, with the Wave around it.
+    let beside = ACROSS + IVec2::Y;
+    let centre = common::cell_world_center(beside);
+    let structure = common::spawn_structure_at(&mut app, centre);
+    let opponent = app
+        .world_mut()
+        .query::<(Entity, &SwarmId)>()
+        .iter(app.world())
+        .find(|(_, swarm)| **swarm == enemy)
+        .map(|(entity, _)| entity)
+        .unwrap();
+    app.world_mut().entity_mut(structure).insert(
+        top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm(opponent),
+    );
+    for (index, member) in members.into_iter().enumerate() {
+        app.world_mut()
+            .get_mut::<Transform>(member)
+            .unwrap()
+            .translation = (centre + Vec2::from_angle(index as f32) * 80.0).extend(0.0);
+    }
+    let before = structure_health(&app, structure);
+    advance(&mut app, 120);
+    assert_eq!(
+        structure_health(&app, structure),
+        before,
+        "the Wave acts on structures in its Objective only"
+    );
+}
+
 fn structure_health(app: &App, structure: Entity) -> u32 {
     app.world()
         .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::Structure>(structure)

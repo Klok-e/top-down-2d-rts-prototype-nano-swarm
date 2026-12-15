@@ -582,6 +582,32 @@ impl DefenderIndex {
         admits: &dyn Fn(&EngagementDefender) -> bool,
     ) -> bool {
         let within = self.within(position, radius, self.coarse_radius(radius));
+        if self.bounded_strengths {
+            // With non-negative strengths, fewer hostiles only raise the ratio:
+            // a subset summed in the same order never exceeds the whole, so a
+            // Defender not outnumbered by every hostile is not outnumbered by
+            // those `admits` accepts. The whole has the cell-total fast path.
+            if !self.outnumbered(position, swarm, radius, ratio) {
+                return false;
+            }
+            let (mut friendly, mut hostile, mut count) = (0.0_f64, 0.0_f64, 0_u64);
+            for slice in self.slices_near(position, radius) {
+                for candidate in slice.iter().filter(|candidate| within(candidate)) {
+                    if candidate.swarm != swarm {
+                        if admits(self.defender(candidate)) {
+                            hostile += candidate.strength;
+                        }
+                    } else if !candidate.routing {
+                        friendly += candidate.strength;
+                    }
+                    count += 1;
+                }
+            }
+            if let Some(outnumbered) = bounded_outnumbered(friendly, hostile, count, ratio) {
+                return outnumbered;
+            }
+        }
+        // Too close to call: sum exactly as the coarse scan orders Defenders.
         let mut matches = Vec::new();
         self.visit_near(position, radius, |candidate| {
             if within(candidate) {
@@ -819,6 +845,28 @@ mod tests {
             hostile > 0.0 && ((friendly / hostile) as f32) < ratio
         }
 
+        fn outnumbered_where(
+            &self,
+            position: Vec2,
+            swarm: SwarmId,
+            radius: f32,
+            ratio: f32,
+            admits: impl Fn(&EngagementDefender) -> bool,
+        ) -> bool {
+            let bucket_radius = (radius / self.1).ceil() as i32;
+            let (mut friendly, mut hostile) = (0.0, 0.0);
+            for nearby in self.near(position, radius, bucket_radius) {
+                if nearby.swarm != swarm {
+                    if admits(nearby) {
+                        hostile += nearby.strength;
+                    }
+                } else if !nearby.routing {
+                    friendly += nearby.strength;
+                }
+            }
+            hostile > 0.0 && ((friendly / hostile) as f32) < ratio
+        }
+
         fn friendly_sides(
             &self,
             defender: &EngagementDefender,
@@ -953,6 +1001,12 @@ mod tests {
                     scan.outnumbered(probe, swarm, radius, ratio),
                     "outnumbered, layout {layout}, probe {probe:?}, radius {radius}, ratio {ratio}",
                 );
+                let admits = |other: &EngagementDefender| other.key % 3 != 0;
+                assert_eq!(
+                    index.outnumbered_where(probe, swarm, radius, ratio, &admits),
+                    scan.outnumbered_where(probe, swarm, radius, ratio, admits),
+                    "outnumbered where, layout {layout}, probe {probe:?}, radius {radius}, ratio {ratio}",
+                );
                 let member = defenders[rng.random_range(0..defenders.len())];
                 let tangent = Vec2::from_angle(rng.random_range(0.0..std::f32::consts::TAU));
                 assert_eq!(
@@ -1001,5 +1055,92 @@ mod tests {
                 "ratio {ratio}",
             );
         }
+    }
+
+    /// The rout step's strength checks in a dense fight on held ground: 400
+    /// Defenders a side within one rout radius, each acting on the hostiles
+    /// in its own half. Run with
+    /// `cargo test --release --lib dense_rout_checks -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing measurement, not a check"]
+    fn dense_rout_checks() {
+        // Even sides, and a side of 200 the plain count outnumbers.
+        for first_side in [400, 200] {
+            dense_rout_checks_with(first_side);
+        }
+    }
+
+    fn dense_rout_checks_with(first_side: usize) {
+        let mut rng = StdRng::seed_from_u64(7);
+        let defenders = (0..800)
+            .map(|order| {
+                let swarm = u32::from(order >= first_side);
+                let side = if swarm == 0 { -1.0 } else { 1.0 };
+                let position = Vec2::new(
+                    side * rng.random_range(0.0..180.0_f32),
+                    rng.random_range(-180.0..180.0_f32),
+                );
+                defender(
+                    order,
+                    order as u64,
+                    position,
+                    swarm,
+                    rng.random_range(0.2..1.0),
+                )
+            })
+            .collect::<Vec<_>>();
+        let index = DefenderIndex::new(defenders.clone(), 768.0);
+        let (radius, ratio) = (384.0, 0.4);
+        let admits_for = |own: SwarmId| {
+            move |hostile: &EngagementDefender| (hostile.position.x < 0.0) == (own == SwarmId(0))
+        };
+        let sorted = |defender: &EngagementDefender| {
+            let admits = admits_for(defender.swarm);
+            let within = index.within(defender.position, radius, index.coarse_radius(radius));
+            let mut matches = Vec::new();
+            index.visit_near(defender.position, radius, |candidate| {
+                if within(candidate) {
+                    matches.push(*candidate);
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            matches.sort_unstable_by(coarse_order);
+            let (mut friendly, mut hostile) = (0.0, 0.0);
+            for candidate in matches {
+                if candidate.swarm != defender.swarm {
+                    if admits(index.defender(&candidate)) {
+                        hostile += candidate.strength;
+                    }
+                } else if !candidate.routing {
+                    friendly += candidate.strength;
+                }
+            }
+            hostile > 0.0 && ((friendly / hostile) as f32) < ratio
+        };
+        let fast = |defender: &EngagementDefender| {
+            index.outnumbered_where(
+                defender.position,
+                defender.swarm,
+                radius,
+                ratio,
+                &admits_for(defender.swarm),
+            )
+        };
+        let time = |check: &dyn Fn(&EngagementDefender) -> bool| {
+            let start = std::time::Instant::now();
+            let mut answers = Vec::new();
+            for _ in 0..20 {
+                answers = defenders.iter().map(check).collect::<Vec<_>>();
+            }
+            (start.elapsed() / 20, answers)
+        };
+        let (before, expected) = time(&sorted);
+        let (after, answers) = time(&fast);
+        assert_eq!(answers, expected);
+        println!(
+            "800 rout checks, {first_side} against {}: sorted scan {before:?}, fast path {after:?}, {} outnumbered",
+            800 - first_side,
+            answers.iter().filter(|outnumbered| **outnumbered).count()
+        );
     }
 }
