@@ -29,10 +29,14 @@ pub struct Objective {
 /// Living Defenders by the cell they stand in and their swarm.
 pub(crate) type DefendersByCell = HashMap<(IVec2, SwarmId), u32>;
 
+/// How many cells around its Objective, diagonals included, a Wave weighs
+/// the hostile Defenders of: those within engagement reach of it, and the
+/// Garrisons of a home around it, which answer it as a Threat and arrive
+/// within seconds.
+pub(crate) const WEIGHED_REACH: i32 = 2;
+
 /// The hostile Defenders a Wave of `swarm` for `objective` weighs: those of
-/// every other swarm standing in the Objective or in the one-cell band around
-/// it, diagonals included, all within engagement reach of a Wave fighting in
-/// it.
+/// every other swarm standing within [`WEIGHED_REACH`] cells of it.
 pub(crate) fn weighed_defenders(
     standing: &DefendersByCell,
     swarm: SwarmId,
@@ -41,7 +45,7 @@ pub(crate) fn weighed_defenders(
     standing
         .iter()
         .filter(|&(&(cell, other), _)| {
-            other != swarm && (cell - objective).abs().max_element() <= 1
+            other != swarm && (cell - objective).abs().max_element() <= WEIGHED_REACH
         })
         .map(|(_, &count)| count)
         .sum()

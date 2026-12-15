@@ -1673,3 +1673,15 @@ fn a_wave_at_exactly_the_shipped_odds_takes_a_garrisoned_cell_unbroken() {
         "a Wave of {ready}, the odds of {odds} against eight, took its cell unbroken"
     );
 }
+
+#[test]
+fn a_wave_weighs_the_hostile_defenders_two_cells_from_its_objective_and_no_farther() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    // A home's Garrison two cells off answers a Wave in the Objective within
+    // seconds; one three cells off is farther than a fight lasts.
+    hostiles_in(&mut app, enemy, OBJECTIVE, 2);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(-1, 2), 3);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(2, -2), 4);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(3, 0), 5);
+    assert_eq!(hostile_defenders(&app), 2 + 3 + 4);
+}
