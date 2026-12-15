@@ -591,3 +591,56 @@ fn two_swarms_growing_into_one_cell_at_once_plan_different_navigation_cells() {
         "no navigation cell is planned twice: {plans:?}"
     );
 }
+
+/// Times one planning review with 1, 10 and 60 growing cells around a held
+/// block. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a timing measurement, not a check"]
+fn measure_the_planning_review_by_growing_cell_count() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::power_auto_creation_system;
+    for count in [1usize, 10, 60] {
+        let mut app = planning_app();
+        app.insert_resource(IntentGrid::new(48, 48));
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        // Hold a 15 x 15 block, whose 60 edge neighbours can all be claimed.
+        let held = (8..23)
+            .flat_map(|y| (8..23).map(move |x| IVec2::new(x, y)))
+            .collect::<Vec<_>>();
+        claim(&mut app, held.iter().copied());
+        common::hold_cells(&mut app, swarm, &held);
+        let centre = IVec2::splat(15);
+        let mut ring = (7..24)
+            .flat_map(|y| (7..24).map(move |x| IVec2::new(x, y)))
+            .filter(|cell| {
+                let away = (*cell - centre).abs();
+                away.max_element() == 8 && away.min_element() < 8
+            })
+            .collect::<Vec<_>>();
+        ring.sort_by_key(|cell| (cell.y, cell.x));
+        app.update();
+        claim(&mut app, ring.into_iter().take(count));
+        app.update();
+        let reviews = 20;
+        let mut total = std::time::Duration::ZERO;
+        let mut worst = std::time::Duration::ZERO;
+        for _ in 0..reviews {
+            let start = std::time::Instant::now();
+            app.world_mut()
+                .run_system_cached(power_auto_creation_system)
+                .unwrap();
+            let took = start.elapsed();
+            total += took;
+            worst = worst.max(took);
+            // Let the next review run.
+            for _ in 0..6 {
+                app.update();
+            }
+        }
+        eprintln!(
+            "MEASURE {count} claims: growing {}, mean {:?}, worst {:?}",
+            growing(&app).len(),
+            total / reviews,
+            worst
+        );
+    }
+}

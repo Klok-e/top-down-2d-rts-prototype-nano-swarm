@@ -20,9 +20,9 @@
 //! - **Grow:** into each growing cell, nearest the Root first, the swarm plans
 //!   the path from its live Filaments or its Root to the free navigation cell
 //!   in it nearest its centre, with new Filaments only in claimed cells it
-//!   holds or is growing into. Later paths reuse the Filaments earlier ones
-//!   planned; a growing cell its own Filaments already reach is skipped, and
-//!   at most `GROW_SEARCHES_PER_REVIEW` paths are searched in one review;
+//!   holds or is growing into. All paths come from one shortest-path tree, so
+//!   they share its branches, and a growing cell its own Filaments already
+//!   reach costs nothing;
 //! - a network that reached station capacity and then could not pay for a
 //!   member within `power_shortfall_ticks` gets another Power Station on the
 //!   free Build cell beside it nearest the swarm's Stockpiles.
@@ -65,10 +65,6 @@ use super::{
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
-/// Growing cells that no own Filament reaches yet whose path one review
-/// searches for, nearest the Root first; a large claim spreads its planning
-/// over a few reviews.
-const GROW_SEARCHES_PER_REVIEW: usize = 8;
 
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
@@ -317,19 +313,24 @@ fn grow_path(
     objective: IVec2,
 ) -> Option<Vec<IVec2>> {
     let explored = explore(map, rule, start, |_| false);
-    let centre = get_world_from_zone(objective);
-    let target = explored
+    grow_target(&explored, objective).map(|target| explored.path_to(target))
+}
+
+/// The reachable navigation cell standing in `cell` whose centre is nearest
+/// its centre, ties by lower row and then lower column.
+fn grow_target(explored: &Explored, cell: IVec2) -> Option<IVec2> {
+    let centre = get_world_from_zone(cell);
+    explored
         .cost
         .keys()
         .copied()
-        .filter(|&cell| stands_in(cell) == objective)
+        .filter(|&nav| stands_in(nav) == cell)
         .min_by(|a, b| {
             nav_cell_center(*a)
                 .distance_squared(centre)
                 .total_cmp(&nav_cell_center(*b).distance_squared(centre))
                 .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
-        })?;
-    Some(explored.path_to(target))
+        })
 }
 
 /// The navigation cells of the Filaments a swarm starts with, laid as the Grow
@@ -772,21 +773,22 @@ pub fn power_auto_creation_system(
             };
             let mut reached = reached_cells(&map, &live_start);
             let mut order = growing;
+            // A growing cell the swarm's own lines already reach needs nothing.
+            order.retain(|cell| !reached.contains(cell));
             order.sort_by(nearest_root(root.center));
-            let mut searched = 0;
+            // One shortest-path tree serves every growing cell, so their paths
+            // share its branches and no navigation cell is planned twice.
+            let explored =
+                (!order.is_empty()).then(|| explore(&map, &rule, &live_start, |_| false));
             for cell in order {
-                // A candidate the swarm's own lines already reach costs nothing.
                 if reached.contains(&cell) {
                     continue;
                 }
-                if searched == GROW_SEARCHES_PER_REVIEW {
-                    break;
-                }
-                searched += 1;
-                let Some(path) = grow_path(&map, &rule, &live_start, cell) else {
+                let Some(target) = explored.as_ref().and_then(|tree| grow_target(tree, cell))
+                else {
                     continue;
                 };
-                for line in path {
+                for line in explored.as_ref().unwrap().path_to(target) {
                     reached.insert(stands_in(line));
                     if map.plan_line(line) {
                         spawn_line_plan(&mut commands, owner, line, &tuning);
