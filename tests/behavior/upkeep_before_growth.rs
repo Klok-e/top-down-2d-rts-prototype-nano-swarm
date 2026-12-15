@@ -199,6 +199,50 @@ fn a_free_worker_maintains_a_structure_due_while_a_filament_plan_waits() {
 }
 
 #[test]
+fn a_nearer_free_worker_takes_no_plan_over_while_a_structure_is_due() {
+    let mut fixture = Fixture::new();
+    fixture.paint(IntentKind::Gather);
+    let site = Vec2::new(2_400.0, -150.0);
+    let plan = fixture.plan(PlannedKind::Filament, site, 10_000);
+    let [far] = fixture
+        .workers(1, Vec2::new(-300.0, -150.0))
+        .try_into()
+        .unwrap();
+    assert_eq!(fixture.first_job(far), Job::Build);
+
+    let source = common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(150.0, 150.0),
+        0,
+        100,
+    );
+    fixture.app.update();
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<Structure>(source)
+        .expect("the Source Stockpile has a condition")
+        .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
+    let [near] = fixture
+        .workers(1, site + Vec2::new(-100.0, 0.0))
+        .try_into()
+        .unwrap();
+
+    assert_eq!(fixture.first_job(near), Job::Maintain);
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get::<PlannedStructure>(plan)
+            .unwrap()
+            .active_worker(),
+        Some(far),
+        "the travelling Worker keeps the plan"
+    );
+}
+
+#[test]
 fn workers_build_once_the_gather_quota_is_filled_and_nothing_is_due() {
     let mut fixture = Fixture::new().with_deposit(true);
     let plan = fixture.plan(PlannedKind::Filament, BESIDE, 10_000);

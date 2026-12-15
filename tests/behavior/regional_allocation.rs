@@ -75,8 +75,11 @@ fn minimum_activation_covers_all_four_categories_before_weighted_pressure() {
     }
 }
 
+/// The runtime offers a Worker's region Planned Build work only while its
+/// swarm has no upkeep a Worker could take, so gathering left in the pressure
+/// then is gathering no Worker can take, and the only slot goes to building.
 #[test]
-fn one_worker_activates_planned_build_before_gather_pressure() {
+fn one_worker_activates_planned_build_before_gather_no_worker_can_take() {
     let pressure = CategoryValues::new([100, 1, 0, 0]);
 
     let budget = allocate_category_budget(1, pressure);

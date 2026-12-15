@@ -376,11 +376,13 @@ const HANDOFF_MIN_SAVING: f32 = 4.0 * crate::navigation::CELL_WIDTH;
 /// Hand Maintenance and Planned Build work from a Worker still travelling to
 /// it to a much nearer idle Worker. Each job holds one Worker, so without this
 /// the first idle Worker anywhere keeps it while Workers beside it gather on.
+/// Planned Build work is not handed to a Worker whose swarm has upkeep waiting.
 #[allow(clippy::too_many_arguments)]
 fn hand_off_travelling_worker_jobs(
     commands: &mut Commands,
     candidates: &mut Vec<BotSnapshot>,
     travelling: &TravellingWorkers,
+    upkeep_waiting: &std::collections::BTreeSet<SwarmId>,
     structures: &Query<&Transform>,
     planned: &mut PlannedSites,
     navigation: &Navigation,
@@ -403,6 +405,11 @@ fn hand_off_travelling_worker_jobs(
             else {
                 continue;
             };
+            if lease.category == OpportunityCategory::PlannedBuild
+                && upkeep_waiting.contains(&bot.swarm)
+            {
+                continue;
+            }
             let Ok(target) = structures.get(structure) else {
                 continue;
             };
@@ -638,45 +645,6 @@ pub fn regional_allocation_acquisition_system(
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|bot| bot.entity.to_bits());
-    hand_off_travelling_worker_jobs(
-        &mut commands,
-        &mut candidates,
-        &terminal.travelling,
-        &structures,
-        &mut planned,
-        &navigation,
-        clock.tick(),
-        tuning.autonomy.lease_no_progress_ttl_ticks,
-    );
-
-    let mut unused_workers = candidates
-        .iter()
-        .copied()
-        .filter(|bot| bot.kind == NanobotType::Worker)
-        .collect::<Vec<_>>();
-    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
-
-    let work_by_kind = NanobotType::ALL.map(|kind| {
-        projection
-            .iter_regions()
-            .filter_map(|(region, opportunities)| {
-                let eligible = opportunities
-                    .iter()
-                    .copied()
-                    .filter(|work| kind_allows(kind, work.category))
-                    .collect::<Vec<_>>();
-                (!eligible.is_empty()).then_some((region, eligible))
-            })
-            .collect::<Vec<_>>()
-    });
-    let all_candidates = || {
-        candidates
-            .iter()
-            .chain(spare_workers.iter().map(|(bot, ..)| bot))
-    };
-    let candidate_swarms = all_candidates()
-        .map(|bot| bot.swarm)
-        .collect::<std::collections::BTreeSet<_>>();
     let mut spare_counts = BTreeMap::<SwarmId, u32>::new();
     let mut ring_claims = BTreeMap::<Entity, usize>::new();
     let mut required_trips = Vec::new();
@@ -716,13 +684,55 @@ pub fn regional_allocation_acquisition_system(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
-    let upkeep_waiting = candidate_swarms
+    // Swarms whose idle Workers stay off Planned Structures this pass.
+    let mut upkeep_waiting = candidates
+        .iter()
+        .chain(spare_workers.iter().map(|(bot, ..)| bot))
+        .map(|bot| bot.swarm)
+        .collect::<std::collections::BTreeSet<_>>();
+    upkeep_waiting.retain(|&swarm| {
+        gather_takeable(terminal.gather_quotas.as_deref(), &gather_open, swarm)
+            || maintenance_unattended(&projection, &claim_counts, &terminal.gathering, swarm)
+    });
+    hand_off_travelling_worker_jobs(
+        &mut commands,
+        &mut candidates,
+        &terminal.travelling,
+        &upkeep_waiting,
+        &structures,
+        &mut planned,
+        &navigation,
+        clock.tick(),
+        tuning.autonomy.lease_no_progress_ttl_ticks,
+    );
+
+    let mut unused_workers = candidates
         .iter()
         .copied()
-        .filter(|&swarm| {
-            gather_takeable(terminal.gather_quotas.as_deref(), &gather_open, swarm)
-                || maintenance_unattended(&projection, &claim_counts, &terminal.gathering, swarm)
-        })
+        .filter(|bot| bot.kind == NanobotType::Worker)
+        .collect::<Vec<_>>();
+    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
+
+    let work_by_kind = NanobotType::ALL.map(|kind| {
+        projection
+            .iter_regions()
+            .filter_map(|(region, opportunities)| {
+                let eligible = opportunities
+                    .iter()
+                    .copied()
+                    .filter(|work| kind_allows(kind, work.category))
+                    .collect::<Vec<_>>();
+                (!eligible.is_empty()).then_some((region, eligible))
+            })
+            .collect::<Vec<_>>()
+    });
+    let all_candidates = || {
+        candidates
+            .iter()
+            .chain(spare_workers.iter().map(|(bot, ..)| bot))
+    };
+    let candidate_swarms = all_candidates()
+        .map(|bot| bot.swarm)
         .collect::<std::collections::BTreeSet<_>>();
     let mut work_by_swarm_kind = BTreeMap::new();
     for swarm in candidate_swarms.iter().copied() {
