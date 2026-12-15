@@ -6,10 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     intent::IntentGrid,
     nanobot::{
-        Cargo, Filament, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot,
-        NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation,
-        ProductionFacility, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
-        SwarmMember, claimed_cells, is_powered, pending_cells, world_to_cell,
+        Cargo, Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks,
+        PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, is_gathered,
+        is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -263,6 +264,28 @@ pub struct SwarmSample {
     pub objective: Option<[i32; 2]>,
     #[serde(default)]
     pub objective_contested: bool,
+    /// The Muster Cell's Intent Grid cell, while there is an Objective.
+    #[serde(default)]
+    pub muster_cell: Option<[i32; 2]>,
+    /// Living Defenders posted to Garrisons, in the Reserve, of the Reserve
+    /// gathered in the Muster Cell, and out in a Wave, returning ones
+    /// included.
+    #[serde(default)]
+    pub garrison_defenders: u64,
+    #[serde(default)]
+    pub reserve_defenders: u64,
+    #[serde(default)]
+    pub gathered_defenders: u64,
+    #[serde(default)]
+    pub wave_defenders: u64,
+    /// Waves the swarm has sent out, and how many of them were broken or took
+    /// their Objective, since the match began.
+    #[serde(default)]
+    pub waves_set_out: u32,
+    #[serde(default)]
+    pub waves_broken: u32,
+    #[serde(default)]
+    pub waves_completed: u32,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -578,6 +601,14 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "pending_cells": s.pending_cells,
                 "objective": s.objective,
                 "objective_contested": s.objective_contested,
+                "muster_cell": s.muster_cell,
+                "garrison_defenders": s.garrison_defenders,
+                "reserve_defenders": s.reserve_defenders,
+                "gathered_defenders": s.gathered_defenders,
+                "wave_defenders": s.wave_defenders,
+                "waves_set_out": s.waves_set_out,
+                "waves_broken": s.waves_broken,
+                "waves_completed": s.waves_completed,
                 "power_stations_built": c.power_stations_built,
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
@@ -680,15 +711,17 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(plan.minerals());
         }
     }
-    for (owner, kind, cargo, health) in world
-        .query_filtered::<(
-            &SwarmMember,
-            &NanobotType,
-            Option<&Cargo>,
-            Option<&Health>,
-        ), With<Nanobot>>()
-        .iter(world)
-    {
+    let mut nanobots = world.query_filtered::<(
+        &SwarmMember,
+        &NanobotType,
+        Option<&Cargo>,
+        Option<&Health>,
+        &Transform,
+        Option<&GarrisonPost>,
+        Has<WaveMember>,
+    ), With<Nanobot>>();
+    let objectives = world.get_resource::<Objectives>();
+    for (owner, kind, cargo, health, transform, post, out) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -701,7 +734,26 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         match kind {
             NanobotType::Worker => s.workers += 1,
             NanobotType::Hauler => s.haulers += 1,
-            NanobotType::Defender => s.defenders += 1,
+            NanobotType::Defender => {
+                s.defenders += 1;
+                if !living {
+                    continue;
+                }
+                if post.is_some() {
+                    s.garrison_defenders += 1;
+                } else if out {
+                    s.wave_defenders += 1;
+                } else {
+                    s.reserve_defenders += 1;
+                }
+                let objective = objectives.and_then(|objectives| objectives.get(owner.0));
+                s.gathered_defenders += u64::from(is_gathered(
+                    objective,
+                    post,
+                    out,
+                    transform.translation.truncate(),
+                ));
+            }
         }
     }
     let simulation_seconds = run.ticks as f64 * run.summary.timestep_seconds;
@@ -761,6 +813,13 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         if let Some(objective) = objectives.and_then(|objectives| objectives.get(swarm_id)) {
             swarm.objective = Some([objective.cell.x, objective.cell.y]);
             swarm.objective_contested = objective.contested;
+            swarm.muster_cell = Some([objective.muster.x, objective.muster.y]);
+        }
+        if let Some(waves) = world.get_resource::<Waves>() {
+            let counts = waves.counts(swarm_id);
+            swarm.waves_set_out = counts.set_out;
+            swarm.waves_broken = counts.broken;
+            swarm.waves_completed = counts.completed;
         }
         swarm.unpowered_facility_seconds =
             swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;

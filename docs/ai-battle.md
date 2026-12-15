@@ -104,6 +104,9 @@ Power fields are recorded for each swarm.
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
+| `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
+| `garrison_defenders`, `reserve_defenders`, `gathered_defenders`, `wave_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, of the Reserve gathered in the Muster Cell, and out in a Wave, returning ones included, at sample time. |
+| `waves_set_out`, `waves_broken`, `waves_completed` | The Waves the swarm has sent out since the match began, and how many of them were broken or took their Objective. |
 | `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
 
 Strategic Controller fields are recorded for each swarm.

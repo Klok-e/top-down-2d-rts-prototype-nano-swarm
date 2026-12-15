@@ -358,15 +358,13 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
         clear_intent(ctx.world);
         let scene = spawn_restart_scene(ctx.world);
         ctx.world.insert_resource(scene);
-    }
-    if ctx.frame <= 2 {
-        return TestFlow::Continue;
-    }
-    if ctx.frame == 3 {
+        // The claims ask for the Defenders the facility produces.
         let mut grid = ctx.world.resource_mut::<IntentGrid>();
         for x in -2..=2 {
             grid.paint(IVec2::new(x, 2), IntentKind::Defend, SwarmId::PLAYER);
         }
+    }
+    if ctx.frame <= 3 {
         return TestFlow::Continue;
     }
 

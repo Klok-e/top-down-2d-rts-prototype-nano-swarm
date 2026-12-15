@@ -41,14 +41,14 @@ use crate::{
     resources::{ResourceDeposit, Stockpile},
     structure_sprites::StructureSprites,
     terrain::RockFormation,
-    tuning::Tuning,
+    tuning::{Tuning, elapsed_fixed_ticks},
 };
 
 use super::{
     Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
-    SupportCondition, Swarm, SwarmId, SwarmMember,
-    claims::{Objective, Objectives, choose_objective},
+    SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
+    claims::{Objective, Objectives, choose_objective, muster_cell},
     components::Health,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
@@ -438,7 +438,7 @@ pub fn power_auto_creation_system(
     access: ConstructionAccess,
     inputs: PowerPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
-    ground: Option<Res<HeldGround>>,
+    (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
     mut objectives: Option<ResMut<Objectives>>,
     networks: Option<Res<PowerNetworks>>,
     mut shortfalls: Option<ResMut<PowerShortfalls>>,
@@ -599,33 +599,60 @@ pub fn power_auto_creation_system(
             reuse: &reusable,
         };
 
+        let live_ground = |cell| ground.is_live_ground(cell, swarm);
+        let contested = |cell| {
+            held_by_other(cell)
+                || defended
+                    .iter()
+                    .any(|&(defended, defender)| defended == cell && defender != swarm)
+        };
         let objective = root.and_then(|(root, _)| {
-            let pending = super::claims::pending_cells(&grid, ground, swarm);
-            let live_ground = |cell| ground.is_live_ground(cell, swarm);
+            let tick = elapsed_fixed_ticks(&time);
+            let mut pending = super::claims::pending_cells(&grid, ground, swarm);
+            pending.retain(|&cell| {
+                !waves
+                    .as_deref()
+                    .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
+            });
             let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
             let current = objectives
                 .as_deref()
-                .and_then(|objectives| objectives.get(swarm))
-                .map(|objective| objective.cell);
-            choose_objective(
-                current,
-                &candidates,
-                |cell| ground.was_lost_by(cell, swarm),
-                root.center,
-            )
+                .and_then(|objectives| objectives.get(swarm));
+            // A Wave that has set out commits the swarm to its Objective.
+            let committed = current.filter(|current| {
+                waves
+                    .as_deref()
+                    .and_then(|waves| waves.out(swarm))
+                    .is_some_and(|wave| wave.objective == current.cell)
+            });
+            let cell = match committed {
+                // Erasing the claim under a Wave keeps the cell the Objective
+                // until it is clear.
+                Some(current) if !claimed(current.cell) && contested(current.cell) => current.cell,
+                _ => choose_objective(
+                    current.map(|current| current.cell),
+                    &candidates,
+                    |cell| ground.was_lost_by(cell, swarm),
+                    root.center,
+                    committed.is_some(),
+                )?,
+            };
+            let muster = muster_cell(cell, live_ground, root.center).or(committed
+                .filter(|current| current.cell == cell)
+                .map(|current| current.muster))?;
+            Some((cell, muster))
         });
         if let Some(objectives) = objectives.as_deref_mut() {
             objectives.set(
                 swarm,
-                objective.map(|cell| Objective {
+                objective.map(|(cell, muster)| Objective {
                     cell,
-                    contested: held_by_other(cell)
-                        || defended
-                            .iter()
-                            .any(|&(defended, defender)| defended == cell && defender != swarm),
+                    contested: contested(cell),
+                    muster,
                 }),
             );
         }
+        let objective = objective.map(|(cell, _)| cell);
 
         let mut station_planned = station_plans.contains(&swarm);
         for (component, group) in groups.iter().enumerate() {

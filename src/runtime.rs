@@ -18,7 +18,7 @@ use crate::{
     brush_policy::BrushModel,
     build_app_with_logging,
     scenario_selection::{Scenario, ScenarioSelection},
-    strategic_runtime::{ControllerKind, DefaultController},
+    strategic_runtime::{ControllerKind, DefaultController, OutsideOpponent},
 };
 
 pub const DEFAULT_HEADLESS_WIDTH: u32 = 1280;
@@ -107,6 +107,7 @@ Options:\n\
     --scenario <NAME>  Select standard, sandbox, or ai-battle for this run\n\
     --tuning-file <PATH>  Override the tracked balance file\n\
     --policy <PATH>    Override the released ONNX policy of automatic swarms\n\
+    --outside-opponent  Leave Standard's Opponent Swarm to a driver over agent control\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\
     --unbounded       Run headless simulation without frame pacing (a frozen battle is still throttled)\n\
@@ -114,6 +115,7 @@ Options:\n\
 \n\
 `--unbounded` requires `--headless` and applies to every scenario.\n\
 `--simulation-only` and `--max-ticks` require `--scenario ai-battle`.\n\
+`--outside-opponent` applies to Standard matches and cannot be combined with another `--scenario`.\n\
 \n\
 The agent control interface always reads its control FIFO at $XDG_RUNTIME_DIR/nano-swarm/control.fifo.\n";
 
@@ -128,6 +130,8 @@ pub struct RuntimeOptions {
     pub scenario: Option<Scenario>,
     pub tuning_file: PathBuf,
     pub policy: Option<PathBuf>,
+    /// Standard matches leave their Opponent Swarm to an outside driver.
+    pub outside_opponent: bool,
     pub seed: u64,
     pub ai_battle: AiBattleConfig,
 }
@@ -144,6 +148,7 @@ impl Default for RuntimeOptions {
             scenario: None,
             tuning_file: crate::tuning::default_path(),
             policy: None,
+            outside_opponent: false,
             seed: 0,
             ai_battle: AiBattleConfig::default(),
         }
@@ -180,6 +185,8 @@ pub enum RuntimeOptionsError {
     UnknownLayout(String),
     #[error("{flag} is valid only with --scenario ai-battle")]
     OptionRequiresAiBattle { flag: String },
+    #[error("--outside-opponent applies only to Standard")]
+    OutsideOpponentRequiresStandard,
     #[error("{flag} requires --headless")]
     OptionRequiresHeadless { flag: String },
     #[error("unknown argument: {0}")]
@@ -239,6 +246,7 @@ impl RuntimeOptions {
                 "--headless" => options.headless = true,
                 "--simulation-only" => options.simulation_only = true,
                 "--unbounded" => options.unbounded = true,
+                "--outside-opponent" => options.outside_opponent = true,
                 flag @ ("--scenario" | "--seed" | "--layout" | "--tuning-file" | "--policy"
                 | "--max-ticks") => {
                     let value = args
@@ -339,6 +347,9 @@ impl RuntimeOptions {
                 }
             }
         }
+        if self.outside_opponent && self.scenario.is_some_and(|it| it != Scenario::Standard) {
+            return Err(RuntimeOptionsError::OutsideOpponentRequiresStandard);
+        }
         if self.unbounded && !self.headless {
             return Err(RuntimeOptionsError::OptionRequiresHeadless {
                 flag: "--unbounded".to_string(),
@@ -396,6 +407,9 @@ pub fn build_runtime_app(
     if let Some(path) = &options.policy {
         let model = Arc::new(BrushModel::load(path)?);
         app.insert_resource(DefaultController(ControllerKind::Policy(model)));
+    }
+    if options.outside_opponent {
+        app.insert_resource(OutsideOpponent);
     }
     app.insert_resource(selection);
     app.insert_resource(HeadlessPacing { unbounded });
@@ -457,6 +471,22 @@ mod tests {
             RuntimeOptions::parse(["--layout", "flanks"]),
             Err(RuntimeOptionsError::OptionRequiresAiBattle { .. })
         ));
+    }
+
+    #[test]
+    fn the_outside_opponent_applies_to_standard_only() {
+        for args in [
+            &["--outside-opponent"][..],
+            &["--outside-opponent", "--scenario", "standard"],
+        ] {
+            assert!(RuntimeOptions::parse(args).unwrap().outside_opponent);
+        }
+        for scenario in ["sandbox", "ai-battle"] {
+            assert_eq!(
+                RuntimeOptions::parse(["--outside-opponent", "--scenario", scenario]),
+                Err(RuntimeOptionsError::OutsideOpponentRequiresStandard)
+            );
+        }
     }
 
     #[test]

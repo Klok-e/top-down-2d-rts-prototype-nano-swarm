@@ -1058,3 +1058,44 @@ fn a_shortfall_station_is_planned_only_where_its_whole_footprint_is_live_ground(
         "the nearest site on live ground, not the nearer ones that straddle its edge"
     );
 }
+
+#[test]
+fn hauler_delivers_to_a_completed_planned_power_station() {
+    // A Worker builds a planned Power Station on live ground, which completes
+    // empty, and a Hauler then stocks it like any terminal consumer.
+    let mut app = power_app();
+    let cell = IVec2::new(2, 0);
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    // The Sink Stockpile stands in the first cell, the station in the third.
+    paint_build(&mut app, [IVec2::ZERO, cell]);
+    common::hold_cell(&mut app, swarm, cell);
+    app.update();
+    let cell_center = common::cell_world_center(cell);
+    let plan =
+        common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::PowerStation);
+    app.world_mut().entity_mut(plan).insert(OwnerSwarm(swarm));
+    common::spawn_worker_at(&mut app, cell_center + Vec2::X * 68.0);
+    // Terminal legs source only from same-swarm Sink stockpiles.
+    let source_pos = Vec2::new(120.0, 144.0);
+    let source = common::spawn_sink_stockpile(&mut app, source_pos, 1000, 1000);
+    app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
+    common::spawn_hauler_at(&mut app, source_pos + Vec2::X * 68.0);
+
+    for _ in 0..4_000 {
+        app.update();
+    }
+
+    assert!(
+        app.world().get::<PlannedStructure>(plan).is_none(),
+        "the Worker completed the plan"
+    );
+    let amount = app
+        .world()
+        .get::<PowerStation>(plan)
+        .expect("the plan completes into a Power Station")
+        .amount;
+    assert!(
+        amount > 0,
+        "the Hauler delivered minerals to the initially empty Power Station; got {amount}"
+    );
+}

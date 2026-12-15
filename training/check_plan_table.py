@@ -19,10 +19,12 @@ ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
 
 
 def row(names, winner, ticks, layout="standard", seed=0, draw=False, sent=(0, 0), applied=(0, 0), ground=None):
-    """A match result; `ground` gives each swarm's `(held, cut off, starting cells lost, recent gathering)` at the end."""
+    """A match result; `ground` gives each swarm's `(held, cut off, starting cells lost, recent gathering, demand met)`
+    at the end."""
     swarms = [dict(sent=s, edits=a) for s, a in zip(sent, applied)]
-    for swarm, (held, cut_off, lost, gathered) in zip(swarms, ground or ()):
-        swarm.update(held_cells=held, cut_off_cells=cut_off, starting_cells_lost=lost, recent_minerals_gathered=gathered)
+    for swarm, (held, cut_off, lost, gathered, met) in zip(swarms, ground or ()):
+        swarm.update(held_cells=held, cut_off_cells=cut_off, starting_cells_lost=lost, recent_minerals_gathered=gathered,
+                     demand_met=met)
     return dict(names=list(names), winner=winner, ticks=ticks, layout=layout, seed=seed, max_ticks=216_000,
                 termination="tick_limit" if winner is None and not draw else "swarm_elimination", draw=draw,
                 wall_seconds=1.0, swarms=swarms)
@@ -61,12 +63,15 @@ def check_arithmetic():
     assert "| a | 10 | 8 | 2 |" in rendered
 
     # Ground at the end shows only for matches whose results report it.
-    ground = Table(["a", "b"], [row(("a", "b"), None, 100, ground=((10, 1, 0, 30), (3, 0, 1, 0))),
-                                row(("b", "a"), None, 100, ground=((5, 2, 0, 0), (14, 0, 0, 12))),
+    # A swarm that gathered nothing needed nothing if its demand was met, and stalled otherwise.
+    ground = Table(["a", "b"], [row(("a", "b"), None, 100, ground=((10, 1, 0, 30, False), (3, 0, 1, 0, True))),
+                                row(("b", "a"), None, 100, ground=((5, 2, 0, 0, False), (14, 0, 0, 12, True))),
+                                row(("b", "a"), None, 200, ground=((6, 0, 0, 0, True), (12, 0, 0, 0, False))),
                                 row(("a", "b"), None, 100)])
-    assert ground.ground("a") == (2, 12, 0.5, 0, 0) and ground.ground("b") == (2, 4, 1, 1, 2)
-    assert "| a | 2 | 12 | 0.5 | 0 | 0 |" in ground.render() and "| b | 2 | 4 | 1 | 1 | 2 |" in ground.render()
-    assert Table(["a", "b"], rows[:1]).ground("a") == (0, None, None, 0, 0)
+    assert ground.ground("a") == (3, 12, 0, 0, 0, 1) and ground.ground("b") == (3, 5, 0, 1, 2, 1)
+    rendered = ground.render()
+    assert "| a | 3 | 12 | 0 | 0 | 0 | 1 |" in rendered and "| b | 3 | 5 | 0 | 1 | 2 | 1 |" in rendered, rendered
+    assert Table(["a", "b"], rows[:1]).ground("a") == (0, None, None, 0, 0, 0)
 
     # A plan that beats every other misses the second target; no cycle misses the third.
     dominant = Table(["a", "b", "c"], [row(("a", "b"), 0, 25 * minute), row(("a", "c"), 0, 25 * minute),
@@ -281,14 +286,15 @@ def check_plans():
     board = Board()
     assert board.settle(PLANS["idle"](PLANES)) == []
 
-    # Every other plan keeps its starting cells claimed and builds on them.
+    # Every other plan keeps its starting cells claimed, building on them and gathering on its home deposit, and
+    # paints them again when that paint is gone.
     for name in ("turtle", "expand", "lance", "front", "cutter"):
         board = Board()
-        plan = PLANS[name](PLANES)
-        board.settle(plan)
-        assert STARTING_CELLS <= set(plan.claims(board.view()) + list(board.view().home_cells)), name
-        assert STARTING_CELLS | {FLANK} <= painted(board, DEFEND), name
-        assert STARTING_CELLS | {FLANK} <= painted(board, BUILD), name
+        for kind in ("OwnGather", "OwnBuild", "OwnDefend"):
+            board.set(kind, np.zeros((SIDE, SIDE), bool))
+        board.settle(PLANS[name](PLANES))
+        assert STARTING_CELLS <= painted(board, DEFEND), name
+        assert painted(board, BUILD) == STARTING_CELLS, name
         assert HOME_DEPOSIT in painted(board, GATHER), name
 
     board = Board()
@@ -321,42 +327,53 @@ def check_plans():
     front = PLANS["front"](PLANES)
     board.settle(front)
     spine = lance.claims(board.view())
-    claimed = painted(board, DEFEND)
-    assert all((r + dr, c + dc) in claimed for r, c in spine for dr in (-1, 0, 1) for dc in (-1, 0, 1)
-               if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE)
+    wide = {(r + dr, c + dc) for r, c in spine for dr in (-1, 0, 1) for dc in (-1, 0, 1)
+            if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE}
+    assert painted(board, DEFEND) == wide | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
 
-    # Expand: the nearest neutral deposit, then the next once it holds the first, then the enemy home.
+    # Expand: a one-cell-wide line to the nearest neutral deposit, then from there to the next once it holds the
+    # first, then from the nearest of home and both deposits to the enemy home.
+    distance = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1])
     board = Board()
     expand = PLANS["expand"](PLANES)
     board.settle(expand)
-    first = painted(board, DEFEND)
-    assert (2, 12) in first or (12, 2) in first
-    target, other = ((2, 12), (12, 2)) if (2, 12) in first else ((12, 2), (2, 12))
-    assert other not in first and ENEMY_HOME not in first and painted(board, GATHER) == {HOME_DEPOSIT, target}
+    first = expand.claims(board.view())
+    target = first[-1]
+    other = ({(2, 12), (12, 2)} - {target}).pop()
+    assert target in ((2, 12), (12, 2)) and is_line(first, HOME, target) and len(first) == distance(HOME, target) + 1
+    assert painted(board, DEFEND) == set(first) | STARTING_CELLS | {FLANK}
+    assert painted(board, GATHER) == {HOME_DEPOSIT, target}
     board.mark("OwnHeld", target)
     board.settle(expand)
-    second = painted(board, DEFEND)
-    assert other in second and ENEMY_HOME not in second and painted(board, GATHER) == {HOME_DEPOSIT, target, other}
+    claims = expand.claims(board.view())
+    second = claims[len(first):]
+    assert claims[:len(first)] == first and is_line(second, target, other), second
+    assert len(second) == distance(target, other) + 1
+    assert painted(board, DEFEND) == set(claims) | STARTING_CELLS | {FLANK}
+    assert painted(board, GATHER) == {HOME_DEPOSIT, target, other}
     # Held ground that is cut off still counts as held.
     board.mark("OwnHeld", other)
     board.mark("OwnCutOff", other)
     board.settle(expand)
+    third = expand.claims(board.view())[len(claims):]
+    assert is_line(third, (2, 12), ENEMY_HOME) and len(third) == distance((2, 12), ENEMY_HOME) + 1, \
+        "the line to the enemy home starts at the deposit nearest it, ties by lower row"
     assert ENEMY_HOME in painted(board, DEFEND)
 
     # Cutter claims exactly the enemy Held Cells beside its live ground that at most two enemy Held Cells border.
     board = Board()
     for cell in ((5, 5), (6, 5), (5, 6), (5, 4), (4, 5), (9, 9), (9, 10), (14, 14), (13, 14), (15, 14), (14, 13),
-                 (20, 20), (20, 21)):
+                 (20, 20), (20, 21), (10, 20), (10, 21), (10, 22)):
         board.mark("HostileHeld", cell)
-    for cell in ((5, 7), (4, 4), (9, 8), (14, 15), (20, 19)):
+    for cell in ((5, 7), (4, 4), (9, 8), (14, 15), (20, 19), (9, 21)):
         board.mark("OwnHeld", cell)
     board.mark("OwnCutOff", (20, 19))
     cutter = PLANS["cutter"](PLANES)
     view = board.view()
     cuts = set(cutter.claims(view)) & {tuple(map(int, c)) for c in zip(*np.nonzero(view.enemy_ground))}
-    assert cuts == {(5, 6), (5, 4), (4, 5), (9, 9)}, cuts
-    # (14, 14) has three enemy cells beside it, (6, 5) and (9, 10) lie beside no own ground, and (20, 20) lies
-    # only beside ground that is cut off.
+    assert cuts == {(5, 6), (5, 4), (4, 5), (9, 9), (10, 21)}, cuts
+    # (10, 21) has two enemy cells beside it and (14, 14) three; (6, 5), (9, 10), (10, 20) and (10, 22) lie beside no
+    # own ground, and (20, 20) lies only beside ground that is cut off.
     assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
 
 

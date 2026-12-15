@@ -91,6 +91,7 @@ fn process_start_requests(world: &mut World) {
     world.insert_resource(OpponentSwarmIdAlloc::default());
     world.insert_resource(BrushSelection::default());
     crate::nanobot::reset_session(world);
+    crate::growth::reset_session(world);
     crate::navigation_runtime::reset_session(world);
     world.remove_resource::<SwarmReachabilityMap>();
     world.resource_mut::<SessionGeneration>().0 += 1;

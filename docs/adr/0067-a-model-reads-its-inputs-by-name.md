@@ -23,3 +23,14 @@ The observation must grow to show held ground (ADR 0063) before the Strategic Co
 ## Consequences
 
 The released policy keeps loading and playing while the observation grows, untrained on what the new inputs show. Retraining from it adapts its weights by name, so new inputs start at zero weight. A plane or scalar that is removed must be listed as retired for as long as a model in use names it.
+
+## A scripted plan as the Opponent Swarm
+
+So that the maintainer can play Standard against a scripted plan before the Strategic Controller is retrained, the game can leave the Opponent Swarm to a driver outside it.
+
+- The launch option `--outside-opponent` gives every Standard match's Opponent Swarm an outside controller. It decides on the Strategic Controller's cadence but makes no edits: it encodes the swarm's observation and keeps the latest one. Other scenarios and swarms are unchanged.
+- Agent control serves that observation, the bytes a trained model would read, with the board's mapping to Intent Grid cells. A plan's `decode`, `claims`, `wanted` and `edits` therefore run on it unmodified, as in the plan table.
+- Agent control's paint edits name the swarm they apply to. An edit for the outside-driven swarm obeys the write rules of the Strategic Controller's edits and is noted in that swarm's next observation as its own recent edit. An edit for any other swarm but the player's is refused, and the player's swarm keeps the Player Equivalence rules.
+- The driver polls for each new decision, applies the plan's edits at most four per decision, and starts over when the match changes.
+
+Considered: building the plan's `View` from the agent control state snapshot. Rejected: the snapshot lacks reachable and open ground, home and deposit planes and the board rotation, so a second decoder would have to reproduce the encoder and could drift from what the plans see in the table.

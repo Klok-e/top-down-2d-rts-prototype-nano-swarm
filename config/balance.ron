@@ -54,6 +54,12 @@
         nanobot_max_health: 100,
         base_attack: 26.0,
         base_defense: 10.0,
+        garrison_size: 4,
+        garrison_review_ticks: 300,
+        wave_min: 12,
+        wave_cap: 48,
+        wave_ready_fraction: 0.75,
+        objective_retry_ticks: 3600,
     ),
     held_ground: (
         held_attack_bonus: 0.5,

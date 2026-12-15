@@ -1,8 +1,14 @@
-//! Responsive staging and continuous local roaming for Defenders without a response.
+//! Staging and continuous local roaming for Defenders without a response.
 //!
-//! Layouts retain exact balance and minimize incumbent and returner relocation.
-//! Small cohorts then minimize total travel exactly; large cohorts assign the
-//! remaining travel through deterministic bounded-nearest matching.
+//! A Defender posted to a Garrison roams in its post. A Defender out in a
+//! Wave roams in the Wave's Objective, or once the Wave has ended travels to
+//! the cell it returns to. The Reserve gathers in the Muster Cell while its
+//! swarm has an Objective, and otherwise stages evenly over the swarm's Held
+//! Cells; with no Held Cell, each Reserve Defender stays in its current cell.
+//!
+//! Even layouts retain exact balance and minimize incumbent and returner
+//! relocation. Small cohorts then minimize total travel exactly; large cohorts
+//! assign the remaining travel through deterministic bounded-nearest matching.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,14 +27,15 @@ const EXACT_STAGING_MAX_DEFENDERS: usize = 128;
 const EXACT_STAGING_MAX_ASSIGNMENT_EDGES: usize = 16_384;
 const BOUNDED_STAGING_AXIS_CANDIDATES: usize = 32;
 
-use super::TerritorySnapshot;
+use super::GarrisonPost;
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    intent::{IntentGrid, IntentKind},
+    intent::IntentGrid,
     nanobot::{
         ClearingEvacuation, Commitment, DefenderResponse, DefenderRout, DirectMovementComponent,
-        Health, Nanobot, NanobotType, SwarmId, SwarmMember, world_to_cell,
+        Health, HeldGround, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, WaveMember,
+        Waves, world_to_cell,
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
@@ -85,6 +92,9 @@ struct DefenderSnapshot {
     current_cell: IVec2,
     swarm: SwarmId,
     staging: Option<DefenderStaging>,
+    /// The Garrison post, or for a Defender out in a Wave the cell it holds
+    /// to: the Wave's Objective, or the cell it returns to.
+    assigned: Option<IVec2>,
 }
 
 struct BoundedStagingTargets {
@@ -183,23 +193,23 @@ fn nearest_first<'a>(
     keyed.iter().map(|&(.., index)| defenders[index]).collect()
 }
 
-fn owned_defend_cells(grid: &IntentGrid, swarm: SwarmId) -> Vec<IVec2> {
-    let mut cells = grid
-        .iter_active_cells()
-        .filter_map(|(cell, intent)| (intent.has_owned(IntentKind::Defend, swarm)).then_some(cell))
-        .collect::<Vec<_>>();
-    cells.sort_by_key(|cell| (cell.y, cell.x));
-    cells
-}
-
-fn territory_cells(territory: &TerritorySnapshot, swarm: SwarmId) -> Vec<IVec2> {
-    let mut cells = territory
-        .regions(swarm)
-        .flat_map(|region| territory.tiles_in_region(swarm, region).iter().copied())
-        .collect::<Vec<_>>();
-    cells.sort_by_key(|cell| (cell.y, cell.x));
-    cells.dedup();
-    cells
+/// The cells `swarm`'s Reserve stages over: the Muster Cell while it has an
+/// Objective, otherwise its Held Cells by row then column.
+fn reserve_cells(
+    objectives: Option<&Objectives>,
+    ground: Option<&HeldGround>,
+    swarm: SwarmId,
+) -> Vec<IVec2> {
+    if let Some(objective) = objectives.and_then(|objectives| objectives.get(swarm)) {
+        return vec![objective.muster];
+    }
+    ground.map_or_else(Vec::new, |ground| {
+        ground
+            .held_cells(swarm)
+            .into_iter()
+            .map(|(cell, _)| cell)
+            .collect()
+    })
 }
 
 fn connected_components(cells: &[IVec2]) -> Vec<Vec<IVec2>> {
@@ -653,7 +663,8 @@ pub(super) fn reconcile_defender_staging_system(
     mut commands: Commands,
     grid: Res<IntentGrid>,
     navigation: Res<Navigation>,
-    territory: Res<TerritorySnapshot>,
+    ground: Option<Res<HeldGround>>,
+    (objectives, waves): (Option<Res<Objectives>>, Option<Res<Waves>>),
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut layouts: ResMut<DefenderStagingLayouts>,
     mut published: ResMut<DefenderStagingAssignments>,
@@ -672,6 +683,7 @@ pub(super) fn reconcile_defender_staging_system(
             Option<&DirectMovementComponent>,
             Has<DefenderRout>,
             Has<ClearingEvacuation>,
+            (Option<&GarrisonPost>, Option<&WaveMember>),
         ),
         With<Nanobot>,
     >,
@@ -689,6 +701,7 @@ pub(super) fn reconcile_defender_staging_system(
         _,
         routing,
         evacuating,
+        (post, wave_member),
     ) in &mut defenders
     {
         let available = *kind == NanobotType::Defender
@@ -711,6 +724,14 @@ pub(super) fn reconcile_defender_staging_system(
             current_cell: world_to_cell(position),
             swarm: member.0,
             staging: staging.copied(),
+            assigned: post.map(|post| post.cell).or_else(|| {
+                let out = wave_member?;
+                let objective = waves
+                    .as_deref()
+                    .and_then(|waves| waves.out(member.0))
+                    .map(|wave| wave.objective);
+                Some(out.returning_to.or(objective).unwrap_or(out.muster))
+            }),
         });
     }
 
@@ -726,18 +747,16 @@ pub(super) fn reconcile_defender_staging_system(
             .iter()
             .position(|defender| defender.swarm != swarm)
             .map_or(snapshots.len(), |offset| start + offset);
-        let cohort = &snapshots[start..end];
-        let defend_cells = owned_defend_cells(&grid, swarm);
-        let fallback_cells = if defend_cells.is_empty() {
-            territory_cells(&territory, swarm)
-        } else {
-            Vec::new()
-        };
-        let cells = if defend_cells.is_empty() {
-            &fallback_cells
-        } else {
-            &defend_cells
-        };
+        let mut cohort = Vec::with_capacity(end - start);
+        for defender in &snapshots[start..end] {
+            match defender.assigned {
+                Some(cell) => {
+                    assignments.insert(defender.entity, cell);
+                }
+                None => cohort.push(*defender),
+            }
+        }
+        let cells = reserve_cells(objectives.as_deref(), ground.as_deref(), swarm);
         let input = StagingLayoutInput {
             defenders: cohort.iter().map(|defender| defender.entity).collect(),
             cells: cells.clone(),
@@ -763,7 +782,7 @@ pub(super) fn reconcile_defender_staging_system(
                 )
             }));
         } else {
-            assignments.extend(balanced_assignments(cohort, cells));
+            assignments.extend(balanced_assignments(&cohort, &cells));
             layouts.by_swarm.insert(swarm, input);
         }
         start = end;
@@ -865,6 +884,7 @@ mod tests {
             position,
             current_cell: world_to_cell(position),
             swarm: SwarmId::PLAYER,
+            assigned: None,
             staging: staging.map(|cell| DefenderStaging {
                 cell,
                 waypoint_index: 0,

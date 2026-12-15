@@ -3,7 +3,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        DefenderResponse, Health, ResolvedCombatFact, SwarmId, SwarmMember,
+        DefenderResponse, Health, PowerPlugin, ResolvedCombatFact, Swarm, SwarmId, SwarmMember,
         nanobot_death_cleanup_system, world_to_cell,
     },
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -39,9 +39,22 @@ fn install_terrain(
     ground
 }
 
+/// Hold `cell` for `owner`'s swarm and publish held ground.
+fn hold(app: &mut App, owner: SwarmId, cell: IVec2) {
+    let swarm = app
+        .world_mut()
+        .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+        .iter(app.world())
+        .find_map(|(entity, id)| (*id == owner).then_some(entity))
+        .expect("the swarm exists");
+    common::hold_cells(app, swarm, &[cell]);
+    app.update();
+}
+
 #[test]
-fn defend_paint_on_flanks_edge_ground_kills_the_hauler() {
+fn a_hauler_on_held_flanks_edge_ground_is_killed() {
     let mut app = common::sim_app_with_combat();
+    app.add_plugins(PowerPlugin);
     app.add_systems(FixedLast, nanobot_death_cleanup_system);
     let layout = LayoutSetup::for_layout(AiBattleLayout::Flanks);
     let ground = install_terrain(
@@ -57,6 +70,7 @@ fn defend_paint_on_flanks_edge_ground_kills_the_hauler() {
     let target_position = Vec2::new(-520.12854, 3269.0374);
     let west_edge = IVec2::new(-2, 6);
     assert_eq!(world_to_cell(target_position), west_edge);
+    hold(&mut app, OPPONENT, west_edge);
     let defender = common::spawn_defender_at(&mut app, Vec2::new(-230.0, target_position.y));
     app.world_mut()
         .entity_mut(defender)
@@ -96,10 +110,7 @@ fn defend_paint_on_flanks_edge_ground_kills_the_hauler() {
         }
     }
 
-    assert!(
-        saw_pursuit,
-        "Defend paint must start a response to the Hauler"
-    );
+    assert!(saw_pursuit, "a Hauler on held ground must start a response");
     assert!(
         hit_hauler,
         "the responding Defender must hit the Hauler on edge ground"
@@ -108,8 +119,9 @@ fn defend_paint_on_flanks_edge_ground_kills_the_hauler() {
 }
 
 #[test]
-fn split_tile_defends_only_the_ground_connected_to_its_swarm() {
+fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
     let mut app = common::sim_app_with_combat();
+    app.add_plugins(PowerPlugin);
     let start = Vec2::new(96.0, -100.0);
     let target = Vec2::new(420.0, 160.0);
     let ground = install_terrain(
@@ -125,6 +137,7 @@ fn split_tile_defends_only_the_ground_connected_to_its_swarm() {
     );
     let cell = IVec2::ZERO;
     assert_eq!(world_to_cell(target), cell);
+    hold(&mut app, SwarmId::PLAYER, cell);
     let defender = common::spawn_defender_at(&mut app, start);
     let hauler = common::spawn_hauler_at(&mut app, target);
     app.world_mut()
@@ -143,7 +156,7 @@ fn split_tile_defends_only_the_ground_connected_to_its_swarm() {
         Ok(true)
     );
 
-    let mut reached_paint = false;
+    let mut reached_held = false;
     for _ in 0..240 {
         app.update();
         assert!(
@@ -156,15 +169,15 @@ fn split_tile_defends_only_the_ground_connected_to_its_swarm() {
             .unwrap()
             .translation
             .truncate();
-        reached_paint |= world_to_cell(position) == cell;
+        reached_held |= world_to_cell(position) == cell;
         assert!(
             position.x <= 174.0,
             "staging crossed the wall: {position:?}"
         );
     }
     assert!(
-        reached_paint,
-        "a Defender should stage on the reachable part of the paint"
+        reached_held,
+        "a Defender should stage on the reachable part of the Held Cell"
     );
     assert_eq!(
         app.world().get::<Health>(hauler).unwrap().current,

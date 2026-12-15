@@ -1,7 +1,8 @@
 //! Scripted Sandbox playtests through player paint: a claim grows into a Held
-//! Cell, an erased claim withers away unless repainted in time, and a
-//! one-cell-wide line of ground that is cut withers until the swarm rejoins
-//! it.
+//! Cell, claims beside the start each get a Garrison once held, a claim on a
+//! cell the Opponent Swarm holds with a Garrison is taken by a Wave, an erased
+//! claim withers away unless repainted in time, and a one-cell-wide line of
+//! ground that is cut withers until the swarm rejoins it.
 
 use std::collections::HashSet;
 
@@ -12,9 +13,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        CombatPlugin, Filament, GatherPlugin, HaulPlugin, HeldCell, HeldGround, MaintenancePlugin,
-        NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin, PopulationDemandPlugin,
-        PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, SwarmId,
+        CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
+        MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
+        PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, SwarmId,
         configure_structure_paint, world_to_cell,
     },
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -131,6 +132,122 @@ fn filaments_in(app: &mut App, cell: IVec2) -> HashSet<Entity> {
         .filter(|(_, transform)| world_to_cell(transform.translation.truncate()) == cell)
         .map(|(entity, _)| entity)
         .collect()
+}
+
+/// Living Defenders posted to the Garrison of `cell`.
+fn garrison(app: &mut App, cell: IVec2) -> usize {
+    let world = app.world_mut();
+    world
+        .query::<&GarrisonPost>()
+        .iter(world)
+        .filter(|post| post.cell == cell)
+        .count()
+}
+
+#[test]
+fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
+    const WEST: IVec2 = IVec2::new(-1, 0);
+    let mut app = sandbox(3600);
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
+
+    claim(&mut app, EAST);
+    claim(&mut app, WEST);
+
+    assert!(
+        run_until(&mut app, 240, |app| {
+            held(app, EAST) == live(false) && held(app, WEST) == live(false)
+        }),
+        "Filaments grow into both claims: {:?}, {:?}",
+        held(&app, EAST),
+        held(&app, WEST)
+    );
+    let mut full = false;
+    for _ in 0..240 * SECONDS {
+        if garrison(&mut app, EAST) == garrison_size && garrison(&mut app, WEST) == garrison_size {
+            full = true;
+            break;
+        }
+        app.update();
+    }
+    assert!(
+        full,
+        "each claimed cell gets a full Garrison: east {}, west {}",
+        garrison(&mut app, EAST),
+        garrison(&mut app, WEST)
+    );
+    for _ in 0..30 * SECONDS {
+        app.update();
+    }
+    for cell in [EAST, WEST] {
+        let world = app.world_mut();
+        let standing = world
+            .query::<(&GarrisonPost, &Transform)>()
+            .iter(world)
+            .filter(|(post, _)| post.cell == cell)
+            .map(|(_, transform)| world_to_cell(transform.translation.truncate()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            standing,
+            vec![cell; garrison_size],
+            "the Garrison of {cell} stands in it"
+        );
+    }
+}
+
+#[test]
+fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_a_garrison() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{NanobotType, Waves};
+
+    let mut app = sandbox(3600);
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
+    // The opponent's Root stands in FAR_EAST, its Filaments reach into EAST,
+    // and it claims both cells, so its eight Defenders garrison them.
+    let opponent = common::spawn_opponent_swarm_with_nanobots(
+        &mut app,
+        common::cell_world_center(EAST),
+        &[(NanobotType::Defender, 8)],
+    );
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    common::claim_cells(&mut app, enemy, [FAR_EAST, EAST]);
+    common::hold_cells(&mut app, opponent, &[FAR_EAST, EAST]);
+    assert!(
+        run_until(&mut app, 30, |app| {
+            app.world().resource::<HeldGround>().is_held_by(EAST, enemy)
+        }),
+        "the opponent holds EAST"
+    );
+    for _ in 0..30 * SECONDS {
+        if garrison(&mut app, EAST) == garrison_size {
+            break;
+        }
+        app.update();
+    }
+    assert_eq!(
+        garrison(&mut app, EAST),
+        garrison_size,
+        "a full Garrison guards EAST"
+    );
+    // The player's Reserve, standing on its start.
+    for index in 0..24 {
+        common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(IVec2::ZERO)
+                + Vec2::new(
+                    (index % 6) as f32 * 30.0 - 75.0,
+                    (index / 6) as f32 * 30.0 - 45.0,
+                ),
+        );
+    }
+
+    claim(&mut app, EAST);
+    let taken = run_until(&mut app, 300, |app| held(app, EAST) == live(false));
+    let counts = app.world().resource::<Waves>().counts(SwarmId::PLAYER);
+    assert!(
+        taken,
+        "the player holds EAST: {:?}, Waves {counts:?}",
+        held(&app, EAST)
+    );
+    assert!(counts.set_out >= 1, "a Wave took it: {counts:?}");
 }
 
 #[test]

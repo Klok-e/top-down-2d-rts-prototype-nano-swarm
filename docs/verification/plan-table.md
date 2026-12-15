@@ -61,7 +61,7 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
   - The median decided match between plans other than Idle lasts 20 to 40 simulated minutes.
   A target the run cannot show, such as the first without Idle or the second without a decided match, counts as missed and says why.
 - **Edits:** per plan, the edits it chose, those the game applied, and those the write rules rejected.
-- **Ground at the end:** per plan, the median Held Cells and cut-off cells at the end of its matches, the matches in which it no longer held a cell it started holding, and those in which it gathered nothing over the last simulated minute.
+- **Ground at the end:** per plan, the median Held Cells and cut-off cells at the end of its matches, and the matches in which it no longer held a cell it started holding. Of the matches in which it gathered nothing over the last simulated minute, *needed nothing* counts those in which its Population Demand was met, and *stalled* those in which it was not.
 
 ## Checks
 
@@ -69,6 +69,11 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
 | --- | --- | --- |
 | Table arithmetic, resume logic and plan rules, without workers | `python3 check_plan_table.py` | `plan table check passed` in about a second |
 | Smoke run: two plans, one seed, 5 simulated minutes, both layouts and seats | `rm -rf .work/plan-table/smoke && python3 plan_table.py .work/plan-table/smoke --plans idle,lance --seeds 1 --max-ticks 18000` | Four matches and a rendered table in under five minutes once the worker is built |
+| A plan driving the Opponent Swarm over agent control sees and does what it does in the table | `python3 check_opponent_driver.py` | `opponent driver check passed at tick 1801 with 4 Held Cells: …` once the game and worker are built |
+
+## Playing against a plan
+
+`python3 play_against_plan.py [plan] [-- game options]` starts the game in Standard with `--outside-opponent` and runs `opponent_driver.py` beside it, which plays the plan for the Opponent Swarm at the table's pace, one decision every 30 ticks with at most four edits, in every match the game starts, until the game closes. `front`, the default, beat every plan it decided a match against in the smoke table of #166, kept its starting ground in 19 of 20 matches and was still gathering in 19 of 20. `opponent_driver.py <plan>` alone plays for a game started with `--outside-opponent`. [Agent control](../agents/agent-control.md#outside-driver) describes what the driver reads and paints.
 
 ## Recorded tables
 
