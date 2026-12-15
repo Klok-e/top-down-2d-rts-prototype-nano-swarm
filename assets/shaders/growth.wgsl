@@ -21,13 +21,12 @@ const CELL: f32 = 512.0;
 const NAV: f32 = 72.0;
 const LINK_E: u32 = 4u;
 const LINK_N: u32 = 8u;
-const LINK_W: u32 = 16u;
-const LINK_S: u32 = 32u;
 const LINKS: u32 = 60u;
 const LIVE: u32 = 64u;
-const ROOT: u32 = 128u;
 const CUT_OFF: u32 = 4u;
 const MAX_SEGMENTS: u32 = 12u;
+// Width of a Filament's trunk, in world units.
+const TRUNK_WIDTH: f32 = 10.0;
 
 // Light leaves the Root every PERIOD / SPEED seconds; LIGHT_SPEED * 60 is a
 // multiple of LIGHT_PERIOD so that the wrapped clock repeats seamlessly.
@@ -140,13 +139,11 @@ struct Trunks {
     // The holder's segments, for the threads.
     own: array<Segment, MAX_SEGMENTS>,
     count: u32,
-    // The nearest trunk of any owner, measured from the wobbled point.
+    // The nearest trunk of any owner, by the larger of its axis offsets.
     trunk_d: f32,
     trunk_s: f32,
     trunk_live: f32,
     trunk_slot: u32,
-    // Distance to the nearest junction.
-    knot_d: f32,
 }
 
 fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32) -> Segment {
@@ -166,34 +163,8 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32
     );
 }
 
-// How far a trunk wanders from its Filament's centre line: at most 27
-// world units, so that it stays inside the Filament's navigation cells.
-fn wobble(p: vec2<f32>) -> vec2<f32> {
-    let slow = vec2<f32>(vnoise(p / 190.0), vnoise(p / 190.0 + vec2<f32>(17.3, 5.1))) - 0.5;
-    let quick = vec2<f32>(vnoise(p / 70.0 + vec2<f32>(4.1, 9.2)), vnoise(p / 70.0 + vec2<f32>(23.7, 1.9))) - 0.5;
-    return slow * 44.0 + quick * 10.0;
-}
-
-// Radius of the arc on which a trunk turns a corner: half a navigation cell,
-// so that the arc stays inside the corner's own cell.
-const BEND: f32 = 36.0;
-
-// The two directions of a node's links if it is a corner: two links at
-// right angles and no Root. Zero otherwise.
-fn corner_dirs(v: u32) -> vec4<f32> {
-    let links = v & LINKS;
-    if (v & ROOT) != 0u || countOneBits(links) != 2u || links == (LINK_E | LINK_W)
-        || links == (LINK_N | LINK_S) {
-        return vec4<f32>(0.0);
-    }
-    let horizontal = select(vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0), (links & LINK_E) != 0u);
-    let vertical = select(vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0), (links & LINK_N) != 0u);
-    return vec4<f32>(horizontal, vertical);
-}
-
-fn is_corner(v: u32) -> bool {
-    return any(corner_dirs(v) != vec4<f32>(0.0));
-}
+// Half the length of the stub a Filament with no neighbour shows.
+const STUB: f32 = 12.0;
 
 fn gather(p: vec2<f32>, holder: u32) -> Trunks {
     var out: Trunks;
@@ -202,8 +173,6 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
     out.trunk_s = 0.0;
     out.trunk_live = 0.0;
     out.trunk_slot = 0u;
-    out.knot_d = 1e5;
-    let pw = p + wobble(p);
     let home = vec2<i32>(floor(p / NAV));
     let index = nav_index(home);
     if index < 0 {
@@ -220,41 +189,11 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
         let a = (vec2<f32>(n) + 0.5) * NAV;
         let da = depth_of(v);
         let live_a = f32((v & LIVE) != 0u);
-        if countOneBits(v & LINKS) >= 3u || (v & ROOT) != 0u {
-            out.knot_d = min(out.knot_d, length(pw - a));
-        }
-        // A corner turns on a quarter arc.
-        let bend = corner_dirs(v);
-        let corner = any(bend != vec4<f32>(0.0));
-        if corner {
-            let d1 = bend.xy;
-            let d2 = bend.zw;
-            let centre = a + (d1 + d2) * BEND;
-            let rel = pw - centre;
-            let x1 = dot(rel, -d2);
-            let x2 = dot(rel, -d1);
-            if x1 >= 0.0 && x2 >= 0.0 {
-                let dist = abs(length(rel) - BEND);
-                if dist < out.trunk_d {
-                    let t = atan2(x2, x1) / 1.5707964;
-                    let s1 = mix(da, depth_of(nav_at(n + vec2<i32>(d1))), BEND / NAV) * NAV;
-                    let s2 = mix(da, depth_of(nav_at(n + vec2<i32>(d2))), BEND / NAV) * NAV;
-                    out.trunk_d = dist;
-                    out.trunk_s = mix(s1, s2, t);
-                    out.trunk_live = live_a;
-                    out.trunk_slot = owner;
-                }
-            }
-        }
         for (var k = 0u; k < 3u; k++) {
+            var start = a;
             var b = a;
             var db = da;
             var live = live_a;
-            // The stretch of trunk drawn: shortened where an end turns on an arc.
-            var ta = a;
-            var tb = a;
-            var tda = da;
-            var tdb = da;
             if k < 2u {
                 let ahead = select(vec2<i32>(0, 1), vec2<i32>(1, 0), k == 0u);
                 if (v & select(LINK_N, LINK_E, k == 0u)) == 0u {
@@ -264,27 +203,26 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
                 b = a + vec2<f32>(ahead) * NAV;
                 db = depth_of(w);
                 live = live_a * f32((w & LIVE) != 0u);
-                let cut = BEND / NAV;
-                ta = select(a, mix(a, b, cut), corner);
-                tda = select(da, mix(da, db, cut), corner);
-                tb = select(b, mix(b, a, cut), is_corner(w));
-                tdb = select(db, mix(db, da, cut), is_corner(w));
             } else {
                 if (v & LINKS) != 0u {
                     continue;
                 }
-                b = a + vec2<f32>(0.01, 0.0);
-                tb = b;
+                start = a - vec2<f32>(STUB, 0.0);
+                b = a + vec2<f32>(STUB, 0.0);
             }
-            let trunk = segment(pw, ta, tb, tda, tdb, live);
-            if trunk.d < out.trunk_d {
-                out.trunk_d = trunk.d;
+            let trunk = segment(p, start, b, da, db, live);
+            // Measured square, as every trunk runs along an axis: its ends
+            // and corners are square.
+            let off = abs(p - trunk.pt);
+            let square_d = max(off.x, off.y);
+            if square_d < out.trunk_d {
+                out.trunk_d = square_d;
                 out.trunk_s = trunk.s;
                 out.trunk_live = live;
                 out.trunk_slot = owner;
             }
             if owner == holder && out.count < MAX_SEGMENTS {
-                out.own[out.count] = segment(pw, a, b, da, db, live);
+                out.own[out.count] = trunk;
                 out.count++;
             }
         }
@@ -569,7 +507,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let holder = word & 3u;
     let trunks = gather(p, holder);
-    if holder == 0u && trunks.trunk_d > 40.0 && trunks.knot_d > 40.0 {
+    if holder == 0u && trunks.trunk_d > 40.0 {
         return vec4<f32>(0.0);
     }
 
@@ -727,35 +665,24 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Trunks: grown, wobbling, thickest near the Root, with knots where they
-    // join. Bright while live, pale while withering.
+    // Trunks: straight along the Filaments, in the swarm's colour while live
+    // and pale while withering, never thinner than a pixel and a half.
     if trunks.trunk_slot != 0u {
         var tcol = colour_of(trunks.trunk_slot);
         let live = trunks.trunk_live;
         tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
-        // Uneven along its length, swelling where trunks join.
-        let swell = 0.55 + 0.9 * vnoise(p / 110.0 + vec2<f32>(3.0, 7.0));
-        let joint = exp(-trunks.knot_d * trunks.knot_d / 1600.0);
-        let thick = 5.0 * swell * (1.0 + 1.6 * joint)
-            * (1.0 + 1.2 * exp(-trunks.trunk_s / 300.0)) * (0.75 + 0.25 * live);
-        let width = max(thick, px * 1.4);
-        let halo = line_cover(trunks.trunk_d, width + 6.0, px);
-        out = over(out, vec3<f32>(0.0), halo * 0.35);
+        let width = max(TRUNK_WIDTH, px * 1.4);
+        let halo = line_cover(trunks.trunk_d, width + 4.0, px);
+        out = over(out, vec3<f32>(0.0), halo * 0.25);
         let trunk = line_cover(trunks.trunk_d, width, px);
-        let core = line_cover(trunks.trunk_d, width * 0.35, px);
-        var sheen = 1.0;
-        if close > 0.0 {
-            sheen = 0.8 + 0.2 * vnoise(p / 60.0);
-        }
-        out = over(out, mix(tcol, vec3<f32>(1.0), 0.15 * live) * sheen, trunk * (0.55 + 0.4 * live));
-        out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), core * 0.3 * live * swell);
+        out = over(out, tcol, trunk * mix(0.45, 0.9, live));
         let packet = light(trunks.trunk_s) * live;
         // The light swells the trunk as it passes.
         let bead = line_cover(trunks.trunk_d, width + 10.0 * packet, px);
         // Gone before 40 units, past which pixels off held ground are not drawn.
         let aura = exp(-trunks.trunk_d / 16.0) * (1.0 - smoothstep(24.0, 40.0, trunks.trunk_d));
         out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), bead * packet);
-        glow += tcol * packet * (bead * 5.0 + aura * 1.4) + tcol * 0.3 * trunk * live;
+        glow += tcol * packet * (bead * 5.0 + aura * 1.4) + tcol * 0.1 * trunk * live;
     }
 
     // Roots: the heart of the growth, beating with each pulse it sends out.
