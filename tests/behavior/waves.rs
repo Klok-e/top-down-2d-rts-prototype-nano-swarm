@@ -1172,7 +1172,7 @@ fn a_wave_waits_for_its_odds_against_the_hostile_defenders_in_the_objective() {
 }
 
 #[test]
-fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_up_to_wave_cap() {
+fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_wave_cap() {
     let Scene { mut app, enemy, .. } = one_enemy_cell();
     app.add_plugins(PopulationDemandPlugin);
     tuning(&mut app).combat.wave_min = 4;
@@ -1196,32 +1196,75 @@ fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_up_to_
     assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
     assert_eq!(reserve(&mut app).len(), 6);
 
-    hostiles_in(&mut app, enemy, OBJECTIVE, 36);
-    assert_eq!(demand(&app), 12 + 48, "sixty, at most wave_cap");
+    hostiles_in(&mut app, enemy, OBJECTIVE, 44);
+    assert_eq!(
+        demand(&app),
+        12 + 72,
+        "one and a half times 48, past wave_cap"
+    );
 }
 
 #[test]
-fn no_wave_sets_out_while_its_odds_need_more_than_wave_cap() {
+fn a_wave_of_72_sets_out_against_48_hostile_defenders_and_takes_no_later_group() {
     let Scene { mut app, enemy, .. } = one_enemy_cell();
+    tuning(&mut app).combat.wave_ready_fraction = 1.0;
+    hostiles_in(&mut app, enemy, OBJECTIVE, 48);
+    stationary_in(&mut app, MUSTER, 71);
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "71 of the 72 the odds ask for wait"
+    );
+    stationary_in(&mut app, MUSTER, 1);
+    app.update();
+    assert_eq!(out(&mut app).len(), 72, "72 set out, past wave_cap");
+    // The Wave has more than wave_cap living members, so no group joins it.
+    stationary_in(&mut app, MUSTER, 72);
+    advance(&mut app, 10);
+    assert_eq!(out(&mut app).len(), 72);
+    assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().set_out, 72);
+}
+
+#[test]
+fn of_two_swarms_mustering_in_each_others_objective_the_one_that_gathers_its_odds_sets_out() {
+    // The opponent holds OBJECTIVE and FAR and claims MUSTER, so each swarm's
+    // Objective is the other's Muster Cell.
+    const FAR: IVec2 = IVec2::new(4, 1);
+    let Scene { mut app, enemy, .. } = scene(&[OBJECTIVE, FAR], &[OBJECTIVE]);
     {
         let mut tuning = tuning(&mut app);
-        tuning.combat.wave_min = 4;
+        // A Wave target and ready count of eight, so neither Reserve of
+        // seven sets out before the odds count the other.
+        tuning.combat.wave_min = 8;
         tuning.combat.wave_cap = 8;
         tuning.combat.wave_ready_fraction = 1.0;
     }
-    let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 6);
-    stationary_in(&mut app, MUSTER, 8);
-    advance(&mut app, 30);
+    common::claim_cells(&mut app, enemy, [OBJECTIVE, FAR, MUSTER]);
+    stationary_in(&mut app, MUSTER, 7);
+    let opponent = hostiles_in(&mut app, enemy, OBJECTIVE, 7);
+    advance(&mut app, 12);
+    let objectives = app.world().resource::<Objectives>();
+    let theirs = objectives.get(enemy).expect("the opponent's Objective");
+    let ours = objectives
+        .get(SwarmId::PLAYER)
+        .expect("the player's Objective");
+    assert_eq!((theirs.cell, theirs.muster), (MUSTER, OBJECTIVE));
+    assert_eq!((ours.cell, ours.muster), (OBJECTIVE, MUSTER));
     assert!(
         out(&mut app).is_empty(),
-        "eight of the nine the odds ask for wait in the Muster Cell"
+        "seven face seven; each needs eleven"
     );
-    for hostile in &hostiles[..3] {
-        app.world_mut().despawn(*hostile);
-    }
+
+    // The player's larger production brings four more.
+    stationary_in(&mut app, MUSTER, 4);
     advance(&mut app, 12);
-    assert_eq!(hostile_defenders(&app), 3);
-    assert_eq!(out(&mut app).len(), 8, "against three, all eight set out");
+    assert_eq!(out(&mut app).len(), 11, "eleven set out, past wave_cap");
+    assert!(
+        opponent
+            .iter()
+            .all(|defender| app.world().get::<WaveMember>(*defender).is_none()),
+        "the opponent's seven would need seventeen"
+    );
 }
 
 #[test]
@@ -1239,4 +1282,88 @@ fn an_objective_held_by_structures_or_a_garrison_of_four_keeps_the_old_ready_cou
     assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 9);
     // With only the opponent's structures in it, see
     // a_wave_for_one_claimed_enemy_cell_sets_out_at_three_quarters_of_wave_min.
+}
+
+fn posts(app: &mut App) -> Vec<(Entity, Option<IVec2>)> {
+    let world = app.world_mut();
+    let mut posts = world
+        .query::<(Entity, &NanobotType, &SwarmMember, Option<&GarrisonPost>)>()
+        .iter(world)
+        .filter(|(_, kind, member, _)| {
+            **kind == NanobotType::Defender && member.0 == SwarmId::PLAYER
+        })
+        .map(|(entity, .., post)| (entity, post.map(|post| post.cell)))
+        .collect::<Vec<_>>();
+    posts.sort_by_key(|(entity, _)| *entity);
+    posts
+}
+
+#[test]
+fn a_reserve_the_odds_drew_keeps_its_defenders_while_the_objective_is_clear() {
+    let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
+    tuning(&mut app).combat.wave_min = 4;
+    // Four hostile Defenders raise the Reserve target from four to six.
+    let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    garrisons(&mut app, [4, 4, 4], true);
+    advance(&mut app, 2);
+    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    let drawn = posts(&mut app);
+    for hostile in hostiles {
+        app.world_mut().despawn(hostile);
+    }
+    until_contested(&mut app, false, 600);
+    advance(&mut app, 10);
+    assert_eq!(
+        posts(&mut app),
+        drawn,
+        "the clear Objective returns nothing"
+    );
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    advance(&mut app, 10);
+    assert_eq!(posts(&mut app), drawn, "and the next contest draws nothing");
+}
+
+#[test]
+fn returning_members_count_toward_wave_cap() {
+    let Scene { mut app, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_cap = 8;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    stationary_in(&mut app, MUSTER, 4);
+    app.update();
+    assert_eq!(out(&mut app).len(), 4);
+    // Four members of an earlier Wave, still returning, bring it to wave_cap.
+    for member in stationary_in(&mut app, WEST, 4) {
+        app.world_mut().entity_mut(member).insert(WaveMember {
+            muster: MUSTER,
+            returning_to: Some(MUSTER),
+        });
+    }
+    stationary_in(&mut app, MUSTER, 4);
+    advance(&mut app, 5);
+    assert_eq!(out(&mut app).len(), 4, "no group joins at wave_cap");
+}
+
+#[test]
+fn the_wave_target_stops_at_wave_cap() {
+    // Three claimed cells the opponent holds would ask for twelve; wave_cap
+    // is eight, so eight gathered set the Wave out.
+    let far = [OBJECTIVE, OBJECTIVE + IVec2::X, OBJECTIVE + IVec2::X * 2];
+    let Scene { mut app, .. } = scene(&far, &far);
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_cap = 8;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    stationary_in(&mut app, MUSTER, 7);
+    advance(&mut app, 5);
+    assert!(out(&mut app).is_empty());
+    stationary_in(&mut app, MUSTER, 1);
+    app.update();
+    assert_eq!(out(&mut app).len(), 8);
+    assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 8);
 }

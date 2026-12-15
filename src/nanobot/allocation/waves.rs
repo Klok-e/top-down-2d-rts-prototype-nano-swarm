@@ -114,21 +114,28 @@ pub fn wave_target(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId, tunin
 /// The gathered count that sets a Wave out for `target`: its
 /// `ready_fraction`, rounded up, and at least one Defender.
 pub fn ready_count(target: u32, ready_fraction: f32) -> u32 {
-    ((target as f32 * ready_fraction).ceil() as u32).max(1)
+    ceil_product(target, ready_fraction).max(1)
+}
+
+/// `count` times `factor`, rounded up as their decimal product would be: a
+/// tuning factor such as 0.6 is not exact in `f32`, so 25 times it lands just
+/// past 15. The factor is read to four decimal places.
+fn ceil_product(count: u32, factor: f32) -> u32 {
+    let decimal = |value: f64| (value * 1e4).round() / 1e4;
+    (f64::from(count) * decimal(f64::from(factor)))
+        .ceil()
+        .max(0.0) as u32
 }
 
 /// What a Wave for a contested Objective asks of the Reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaveNeeds {
-    /// The Reserve target: the Wave target, or the odds if greater, at most
-    /// `wave_cap`.
+    /// The Reserve target: the Wave target, or the odds if greater, however
+    /// far past `wave_cap`.
     pub reserve: u32,
     /// The gathered count that sets a new Wave out: the ready count of the
     /// Wave target, or the odds if greater.
     pub ready: u32,
-    /// Whether the Reserve can reach `ready`: the odds need no more than
-    /// `wave_cap`.
-    pub reachable: bool,
 }
 
 impl WaveNeeds {
@@ -137,11 +144,10 @@ impl WaveNeeds {
     /// rounded up.
     pub fn of(wave_target: u32, hostile_defenders: u32, tuning: &Tuning) -> Self {
         let combat = &tuning.combat;
-        let odds = (hostile_defenders as f32 * combat.wave_odds).ceil() as u32;
+        let odds = ceil_product(hostile_defenders, combat.wave_odds);
         Self {
-            reserve: wave_target.max(odds).min(combat.wave_cap),
+            reserve: wave_target.max(odds),
             ready: ready_count(wave_target, combat.wave_ready_fraction).max(odds),
-            reachable: odds <= combat.wave_cap,
         }
     }
 
@@ -375,14 +381,14 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                // An attack whose odds need more than wave_cap waits.
-                let needs = WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning);
-                needs.reachable.then_some(needs.ready)
+                Some(WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).ready)
             }
             None => None,
         });
         let wave_out = waves.out.contains_key(&swarm);
-        let capped = defenders.wave.len() as u32 >= tuning.combat.wave_cap;
+        // Returning members stay out in the Wave for every rule.
+        let capped =
+            (defenders.wave.len() + defenders.returning.len()) as u32 >= tuning.combat.wave_cap;
         if let (Some(objective), Some(ready)) = (objective, ready)
             && gathered >= ready
             && !(wave_out && capped)
@@ -431,6 +437,26 @@ mod tests {
         assert_eq!(ready_count(20, 0.75), 15);
         assert_eq!(ready_count(10, 0.75), 8);
         assert_eq!(ready_count(12, 0.0), 1, "at least one Defender");
+        assert_eq!(
+            ready_count(50, 0.3),
+            15,
+            "fifteen in decimal, past it in f32"
+        );
+    }
+
+    #[test]
+    fn the_odds_round_up_from_their_decimal_product() {
+        let mut tuning = Tuning::default();
+        let ready = |tuning: &Tuning, hostiles| WaveNeeds::of(1, hostiles, tuning).ready;
+        assert_eq!(ready(&tuning, 3), 5, "4.5 rounds up");
+        tuning.combat.wave_odds = 1.2;
+        assert_eq!(ready(&tuning, 5), 6);
+        tuning.combat.wave_odds = 0.6;
+        assert_eq!(
+            ready(&tuning, 25),
+            15,
+            "exactly fifteen, though f32 makes it more"
+        );
     }
 
     #[test]
