@@ -2,7 +2,8 @@
 //!
 //! The trainer and worker exchange little-endian binary frames, each prefixed
 //! with its `u32` byte length. The worker first writes a JSON hello frame that
-//! describes the schema, then plays one match per start frame:
+//! names the observation's inputs and the actions, then plays one match per
+//! start frame:
 //!
 //! ```text
 //! start     layout u8, seed u64, max ticks u32
@@ -13,6 +14,7 @@
 //! ```
 
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     path::Path,
     sync::{Arc, Mutex},
@@ -20,11 +22,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use bevy::{app::App, time::TimeUpdateStrategy};
+use bevy::{app::App, math::IVec2, prelude::World, time::TimeUpdateStrategy};
 
 use super::{
-    BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE,
-    gameplay_balance,
+    BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SIDE, gameplay_balance,
 };
 use crate::{
     Presentation,
@@ -32,7 +33,7 @@ use crate::{
     battle_statistics::{BattleCounters, BattleRun, BattleTotals},
     build_app_with_tuning,
     intent::IntentKind,
-    nanobot::{MatchOutcome, SwarmId},
+    nanobot::{HeldGround, MatchOutcome, SwarmId},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     strategic_runtime::{
@@ -72,7 +73,6 @@ fn run_systems_on_one_thread() {
 
 fn hello(tuning: &Tuning) -> serde_json::Value {
     serde_json::json!({
-        "schema": SCHEMA_VERSION,
         "side": SIDE,
         "cells": CELLS,
         "kinds": IntentKind::COUNT,
@@ -151,10 +151,26 @@ fn build_match(tuning_file: &Path, start: &Start, link: &Arc<Mutex<Link>>) -> Re
     Ok(app)
 }
 
+/// Ticks over which a match result measures each swarm's recent gathering.
+const RECENT_TICKS: u64 = 3600;
+/// Ticks between the samples recent gathering is measured from.
+const GATHER_SAMPLE_TICKS: u64 = 600;
+
+/// `swarm`'s Held Cells, with whether each is cut off.
+fn held_cells(world: &World, swarm: SwarmId) -> Vec<(IVec2, bool)> {
+    world
+        .get_resource::<HeldGround>()
+        .map(|ground| ground.held_cells(swarm))
+        .unwrap_or_default()
+}
+
 fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
     let started = Instant::now();
     let link = Arc::new(Mutex::new(Link::default()));
     let mut app = build_match(tuning_file, start, &link)?;
+    let mut starting_ground = None;
+    // Minerals each swarm had gathered, sampled over the last minute or so.
+    let mut gathered = VecDeque::<(u64, [u64; SWARMS.len()])>::new();
     let (ticks, outcome) = loop {
         app.update();
         // Recording statistics samples costs time and nothing here reads them.
@@ -163,6 +179,21 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
             return Err(error);
         }
         let ticks = crate::tuning::fixed_tick(app.world());
+        let world = app.world();
+        starting_ground.get_or_insert_with(|| SWARMS.map(|swarm| held_cells(world, swarm)));
+        if ticks.is_multiple_of(GATHER_SAMPLE_TICKS) {
+            let counters = world.resource::<BattleCounters>();
+            gathered.push_back((
+                ticks,
+                SWARMS.map(|swarm| counters.totals_for(swarm).minerals_gathered),
+            ));
+            while gathered
+                .get(1)
+                .is_some_and(|&(tick, _)| tick + RECENT_TICKS <= ticks)
+            {
+                gathered.pop_front();
+            }
+        }
         match *app.world().resource::<MatchOutcome>() {
             MatchOutcome::InProgress if ticks < u64::from(start.max_ticks) => {}
             outcome => break (ticks, outcome),
@@ -171,9 +202,11 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
     let world = app.world();
     let counters = world.resource::<BattleCounters>();
     let profiles = world.resource::<ControllerTelemetry>().profiles();
+    let starting_ground = starting_ground.unwrap_or_default();
     let swarms: Vec<_> = SWARMS
         .iter()
-        .map(|&swarm| {
+        .enumerate()
+        .map(|(seat, &swarm)| {
             let mut entry: serde_json::Map<_, _> = TOTALS
                 .iter()
                 .zip(totals(counters.totals_for(swarm)))
@@ -182,6 +215,20 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
             let profile = profiles.get(&swarm.0).cloned().unwrap_or_default();
             entry.insert("decisions".into(), profile.reviews.into());
             entry.insert("edits".into(), profile.intent_edits.into());
+            let held = held_cells(world, swarm);
+            let cut_off = held.iter().filter(|(_, cut_off)| *cut_off).count();
+            let starting_lost = starting_ground[seat]
+                .iter()
+                .filter(|(cell, _)| !held.iter().any(|(held, _)| held == cell))
+                .count();
+            entry.insert("held_cells".into(), held.len().into());
+            entry.insert("cut_off_cells".into(), cut_off.into());
+            entry.insert("starting_cells_lost".into(), starting_lost.into());
+            let since = gathered.front().map_or(0, |(_, totals)| totals[seat]);
+            entry.insert(
+                "recent_minerals_gathered".into(),
+                (counters.totals_for(swarm).minerals_gathered - since).into(),
+            );
             entry
         })
         .collect();
