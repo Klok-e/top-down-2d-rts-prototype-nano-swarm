@@ -867,11 +867,17 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
     }
     assert_eq!(
         app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::GrowingCells>()
+            .get(SwarmId::PLAYER),
+        [PLAYER_BUILD_FLANK_CELL],
+        "the home flank cell starts pending and grows"
+    );
+    assert!(
+        app.world()
             .resource::<Objectives>()
             .get(SwarmId::PLAYER)
-            .map(|objective| objective.cell),
-        Some(PLAYER_BUILD_FLANK_CELL),
-        "the home flank cell starts pending"
+            .is_none(),
+        "with nothing contested there is no Objective"
     );
     for _ in 0..90 * 60 {
         app.update();

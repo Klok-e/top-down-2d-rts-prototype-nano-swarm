@@ -227,13 +227,14 @@ fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_a_garrison() {
         garrison_size,
         "a full Garrison guards EAST"
     );
-    // The player's Reserve, standing on its start.
+    // The player's Reserve, standing on its start west of the home
+    // Production Facility, whose footprint begins at x = 288.
     for index in 0..24 {
         common::spawn_defender_at(
             &mut app,
             common::cell_world_center(IVec2::ZERO)
                 + Vec2::new(
-                    (index % 6) as f32 * 30.0 - 75.0,
+                    (index % 6) as f32 * 30.0 - 180.0,
                     (index / 6) as f32 * 30.0 - 45.0,
                 ),
         );

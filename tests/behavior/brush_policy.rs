@@ -334,10 +334,9 @@ fn each_swarm_observes_its_starting_ground_objective_and_full_root_at_the_start_
         assert_eq!(shown("OwnHeld"), cells(own), "swarm {swarm}");
         assert_eq!(shown("HostileHeld"), cells(&hostile), "swarm {swarm}");
         assert!(shown("OwnCutOff").is_empty(), "swarm {swarm}");
-        assert_eq!(
-            shown("OwnObjective"),
-            cells(&[*flank]),
-            "swarm {swarm} grows into its home flank first, and sees no other Objective"
+        assert!(
+            shown("OwnObjective").is_empty(),
+            "swarm {swarm} grows into its clear home flank {flank} with no Objective"
         );
         assert_eq!((scalar("OwnRoot"), scalar("HostileRoot")), (255, 255));
         assert_eq!(scalar("OwnHeld"), scalar("HostileHeld"));

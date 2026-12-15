@@ -154,13 +154,18 @@ fn take_objective(scene: &mut Scene) {
 }
 
 #[test]
-fn no_wave_sets_out_for_a_clear_objective() {
-    let Scene { mut app, .. } = scene(&[], &[OBJECTIVE]);
+fn no_wave_sets_out_for_an_objective_that_turned_clear() {
+    let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
+    let intruder =
+        common::spawn_stationary_defender_at(&mut app, common::cell_world_center(OBJECTIVE), enemy);
+    advance(&mut app, 12);
+    app.world_mut().despawn(intruder);
+    advance(&mut app, 12);
     let objective = app
         .world()
         .resource::<Objectives>()
         .get(SwarmId::PLAYER)
-        .expect("the claim beside held ground is the Objective");
+        .expect("the contested claim stays the Objective once clear");
     assert_eq!((objective.cell, objective.muster), (OBJECTIVE, MUSTER));
     assert!(!objective.contested);
     stationary_in(&mut app, MUSTER, 20);
