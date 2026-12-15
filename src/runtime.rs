@@ -99,7 +99,7 @@ pub const RUNTIME_HELP: &str = "\
 Usage: top-down-2d-rts-prototype-nano-swarm [OPTIONS]\n\
 \n\
 Options:\n\
-    --headless         Render offscreen without creating a desktop window\n\
+    --headless         Run without a desktop window, drawing only the frames that frame.wait frames or screenshot.capture ask for\n\
     --simulation-only Run AI Battle without graphics or frame pacing\n\
     --max-ticks <COUNT>  Freeze AI Battle after COUNT simulation ticks\n\
     --width <PIXELS>   Set headless width (default: 1280, max: 8192)\n\

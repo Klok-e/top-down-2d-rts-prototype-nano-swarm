@@ -494,6 +494,7 @@ impl Plugin for AgentControlCorePlugin {
                     queue_deferred_screenshots,
                     release_agent_buttons,
                     process_agent_requests,
+                    draw_frames_for_frame_waits,
                 )
                     .chain()
                     .after(bevy::ui::UiSystems::Focus)
@@ -567,6 +568,20 @@ fn process_agent_requests(world: &mut World) {
         }
         let response = execute_agent_command(world, queued.request, clock);
         let _ = queued.reply.send(response);
+    }
+}
+
+/// A `frame.wait` with `frames` wants each of its frames drawn; one with only
+/// `fixed_ticks` wants none.
+fn draw_frames_for_frame_waits(
+    clock: Res<AgentControlClock>,
+    waits: Res<PendingWaits>,
+    frames: Option<ResMut<crate::offscreen_frames::OffscreenFrames>>,
+) {
+    if let Some(mut frames) = frames
+        && waits.0.iter().any(|wait| wait.target_frame > clock.frame)
+    {
+        frames.request();
     }
 }
 
@@ -3268,6 +3283,101 @@ mod tests {
 
         drop(app);
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn offscreen_frames_are_drawn_only_while_a_frame_wait_or_a_capture_wants_them() {
+        use bevy::{
+            camera::{RenderTarget, visibility::VisibilitySystems},
+            prelude::*,
+            render::view::screenshot::Screenshot,
+        };
+
+        #[derive(Resource, Default)]
+        struct SeenByVisibility(bool);
+
+        fn see(camera: Single<&Camera, With<MainCamera>>, mut seen: ResMut<SeenByVisibility>) {
+            seen.0 = camera.is_active;
+        }
+
+        fn drawn(app: &mut App) -> bool {
+            app.world().resource::<SeenByVisibility>().0
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "nano-swarm-offscreen-frames-{}",
+            std::process::id()
+        ));
+        let mut app = App::new();
+        app.insert_resource(AgentScreenshotDirectory(directory.clone()))
+            .add_plugins(crate::offscreen_frames::OffscreenFramesPlugin)
+            .init_resource::<SeenByVisibility>()
+            .add_systems(PostUpdate, see.in_set(VisibilitySystems::CheckVisibility));
+        app.world_mut().spawn((
+            MainCamera,
+            Camera::default(),
+            RenderTarget::from(Handle::<Image>::default()),
+        ));
+        let (control, plugin) = AgentControlCorePlugin::channel(4);
+        app.add_plugins(plugin);
+
+        app.update();
+        assert!(!drawn(&mut app), "nothing asked for a frame");
+
+        let ticks = control
+            .submit(AgentRequest {
+                id: RequestId::Number(40),
+                command: AgentCommand::FrameWait {
+                    frames: 0,
+                    fixed_ticks: 2,
+                },
+            })
+            .unwrap();
+        app.update();
+        assert!(!drawn(&mut app), "a fixed-tick wait draws nothing");
+        drop(ticks);
+
+        let frames = control
+            .submit(AgentRequest {
+                id: RequestId::Number(41),
+                command: AgentCommand::FrameWait {
+                    frames: 2,
+                    fixed_ticks: 0,
+                },
+            })
+            .unwrap();
+        app.update();
+        assert!(drawn(&mut app), "the first waited frame is drawn");
+        app.update();
+        assert!(drawn(&mut app), "the last waited frame is drawn");
+        assert!(frames.recv().unwrap().ok);
+        app.update();
+        assert!(!drawn(&mut app), "drawing stops once the wait is over");
+
+        let capture = control
+            .submit(AgentRequest {
+                id: RequestId::Number(42),
+                command: AgentCommand::ScreenshotCapture { name: None },
+            })
+            .unwrap();
+        app.update();
+        assert!(drawn(&mut app), "a pending capture is drawn");
+        let screenshot = app
+            .world_mut()
+            .query_filtered::<Entity, With<Screenshot>>()
+            .single(app.world())
+            .unwrap();
+        app.update();
+        assert!(drawn(&mut app), "drawing lasts until the readback is done");
+        app.world_mut().despawn(screenshot);
+        app.update();
+        assert!(
+            !drawn(&mut app),
+            "drawing stops once the capture is read back"
+        );
+
+        drop((capture, app));
+        let _ = std::fs::remove_dir(directory);
     }
 
     #[test]

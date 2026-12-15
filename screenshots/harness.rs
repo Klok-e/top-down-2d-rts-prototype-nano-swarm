@@ -23,6 +23,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         nav_cell_center,
     },
     navigation::Obstacle,
+    offscreen_frames::OffscreenFrames,
     resources::StockpileRole,
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
@@ -38,7 +39,7 @@ const HEIGHT: u32 = 720;
 const MAX_CALLBACK_FRAMES: u32 = 10_000;
 const MAX_READBACK_UPDATES: u32 = 600;
 const MAX_PLUGIN_READY_TICKS: u32 = 10_000;
-const STARTUP_RENDER_UPDATES: u32 = 10;
+const STARTUP_UPDATES: u32 = 10;
 
 /// Remove gameplay nanobot roots, every unrelated Sprite, Filaments and plans
 /// while leaving presentation children to be removed through their root
@@ -364,8 +365,8 @@ fn run_scenario_with_limits(
     let exporter = image_export_adapter::OffscreenImageExporter::install(&mut app);
     let mut session = ScreenshotSession::new(app, exporter);
     finish_plugins(&mut session.app)?;
-    for _ in 0..STARTUP_RENDER_UPDATES {
-        update_app(&mut session.app)?;
+    for _ in 0..STARTUP_UPDATES {
+        session.update()?;
     }
 
     session
@@ -419,6 +420,17 @@ impl ScreenshotSession {
         }
     }
 
+    /// Runs one full app update, drawn only while a capture reads the frame.
+    fn update(&mut self) -> Result<(), String> {
+        if self.exporter.is_capturing() {
+            self.app
+                .world_mut()
+                .resource_mut::<OffscreenFrames>()
+                .request();
+        }
+        update_app(&mut self.app)
+    }
+
     fn cleanup(&mut self) -> Result<(), String> {
         let result = self.exporter.cleanup(self.app.world_mut());
         self.cleaned_up = result.is_ok();
@@ -444,7 +456,7 @@ fn prime_readback_path(session: &mut ScreenshotSession) -> Result<(), String> {
         .begin(session.app.world_mut(), artifact.path().to_path_buf())?;
 
     for _ in 0..MAX_READBACK_UPDATES {
-        update_app(&mut session.app)?;
+        session.update()?;
         match session.exporter.poll(session.app.world_mut())? {
             image_export_adapter::CaptureStatus::Pending => {}
             image_export_adapter::CaptureStatus::Complete(_) => return artifact.remove(),
@@ -515,7 +527,7 @@ fn drive_screenshot_test(
             }
         }
 
-        update_app(&mut session.app)?;
+        session.update()?;
 
         let mut driver = session
             .app
@@ -840,6 +852,10 @@ mod image_export_adapter {
                 destination,
             });
             Ok(())
+        }
+
+        pub(super) fn is_capturing(&self) -> bool {
+            self.active.is_some()
         }
 
         pub(super) fn poll(&mut self, world: &mut World) -> Result<CaptureStatus, String> {
