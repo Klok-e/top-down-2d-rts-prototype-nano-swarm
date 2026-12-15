@@ -251,6 +251,18 @@ class Table:
                     applied += swarm["edits"]
         return sent, applied
 
+    def ground(self, plan):
+        """At the end of the plan's matches: how many, the median Held Cells and cut-off cells, the matches in which it
+        had lost a cell it started holding, and those in which it gathered nothing over the last simulated minute."""
+        ends = [swarm for row in self.rows for name, swarm in zip(row["names"], row["swarms"])
+                if name == plan and "held_cells" in swarm]
+        if not ends:
+            return 0, None, None, 0, 0
+        return (len(ends), statistics.median(end["held_cells"] for end in ends),
+                statistics.median(end["cut_off_cells"] for end in ends),
+                sum(end["starting_cells_lost"] > 0 for end in ends),
+                sum(end["recent_minerals_gathered"] == 0 for end in ends))
+
     def render(self):
         plans = self.plans
         lines = ["## Wins", "",
@@ -281,6 +293,14 @@ class Table:
         for plan in plans:
             sent, applied = self.edits(plan)
             lines.append(f"| {plan} | {sent} | {applied} | {sent - applied} |")
+        lines += ["", "## Ground at the end", "",
+                  "Medians over the plan's matches; the last two columns count matches.", "",
+                  "| Plan | Matches | Held Cells | Cut off | Lost a starting cell | Gathered nothing in the last minute |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: |"]
+        for plan in plans:
+            matches, held, cut_off, lost, idle = self.ground(plan)
+            if matches:
+                lines.append(f"| {plan} | {matches} | {held:g} | {cut_off:g} | {lost} | {idle} |")
         return "\n".join(lines) + "\n"
 
 

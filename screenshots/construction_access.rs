@@ -1,5 +1,7 @@
 //! A planned Charger leaves the only friendly passage open.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities, hold_ground,
+};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
@@ -116,6 +118,8 @@ fn prepare(world: &mut World) {
     let enemy = world
         .spawn((Swarm {}, SwarmId(2), Transform::default()))
         .id();
+    // The Root stands out of the narrow connection's way.
+    hold_ground(world, friendly, IVec2::new(5, 1), &[]);
     let wall = Color::srgb(0.65, 0.25, 0.18);
     for (center, half, owner, color) in [
         (

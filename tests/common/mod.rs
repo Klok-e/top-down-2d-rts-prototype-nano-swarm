@@ -879,7 +879,7 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         .spawn((
             PlannedStructure::new(kind, cell),
             sprite,
-            Transform::from_translation(center.extend(0.0)),
+            kind.footprint_transform(center.extend(0.0)),
             StructureVisual::planned(kind),
         ))
         .id()

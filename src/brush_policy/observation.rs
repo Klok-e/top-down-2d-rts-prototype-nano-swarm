@@ -1,10 +1,10 @@
 //! The game state a policy observes.
 
-use bevy::prelude::Vec2;
+use bevy::prelude::{IVec2, Vec2};
 
 use crate::{
     intent::{IntentGrid, IntentKind},
-    nanobot::{NanobotType, SwarmId},
+    nanobot::{HeldCell, NanobotType, SwarmId},
     navigation::Obstacle,
     reachability::SwarmReachabilityMap,
     tuning::Tuning,
@@ -25,6 +25,10 @@ pub struct SwarmState {
     pub gather_quota: u32,
     /// Population Demand in [`NanobotType::index`] order.
     pub demand: [u32; NanobotType::COUNT],
+    /// The cell the swarm is growing into.
+    pub objective: Option<IVec2>,
+    /// The Root's health as a share of `root_health`; zero without a Root.
+    pub root_health: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,5 +105,7 @@ pub struct Observation<'a> {
     pub bots: &'a [BotState],
     pub structures: &'a [StructureState],
     pub deposits: &'a [DepositState],
+    /// Every swarm's Held Cells.
+    pub held: &'a [(IVec2, HeldCell)],
     pub tuning: &'a Tuning,
 }
