@@ -10,8 +10,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatAppearance, CombatPlugin, DefenderAttackCooldown, DefenderResponse,
-        DirectMovementComponent, Health, HeldGroundBuff, NanobotBundle, NanobotType, OwnerSwarm,
-        PlannedKind, PowerPlugin, ProductionFacility, ResolvedCombatFact, Structure,
+        DirectMovementComponent, Health, HeldGroundBuff, HeldGroundPlugin, NanobotBundle,
+        NanobotType, OwnerSwarm, PlannedKind, ProductionFacility, ResolvedCombatFact, Structure,
         StructureCombatAppearance, StructureKind, Swarm, SwarmId, SwarmMember,
         nanobot_death_cleanup_system,
     },
@@ -297,7 +297,7 @@ fn firing_prefers_defenders_then_other_nanobots_then_structures() {
 #[test]
 fn pursuit_destination_tracks_the_claimed_entity_each_fixed_step() {
     let mut app = common::sim_app_with_combat();
-    app.add_plugins(PowerPlugin);
+    app.add_plugins(HeldGroundPlugin);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, SwarmId(11)));
     let cell = IVec2::new(2, 2);

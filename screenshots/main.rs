@@ -41,6 +41,7 @@ mod growth;
 mod growth_at_once;
 mod harness;
 mod held_ground_buff;
+mod held_ground_network;
 mod local_avoidance;
 mod match_banner;
 mod nanobot_presentation;
@@ -48,7 +49,6 @@ mod navigation_geometry;
 mod objective_markers;
 mod opponent_gameplay_loop;
 mod physical_logistics;
-mod power_network;
 mod production_exits;
 mod regional_allocation;
 mod scenario_menu;
@@ -129,9 +129,9 @@ fn main() -> std::process::ExitCode {
         })
         .with_ignored_flag(true),
         Trial::test("default_map", || run(default_map::default_map)).with_ignored_flag(true),
-        Trial::test("power_network", || {
+        Trial::test("held_ground_network", || {
             harness::run_screenshot_test_for_scenario(
-                power_network::power_network,
+                held_ground_network::held_ground_network,
                 top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
             )
             .map(|_| ())

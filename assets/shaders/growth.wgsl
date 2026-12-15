@@ -4,12 +4,10 @@
 struct GrowthParams {
     cell_rect: vec4<i32>,
     nav_rect: vec4<i32>,
-    // Simulation seconds, the same modulo the light's cycle, spread and
-    // wither durations.
+    // Simulation seconds in x, the spread and wither durations in z and w.
     clock: vec4<f32>,
     player: vec4<f32>,
     other: vec4<f32>,
-    roots: array<vec4<f32>, 4>,
 }
 
 @group(2) @binding(0) var<storage, read> cells: array<u32>;
@@ -28,10 +26,6 @@ const MAX_SEGMENTS: u32 = 12u;
 // Width of a Filament's trunk, in world units.
 const TRUNK_WIDTH: f32 = 10.0;
 
-// Light leaves the Root every PERIOD / SPEED seconds; LIGHT_SPEED * 60 is a
-// multiple of LIGHT_PERIOD so that the wrapped clock repeats seamlessly.
-const LIGHT_SPEED: f32 = 640.0;
-const LIGHT_PERIOD: f32 = 960.0;
 // Reach of a fully grown cell from its Filaments, in world units.
 const FULL_REACH: f32 = 440.0;
 // Width of the band in which the threads of two trunks interleave.
@@ -115,17 +109,11 @@ fn line_cover(dist: f32, width: f32, px: f32) -> f32 {
     return (1.0 - smoothstep(w * 0.5 - px * 0.5, w * 0.5 + px * 0.5, dist)) * min(width / px, 1.0);
 }
 
-// Travelling light: a bright head moving toward larger `phase` with a tail.
-fn light(phase: f32) -> f32 {
-    let q = fract((LIGHT_SPEED * params.clock.y - phase) / LIGHT_PERIOD) * LIGHT_PERIOD;
-    return exp(-q / 90.0) * smoothstep(0.0, 14.0, q);
-}
-
 // ---------------------------------------------------------------- trunks
 
 struct Segment {
     d: f32,
-    // Path length from the Root at the nearest point.
+    // Path length along the trunk at the nearest point.
     s: f32,
     // Offset along the trunk beyond the segment's end.
     ext: f32,
@@ -141,9 +129,8 @@ struct Trunks {
     count: u32,
     // The nearest trunk of any owner, by the larger of its axis offsets.
     trunk_d: f32,
-    trunk_s: f32,
-    trunk_live: f32,
     trunk_slot: u32,
+    trunk_live: f32,
 }
 
 fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32) -> Segment {
@@ -170,9 +157,8 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
     var out: Trunks;
     out.count = 0u;
     out.trunk_d = 1e5;
-    out.trunk_s = 0.0;
-    out.trunk_live = 0.0;
     out.trunk_slot = 0u;
+    out.trunk_live = 0.0;
     let home = vec2<i32>(floor(p / NAV));
     let index = nav_index(home);
     if index < 0 {
@@ -217,9 +203,8 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
             let square_d = max(off.x, off.y);
             if square_d < out.trunk_d {
                 out.trunk_d = square_d;
-                out.trunk_s = trunk.s;
-                out.trunk_live = live;
                 out.trunk_slot = owner;
+                out.trunk_live = live;
             }
             if owner == holder && out.count < MAX_SEGMENTS {
                 out.own[out.count] = trunk;
@@ -299,8 +284,6 @@ fn exists(h: Hypha) -> bool {
 
 struct Threads {
     cover: f32,
-    // Light carried out along the threads.
-    glow: f32,
     // Threads too fine for the zoom, as a mean density.
     fine: f32,
 }
@@ -308,7 +291,7 @@ struct Threads {
 // The threads on one `side` of a trunk at frame position (u, v). `meet` is
 // how much nearer this trunk is than another whose threads meet these;
 // `edge` how far the point lies inside held ground; `s` the path length
-// from the Root where the threads leave the trunk.
+// along the trunk where the threads leave it.
 // How far along the trunk's frame `x` lies, in world units: `u` measures
 // path length up to the end at `fan.x` and an angle beyond it, where a unit
 // of it spans `fan.y` world units; `fan.z` is the side of the end, or zero
@@ -318,8 +301,8 @@ fn frame_world(x: f32, fan: vec3<f32>) -> f32 {
     return select(x, fan.x + (x - fan.x) * fan.y, beyond);
 }
 
-fn threads(u: f32, v: f32, fan: vec3<f32>, side: f32, s: f32, live: f32, meet: f32, edge: f32, px: f32) -> Threads {
-    var out = Threads(0.0, 0.0, 0.0);
+fn threads(u: f32, v: f32, fan: vec3<f32>, side: f32, meet: f32, edge: f32, px: f32) -> Threads {
+    var out = Threads(0.0, 0.0);
     let seed = side * 0.5 + 1.5;
     var stack: array<Hypha, 12>;
     let i0 = floor(u / ROOT_SPACING);
@@ -393,7 +376,6 @@ fn threads(u: f32, v: f32, fan: vec3<f32>, side: f32, s: f32, live: f32, meet: f
         }
     }
     out.cover *= mix(0.45, 1.0, exp(-v / 260.0));
-    out.glow = light(s + v) * out.cover * exp(-v / 260.0) * live;
     // Mean coverage of the hyphae that have faded out at this zoom.
     let coarse = smoothstep(4.0, 10.0, ROOT_SPACING / px);
     let finest = smoothstep(4.0, 10.0, ROOT_SPACING / exp2(f32(LEVELS)) / px);
@@ -432,13 +414,12 @@ fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
         select(0.0, sign(seg.ext), abs(seg.ext) > 0.01),
     );
     if lateral >= MEET_BAND * 0.5 + 14.0 {
-        return threads(u, seg.d, fan, seg.side, seg.s, seg.live, meet, edge, px);
+        return threads(u, seg.d, fan, seg.side, meet, edge, px);
     }
     // Straight ahead of a trunk's end the two sides' fans meet; interleave them.
-    var th = threads(u, seg.d, fan, seg.side, seg.s, seg.live, min(meet, lateral * 2.0), edge, px);
-    let other = threads(u, seg.d, fan, -seg.side, seg.s, seg.live, min(meet, -lateral * 2.0), edge, px);
+    var th = threads(u, seg.d, fan, seg.side, min(meet, lateral * 2.0), edge, px);
+    let other = threads(u, seg.d, fan, -seg.side, min(meet, -lateral * 2.0), edge, px);
     th.cover = max(th.cover, other.cover);
-    th.glow = max(th.glow, other.glow);
     th.fine = max(th.fine, other.fine);
     return th;
 }
@@ -605,11 +586,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 if d2 - d1 < MEET_BAND * 0.5 + 16.0 {
                     let other = segment_threads(trunks.own[second], d1 - d2, edge, px);
                     th.cover = max(th.cover, other.cover);
-                    th.glow = max(th.glow, other.glow);
                     th.fine = max(th.fine, other.fine);
                 }
                 th.cover *= behind;
-                th.glow *= behind;
                 th.fine *= behind;
             }
             // Dying threads break apart.
@@ -647,7 +626,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 out = over(out, base * 0.9, felt * decay * inside);
             }
             out = over(out, base * 0.95, th.cover * 0.85 * decay * inside);
-            glow += base * th.glow * 1.6 * inside * decay;
 
             // The spreading front: a bright rim with a soft membrane behind it.
             let rim = exp(-max(front, 0.0) / 6.0) * growing;
@@ -676,44 +654,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         out = over(out, vec3<f32>(0.0), halo * 0.25);
         let trunk = line_cover(trunks.trunk_d, width, px);
         out = over(out, tcol, trunk * mix(0.45, 0.9, live));
-        let packet = light(trunks.trunk_s) * live;
-        // The light swells the trunk as it passes.
-        let bead = line_cover(trunks.trunk_d, width + 10.0 * packet, px);
-        // Gone before 40 units, past which pixels off held ground are not drawn.
-        let aura = exp(-trunks.trunk_d / 16.0) * (1.0 - smoothstep(24.0, 40.0, trunks.trunk_d));
-        out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), bead * packet);
-        glow += tcol * packet * (bead * 5.0 + aura * 1.4) + tcol * 0.1 * trunk * live;
-    }
-
-    // Roots: the heart of the growth, beating with each pulse it sends out.
-    for (var k = 0; k < 4; k++) {
-        let root = params.roots[k];
-        if root.z < 0.5 {
-            continue;
-        }
-        // The heart keeps its size on screen when zoomed out.
-        let scale = clamp(px / 2.0, 1.0, 5.0);
-        let r = length(p - root.xy) / scale;
-        if r > 420.0 {
-            continue;
-        }
-        let rpx = px / scale;
-        let rcol = colour_of(u32(root.z + 0.5));
-        let operational = root.w;
-        let q0 = fract(LIGHT_SPEED * params.clock.y / LIGHT_PERIOD) * LIGHT_PERIOD;
-        let beat = exp(-q0 / 110.0);
-        let halo = exp(-max(r - 36.0, 0.0) / 110.0) * (0.3 + 0.5 * beat * operational);
-        out = over(out, rcol * 0.7, halo * 0.55);
-        // Petal-like lobes around the heart, slowly turning.
-        let angle = atan2(p.y - root.y, p.x - root.x);
-        let lobes = 0.5 + 0.5 * cos(angle * 6.0 + params.clock.y * 0.4);
-        let crown_r = 78.0 + 14.0 * lobes;
-        let crown = line_cover(abs(r - crown_r), 3.5, rpx);
-        let ring = line_cover(abs(r - 50.0), 5.0, rpx);
-        out = over(out, mix(rcol, vec3<f32>(1.0), 0.35), max(ring, crown * 0.8) * (0.45 + 0.55 * operational));
-        let wave_r = 50.0 + q0 * 0.32;
-        let wave = line_cover(abs(r - wave_r), 4.0 + q0 * 0.012, rpx) * exp(-q0 / 300.0) * operational;
-        glow += rcol * (wave * 2.5 + (ring + crown) * beat * 2.0 * operational + halo * beat * 0.8 * operational);
+        glow += tcol * 0.1 * trunk * live;
     }
 
     if out.a <= 0.0005 && dot(glow, glow) <= 0.0 {

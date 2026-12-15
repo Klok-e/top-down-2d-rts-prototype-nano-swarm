@@ -77,7 +77,7 @@ fn overlapping_claims_each_ask_their_owner_for_defenders_until_erased() {
 #[test]
 fn active_threat_count_replaces_the_garrisons_when_larger() {
     let mut app = common::sim_app_with_population_demand();
-    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin);
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin);
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat
@@ -185,9 +185,6 @@ fn gather_quota_app() -> (App, Entity, Entity) {
 fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     let (mut app, swarm, source) = gather_quota_app();
     app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
-    // A Power Station keeps the stock reachable for a consumer once the
-    // facility is gone.
-    common::spawn_power_station(&mut app, swarm, Vec2::new(2_000.0, 2_200.0), 0);
     let half_window = HAUL_WINDOW_TICKS / 2;
     let haul = |app: &App| {
         app.world()
@@ -206,6 +203,8 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     for facility in facilities {
         app.world_mut().despawn(facility);
     }
+    // An idle facility keeps the stock reachable for a consumer.
+    common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(2_000.0, 2_200.0), 0);
     for _ in 0..=half_window + 10 {
         app.update();
     }
@@ -1022,13 +1021,18 @@ fn owed_minerals_count_every_pickup_that_can_fill_a_terminal() {
     let mut app = common::sim_app_with_gather_planned();
     app.add_plugins(PopulationDemandPlugin);
     let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
-    // An empty Power Station awaits 40 minerals, more than either pickup holds.
-    common::spawn_power_station(
+    // An empty facility serving demand awaits more minerals than either
+    // pickup holds.
+    let facility = common::spawn_facility_with_hopper(
         &mut app,
         swarm,
         common::cell_world_center(IVec2::new(2, 0)),
         0,
     );
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .next_target = Some(NanobotType::Worker);
     for x in [5, 7] {
         common::spawn_owned_source(
             &mut app,

@@ -170,26 +170,20 @@ fn owned_terminal_ignores_shared_sink_stockpile() {
 }
 
 /// Where a Hauler first delivers when a Production Facility 20 minerals short
-/// of its next cycle competes with a nearer Power Station at half its buffer.
-/// Returns the chosen terminal, the facility and the station.
-fn facility_or_nearer_station(
+/// of its next cycle competes with a nearer idle facility at half its hopper.
+/// Returns the chosen terminal, the facility and the idle facility.
+fn facility_or_nearer_idle_facility(
     configure: impl FnOnce(&mut ProductionFacility),
 ) -> (Entity, Entity, Entity) {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let half_capacity = app
-        .world()
-        .resource::<Tuning>()
-        .power
-        .power_station_capacity
-        / 2;
-    let station = common::spawn_power_station(
+    let station = spawn_idle_facility(
         &mut app,
         swarm,
         common::cell_world_center(IVec2::ZERO),
-        half_capacity,
+        ProductionFacility::new().input_capacity / 2,
     );
     let mut production = ProductionFacility::new();
     production.input_amount = 20;
@@ -211,21 +205,22 @@ fn facility_or_nearer_station(
 }
 
 #[test]
-fn startable_production_beats_nearer_ordinary_power_station_refill() {
-    let (chosen, facility, _) =
-        facility_or_nearer_station(|facility| facility.next_target = Some(NanobotType::Worker));
+fn startable_production_beats_nearer_ordinary_idle_facility_refill() {
+    let (chosen, facility, _) = facility_or_nearer_idle_facility(|facility| {
+        facility.next_target = Some(NanobotType::Worker)
+    });
     assert_eq!(chosen, facility);
 }
 
 #[test]
 fn an_idle_facility_refill_is_never_startable_production() {
-    let (chosen, _, station) = facility_or_nearer_station(|_| {});
+    let (chosen, _, station) = facility_or_nearer_idle_facility(|_| {});
     assert_eq!(chosen, station, "the nearer ordinary refill wins");
 }
 
 #[test]
 fn the_last_funded_cycle_does_not_make_a_refill_urgent() {
-    let (chosen, _, station) = facility_or_nearer_station(|facility| {
+    let (chosen, _, station) = facility_or_nearer_idle_facility(|facility| {
         facility.current_target = Some(NanobotType::Worker);
     });
     assert_eq!(chosen, station, "no shortage remains after this Worker");
@@ -233,7 +228,7 @@ fn the_last_funded_cycle_does_not_make_a_refill_urgent() {
 
 #[test]
 fn a_refill_is_urgent_if_it_funds_the_defender_after_a_worker() {
-    let (chosen, facility, _) = facility_or_nearer_station(|facility| {
+    let (chosen, facility, _) = facility_or_nearer_idle_facility(|facility| {
         facility.current_target = Some(NanobotType::Worker);
         facility.next_target = Some(NanobotType::Defender);
         // A 20-mineral load funds the 10-mineral Defender, but would not
@@ -285,9 +280,8 @@ fn route_cost_breaks_equal_terminal_demand_ties() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
-    let station_at = |app: &mut App, cell| {
-        common::spawn_power_station(app, swarm, common::cell_world_center(cell), 0)
-    };
+    let station_at =
+        |app: &mut App, cell| spawn_idle_facility(app, swarm, common::cell_world_center(cell), 0);
     let near = station_at(&mut app, IVec2::ZERO);
     station_at(&mut app, IVec2::new(1, 0));
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
@@ -311,8 +305,8 @@ fn entity_id_breaks_fully_equal_terminal_ties() {
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
     let center = common::cell_world_center(IVec2::ZERO);
-    let first = common::spawn_power_station(&mut app, swarm, center, 0);
-    let second = common::spawn_power_station(&mut app, swarm, center, 0);
+    let first = spawn_idle_facility(&mut app, swarm, center, 0);
+    let second = spawn_idle_facility(&mut app, swarm, center, 0);
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(-600.0, -200.0));
 
     wait_for_assignment(&mut app, hauler);
@@ -330,6 +324,19 @@ fn entity_id_breaks_fully_equal_terminal_ties() {
             .sink,
         stable_min
     );
+}
+
+/// A facility that serves no demand and holds `amount` minerals in its hopper.
+fn spawn_idle_facility(app: &mut App, swarm: Entity, position: Vec2, amount: u32) -> Entity {
+    let mut facility = ProductionFacility::new();
+    facility.input_amount = amount;
+    app.world_mut()
+        .spawn((
+            facility,
+            OwnerSwarm(swarm),
+            Transform::from_translation(position.extend(0.0)),
+        ))
+        .id()
 }
 
 fn wait_for_assignment(app: &mut App, hauler: Entity) {

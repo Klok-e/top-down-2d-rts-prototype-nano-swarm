@@ -8,9 +8,9 @@ use crate::{
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
         Health, HeldGround, MatchOutcome, Nanobot, NanobotSprites, NanobotType, Objectives,
-        OpponentSwarm, OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation,
-        ProductionFacility, ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember,
-        TerritorySnapshot, WaveMember, Waves, is_powered, swarm_presentation_color,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact,
+        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves,
+        swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -33,8 +33,7 @@ pub(super) enum StatusPanelText {
 #[derive(Debug, Component)]
 pub(super) enum SpectatorSpan {
     Details,
-    Power,
-    Unpowered,
+    Filaments,
     Production,
 }
 
@@ -57,10 +56,7 @@ struct SwarmHudState {
     /// Whether the swarm has a Wave out.
     wave_out: bool,
     facilities: u32,
-    power_stations: u32,
-    station_minerals: u32,
     filaments: u32,
-    unpowered_facilities: u32,
     producing_workers: u32,
     producing_haulers: u32,
     producing_defenders: u32,
@@ -75,7 +71,6 @@ enum ProductionStatus {
     WaitingForDelivery,
     NoHaulers,
     Unavailable,
-    Unpowered,
 }
 
 #[derive(Default)]
@@ -88,21 +83,18 @@ impl ProductionStatus {
     fn color(self) -> Color {
         match self {
             Self::DemandMet | Self::Producing => Color::WHITE,
-            Self::WaitingForDelivery | Self::NoHaulers | Self::Unavailable | Self::Unpowered => {
-                WARNING_COLOR
-            }
+            Self::WaitingForDelivery | Self::NoHaulers | Self::Unavailable => WARNING_COLOR,
         }
     }
 }
 
 fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
-        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\n{}\n\nProduction: {}",
+        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\n{}\n\nProduction: {}",
         state.minerals,
         home_deposit_minerals,
         state.facilities,
-        format_power(state),
-        format_unpowered(state),
+        format_filaments(state),
         state.workers,
         state.worker_demand,
         state.haulers,
@@ -156,15 +148,8 @@ fn format_defenders(state: SwarmHudState) -> String {
     text
 }
 
-fn format_power(state: SwarmHudState) -> String {
-    format!(
-        "Power stations: {}    Filaments: {}\nStation minerals: {}",
-        state.power_stations, state.filaments, state.station_minerals,
-    )
-}
-
-fn format_unpowered(state: SwarmHudState) -> String {
-    format!("Facilities without power: {}", state.unpowered_facilities)
+fn format_filaments(state: SwarmHudState) -> String {
+    format!("Filaments: {}", state.filaments)
 }
 
 fn format_production(state: SwarmHudState) -> String {
@@ -173,7 +158,6 @@ fn format_production(state: SwarmHudState) -> String {
         ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
         ProductionStatus::NoHaulers => "no Haulers to deliver".into(),
         ProductionStatus::Unavailable => "unavailable".into(),
-        ProductionStatus::Unpowered => "no power".into(),
         ProductionStatus::Producing => [
             (state.producing_workers, "Worker", "Workers"),
             (state.producing_haulers, "Hauler", "Haulers"),
@@ -269,8 +253,7 @@ pub(super) fn setup_status_panel(
                     .with_children(|text| {
                         for part in [
                             SpectatorSpan::Details,
-                            SpectatorSpan::Power,
-                            SpectatorSpan::Unpowered,
+                            SpectatorSpan::Filaments,
                             SpectatorSpan::Production,
                         ] {
                             text.spawn((
@@ -309,18 +292,9 @@ pub(super) fn update_status_panel_system(
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
-    (facilities, power_structures, networks): (
-        Query<(
-            Entity,
-            &ProductionFacility,
-            &OwnerSwarm,
-            Option<&SupportCondition>,
-        )>,
-        Query<
-            (Entity, &OwnerSwarm, Option<&PowerStation>, Has<Filament>),
-            Or<(With<PowerStation>, With<Filament>)>,
-        >,
-        Option<Res<PowerNetworks>>,
+    (facilities, filaments): (
+        Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
+        Query<&OwnerSwarm, With<Filament>>,
     ),
     (ledger, population_demand, territory, outcome, generation): (
         Res<ResourceLedger>,
@@ -432,32 +406,19 @@ pub(super) fn update_status_panel_system(
             }
         }
 
-        for (_entity, owner, station, line) in &power_structures {
-            if owner.0 == swarm {
-                if let Some(station) = station {
-                    state.power_stations += 1;
-                    state.station_minerals = state.station_minerals.saturating_add(station.amount);
-                }
-                state.filaments += u32::from(line);
-            }
+        for owner in &filaments {
+            state.filaments += u32::from(owner.0 == swarm);
         }
         let mut supported = false;
-        let mut powered = false;
-        for (entity, facility, owner, condition) in &facilities {
+        for (facility, owner, condition) in &facilities {
             if owner.0 != swarm {
                 continue;
             }
             state.facilities += 1;
-            let has_power = is_powered(networks.as_deref(), entity);
-            state.unpowered_facilities += u32::from(!has_power);
             if condition.is_some_and(|condition| !condition.is_operational()) {
                 continue;
             }
             supported = true;
-            if !has_power {
-                continue;
-            }
-            powered = true;
             match facility.current_target {
                 Some(NanobotType::Worker) => state.producing_workers += 1,
                 Some(NanobotType::Hauler) => state.producing_haulers += 1,
@@ -476,8 +437,6 @@ pub(super) fn update_status_panel_system(
             ProductionStatus::DemandMet
         } else if !supported {
             ProductionStatus::Unavailable
-        } else if !powered {
-            ProductionStatus::Unpowered
         } else if state.haulers == 0 {
             ProductionStatus::NoHaulers
         } else {
@@ -546,17 +505,9 @@ pub(super) fn update_status_panel_system(
                             SpectatorSpan::Details => {
                                 (format_spectator_details(state), Color::WHITE)
                             }
-                            SpectatorSpan::Power => {
-                                (format!("\n{}", format_power(state)), Color::WHITE)
+                            SpectatorSpan::Filaments => {
+                                (format!("\n{}", format_filaments(state)), Color::WHITE)
                             }
-                            SpectatorSpan::Unpowered => (
-                                format!("\n{}", format_unpowered(state)),
-                                if state.unpowered_facilities > 0 {
-                                    WARNING_COLOR
-                                } else {
-                                    Color::WHITE
-                                },
-                            ),
                             SpectatorSpan::Production => (
                                 format!("\nProduction: {}", format_production(state)),
                                 state.production_status.color(),
@@ -837,13 +788,9 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_names_filaments_facilities_without_power_and_idle_production() {
+    fn the_panel_names_filaments_and_idle_production() {
         let text = panel_with_objective(false, false);
-        assert!(
-            text.contains("Power stations: 0    Filaments: 0\n"),
-            "{text}"
-        );
-        assert!(text.contains("\nFacilities without power: 0\n"), "{text}");
+        assert!(text.contains("\nFilaments: 0\n"), "{text}");
         assert!(text.ends_with("\nProduction: idle, demand met"), "{text}");
     }
 }

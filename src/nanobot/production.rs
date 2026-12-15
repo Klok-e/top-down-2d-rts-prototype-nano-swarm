@@ -42,7 +42,6 @@ use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::maintenance::SupportCondition;
 use crate::nanobot::planned::{PlannedKind, planned_visual_components};
-use crate::nanobot::power::PowerPayment;
 use crate::nanobot::{CombatIdentity, NanobotBundle, PlannedStructure, combat_key};
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
 use crate::structure_sprites::StructureSprites;
@@ -163,8 +162,6 @@ pub struct ProductionFacility {
     pub progress: u32,
     /// Simulation tick when output finished; retained until a free exterior exit exists.
     pub finished_at: Option<u64>,
-    /// Keeps completed but unpaid cycles in completion order across retries.
-    waiting_for_power_since: Option<u64>,
     /// Type currently being produced, or `None` if the facility
     /// is idle and waiting to pick its next target.
     pub current_target: Option<NanobotType>,
@@ -188,10 +185,6 @@ pub struct ProductionFacility {
     pub input_capacity: u32,
     /// The next type the swarm needs, including while the hopper cannot fund it.
     pub next_target: Option<NanobotType>,
-    /// The facility's power network can run it. Kept by
-    /// [`production_facility_pick_target_system`]; true without power
-    /// simulation.
-    pub powered: bool,
     /// Space beyond the hopper Haulers may claim while the facility is busy:
     /// what it consumes during one delivery's lead time, in whole Hauler
     /// loads. Kept by [`facility_delivery_window_system`]; 0 until first
@@ -216,13 +209,11 @@ impl ProductionFacility {
         Self {
             progress: 0,
             finished_at: None,
-            waiting_for_power_since: None,
             current_target: None,
             input_kind: ResourceKind::Minerals,
             input_amount: 0,
             input_capacity: tuning.production.input_capacity,
             next_target: None,
-            powered: true,
             queued_space: 0,
             measured_lead_ticks: None,
         }
@@ -259,17 +250,13 @@ impl ProductionFacility {
     }
 
     /// Space beyond the hopper Haulers may claim ([`Self::queued_space`], at
-    /// least one production cycle) while the facility is powered and serving demand:
+    /// least one production cycle) while the facility serves demand:
     /// Haulers holding that claim travel or wait while cycles drain the
     /// hopper, so the next load is already on its way when the hopper empties.
     pub fn delivery_window(&self, tuning: &Tuning) -> u32 {
-        // An unpowered facility cannot make room for waiting Haulers.
-        self.next_target
-            .or(self.current_target)
-            .filter(|_| self.powered)
-            .map_or(0, |kind| {
-                self.queued_space.max(tuning.production.cycle_cost(kind))
-            })
+        self.next_target.or(self.current_target).map_or(0, |kind| {
+            self.queued_space.max(tuning.production.cycle_cost(kind))
+        })
     }
 
     /// Unfilled part of [`Self::claimable_capacity`]. Unloading still moves
@@ -366,7 +353,6 @@ pub fn production_facility_auto_creation_system(
             With<PlannedStructure>,
             With<ProductionFacility>,
             With<Stockpile>,
-            With<crate::nanobot::PowerStation>,
             With<crate::nanobot::Filament>,
         )>,
     >,
@@ -526,11 +512,7 @@ pub fn production_facility_pick_target_system(
         )>,
     )>,
     mut ledger: ResMut<ResourceLedger>,
-    (mut counters, mut starvation, mut power): (
-        Option<ResMut<BattleCounters>>,
-        MineralStarvationObservation,
-        PowerPayment,
-    ),
+    (mut counters, mut starvation): (Option<ResMut<BattleCounters>>, MineralStarvationObservation),
 ) {
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
@@ -590,10 +572,6 @@ pub fn production_facility_pick_target_system(
             *restart = RestartCycles::default();
         }
         // Write only on change so haul projection is not invalidated every tick.
-        let powered = power.is_powered(entity);
-        if facility.powered != powered {
-            facility.powered = powered;
-        }
         if facility.next_target != target {
             facility.next_target = target;
         }
@@ -607,14 +585,6 @@ pub fn production_facility_pick_target_system(
             }
             continue;
         };
-        // An unpowered facility starts nothing; power planning reconnects it.
-        if !powered {
-            if streak.starts() > 0 {
-                streak.clear();
-            }
-            power.short(entity);
-            continue;
-        }
         let cost = tuning.production.cycle_cost(kind);
         if facility.input_amount < cost {
             if streak.starts() > 0 {
@@ -668,7 +638,6 @@ pub fn production_facility_work_system(
     nanobots: Query<&Transform, With<Nanobot>>,
     physical: crate::physical_world::PhysicalWorld,
     mut counters: Option<ResMut<BattleCounters>>,
-    (mut power, mut ledger): (PowerPayment, Option<ResMut<ResourceLedger>>),
 ) {
     use crate::navigation::{BODY_RADIUS, CELL_WIDTH, Obstacle};
     if let Some(generation) = generation.as_deref().map(|generation| generation.0)
@@ -688,16 +657,6 @@ pub fn production_facility_work_system(
             }
             continue;
         }
-        // Production runs only while powered.
-        if !power.is_powered(entity) {
-            if streak.starts() > 0 {
-                streak.clear();
-            }
-            if facility.current_target.is_some() {
-                power.short(entity);
-            }
-            continue;
-        }
         let Some(kind) = facility.current_target else {
             continue;
         };
@@ -709,13 +668,11 @@ pub fn production_facility_work_system(
         if facility.progress < ticks {
             continue;
         }
-        let finished = facility
-            .finished_at
-            .unwrap_or_else(|| *facility.waiting_for_power_since.get_or_insert(*tick));
+        let finished = *facility.finished_at.get_or_insert(*tick);
         ready.push((finished, combat_key(entity, identity), entity));
     }
     ready.sort_unstable_by_key(|(finished, key, entity)| (*finished, *key, entity.to_bits()));
-    for (finished, _, entity) in ready {
+    for (_, _, entity) in ready {
         let Ok((_, mut facility, transform, owner, _, _, mut streak)) = facilities.get_mut(entity)
         else {
             continue;
@@ -723,24 +680,6 @@ pub fn production_facility_work_system(
         let Ok(swarm_id) = swarms.get(owner.0).copied() else {
             continue;
         };
-        if facility.finished_at.is_none() {
-            let Some(paid) = power.pay(entity, tuning.power.power_per_bot) else {
-                if streak.starts() > 0 {
-                    streak.clear();
-                }
-                continue;
-            };
-            facility.waiting_for_power_since = None;
-            facility.finished_at = Some(finished);
-            if paid > 0 {
-                if let Some(ledger) = ledger.as_deref_mut() {
-                    ledger.consume_for(swarm_id, ResourceKind::Minerals, paid);
-                }
-                if let Some(counters) = counters.as_deref_mut() {
-                    counters.record(swarm_id, BattleEvent::PowerSpentOnProduction(paid));
-                }
-            }
-        }
         let shape = Obstacle::structure(transform);
         let Obstacle::Rectangle { center, half } = shape else {
             unreachable!()
@@ -807,9 +746,7 @@ pub(crate) fn reconcile_production_tuning(world: &mut World, old: &Tuning, new: 
         let old_ticks = old.production.cycle_ticks(kind);
         let new_ticks = new.production.cycle_ticks(kind);
         if old_ticks != new_ticks {
-            facility.progress = if facility.finished_at.is_some()
-                || facility.waiting_for_power_since.is_some()
-                || facility.progress >= old_ticks
+            facility.progress = if facility.finished_at.is_some() || facility.progress >= old_ticks
             {
                 new_ticks
             } else {
@@ -1022,7 +959,7 @@ pub fn facility_delivery_window_system(
 ) {
     let mut claimed: Option<HashMap<Entity, u32>> = None;
     for (entity, mut facility, transform, owner, condition) in &mut facilities {
-        if condition.is_some_and(|condition| !condition.is_operational()) || !facility.powered {
+        if condition.is_some_and(|condition| !condition.is_operational()) {
             continue;
         }
         let Some(kind) = facility.next_target.or(facility.current_target) else {

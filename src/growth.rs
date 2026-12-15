@@ -1,14 +1,13 @@
 //! Held ground drawn as a living growth: fine threads that spread from the
-//! Filaments over each Held Cell, light that travels outward from the Root
-//! along live Filaments, and ground that pales and draws back while it is cut
-//! off. Drawn for both swarms and every viewer from held ground and Power
-//! Network members alone, never from paint.
+//! Filaments over each Held Cell, and ground that pales and draws back while
+//! it is cut off. Drawn for both swarms and every viewer from held ground and
+//! Filaments alone, never from paint.
 
 mod field;
 
 pub use field::{
-    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthRoot, Member, MemberKind,
-    SPREAD_SECONDS, Trunk,
+    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, Member, MemberKind, SPREAD_SECONDS,
+    Trunk,
 };
 
 use bevy::{
@@ -26,8 +25,8 @@ use bevy::{
 
 use crate::{
     nanobot::{
-        Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, PowerStation,
-        ProductionFacility, Structure, Swarm, SwarmId, footprint_cells, swarm_presentation_color,
+        Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, ProductionFacility,
+        Swarm, SwarmId, footprint_cells, swarm_presentation_color,
     },
     scenario::map_bounds,
     tuning::Tuning,
@@ -35,14 +34,12 @@ use crate::{
 
 /// Seconds after which a withering Filament is removed.
 fn wither_seconds(tuning: &Tuning) -> f32 {
-    tuning.power.wither_ticks as f32 / crate::SIMULATION_HZ as f32
+    tuning.filament.wither_ticks as f32 / crate::SIMULATION_HZ as f32
 }
 
 /// Between the floor and the paint, so paint, structures and Nanobots draw
 /// over the growth.
 pub const GROWTH_Z: f32 = -99.5;
-/// Most Roots the shader draws.
-const MAX_ROOTS: usize = 4;
 
 /// Records held ground on the simulation clock and keeps [`GrowthField`]
 /// current. Needs no renderer.
@@ -118,23 +115,13 @@ fn record_ground_history(
     }
 }
 
-/// Power Network members that appeared or went away since the last frame.
+/// Filaments and facilities that appeared or went away since the last frame.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 struct MemberTurnover<'w, 's> {
-    added: Query<
-        'w,
-        's,
-        (),
-        Or<(
-            Added<Filament>,
-            Added<PowerStation>,
-            Added<ProductionFacility>,
-        )>,
-    >,
+    added: Query<'w, 's, (), Or<(Added<Filament>, Added<ProductionFacility>)>>,
     removed: (
         RemovedComponents<'w, 's, Filament>,
-        RemovedComponents<'w, 's, PowerStation>,
         RemovedComponents<'w, 's, ProductionFacility>,
         RemovedComponents<'w, 's, PlannedStructure>,
     ),
@@ -144,34 +131,23 @@ impl MemberTurnover<'_, '_> {
     /// Whether any member appeared or went away; forgets what it reported.
     fn happened(&mut self) -> bool {
         let removed = &mut self.removed;
-        let gone = !removed.0.is_empty()
-            || !removed.1.is_empty()
-            || !removed.2.is_empty()
-            || !removed.3.is_empty();
+        let gone = !removed.0.is_empty() || !removed.1.is_empty() || !removed.2.is_empty();
         removed.0.clear();
         removed.1.clear();
         removed.2.clear();
-        removed.3.clear();
         gone || !self.added.is_empty()
     }
 }
 
 #[allow(clippy::type_complexity)]
 fn rebuild_growth_field(
-    mut not_operating: Local<Vec<Entity>>,
     history: Res<GroundHistory>,
     ground: Res<HeldGround>,
     mut turnover: MemberTurnover,
     members: Query<
+        (Entity, &Transform, &OwnerSwarm, Has<Filament>),
         (
-            Entity,
-            &Transform,
-            &OwnerSwarm,
-            Has<Filament>,
-            Option<&Structure>,
-        ),
-        (
-            Or<(With<Filament>, With<PowerStation>, With<ProductionFacility>)>,
+            Or<(With<Filament>, With<ProductionFacility>)>,
             Without<PlannedStructure>,
         ),
     >,
@@ -179,21 +155,12 @@ fn rebuild_growth_field(
     mut field: ResMut<GrowthField>,
 ) {
     let turned_over = turnover.happened();
-    let operating = |condition: Option<&Structure>| condition.is_none_or(Structure::is_operational);
-    let mut stopped = members
-        .iter()
-        .filter(|(.., condition)| !operating(*condition))
-        .map(|(entity, ..)| entity)
-        .collect::<Vec<_>>();
-    stopped.sort_unstable();
-    let restarted = *not_operating != stopped;
-    *not_operating = stopped;
-    if !history.is_changed() && !ground.is_changed() && !turned_over && !restarted {
+    if !history.is_changed() && !ground.is_changed() && !turned_over {
         return;
     }
     let members = members
         .iter()
-        .filter_map(|(entity, transform, owner, filament, condition)| {
+        .filter_map(|(entity, transform, owner, filament)| {
             let swarm = *swarms.get(owner.0).ok()?;
             let kind = if filament {
                 MemberKind::Filament {
@@ -205,7 +172,6 @@ fn rebuild_growth_field(
             Some(Member {
                 swarm,
                 kind,
-                operational: operating(condition),
                 cells: footprint_cells(transform).collect(),
             })
         })
@@ -219,19 +185,12 @@ pub struct GrowthParams {
     cell_rect: IVec4,
     /// Navigation cells of `nav` and `near`, likewise.
     nav_rect: IVec4,
-    /// Simulation seconds, the same modulo the light's period, and the
-    /// spread and wither durations.
+    /// Simulation seconds in `x`, and the spread and wither durations in
+    /// `z` and `w`.
     clock: Vec4,
     player: Vec4,
     other: Vec4,
-    /// Each Root's position in `xy`, colour slot in `z` (0 for none) and
-    /// whether it is operational in `w`.
-    roots: [Vec4; MAX_ROOTS],
 }
-
-/// Seconds after which the travelling light repeats exactly; the shader's
-/// light periods divide it.
-const LIGHT_CYCLE: f32 = 60.0;
 
 #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]
 pub struct GrowthMaterial {
@@ -298,7 +257,6 @@ fn spawn_growth_layer(
             clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, 0.0),
             player: linear(swarm_presentation_color(SwarmId::PLAYER)),
             other: linear(swarm_presentation_color(SwarmId(1))),
-            roots: [Vec4::ZERO; MAX_ROOTS],
         },
     });
     let bounds = map_bounds();
@@ -322,7 +280,6 @@ fn update_growth_material(
         return;
     };
     let now = time.elapsed_secs();
-    let light = (time.elapsed().as_secs_f64() % f64::from(LIGHT_CYCLE)) as f32;
     let Some(current) = materials.get(&layer.material) else {
         return;
     };
@@ -334,7 +291,6 @@ fn update_growth_material(
         .get_mut(&layer.material)
         .expect("growth material checked above");
     material.params.clock.x = now;
-    material.params.clock.y = light;
     material.params.clock.w = wither;
     if field.is_changed() {
         for (handle, words) in [
@@ -346,18 +302,6 @@ fn update_growth_material(
                 .get_mut(handle)
                 .expect("growth buffers live as long as the material")
                 .set_data(words.to_vec());
-        }
-        material.params.roots = [Vec4::ZERO; MAX_ROOTS];
-        for (slot, root) in material.params.roots.iter_mut().zip(field.roots()) {
-            *slot = Vec4::new(
-                root.position.x,
-                root.position.y,
-                match root.colour {
-                    Colour::Player => 1.0,
-                    Colour::Other => 2.0,
-                },
-                if root.operational { 1.0 } else { 0.0 },
-            );
         }
     }
 }

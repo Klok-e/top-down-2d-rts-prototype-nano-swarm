@@ -160,7 +160,6 @@ fn build_app_with_logging(
         .insert_resource(tuning::TuningReconciliation(vec![
             nanobot::reconcile_economy_tuning,
             nanobot::reconcile_combat_tuning,
-            nanobot::reconcile_power_tuning,
             nanobot::reconcile_logistics_tuning,
             nanobot::allocation::reconcile_autonomy_tuning,
             strategic_runtime::reconcile_controller_tuning,
@@ -258,7 +257,7 @@ fn build_app_with_logging(
         .add_plugins(PlannedStructurePlugin)
         // MaintenancePlugin chains after planned-structure work so maintenance
         // can reset condition before degradation. Completed Stockpiles,
-        // Production Facilities, and power structures receive the shared `Structure`
+        // Production Facilities, and Filaments receive the shared `Structure`
         // condition sidecar and participate in this lifecycle.
         .add_plugins(nanobot::MaintenancePlugin)
         // ProductionPlugin chains after `move_velocity_system`
@@ -269,9 +268,9 @@ fn build_app_with_logging(
         // Match outcomes observe completed creation and death cleanup each tick.
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(battle_statistics::BattleStatisticsPlugin)
-        // Power networks and held ground settle before facilities produce and
+        // Held ground settles before facilities produce and
         // the Held Ground buff before combat reads it.
-        .add_plugins(nanobot::PowerPlugin)
+        .add_plugins(nanobot::HeldGroundPlugin)
         // Combat consumes territory-wide responses and buffed Defender stats.
         .add_plugins(CombatPlugin)
         // The authored opponent changes only its own Defend intent; normal

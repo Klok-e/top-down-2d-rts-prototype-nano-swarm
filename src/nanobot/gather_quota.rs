@@ -8,9 +8,8 @@ use bevy::prelude::*;
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
     ActionableProjection, Cargo, DirectMovementComponent, ExtractProgress, GatherAssignment,
-    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure, PowerStation,
-    ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember,
-    TerritorySnapshot,
+    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure, ProductionFacility,
+    ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -145,7 +144,7 @@ pub fn spending_capacity(
     producing_types
         .into_iter()
         .map(|kind| {
-            let per_bot = production.cycle_cost(kind) as f32 + tuning.power.power_per_bot;
+            let per_bot = production.cycle_cost(kind) as f32;
             per_bot * hz / production.cycle_ticks(kind).max(1) as f32
         })
         .sum::<f32>()
@@ -229,15 +228,10 @@ pub fn gather_quota_system(
             Option<&ProductionFacility>,
             Option<&Stockpile>,
             Option<&StockpileRole>,
-            Option<&PowerStation>,
         ),
         (
             Without<PlannedStructure>,
-            Or<(
-                With<ProductionFacility>,
-                With<Stockpile>,
-                With<PowerStation>,
-            )>,
+            Or<(With<ProductionFacility>, With<Stockpile>)>,
         ),
     >,
 ) {
@@ -298,26 +292,23 @@ pub fn gather_quota_system(
         .filter(|(_, _, _, condition, ..)| {
             condition.is_none_or(|condition| condition.is_operational())
         })
-        .filter_map(
-            |(entity, owner, transform, _, facility, stockpile, role, station)| {
-                let swarm = swarm_ids.get(owner.0).copied().ok()?;
-                Some((
-                    entity,
-                    swarm,
-                    transform.translation.truncate(),
-                    facility,
-                    stockpile,
-                    role,
-                    station,
-                ))
-            },
-        )
+        .filter_map(|(entity, owner, transform, _, facility, stockpile, role)| {
+            let swarm = swarm_ids.get(owner.0).copied().ok()?;
+            Some((
+                entity,
+                swarm,
+                transform.translation.truncate(),
+                facility,
+                stockpile,
+                role,
+            ))
+        })
         .collect::<Vec<_>>();
-    // Where each swarm spends minerals: its facilities and Power Stations.
+    // Where each swarm spends minerals: its facilities.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
-    for &(_, swarm, position, facility, _, _, station) in &operational {
-        if facility.is_some() || station.is_some() {
+    for &(_, swarm, position, facility, _, _) in &operational {
+        if facility.is_some() {
             consumers.entry(swarm).or_default().push(position);
         }
         if let Some(kind) = facility.and_then(ProductionFacility::production_type) {
@@ -507,13 +498,13 @@ mod tests {
     }
 
     #[test]
-    fn spending_capacity_counts_production_power() {
+    fn spending_capacity_counts_the_minerals_production_spends() {
         let tuning = Tuning::default();
         let hz = crate::SIMULATION_HZ as f32;
-        let worker = (tuning.production.cost_per_bot as f32 + tuning.power.power_per_bot) * hz
-            / tuning.production.ticks_per_bot as f32;
-        let defender = (tuning.production.defender_cost as f32 + tuning.power.power_per_bot) * hz
-            / tuning.production.defender_ticks as f32;
+        let worker =
+            tuning.production.cost_per_bot as f32 * hz / tuning.production.ticks_per_bot as f32;
+        let defender =
+            tuning.production.defender_cost as f32 * hz / tuning.production.defender_ticks as f32;
         let spending = spending_capacity(
             [
                 NanobotType::Worker,

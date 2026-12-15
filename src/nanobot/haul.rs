@@ -2,7 +2,7 @@
 //!
 //! Haulers move large physical loads between logistics buffers:
 //! source stockpiles, sink stockpiles, and terminal consumers
-//! (production facilities / stations). Deposits are worker-only
+//! (production facilities). Deposits are worker-only
 //! sources under the tiered logistics model; legacy manual hauler
 //! assignments can still drain them defensively for tests.
 
@@ -17,7 +17,6 @@ use crate::nanobot::{
     ProductionFacility, SupportCondition,
     components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember},
     logistics_leg::{Destination, DestinationRole},
-    power::{PowerShortfalls, PowerStation},
 };
 use crate::navigation::{ConnectivityStatus, Navigation, RouteGoal};
 use crate::resources::{
@@ -79,7 +78,6 @@ pub fn hauler_arrive_source_system(
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: Query<(&Stockpile, &Transform)>,
-    stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
 ) {
     for (entity, transform, assignment, reservation) in &haulers {
@@ -90,8 +88,6 @@ pub fn hauler_arrive_source_system(
         let region = if let Ok((d, t)) = deposits.get(assignment.source) {
             InteractionRegion::deposit(t, d.radius)
         } else if let Ok((_, t)) = stockpiles.get(assignment.source) {
-            InteractionRegion::structure(t)
-        } else if let Ok((_, t)) = stations.get(assignment.source) {
             InteractionRegion::structure(t)
         } else {
             // Source entity disappeared; drop the assignment and
@@ -146,7 +142,6 @@ pub fn hauler_load_system(
     >,
     mut deposits: Query<(&mut ResourceDeposit, &Transform)>,
     mut source_stockpiles: Query<(&mut Stockpile, &Transform)>,
-    source_stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
@@ -190,13 +185,7 @@ pub fn hauler_load_system(
                 stockpile.amount > 0,
             )
         } else {
-            (
-                source_stations
-                    .get(assignment.source)
-                    .ok()
-                    .map(|(_, target)| InteractionRegion::structure(target)),
-                false,
-            )
+            (None, false)
         };
         if let Some(region) = region
             && !region.contains(transform.translation.truncate())
@@ -286,12 +275,6 @@ pub fn hauler_load_system(
             continue;
         }
 
-        if source_stations.get(assignment.source).is_ok() {
-            finish_reservation(reservation.as_deref_mut(), cargo.amount);
-            transition_to_carrying(&mut commands, entity, cargo.amount);
-            continue;
-        }
-
         finish_reservation(reservation.as_deref_mut(), cargo.amount);
         transition_to_carrying(&mut commands, entity, cargo.amount);
     }
@@ -356,7 +339,7 @@ fn reservation_covers_destination(
 }
 
 /// Every buffer a Hauler can unload into: Stockpiles, Production Facility
-/// hoppers, Power Stations, and Planned Structures awaiting their Build Cost.
+/// hoppers, and Planned Structures awaiting their Build Cost.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub struct HaulDestinations<'w, 's> {
@@ -378,16 +361,6 @@ pub struct HaulDestinations<'w, 's> {
         (
             Entity,
             &'static mut ProductionFacility,
-            &'static Transform,
-            Option<&'static OwnerSwarm>,
-        ),
-    >,
-    stations: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut PowerStation,
             &'static Transform,
             Option<&'static OwnerSwarm>,
         ),
@@ -431,17 +404,6 @@ impl HaulDestinations<'_, '_> {
                     role: DestinationRole::ProductionFacility,
                     free_space: facility.claimable_space(tuning),
                     owner: owner(facility_owner),
-                    accepts_fill: true,
-                },
-                transform,
-            ))
-        } else if let Ok((_, station, transform, station_owner)) = self.stations.get(destination) {
-            Some((
-                Destination {
-                    kind: station.kind,
-                    role: DestinationRole::PowerStation,
-                    free_space: station.free_space(),
-                    owner: owner(station_owner),
                     accepts_fill: true,
                 },
                 transform,
@@ -493,7 +455,6 @@ impl HaulDestinations<'_, '_> {
             .facilities
             .iter()
             .map(|(entity, ..)| entity)
-            .chain(self.stations.iter().map(|(entity, ..)| entity))
             .chain(self.plans.iter().map(|(entity, ..)| entity));
         self.stockpiles
             .iter()
@@ -751,7 +712,6 @@ pub fn hauler_delivery_system(
     >,
     mut destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    (time, mut power_shortfalls): (Option<Res<Time<Fixed>>>, Option<ResMut<PowerShortfalls>>),
 ) {
     let mut destination_claims = std::collections::HashMap::<Entity, u32>::new();
     for (_, reservation) in &reservations {
@@ -818,15 +778,6 @@ pub fn hauler_delivery_system(
         } else if let Ok((_, mut facility, ..)) = destinations.facilities.get_mut(sink) {
             let actual = transfer_limit.min(facility.input_free_space());
             facility.input_amount += actual;
-            actual
-        } else if let Ok((_, mut station, ..)) = destinations.stations.get_mut(sink) {
-            let actual = transfer_limit.min(station.free_space());
-            station.amount += actual;
-            if actual > 0
-                && let (Some(time), Some(shortfalls)) = (&time, power_shortfalls.as_deref_mut())
-            {
-                shortfalls.observe_station(sink, &station, time.elapsed());
-            }
             actual
         } else if let Ok((_, mut plan, ..)) = destinations.plans.get_mut(sink) {
             plan.receive_minerals(transfer_limit)

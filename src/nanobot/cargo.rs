@@ -173,7 +173,6 @@ pub fn reconcile_logistics_tuning(
         && old.production.input_capacity == new.production.input_capacity
         && old.production.cost_per_bot == new.production.cost_per_bot
         && old.production.defender_cost == new.production.defender_cost
-        && old.power.power_station_capacity == new.power.power_station_capacity
     {
         return;
     }
@@ -190,9 +189,6 @@ pub fn reconcile_logistics_tuning(
         .iter(world)
     {
         free_capacity.insert(entity, facility.claimable_space(new));
-    }
-    for (entity, station) in world.query::<(Entity, &super::PowerStation)>().iter(world) {
-        free_capacity.insert(entity, station.free_space());
     }
     for (entity, plan) in world
         .query::<(Entity, &super::PlannedStructure)>()

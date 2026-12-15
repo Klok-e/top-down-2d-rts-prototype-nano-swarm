@@ -21,9 +21,9 @@ use crate::{
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
         GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType,
-        Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerNetworks,
-        PowerStation, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
-        SwarmMember, WaveMember, Waves, is_powered,
+        Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
+        ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
+        WaveMember, Waves,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -267,26 +267,24 @@ fn strategic_intent_system(
             Option<&Structure>,
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
-            (Option<&PowerStation>, Has<Filament>),
+            Has<Filament>,
             Option<&PlannedStructure>,
         ),
         Or<(
             With<ProductionFacility>,
             With<Stockpile>,
-            With<PowerStation>,
             With<Filament>,
             With<PlannedStructure>,
         )>,
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, networks, ground, objectives, waves): (
+    (ledger, gather_quotas, demand, outcome, driver, ground, objectives, waves): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
-        Option<Res<PowerNetworks>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
         Option<Res<Waves>>,
@@ -358,40 +356,26 @@ fn strategic_intent_system(
     let mut structure_states: Vec<StructureState> = structures
         .iter()
         .filter_map(
-            |(
-                entity,
-                transform,
-                owner,
-                condition,
-                facility,
-                (stockpile, role),
-                (station, line),
-                plan,
-            )| {
+            |(entity, transform, owner, condition, facility, (stockpile, role), line, plan)| {
                 let owner = *owners.get(&owner.0)?;
                 let transform = transform?;
                 let kind = match plan.map(|plan| plan.kind) {
                     Some(PlannedKind::ProductionFacility) => StructureKind::Facility,
                     Some(PlannedKind::SourceStockpile) => StructureKind::Source,
                     Some(PlannedKind::SinkStockpile) => StructureKind::Sink,
-                    Some(PlannedKind::PowerStation) => StructureKind::PowerStation,
                     // A planned route's many lines would swamp the plan plane;
                     // lines show once built.
                     Some(PlannedKind::Filament) => return None,
                     None if facility.is_some() => StructureKind::Facility,
-                    None if station.is_some() => StructureKind::PowerStation,
                     None if line => StructureKind::Filament,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
                     None if stockpile.is_some() => StructureKind::Source,
                     None => return None,
                 };
                 let operational = plan.is_none() && condition.is_none_or(Structure::is_operational);
-                let consumer = plan.is_none() && facility.is_some();
-                let minerals = buffered_minerals(facility, stockpile, station);
+                let minerals = buffered_minerals(facility, stockpile);
                 if operational {
-                    if station.is_none() {
-                        *banked.entry(owner).or_default() += minerals;
-                    }
+                    *banked.entry(owner).or_default() += minerals;
                     let full_and_idle = facility.is_some_and(|facility| {
                         !facility.serves_demand()
                             && facility.input_amount >= facility.input_capacity
@@ -410,7 +394,6 @@ fn strategic_intent_system(
                     center,
                     half,
                     operational,
-                    powered: !consumer || is_powered(networks.as_deref(), entity),
                     condition,
                     minerals,
                 })

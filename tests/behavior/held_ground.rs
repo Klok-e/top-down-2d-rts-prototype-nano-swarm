@@ -4,8 +4,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Filament, HeldCell, HeldGround, MaintenanceAssignment, MaintenancePlugin,
-        MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, PowerPlugin, Structure,
+        Filament, HeldCell, HeldGround, HeldGroundPlugin, MaintenanceAssignment, MaintenancePlugin,
+        MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, Structure,
         StructureClearing, StructureKind, SwarmId, configure_structure_paint, nav_cell_center,
     },
     tuning::Tuning,
@@ -134,7 +134,10 @@ fn touching_live_ground_again_resets_withering() {
     let east = IVec2::new(2, 0);
     let cells = [IVec2::NEG_X, HOME, SHARED, east];
     let lines = hold_with_one_filament_each(&mut app, swarm, &cells);
-    app.world_mut().resource_mut::<Tuning>().power.wither_ticks = 4;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .filament
+        .wither_ticks = 4;
     app.update();
     for _ in 0..2 {
         erase_claim(&mut app, SwarmId::PLAYER, SHARED);
@@ -157,7 +160,7 @@ fn touching_live_ground_again_resets_withering() {
 fn ground_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((PowerPlugin, MaintenancePlugin));
+        .add_plugins((HeldGroundPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
     app
 }
@@ -331,7 +334,7 @@ fn a_withering_filament_receives_no_maintenance() {
     for _ in 0..240 {
         app.update();
     }
-    let max = app.world().resource::<Tuning>().power.filament_health;
+    let max = app.world().resource::<Tuning>().filament.filament_health;
     assert_eq!(
         app.world().get::<Structure>(line.reach).unwrap().health,
         max,

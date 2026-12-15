@@ -24,8 +24,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     growth::{Colour, GroundHistory, GrowthField, GrowthStatePlugin},
     intent::{BrushSelection, IntentGrid, IntentKind, brush_selection_keyboard_system},
     nanobot::{
-        HeldGround, MaintenancePlugin, MatchOutcome, Nanobot, OpponentSwarmIdAlloc, PowerPlugin,
-        StrategicController, StrategicControllerPlugin, Swarm, SwarmEliminationPlugin, SwarmId,
+        HeldGround, HeldGroundPlugin, MaintenancePlugin, MatchOutcome, Nanobot,
+        OpponentSwarmIdAlloc, StrategicController, StrategicControllerPlugin, Swarm,
+        SwarmEliminationPlugin, SwarmId,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     scenario::{OPPONENT_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin},
@@ -279,7 +280,7 @@ fn held_cells(app: &App, swarm: SwarmId) -> Vec<IVec2> {
 fn held_ground_follows_the_session_before_its_first_fixed_tick() {
     let output = TemporaryDirectory::new();
     let (mut app, _) = unstarted_session_app(output.path());
-    app.add_plugins((PowerPlugin, MaintenancePlugin));
+    app.add_plugins((HeldGroundPlugin, MaintenancePlugin));
     let opponent = SwarmId(1);
 
     update_without_a_fixed_tick(&mut app);
@@ -337,7 +338,7 @@ fn paint_seen_by_the_shader(
 fn growth_and_paint_follow_the_session_before_its_first_fixed_tick() {
     let output = TemporaryDirectory::new();
     let (mut app, _) = unstarted_session_app(output.path());
-    app.add_plugins((PowerPlugin, MaintenancePlugin, GrowthStatePlugin));
+    app.add_plugins((HeldGroundPlugin, MaintenancePlugin, GrowthStatePlugin));
     let overlay = add_intent_overlay(&mut app);
     let unheld = PLAYER_CELL + IVec2::new(0, -3);
 
@@ -609,16 +610,12 @@ fn restarting_clears_mutated_session_state_and_rebuilds_the_selected_scenario() 
     assert_scenario_shape(&mut app, Scenario::Standard);
     assert_eq!(app.world().resource::<SessionGeneration>().0, 1);
     assert!(app.world().get_entity(stale_runtime_bot).is_err());
-    let starting_station_stock = app
-        .world()
-        .resource::<Tuning>()
-        .power
-        .power_station_capacity;
     assert_eq!(
         app.world()
             .resource::<ResourceLedger>()
             .total(ResourceKind::Minerals),
-        2 * starting_station_stock
+        0,
+        "a match starts with no stocked minerals"
     );
     assert!(
         !app.world()

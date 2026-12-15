@@ -1,15 +1,15 @@
 //! The data the growth shader reads, built from held ground and the swarms'
-//! Filaments and Roots alone, never from paint.
+//! Filaments alone, never from paint.
 //!
 //! - `cells`: two words per Intent Grid cell of the map. Word 0 holds the
 //!   holder slot in bits 0-1 (0 unheld, 1 [`SwarmId::PLAYER`], 2 any other
 //!   swarm), whether the cell is cut off in bit 2, and the cover at the last
 //!   change of state in bits 8-15. Word 1 holds the simulation time of that
 //!   change in seconds, as `f32` bits.
-//! - `nav`: one word per navigation cell of the map where a Filament or Root
+//! - `nav`: one word per navigation cell of the map where a Filament
 //!   stands: owner slot in bits 0-1, links to the east, north, west and south
-//!   trunk in bits 2-5, live in bit 6, Root in bit 7, and the path length from
-//!   the Root in navigation steps in bits 8-23.
+//!   trunk in bits 2-5, live in bit 6, and the path length from the first cell
+//!   of its connected part in navigation steps in bits 8-23.
 //! - `near`: two words per navigation cell: up to eight trunk cells whose
 //!   segments may be nearest to a point of that cell, one byte each, as the
 //!   offset `(dx + 8) | (dy + 8) << 4`; zero bytes are empty.
@@ -48,7 +48,6 @@ const LINKS: u32 = LINK_EAST | LINK_NORTH | LINK_WEST | LINK_SOUTH;
 /// The bits that decide where a trunk is drawn: its owner and its links.
 const SHAPE: u32 = 3 | LINKS;
 const LIVE: u32 = 1 << 6;
-const ROOT: u32 = 1 << 7;
 const DEPTH_SHIFT: u32 = 8;
 const MAX_DEPTH: u32 = 0xffff;
 const CUT_OFF: u32 = 1 << 2;
@@ -189,15 +188,14 @@ fn quantize(cover: f32) -> f32 {
     (cover.clamp(0.0, 1.0) * 255.0).round() / 255.0
 }
 
-/// What a completed Power Network member adds to the growth.
+/// What a completed structure adds to the growth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberKind {
     Filament {
         live: bool,
     },
-    Root,
-    /// Any other member, such as a Power Station or a Production Facility: it
-    /// carries the path from the Root but draws no trunk.
+    /// Any other structure, such as a Production Facility: it carries the
+    /// path length of the trunks around it but draws no trunk.
     Other,
 }
 
@@ -205,10 +203,6 @@ pub enum MemberKind {
 pub struct Member {
     pub swarm: SwarmId,
     pub kind: MemberKind,
-    /// Whether it operates. Like its Power Network, the path from the Root
-    /// crosses only operating members; a Root that does not operate sends no
-    /// light.
-    pub operational: bool,
     /// Navigation cells under the member's Building Footprint.
     pub cells: Vec<IVec2>,
 }
@@ -255,23 +249,14 @@ impl GridRect {
 pub struct Trunk {
     pub colour: Colour,
     pub live: bool,
-    pub root: bool,
-    /// Navigation steps from the Root.
+    /// Navigation steps from the first cell of its connected part.
     pub depth: u32,
     /// Trunks joined to it, as [`crate::nanobot::EDGE_NEIGHBOURS`] offsets.
     pub links: usize,
 }
 
-/// A Root as the shader sees it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GrowthRoot {
-    pub position: Vec2,
-    pub colour: Colour,
-    pub operational: bool,
-}
-
 /// Everything the growth shader reads except the clock, for the scenario's
-/// map. Rebuilt only when held ground or the Power Network members change.
+/// map. Rebuilt only when held ground or the members change.
 #[derive(Resource, Debug, Clone)]
 pub struct GrowthField {
     pub cell_rect: GridRect,
@@ -279,7 +264,6 @@ pub struct GrowthField {
     cells: Vec<u32>,
     nav: Vec<u32>,
     near: Vec<u32>,
-    roots: Vec<GrowthRoot>,
 }
 
 impl GrowthField {
@@ -292,7 +276,6 @@ impl GrowthField {
             cells: vec![0; cell_rect.len() * 2],
             nav: vec![0; nav_rect.len()],
             near: vec![0; nav_rect.len() * 2],
-            roots: Vec::new(),
         }
     }
 
@@ -325,27 +308,6 @@ impl GrowthField {
             .collect::<Vec<_>>();
         self.nav = nav;
         refresh_near(self.nav_rect, &self.nav, &mut self.near, &reshaped);
-        self.roots = members
-            .iter()
-            .filter_map(|member| match member.kind {
-                MemberKind::Root => Some(GrowthRoot {
-                    position: member
-                        .cells
-                        .iter()
-                        .map(|&cell| nav_centre(cell))
-                        .sum::<Vec2>()
-                        / member.cells.len().max(1) as f32,
-                    colour: Colour::of(member.swarm),
-                    operational: member.operational,
-                }),
-                _ => None,
-            })
-            .collect();
-        self.roots.sort_by(|a, b| {
-            (a.colour, a.position.x, a.position.y)
-                .partial_cmp(&(b.colour, b.position.x, b.position.y))
-                .unwrap()
-        });
     }
 
     /// The colour and cut-off state the growth shows at Intent Grid `cell`.
@@ -360,7 +322,6 @@ impl GrowthField {
         Some(Trunk {
             colour: Colour::from_slot(word & 3)?,
             live: word & LIVE != 0,
-            root: word & ROOT != 0,
             depth: (word >> DEPTH_SHIFT) & MAX_DEPTH,
             links: ((word >> 2) & 15).count_ones() as usize,
         })
@@ -378,10 +339,6 @@ impl GrowthField {
             .collect()
     }
 
-    pub fn roots(&self) -> &[GrowthRoot] {
-        &self.roots
-    }
-
     pub fn cell_words(&self) -> &[u32] {
         &self.cells
     }
@@ -395,10 +352,6 @@ impl GrowthField {
     }
 }
 
-fn nav_centre(cell: IVec2) -> Vec2 {
-    (cell.as_vec2() + Vec2::splat(0.5)) * CELL_WIDTH
-}
-
 const STEPS: [(IVec2, u32); 4] = [
     (IVec2::X, LINK_EAST),
     (IVec2::Y, LINK_NORTH),
@@ -410,13 +363,11 @@ const STEPS: [(IVec2, u32); 4] = [
 fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
     const MEMBER: u8 = 1;
     const TRUNK: u8 = 2;
-    const OPERATING: u8 = 4;
     let mut words = vec![0u32; rect.len()];
     // Each member cell's swarm, as an index into `swarms` plus one.
     let mut swarms = Vec::<SwarmId>::new();
     let mut swarm_of = vec![0u8; rect.len()];
     let mut kind_of = vec![0u8; rect.len()];
-    let mut roots = Vec::new();
     for member in members {
         let slot = match swarms.iter().position(|&swarm| swarm == member.swarm) {
             Some(slot) => slot,
@@ -426,25 +377,18 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
             }
         } as u8
             + 1;
-        let (trunk, live, root) = match member.kind {
-            MemberKind::Filament { live } => (true, live, false),
-            MemberKind::Root => (true, member.operational, true),
-            MemberKind::Other => (false, false, false),
+        let (trunk, live) = match member.kind {
+            MemberKind::Filament { live } => (true, live),
+            MemberKind::Other => (false, false),
         };
-        let operating = if member.operational { OPERATING } else { 0 };
         for &cell in &member.cells {
             let Some(index) = rect.index(cell) else {
                 continue;
             };
             swarm_of[index] = slot;
-            kind_of[index] = MEMBER | operating | if trunk { TRUNK } else { 0 };
-            if root {
-                roots.push(index);
-            }
+            kind_of[index] = MEMBER | if trunk { TRUNK } else { 0 };
             if trunk {
-                words[index] = Colour::of(member.swarm).slot()
-                    | if live { LIVE } else { 0 }
-                    | if root { ROOT } else { 0 };
+                words[index] = Colour::of(member.swarm).slot() | if live { LIVE } else { 0 };
             }
         }
     }
@@ -459,16 +403,20 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
         }
     }
 
-    // Path length from the Root through operating members, which carry its
-    // light as they carry its Power Network. Trunks it does not reach count on
-    // through every member, from the nearest reached cell or else from the
-    // first cell of their part, so that their threads still follow them.
+    // Path length along each connected part of trunks, counted through every
+    // member from the first cell of the part, so that threads follow it.
     let mut depth = vec![u32::MAX; rect.len()];
-    let spread = |queue: &mut VecDeque<usize>, depth: &mut [u32], through: u8| {
+    let mut queue = VecDeque::new();
+    for start in (0..rect.len()).filter(|&index| kind_of[index] & TRUNK != 0) {
+        if depth[start] != u32::MAX {
+            continue;
+        }
+        depth[start] = 0;
+        queue.push_back(start);
         while let Some(index) = queue.pop_front() {
             for (step, _) in STEPS {
                 if let Some(next) = neighbour(index, step)
-                    && kind_of[next] & through != 0
+                    && kind_of[next] & MEMBER != 0
                     && swarm_of[next] == swarm_of[index]
                     && depth[next] == u32::MAX
                 {
@@ -476,28 +424,6 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
                     queue.push_back(next);
                 }
             }
-        }
-    };
-    let mut queue = VecDeque::new();
-    roots.sort_unstable();
-    for root in roots {
-        if depth[root] == u32::MAX {
-            depth[root] = 0;
-            queue.push_back(root);
-            spread(&mut queue, &mut depth, OPERATING);
-        }
-    }
-    let mut reached = (0..rect.len())
-        .filter(|&index| depth[index] != u32::MAX)
-        .collect::<Vec<_>>();
-    reached.sort_by_key(|&index| depth[index]);
-    queue.extend(reached);
-    spread(&mut queue, &mut depth, MEMBER);
-    for start in (0..rect.len()).filter(|&index| kind_of[index] & TRUNK != 0) {
-        if depth[start] == u32::MAX {
-            depth[start] = 0;
-            queue.push_back(start);
-            spread(&mut queue, &mut depth, MEMBER);
         }
     }
     for (word, &steps) in words.iter_mut().zip(&depth) {
@@ -668,7 +594,6 @@ mod tests {
         Member {
             swarm,
             kind: MemberKind::Filament { live },
-            operational: true,
             cells: vec![IVec2::new(x, y)],
         }
     }
@@ -678,14 +603,9 @@ mod tests {
     }
 
     #[test]
-    fn trunks_join_adjacent_filaments_and_count_steps_from_the_root() {
+    fn trunks_join_adjacent_filaments_and_count_steps_from_the_first_cell() {
         let members = [
-            Member {
-                swarm: SwarmId::PLAYER,
-                kind: MemberKind::Root,
-                operational: true,
-                cells: vec![IVec2::new(0, 0)],
-            },
+            filament(SwarmId::PLAYER, 0, 0, true),
             filament(SwarmId::PLAYER, 1, 0, true),
             filament(SwarmId::PLAYER, 2, 0, true),
             filament(SwarmId::PLAYER, 2, 1, false),
@@ -693,8 +613,8 @@ mod tests {
         ];
         let field = GrowthField::build(map(), &GroundHistory::default(), &members);
 
-        let root = field.trunk_at(IVec2::new(0, 0)).unwrap();
-        assert!(root.root && root.live && root.depth == 0 && root.links == 1);
+        let first = field.trunk_at(IVec2::new(0, 0)).unwrap();
+        assert!(first.live && first.depth == 0 && first.links == 1);
         let joint = field.trunk_at(IVec2::new(2, 0)).unwrap();
         assert_eq!(
             (joint.depth, joint.links),
@@ -708,7 +628,6 @@ mod tests {
             Colour::Other
         );
         assert_eq!(field.trunk_at(IVec2::new(4, 0)), None);
-        assert_eq!(field.roots().len(), 1);
     }
 
     #[test]
@@ -743,68 +662,30 @@ mod tests {
     }
 
     #[test]
-    fn the_path_from_the_root_crosses_operating_members_alone() {
-        let station = |operational| Member {
+    fn the_path_length_counts_through_every_member_of_a_part() {
+        let facility = Member {
             swarm: SwarmId::PLAYER,
             kind: MemberKind::Other,
-            operational,
             cells: vec![IVec2::new(2, 0)],
         };
-        // From the Root east across a station to (3, 0), and around it.
-        let mut members = vec![
-            Member {
-                swarm: SwarmId::PLAYER,
-                kind: MemberKind::Root,
-                operational: true,
-                cells: vec![IVec2::ZERO],
-            },
-            station(true),
-        ];
+        let mut members = vec![facility];
         members.extend(
-            [(1, 0), (3, 0), (1, 1), (1, 2), (2, 2), (3, 2), (3, 1)]
+            [(0, 0), (1, 0), (3, 0), (6, 0), (7, 0)]
                 .map(|(x, y)| filament(SwarmId::PLAYER, x, y, true)),
         );
-        let depth = |members: &[Member], x, y| {
-            GrowthField::build(map(), &GroundHistory::default(), members)
-                .trunk_at(IVec2::new(x, y))
-                .unwrap()
-                .depth
-        };
-        assert_eq!(depth(&members, 3, 0), 3, "across the operating station");
-        assert_eq!(
-            GrowthField::build(map(), &GroundHistory::default(), &members)
-                .trunk_at(IVec2::new(2, 0)),
-            None,
-            "a station draws no trunk"
-        );
-
-        members[1] = station(false);
-        assert_eq!(depth(&members, 3, 0), 7, "around the station that stopped");
-
-        // Filaments that stopped operating, one beside the Root and two apart
-        // from everything.
-        let mut stopped =
-            [(0, 1), (6, 0), (7, 0)].map(|(x, y)| filament(SwarmId::PLAYER, x, y, false));
-        for filament in &mut stopped {
-            filament.operational = false;
-        }
-        members.extend(stopped);
-        assert_eq!(
-            depth(&members, 0, 1),
-            1,
-            "a stopped trunk counts on from the cells the Root reaches"
-        );
-        assert_eq!(
-            depth(&members, 7, 0),
-            depth(&members, 6, 0) + 1,
-            "a part apart from them still counts its steps"
-        );
-
-        members[0].operational = false;
         let field = GrowthField::build(map(), &GroundHistory::default(), &members);
-        let root = field.trunk_at(IVec2::ZERO).unwrap();
-        assert!(root.root && !root.live);
-        assert!(!field.roots()[0].operational);
+        let depth = |x, y| field.trunk_at(IVec2::new(x, y)).unwrap().depth;
+        assert_eq!(depth(3, 0), 3, "across the facility");
+        assert_eq!(
+            field.trunk_at(IVec2::new(2, 0)),
+            None,
+            "a facility draws no trunk"
+        );
+        assert_eq!(
+            depth(7, 0),
+            depth(6, 0) + 1,
+            "a part apart counts its own steps"
+        );
     }
 
     #[test]

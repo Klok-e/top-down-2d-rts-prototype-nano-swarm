@@ -7,10 +7,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, GatherAssignment, GatherQuotas, HaulPlugin, MaintenanceAssignment,
+        Cargo, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin, MaintenanceAssignment,
         MaintenancePlugin, MaintenanceProgress, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, PowerPlugin,
-        ProductionFacility, ProductionPlugin, Structure, SwarmId, configure_structure_paint,
+        PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
+        ProductionPlugin, Structure, SwarmId, configure_structure_paint,
     },
     tuning::Tuning,
 };
@@ -45,7 +45,7 @@ impl Fixture {
 
     fn with_app(mut app: App) -> Self {
         app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
-            PowerPlugin,
+            HeldGroundPlugin,
             MaintenancePlugin,
             PopulationDemandPlugin,
         ));

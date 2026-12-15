@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::IntentGrid,
     nanobot::{
-        CombatPlugin, Commitment, Health, HeldGroundBuff, NanobotSimulationSet, OwnerSwarm,
-        PlannedKind, PlannedStructure, PlannedStructureProgress, PowerPlugin, ResolvedCombatFact,
+        CombatPlugin, Commitment, Health, HeldGroundBuff, HeldGroundPlugin, NanobotSimulationSet,
+        OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureProgress, ResolvedCombatFact,
         Structure, StructureKind, Swarm, SwarmId, SwarmMember,
     },
     tuning::Tuning,
@@ -180,7 +180,7 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
 fn defender_on_live_ground() -> (App, Vec2) {
     let mut app = common::sim_app_with_combat();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(PowerPlugin);
+        .add_plugins(HeldGroundPlugin);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::hold_cell(&mut app, player, IVec2::ZERO);
     common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);

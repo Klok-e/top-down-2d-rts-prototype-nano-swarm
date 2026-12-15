@@ -3,7 +3,7 @@
 //! A Production Facility asks for a Sink Stockpile. Deposits take the sites
 //! beside it out of the planner's lattice, so the nearest site it can choose
 //! stands in the wall's passage, where a structure would cut the facility off
-//! from the Power Station beyond the wall. The scene spawns no plan: the picture
+//! from the structure beyond the wall. The scene spawns no plan: the picture
 //! shows the site the planner chose.
 use crate::harness::{
     TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities, hold_ground,
@@ -14,8 +14,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation,
-        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
+        NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
+        StrategicController, Structure, StructureKind, Swarm, SwarmId,
         construction_access::ConstructionAccess,
     },
     navigation::{AccessStatus, Obstacle},
@@ -148,8 +148,7 @@ fn prepare(world: &mut World) {
     let enemy = world
         .spawn((Swarm {}, SwarmId(2), Transform::default()))
         .id();
-    // The Root stands beside the facility, which joins its Power Network, and
-    // holds the cell.
+    // The Filaments stand beside the facility and hold the cell.
     hold_ground(world, friendly, IVec2::new(0, 3), &[]);
     let wall = Color::srgb(0.65, 0.25, 0.18);
     for (center, half, owner, color) in [
@@ -179,10 +178,16 @@ fn prepare(world: &mut World) {
                 .with_scale((half / 32.0).extend(1.0)),
         ));
     }
-    // The structure beyond the wall that the facility must stay connected to.
+    // The structure beyond the wall that the facility's passage leads to.
     let tuning = world.resource::<Tuning>().clone();
     world.spawn((
-        PowerStation::full(&tuning),
+        Stockpile {
+            kind: ResourceKind::Minerals,
+            amount: 0,
+            capacity: 20,
+            radius: 32.0,
+        },
+        StockpileRole::Source,
         Structure::with_tuning(StructureKind::Basic, &tuning),
         OwnerSwarm(friendly),
         Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),

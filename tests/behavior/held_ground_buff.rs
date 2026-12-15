@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Commitment, DefenderAttackCooldown, Health, HeldGround, HeldGroundBuff, PowerPlugin, Swarm,
-        SwarmId, SwarmMember, configure_structure_paint, nav_cell_center,
+        Commitment, DefenderAttackCooldown, Health, HeldGround, HeldGroundBuff, HeldGroundPlugin,
+        Swarm, SwarmId, SwarmMember, configure_structure_paint, nav_cell_center,
     },
 };
 
@@ -37,7 +37,7 @@ fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) 
 fn ground_app(with_filaments: bool) -> Ground {
     let mut app = common::sim_app_with_combat();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins(PowerPlugin);
+        .add_plugins(HeldGroundPlugin);
     configure_structure_paint(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = app.world_mut().spawn((Swarm {}, OPPONENT)).id();

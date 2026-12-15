@@ -172,7 +172,6 @@ pub fn population_demand_system(
     stockpiles: Query<&Stockpile>,
     structures: Query<&super::Structure>,
     facilities: Query<&super::ProductionFacility>,
-    stations: Query<&super::PowerStation>,
     plans: Query<&super::PlannedStructure>,
 ) {
     demand.desired.clear();
@@ -227,9 +226,6 @@ pub fn population_demand_system(
                             let room = facilities
                                 .get(sink)
                                 .map(|facility| facility.claimable_space(&tuning))
-                                .or_else(|_| {
-                                    stations.get(sink).map(super::PowerStation::free_space)
-                                })
                                 .or_else(|_| {
                                     plans
                                         .get(sink)

@@ -34,7 +34,6 @@ use crate::{
         logistics_leg::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
         },
-        power::PowerStation,
         work_access::WorkReachability,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
@@ -231,7 +230,6 @@ struct BotSnapshot {
 pub struct AllocationInputs<'w, 's> {
     grid: Res<'w, crate::intent::IntentGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
-    stations: Query<'w, 's, (&'static PowerStation, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
     travelling: TravellingWorkers<'w, 's>,
@@ -554,7 +552,6 @@ pub fn regional_allocation_acquisition_system(
     }
 
     let facilities = &terminal.facilities;
-    let stations = &terminal.stations;
 
     let mut claim_counts = BTreeMap::new();
     for lease in &active_leases {
@@ -581,7 +578,6 @@ pub fn regional_allocation_acquisition_system(
             let Some(terminal_transform) = facilities
                 .get(sink)
                 .map(|(_, transform)| transform)
-                .or_else(|_| stations.get(sink).map(|(_, transform)| transform))
                 .or_else(|_| planned.get(sink).map(|(_, _, transform, _)| transform))
                 .ok()
             else {
@@ -942,7 +938,6 @@ pub fn regional_allocation_acquisition_system(
                 rejected.map(|rejected| rejected.region),
                 &stockpiles,
                 facilities,
-                stations,
                 &planned,
                 &navigation,
                 &reserved_source,
@@ -1094,7 +1089,7 @@ pub fn regional_allocation_acquisition_system(
             decision.opportunity
         };
         if let OpportunityTarget::Haul { sink, .. } = work.target
-            && (facilities.contains(sink) || stations.contains(sink) || planned.contains(sink))
+            && (facilities.contains(sink) || planned.contains(sink))
         {
             terminal.ages.waiting.insert(sink, 0);
             terminal.ages.restart_route_waits.remove(&sink);
@@ -1167,7 +1162,7 @@ pub fn regional_allocation_acquisition_system(
     );
 }
 
-/// Base urgency of a startable production cycle or urgent Power Station refill.
+/// Base urgency of a startable production cycle.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
 
 /// Let background route estimates settle for a few allocation passes before
@@ -1221,7 +1216,6 @@ fn choose_terminal_logistics_work(
     rejected: Option<InteractionRegion>,
     stockpiles: &Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     facilities: &Query<(&ProductionFacility, &Transform)>,
-    stations: &Query<(&PowerStation, &Transform)>,
     planned: &PlannedSites,
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
@@ -1266,16 +1260,6 @@ fn choose_terminal_logistics_work(
                         cycle_cost: facility
                             .next_target
                             .map(|kind| tuning.production.cycle_cost(kind)),
-                    },
-                    transform,
-                )
-            } else if let Ok((station, transform)) = stations.get(sink) {
-                (
-                    PickupBuffer {
-                        role: DestinationRole::PowerStation,
-                        buffered: station.amount,
-                        capacity: station.capacity,
-                        cycle_cost: None,
                     },
                     transform,
                 )

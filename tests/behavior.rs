@@ -30,6 +30,8 @@ mod defender_staging;
 mod engaged_movement;
 #[path = "behavior/filament_planning.rs"]
 mod filament_planning;
+#[path = "behavior/filaments.rs"]
+mod filaments;
 #[path = "behavior/fixed_simulation.rs"]
 mod fixed_simulation;
 #[path = "behavior/full_source_stockpile.rs"]
@@ -82,8 +84,6 @@ mod physical_worker_gather;
 mod planned_structure;
 #[path = "behavior/population_demand.rs"]
 mod population_demand;
-#[path = "behavior/power.rs"]
-mod power;
 #[path = "behavior/production_facility.rs"]
 mod production_facility;
 #[path = "behavior/production_facility_planned.rs"]

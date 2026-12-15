@@ -130,7 +130,7 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
                     &access.snapshot(),
                     &grid,
                     SwarmId::PLAYER,
-                    PlannedKind::PowerStation,
+                    PlannedKind::SinkStockpile,
                     Vec2::new(252.0, 252.0),
                 )
             })
@@ -161,7 +161,7 @@ fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
         .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
             let layout = access.snapshot();
             let status = |swarm, position| {
-                access.placement_status(&layout, &grid, swarm, PlannedKind::PowerStation, position)
+                access.placement_status(&layout, &grid, swarm, PlannedKind::SinkStockpile, position)
             };
             (
                 status(SwarmId::PLAYER, Vec2::splat(252.0)),
@@ -175,9 +175,9 @@ fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
 
 fn assert_planner_waits_for_builder(kind: PlannedKind) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherAssignment, PopulationDemandPlugin, PowerPlugin, ProductionPressure, Structure,
-        StructureKind, SwarmMember, production_facility_auto_creation_system,
-        sink_stockpile_demand_system, source_stockpile_demand_system,
+        GatherAssignment, PopulationDemandPlugin, ProductionPressure, SwarmMember,
+        production_facility_auto_creation_system, sink_stockpile_demand_system,
+        source_stockpile_demand_system,
     };
     for swarm in [SwarmId::PLAYER, SwarmId(2)] {
         let mut app = common::sim_app();
@@ -231,17 +231,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
                 app.add_plugins(PopulationDemandPlugin)
                     .init_resource::<ProductionPressure>()
                     .add_systems(Update, production_facility_auto_creation_system);
-            }
-            PlannedKind::PowerStation => {
-                // A facility on live ground that no Filament can join plans a
-                // station beside it; the Root holds the cell.
-                let facility = common::spawn_facility_at(&mut app, owner, Vec2::splat(252.0));
-                app.world_mut()
-                    .entity_mut(facility)
-                    .insert(Structure::new(StructureKind::Basic));
-                common::spawn_filament(&mut app, owner, Vec2::splat(468.0));
-                common::claim_cells(&mut app, swarm, [IVec2::ZERO]);
-                app.add_plugins(PowerPlugin);
             }
             PlannedKind::Filament => unreachable!("Filaments never block movement"),
         }
@@ -299,11 +288,6 @@ fn sink_planner_waits_for_builder_access_for_both_swarms() {
 #[test]
 fn production_planner_waits_for_builder_access_for_both_swarms() {
     assert_planner_waits_for_builder(PlannedKind::ProductionFacility);
-}
-
-#[test]
-fn power_station_planner_waits_for_builder_access_for_both_swarms() {
-    assert_planner_waits_for_builder(PlannedKind::PowerStation);
 }
 
 #[test]

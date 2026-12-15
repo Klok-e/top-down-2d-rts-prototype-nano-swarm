@@ -917,14 +917,14 @@ mod tests {
             &layout,
             Entity::from_bits(1),
             SwarmId::PLAYER,
-            PlannedKind::PowerStation,
+            PlannedKind::SinkStockpile,
             &candidate,
         );
         layout.objects_mut().clear();
         assert!(sites.excludes(
             &layout,
             SwarmId::PLAYER,
-            PlannedKind::PowerStation,
+            PlannedKind::SinkStockpile,
             &candidate
         ));
         layout.objects_mut().push(structure(
@@ -937,7 +937,7 @@ mod tests {
         assert!(!sites.excludes(
             &layout,
             SwarmId::PLAYER,
-            PlannedKind::PowerStation,
+            PlannedKind::SinkStockpile,
             &candidate
         ));
     }

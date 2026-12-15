@@ -14,9 +14,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
-        MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
-        PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, SwarmId,
-        configure_structure_paint, world_to_cell,
+        HeldGroundPlugin, MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc,
+        PlannedStructurePlugin, PopulationDemandPlugin, ProductionPlugin, RegionalAllocationPlugin,
+        SwarmId, configure_structure_paint, world_to_cell,
     },
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
     scenario::spawn_selected_scenario,
@@ -57,7 +57,7 @@ fn spawn_sandbox(
 fn sandbox(wither_ticks: u32) -> App {
     let mut app = common::minimal_app();
     let (_, mut tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
-    tuning.power.wither_ticks = wither_ticks;
+    tuning.filament.wither_ticks = wither_ticks;
     app.insert_resource(tuning)
         .insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .add_plugins(TaskPoolPlugin::default())
@@ -71,7 +71,7 @@ fn sandbox(wither_ticks: u32) -> App {
             PlannedStructurePlugin,
             MaintenancePlugin,
             ProductionPlugin,
-            PowerPlugin,
+            HeldGroundPlugin,
             CombatPlugin,
             RegionalAllocationPlugin,
             PopulationDemandPlugin,

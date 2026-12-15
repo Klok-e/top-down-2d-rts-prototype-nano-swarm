@@ -1,4 +1,5 @@
-//! Offscreen power network, spectator HUD, and tactical overlay evidence.
+//! Offscreen held-ground scene: Filaments, a cut-off line run, the spectator
+//! HUD, and tactical overlay evidence.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -7,8 +8,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         ActiveFilaments, Filament, OwnerSwarm, PLANNED_LINE_ALPHA, PlannedKind, PlannedStructure,
-        PowerNetworks, PowerStation, ProductionFacility, StrategicController, Structure,
-        StructureKind, Swarm, SwarmId, nav_cell_center,
+        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
+        nav_cell_center,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tactical_overlay::{TacticalClusterKey, TacticalMarkerKind},
@@ -17,17 +18,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{TestContext, TestFlow};
 
-const POWERED_CONSUMER: IVec2 = IVec2::new(10, 2);
-const UNPOWERED_CONSUMER: IVec2 = IVec2::new(10, 7);
-const LONE_UNPOWERED_CONSUMER: IVec2 = IVec2::new(14, 6);
-
-#[derive(Resource)]
-struct Scene {
-    facility: Entity,
-    unpowered_facility: Entity,
-    powered: Entity,
-    unpowered: Entity,
-}
+const CONNECTED_FACILITY: IVec2 = IVec2::new(10, 2);
+const DISTANT_FACILITY: IVec2 = IVec2::new(10, 7);
+const LONE_FACILITY: IVec2 = IVec2::new(14, 6);
 
 fn focus_camera(world: &mut World, scale: f32) {
     let mut camera = world
@@ -110,16 +103,16 @@ fn setup_scene(world: &mut World) {
             .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
     }
 
-    // Lines east of the starting station connect a powered Production Facility.
+    // Lines east of the starting ground reach a Production Facility.
     for x in 6..=8 {
         spawn_line(world, owner, IVec2::new(x, 1));
     }
-    let powered = spawn_consumer(world, owner, POWERED_CONSUMER);
-    // A separate line run reaches another consumer with no Power Station.
+    spawn_consumer(world, owner, CONNECTED_FACILITY);
+    // A separate line run stands apart from the rest.
     for x in 7..=8 {
         spawn_line(world, owner, IVec2::new(x, 6));
     }
-    let unpowered = spawn_consumer(world, owner, UNPOWERED_CONSUMER);
+    spawn_consumer(world, owner, DISTANT_FACILITY);
     world.spawn((
         PlannedStructure::new(PlannedKind::Filament, IVec2::X).with_work_budget(u32::MAX),
         OwnerSwarm(owner),
@@ -127,38 +120,10 @@ fn setup_scene(world: &mut World) {
             .footprint_transform(nav_cell_center(IVec2::new(8, 0)).extend(GAMEPLAY_SPRITE_Z)),
         Visibility::default(),
     ));
-    let facility = world
-        .query_filtered::<(Entity, &OwnerSwarm), With<ProductionFacility>>()
-        .iter(world)
-        .find_map(|(entity, facility_owner)| (facility_owner.0 == owner).then_some(entity))
-        .expect("the default scenario has a home facility");
-    let unpowered_facility = spawn_consumer(world, owner, LONE_UNPOWERED_CONSUMER);
-    world.insert_resource(Scene {
-        facility,
-        unpowered_facility,
-        powered,
-        unpowered,
-    });
+    spawn_consumer(world, owner, LONE_FACILITY);
 }
 
 fn assert_scene(world: &mut World) {
-    let scene = world.resource::<Scene>();
-    let (facility, powered, unpowered) = (scene.facility, scene.powered, scene.unpowered);
-    let networks = world.resource::<PowerNetworks>();
-    assert!(
-        networks.is_powered(facility),
-        "the home facility is powered"
-    );
-    assert!(networks.is_powered(powered));
-    assert!(!networks.is_powered(unpowered));
-    assert!(!networks.is_powered(scene.unpowered_facility));
-    assert_eq!(
-        networks
-            .network_of(powered)
-            .map(|network| network.stations.len()),
-        Some(1),
-        "the starting station powers the facility through the line run"
-    );
     assert!(
         world
             .resource::<ActiveFilaments>()
@@ -167,43 +132,15 @@ fn assert_scene(world: &mut World) {
         "only planned Filaments are drawn as segments; completed ones are growth trunks"
     );
     assert!(world.resource::<ActiveFilaments>().iter().len() > 0);
-    assert!(
-        world
-            .query::<&PowerStation>()
-            .iter(world)
-            .any(|station| station.amount > 0)
-    );
-    assert_eq!(
-        world
-            .resource::<ActiveFilaments>()
-            .unpowered_consumers()
-            .len(),
-        2
-    );
-    let entries = world
+    let filaments = world
         .query::<(&TextSpan, &TextColor)>()
         .iter(world)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|(span, _)| span.0.contains("Station minerals: 40"))
-            .count(),
-        2
-    );
-    for (label, warning) in [
-        ("Facilities without power: 2", true),
-        ("Facilities without power: 0", false),
-    ] {
-        let (_, color) = entries
-            .iter()
-            .find(|(span, _)| span.0.contains(label))
-            .expect("both unpowered counts appear in the HUD");
-        assert_eq!(color.0 != Color::WHITE, warning);
-    }
+        .filter(|(span, _)| span.0.contains("Filaments:"))
+        .count();
+    assert_eq!(filaments, 2, "each swarm's HUD counts its Filaments");
 }
 
-pub fn power_network(ctx: &mut TestContext) -> TestFlow {
+pub fn held_ground_network(ctx: &mut TestContext) -> TestFlow {
     match ctx.frame {
         0 => {
             setup_scene(ctx.world);
@@ -213,7 +150,7 @@ pub fn power_network(ctx: &mut TestContext) -> TestFlow {
         1..12 => TestFlow::Continue,
         12 => {
             assert_scene(ctx.world);
-            TestFlow::Screenshot("power_network".into())
+            TestFlow::Screenshot("held_ground_network".into())
         }
         13 => {
             focus_camera(ctx.world, 8.0);
@@ -224,13 +161,11 @@ pub fn power_network(ctx: &mut TestContext) -> TestFlow {
                 ctx.world
                     .query::<(&TacticalClusterKey, &Visibility)>()
                     .iter(ctx.world)
-                    .any(
-                        |(key, visibility)| key.kind == TacticalMarkerKind::PowerStation
-                            && key.owner == SwarmId::PLAYER
-                            && *visibility != Visibility::Hidden
-                    )
+                    .any(|(key, visibility)| key.kind == TacticalMarkerKind::Facility
+                        && key.owner == SwarmId::PLAYER
+                        && *visibility != Visibility::Hidden)
             );
-            TestFlow::Screenshot("power_network_tactical".into())
+            TestFlow::Screenshot("held_ground_network_tactical".into())
         }
         _ => TestFlow::Exit,
     }

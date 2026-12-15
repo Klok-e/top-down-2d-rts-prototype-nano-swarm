@@ -72,16 +72,16 @@ class SweepTests(unittest.TestCase):
                 else:
                     self.assertNotIn("--policy", arguments)
 
-    def test_summaries_take_power_construction_totals_from_the_last_sample(self):
+    def test_summaries_take_construction_totals_from_the_last_sample(self):
         stats = {
             "summary": {"status": "completed", "termination_reason": "swarm_elimination",
                         "outcome": "swarm_0_wins"},
             "samples": [
-                {"swarms": [{"swarm": 0, "power_stations_built": 0, "filaments_built": 0}]},
+                {"swarms": [{"swarm": 0, "filaments_built": 0}]},
                 {"swarms": [
-                    {"swarm": 0, "elimination_seconds": None, "power_stations_built": 3,
+                    {"swarm": 0, "elimination_seconds": None,
                      "filaments_built": 14, "construction_minerals_spent": 31},
-                    {"swarm": 1, "elimination_seconds": 60, "power_stations_built": 1,
+                    {"swarm": 1, "elimination_seconds": 60,
                      "filaments_built": 5, "construction_minerals_spent": 12},
                 ]},
             ],
@@ -91,10 +91,9 @@ class SweepTests(unittest.TestCase):
             sweep.write_summaries([sweep.outcome_columns(stats)], output)
             with (output / "summary.csv").open() as file:
                 row = next(csv.DictReader(file))
-            for swarm, stations, lines in ((0, "3", "14"), (1, "1", "5")):
-                self.assertEqual(row[f"swarm_{swarm}_power_stations_built"], stations)
+            for swarm, lines in ((0, "14"), (1, "5")):
                 self.assertEqual(row[f"swarm_{swarm}_filaments_built"], lines)
-            self.assertIn("| 3 | 14 | 31 | 60 | 1 | 5 | 12 |",
+            self.assertIn("| 14 | 31 | 60 | 5 | 12 |",
                           (output / "summary.md").read_text())
 
 

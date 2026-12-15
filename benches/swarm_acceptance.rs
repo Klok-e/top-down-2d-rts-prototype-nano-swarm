@@ -12,8 +12,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
-        HeldGround, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
-        Objectives, OwnerSwarm, PlannedKind, PowerPlugin, RegionalAllocationPlugin,
+        HeldGround, HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet,
+        NanobotType, Objectives, OwnerSwarm, PlannedKind, RegionalAllocationPlugin,
         RegionalAllocationSet, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
         SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
         world_to_cell,
@@ -189,7 +189,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         .add_plugins(NanobotPlugin::default())
         .add_plugins(CombatPlugin)
         .add_plugins(RegionalAllocationPlugin)
-        .add_plugins((PowerPlugin, GrowthStatePlugin));
+        .add_plugins((HeldGroundPlugin, GrowthStatePlugin));
 
     match scenario {
         // The player's block holds every cell the Nanobots start in, so each
@@ -257,7 +257,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
-/// A Root and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
 /// from `corner`: one line along each row of cells, joined at alternate ends.
 fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
     let owner = app

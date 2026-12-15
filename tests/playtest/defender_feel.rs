@@ -11,9 +11,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, DefenderResponse, DirectMovementComponent, GatherPlugin, HaulPlugin, Health,
-        MaintenancePlugin, MatchOutcome, Nanobot, NanobotPlugin, NanobotType, OpponentSwarmIdAlloc,
-        OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructurePlugin, PopulationDemand,
-        PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin,
+        HeldGroundPlugin, MaintenancePlugin, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
+        OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructurePlugin,
+        PopulationDemand, PopulationDemandPlugin, ProductionPlugin, RegionalAllocationPlugin,
         StrategicControllerPlugin, Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState,
         SwarmId, SwarmMember, nanobot_death_cleanup_system, world_to_cell,
     },
@@ -71,7 +71,7 @@ fn default_headless_app() -> App {
         .add_plugins(MaintenancePlugin)
         .add_plugins(ProductionPlugin)
         .add_plugins(SwarmEliminationPlugin)
-        .add_plugins(PowerPlugin)
+        .add_plugins(HeldGroundPlugin)
         .add_plugins(CombatPlugin)
         .add_plugins(StrategicControllerPlugin)
         .add_plugins(RegionalAllocationPlugin)
@@ -580,7 +580,7 @@ fn spawn_runtime_front() -> (App, IVec2) {
     app.add_plugins(PopulationDemandPlugin);
     app.add_plugins(CombatPlugin);
     app.add_plugins(SwarmEliminationPlugin);
-    app.add_plugins(PowerPlugin);
+    app.add_plugins(HeldGroundPlugin);
     app.add_systems(FixedLast, nanobot_death_cleanup_system);
 
     let player_swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(PLAYER_CELL));
@@ -741,68 +741,24 @@ fn an_army_intruding_on_held_ground_meets_readable_combat() {
 }
 
 #[test]
-fn each_swarm_starts_with_a_full_station_powering_its_home_facility() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        EDGE_NEIGHBOURS, HeldGround, PowerNetworks, PowerStation, Structure, StructureKind,
-        footprint_cells,
-    };
+fn each_swarm_starts_with_its_home_facility_on_live_ground_and_no_power_station() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{HeldGround, ProductionFacility};
     let mut app = default_headless_app();
     app.update();
     let world = app.world_mut();
-    let stations = world
-        .query::<(Entity, &PowerStation, &OwnerSwarm, &Transform)>()
+    let facilities = world
+        .query::<(&ProductionFacility, &OwnerSwarm, &Transform)>()
         .iter(world)
-        .map(|(entity, station, owner, transform)| (entity, *station, owner.0, *transform))
+        .map(|(_, owner, transform)| (owner.0, *transform))
         .collect::<Vec<_>>();
-    assert_eq!(stations.len(), 2, "one starting station per swarm");
-    let tuning = world.resource::<Tuning>().clone();
-    for (station, state, owner, transform) in stations {
-        assert_eq!(state.amount, tuning.power.power_station_capacity);
+    assert_eq!(facilities.len(), 2, "one starting facility per swarm");
+    for (owner, transform) in facilities {
         let swarm = *world.get::<SwarmId>(owner).unwrap();
-        assert_eq!(
-            world.get::<Structure>(station).unwrap().kind,
-            StructureKind::Basic
-        );
         assert!(
             world
                 .resource::<HeldGround>()
                 .is_live_ground(world_to_cell(transform.translation.truncate()), swarm),
-            "starting Filaments hold the station's cell"
-        );
-        assert!(
-            world
-                .resource::<IntentGrid>()
-                .cell(world_to_cell(transform.translation.truncate()))
-                .unwrap()
-                .has_owned(IntentKind::Build, swarm),
-            "the station stands on its owner's authored Build paint"
-        );
-        let facility = world
-            .query::<(
-                Entity,
-                &OwnerSwarm,
-                &Transform,
-                &top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility,
-            )>()
-            .iter(world)
-            .find(|(_, facility_owner, ..)| facility_owner.0 == owner)
-            .map(|(entity, _, transform, _)| (entity, *transform))
-            .expect("each swarm has a home facility");
-        let facility_cells = footprint_cells(&facility.1).collect::<Vec<_>>();
-        assert!(
-            footprint_cells(&transform).any(|cell| EDGE_NEIGHBOURS
-                .iter()
-                .any(|step| facility_cells.contains(&(cell + *step)))),
-            "the station shares an edge with the home facility"
-        );
-        let networks = world.resource::<PowerNetworks>();
-        assert!(networks.is_powered(facility.0));
-        assert!(
-            networks
-                .network_of(facility.0)
-                .unwrap()
-                .stations
-                .contains(&station)
+            "starting Filaments hold the facility's cell"
         );
     }
 }

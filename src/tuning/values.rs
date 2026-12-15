@@ -145,10 +145,9 @@ tuning_schema! {
         source_stockpile_cost: u32 = 0 => ("Source Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         sink_stockpile_cost: u32 = 0 => ("Sink Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         production_facility_cost: u32 = 0 => ("Production Facility cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        power_station_cost: u32 = 0 => ("Power Station cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         filament_cost: u32 = 0 => ("Filament cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
     }
-    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, power_station_cost, filament_cost]
+    => ignore [power_station_cost] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, filament_cost]
     logistics: LogisticsTuning {
         deposit_work_positions: u32 = 2 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -198,17 +197,14 @@ tuning_schema! {
         held_defense_bonus: f32 = 0.5 => ("Held Ground defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
     }
     => ignore [] => added [held_attack_bonus, held_defense_bonus]
-    // Balance files from before the power network have no power section.
-    #[serde(default)]
-    power: PowerTuning {
-        power_station_capacity: u32 = 40 => ("Power Station capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
-        power_per_bot: f32 = 1.0 => ("Power per produced nanobot", "", 1.0, 0.5, 0.0, 1_000_000.0);
+    // Balance files from before Filaments held ground call this section `power`.
+    #[serde(default, alias = "power")]
+    filament: FilamentTuning {
         filament_work_ticks: u32 = 375 => ("Filament work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         filament_health: u32 = 100 => ("Filament health", "", 1.0, 1.0, 1.0, 1_000_000.0);
         wither_ticks: u32 = 3600 => ("Withering before removal", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
-        power_shortfall_ticks: u32 = 5400 => ("Shortfall window for another Power Station", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
     }
-    => ignore [root_health] => added [filament_health, wither_ticks, power_shortfall_ticks]
+    => ignore [root_health, power_station_capacity, power_per_bot, power_shortfall_ticks] => added [filament_health, wither_ticks]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

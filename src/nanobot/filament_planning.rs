@@ -1,8 +1,7 @@
-//! Plan Filaments into Growing Cells, and Power Stations for Production
-//! Facilities.
+//! Plan Filaments into Growing Cells.
 //!
-//! Planning sees built and planned structures together, so a member whose
-//! planned path or station is under construction is not planned for again.
+//! Planning sees built and planned Filaments together, so a cell whose path is
+//! under construction is not planned for again.
 //! Paths are the cheapest four-connected paths of free navigation cells, with
 //! the swarm's own Filaments free to reuse; a path's new Filaments are planned
 //! all at once. Each review, per swarm:
@@ -10,23 +9,16 @@
 //! - the Objective is kept while it is a candidate, or chosen among the
 //!   swarm's contested candidates; every candidate no other swarm holds is a
 //!   growing cell;
-//! - a group with a Production Facility on live ground and no station gets a
-//!   Power Station on the free Build cell beside it
-//!   nearest its center;
 //! - **Grow:** into each growing cell, oldest claim first, the swarm plans
 //!   the path from its live Filaments to the cell's growth point,
 //!   or failing that the reachable navigation cell in it nearest that point,
 //!   with new Filaments only in claimed cells it holds or is growing into.
 //!   All paths come from one shortest-path tree, so they share its branches,
-//!   and a growing cell its own Filaments already reach costs nothing;
-//! - a network that reached station capacity and then could not pay for a
-//!   member within `power_shortfall_ticks` gets another Power Station on the
-//!   free Build cell beside it nearest the swarm's Stockpiles.
+//!   and a growing cell its own Filaments already reach costs nothing.
 //!
-//! A swarm plans no Filament in a cell another swarm holds, and has at most
-//! one unfinished Power Station plan. Swarms are planned in id order and each
-//! plan of the review, Power Station or Filament, is occupied ground for every
-//! plan made after it.
+//! A swarm plans no Filament in a cell another swarm holds. Swarms are planned
+//! in id order and each plan of the review is occupied ground for every plan
+//! made after it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -37,35 +29,29 @@ use crate::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
-    navigation::{AccessStatus, CELL_WIDTH, Obstacle},
+    navigation::{CELL_WIDTH, Obstacle},
     resources::{ResourceDeposit, Stockpile},
-    structure_sprites::StructureSprites,
     terrain::RockFormation,
     tuning::{Tuning, elapsed_fixed_ticks},
 };
 
 use super::{
     Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-    PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Structure, SupportCondition,
-    Swarm, SwarmId, SwarmMember, Waves,
+    ProductionFacility, Structure, SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
     claims::{
         DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
         muster_cell, weighed_defenders,
     },
     components::Health,
-    construction_access::ConstructionAccess,
+    filament::{EDGE_NEIGHBOURS, footprint_cells, nav_cell_center},
     gather::world_to_cell,
-    placement::footprint_covered_by,
-    planned_visual_components,
-    power::{EDGE_NEIGHBOURS, connect, footprint_cells, nav_cell_center, shortfall_window},
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
-pub struct PowerPlanningInputs<'w, 's> {
-    structure_sprites: Res<'w, StructureSprites>,
+pub struct FilamentPlanningInputs<'w, 's> {
     swarms: Query<'w, 's, (Entity, &'static SwarmId), With<Swarm>>,
     structures: Query<
         'w,
@@ -76,18 +62,16 @@ pub struct PowerPlanningInputs<'w, 's> {
             Option<&'static OwnerSwarm>,
             Option<&'static PlannedStructure>,
             Option<&'static SupportCondition>,
-            (Has<ProductionFacility>, Has<PowerStation>, Has<Filament>),
+            Has<Filament>,
         ),
         Or<(
             With<PlannedStructure>,
             With<Structure>,
             With<Stockpile>,
             With<ProductionFacility>,
-            With<PowerStation>,
             With<Filament>,
         )>,
     >,
-    stockpiles: Query<'w, 's, (&'static Transform, &'static OwnerSwarm), With<Stockpile>>,
     deposits: Query<'w, 's, (&'static ResourceDeposit, &'static Transform)>,
     rocks: Query<'w, 's, (&'static RockFormation, &'static Transform)>,
     defenders: Query<
@@ -104,26 +88,16 @@ pub struct PowerPlanningInputs<'w, 's> {
 }
 
 #[derive(Default)]
-pub struct PowerPlanning {
+pub struct FilamentPlanning {
     last_review: Option<Duration>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NodeRole {
-    /// A Production Facility.
-    Consumer,
-    Station,
-    Line,
-}
-
-struct Node {
+/// A swarm's built or planned Filament.
+struct Line {
     entity: Entity,
-    role: NodeRole,
     /// Built, not planned.
     built: bool,
     cells: Vec<IVec2>,
-    center: Vec2,
-    half: Vec2,
 }
 
 /// The Intent Grid cell a navigation cell stands in.
@@ -380,13 +354,13 @@ fn mix(key: u64) -> u64 {
 }
 
 /// The navigation cells of the Filaments a swarm starts with, laid by the
-/// cheapest paths from the Root's footprint `root` into the centre of `link`,
+/// cheapest paths from the footprint `origin` into the centre of `link`,
 /// then from there into the centre of `deposit`, around `occupied` cells and
 /// `terrain`. `None` when either step finds no path.
 pub(crate) fn starting_filaments(
     occupied: &HashSet<IVec2>,
     terrain: &[Obstacle],
-    root: &[IVec2],
+    origin: &[IVec2],
     [home, link, deposit]: [IVec2; 3],
 ) -> Option<Vec<IVec2>> {
     let mut map = CellMap {
@@ -400,14 +374,14 @@ pub(crate) fn starting_filaments(
         new: &into_link,
         reuse: &into_link,
     };
-    let mut filaments = centre_path(&map, &rule, root, link)?;
+    let mut filaments = centre_path(&map, &rule, origin, link)?;
     map.own_lines.extend(filaments.iter().copied());
     let into_deposit = |cell| into_link(cell) || cell == deposit;
     let rule = PathRule {
         new: &into_deposit,
         reuse: &into_deposit,
     };
-    let start = root.iter().chain(&filaments).copied().collect::<Vec<_>>();
+    let start = origin.iter().chain(&filaments).copied().collect::<Vec<_>>();
     let onward = centre_path(&map, &rule, &start, deposit)?;
     filaments.extend(
         onward
@@ -484,53 +458,23 @@ fn candidates(
     found
 }
 
-/// Free Build cells edge-adjacent to `cells`, nearest `target` first, then in
-/// stable (y, x) order.
-fn station_sites(
-    map: &CellMap,
-    build: &dyn Fn(IVec2) -> bool,
-    cells: &[IVec2],
-    target: Vec2,
-) -> Vec<IVec2> {
-    let own: HashSet<IVec2> = cells.iter().copied().collect();
-    let mut sites = cells
-        .iter()
-        .flat_map(|cell| EDGE_NEIGHBOURS.iter().map(move |step| *cell + *step))
-        .filter(|cell| !own.contains(cell) && map.open(*cell) && build(*cell))
-        .collect::<Vec<_>>();
-    sites.sort_unstable_by(|a, b| {
-        nav_cell_center(*a)
-            .distance_squared(target)
-            .total_cmp(&nav_cell_center(*b).distance_squared(target))
-            .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
-    });
-    sites.dedup();
-    sites
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn power_auto_creation_system(
+pub fn filament_planning_system(
     mut commands: Commands,
-    access: ConstructionAccess,
-    inputs: PowerPlanningInputs,
+    inputs: FilamentPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
     (mut objectives, mut growing_cells): (Option<ResMut<Objectives>>, Option<ResMut<GrowingCells>>),
-    networks: Option<Res<PowerNetworks>>,
-    mut shortfalls: Option<ResMut<PowerShortfalls>>,
-    mut planning: Local<PowerPlanning>,
+    mut planning: Local<FilamentPlanning>,
 ) {
     let now = time.elapsed();
     if let Some(last_review) = planning.last_review {
         if now < last_review {
-            *planning = PowerPlanning::default();
+            *planning = FilamentPlanning::default();
         } else if now - last_review < REVIEW_PERIOD {
             return;
         }
     }
     planning.last_review = Some(now);
-    // Without held ground a site is admitted, as in every other rule of it.
-    let simulated = ground.is_some();
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
 
@@ -540,40 +484,25 @@ pub fn power_auto_creation_system(
             .map(|(_, &id)| id)
     };
     let mut occupied = HashSet::new();
-    let mut nodes = HashMap::<SwarmId, Vec<Node>>::new();
-    let mut station_plans = HashSet::<SwarmId>::new();
+    let mut lines = HashMap::<SwarmId, Vec<Line>>::new();
     let mut ordered = inputs.structures.iter().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, transform, owner, plan, condition, (facility, station, line)) in ordered {
+    for (entity, transform, owner, plan, condition, filament) in ordered {
         let cells = footprint_cells(transform).collect::<Vec<_>>();
         occupied.extend(cells.iter().copied());
         let Some(swarm) = swarm_of(owner) else {
             continue;
         };
-        let role = match plan.map(|plan| plan.kind) {
-            Some(PlannedKind::ProductionFacility) => NodeRole::Consumer,
-            Some(PlannedKind::PowerStation) => {
-                station_plans.insert(swarm);
-                NodeRole::Station
-            }
-            Some(PlannedKind::Filament) => NodeRole::Line,
+        match plan.map(|plan| plan.kind) {
+            Some(PlannedKind::Filament) => {}
             Some(_) => continue,
-            None if !condition.is_some_and(SupportCondition::is_operational) => continue,
-            None if station => NodeRole::Station,
-            None if line => NodeRole::Line,
-            None if facility => NodeRole::Consumer,
+            None if filament && condition.is_some_and(SupportCondition::is_operational) => {}
             None => continue,
-        };
-        let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
-            unreachable!("structures are rectangles")
-        };
-        nodes.entry(swarm).or_default().push(Node {
+        }
+        lines.entry(swarm).or_default().push(Line {
             entity,
-            role,
             built: plan.is_none(),
             cells,
-            center,
-            half,
         });
     }
     let terrain = inputs
@@ -589,11 +518,6 @@ pub fn power_auto_creation_system(
                 .map(|(rock, transform)| rock.obstacle(transform)),
         )
         .collect::<Vec<_>>();
-    let recent_shortfalls = shortfalls
-        .as_deref()
-        .zip(networks.as_deref())
-        .map(|(shortfalls, networks)| shortfalls.recent(networks, now, shortfall_window(&tuning)))
-        .unwrap_or_default();
     // Living Defenders by the cell they stand in and their swarm.
     let mut defended = DefendersByCell::new();
     for (transform, member, ..) in inputs
@@ -608,11 +532,10 @@ pub fn power_auto_creation_system(
 
     let mut swarms = inputs.swarms.iter().collect::<Vec<_>>();
     swarms.sort_unstable_by_key(|(_, id)| **id);
-    let mut layout = None;
     // Plans made earlier in this review, of every swarm planned so far.
     let mut planned = HashSet::new();
     for (owner, &swarm) in swarms {
-        let Some(nodes) = nodes.get(&swarm) else {
+        let Some(lines) = lines.get(&swarm) else {
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
             }
@@ -636,36 +559,19 @@ pub fn power_auto_creation_system(
         let held_by_other = |cell| ground.holder(cell).is_some_and(|holder| holder != swarm);
         let claimed_and_held = |cell| claimed(cell) && ground.is_held_by(cell, swarm);
         let reusable = |cell| claimed(cell) && !held_by_other(cell);
-        let build = |cell: IVec2| {
-            footprint_covered_by(
-                nav_cell_center(cell),
-                Vec2::splat(CELL_WIDTH / 2.0),
-                |zone| owned(zone, IntentKind::Build),
-            )
-        };
-        let shapes = nodes
-            .iter()
-            .map(|node| (swarm, node.cells.clone()))
-            .collect::<Vec<_>>();
-        let (components, count) = connect(&shapes);
-        let mut groups = vec![Vec::new(); count];
-        for (node, &component) in nodes.iter().zip(&components) {
-            groups[component].push(node);
-        }
         let mut map = CellMap {
             occupied: &occupied,
             planned: std::mem::take(&mut planned),
-            own_lines: nodes
+            own_lines: lines
                 .iter()
-                .filter(|node| node.role == NodeRole::Line)
-                .flat_map(|node| node.cells.iter().copied())
+                .flat_map(|line| line.cells.iter().copied())
                 .collect(),
             terrain: &terrain,
         };
-        let live_start = nodes
+        let live_start = lines
             .iter()
-            .filter(|node| node.built && node.role == NodeRole::Line && ground.is_live(node.entity))
-            .flat_map(|node| node.cells.iter().copied())
+            .filter(|line| line.built && ground.is_live(line.entity))
+            .flat_map(|line| line.cells.iter().copied())
             .collect::<Vec<_>>();
         let held_rule = PathRule {
             new: &claimed_and_held,
@@ -741,46 +647,6 @@ pub fn power_auto_creation_system(
             growing_cells.set(swarm, growing.clone());
         }
 
-        let mut station_planned = station_plans.contains(&swarm);
-        for group in &groups {
-            let cells = group
-                .iter()
-                .flat_map(|node| node.cells.iter().copied())
-                .collect::<Vec<_>>();
-            if station_planned || group.iter().any(|node| node.role == NodeRole::Station) {
-                continue;
-            }
-            let Some(consumer) = group.iter().find(|node| {
-                node.role == NodeRole::Consumer
-                    && footprint_covered_by(node.center, node.half, |cell| {
-                        ground.is_live_ground(cell, swarm)
-                    })
-            }) else {
-                continue;
-            };
-            let mut sites = station_sites(&map, &build, &cells, consumer.center);
-            sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
-            let layout = layout.get_or_insert_with(|| access.snapshot());
-            match first_accepted(&access, layout, &grid, swarm, &sites) {
-                SiteChoice::Accepted(cell) => {
-                    station_planned = true;
-                    spawn_station_plan(
-                        &mut commands,
-                        &inputs,
-                        &mut map,
-                        owner,
-                        cell,
-                        &tuning,
-                        layout,
-                        swarm,
-                    );
-                }
-                // The best site is still being checked; later members wait.
-                SiteChoice::Pending => station_planned = true,
-                SiteChoice::None => {}
-            }
-        }
-
         if !growing.is_empty() {
             let growing_set = growing.iter().copied().collect::<HashSet<_>>();
             let grow = |cell| {
@@ -819,122 +685,8 @@ pub fn power_auto_creation_system(
             }
         }
 
-        // Only a shortfall after reaching capacity calls for another station.
-        if let (false, Some(networks)) = (station_planned, networks.as_deref()) {
-            let mut tried = HashSet::new();
-            let stockpiles = inputs
-                .stockpiles
-                .iter()
-                .filter(|(_, stockpile_owner)| stockpile_owner.0 == owner)
-                .map(|(transform, _)| transform.translation.truncate())
-                .collect::<Vec<_>>();
-            for network in recent_shortfalls
-                .iter()
-                .filter_map(|member| networks.network_of(*member))
-            {
-                if network.swarm != swarm || !tried.insert(network.members[0]) {
-                    continue;
-                }
-                let fallback = nodes
-                    .iter()
-                    .find(|node| network.members.contains(&node.entity))
-                    .map_or(Vec2::ZERO, |node| node.center);
-                let cells = nodes
-                    .iter()
-                    .filter(|node| network.members.contains(&node.entity))
-                    .flat_map(|node| node.cells.iter().copied())
-                    .collect::<Vec<_>>();
-                let mut sites = station_sites(&map, &build, &cells, fallback);
-                sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
-                if !stockpiles.is_empty() {
-                    let nearest = |cell: &IVec2| {
-                        stockpiles
-                            .iter()
-                            .map(|stockpile| stockpile.distance_squared(nav_cell_center(*cell)))
-                            .fold(f32::INFINITY, f32::min)
-                    };
-                    sites.sort_by(|a, b| {
-                        nearest(a)
-                            .total_cmp(&nearest(b))
-                            .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
-                    });
-                }
-                let layout = layout.get_or_insert_with(|| access.snapshot());
-                match first_accepted(&access, layout, &grid, swarm, &sites) {
-                    SiteChoice::Accepted(cell) => {
-                        spawn_station_plan(
-                            &mut commands,
-                            &inputs,
-                            &mut map,
-                            owner,
-                            cell,
-                            &tuning,
-                            layout,
-                            swarm,
-                        );
-                        if let Some(shortfalls) = shortfalls.as_deref_mut() {
-                            shortfalls.forget_network(network);
-                        }
-                        break;
-                    }
-                    SiteChoice::Pending => break,
-                    SiteChoice::None => {}
-                }
-            }
-        }
         planned = map.planned;
     }
-}
-
-/// Whether a Power Station on navigation `cell` stands only on `swarm`'s live
-/// ground.
-fn station_on_live_ground(
-    ground: &HeldGround,
-    simulated: bool,
-    swarm: SwarmId,
-    cell: IVec2,
-) -> bool {
-    if !simulated {
-        return true;
-    }
-    let footprint =
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0));
-    let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
-        unreachable!("a structure footprint is a rectangle");
-    };
-    footprint_covered_by(center, half, |zone| ground.is_live_ground(zone, swarm))
-}
-
-enum SiteChoice {
-    Accepted(IVec2),
-    /// A better site's construction access is still being checked.
-    Pending,
-    None,
-}
-
-/// The first site whose construction access is accepted. A site still being
-/// checked stops the search so a later, worse site cannot win meanwhile.
-fn first_accepted(
-    access: &ConstructionAccess,
-    layout: &super::construction_access::AccessLayout,
-    grid: &IntentGrid,
-    swarm: SwarmId,
-    sites: &[IVec2],
-) -> SiteChoice {
-    for &cell in sites {
-        match access.placement_status(
-            layout,
-            grid,
-            swarm,
-            PlannedKind::PowerStation,
-            nav_cell_center(cell),
-        ) {
-            AccessStatus::Accepted => return SiteChoice::Accepted(cell),
-            AccessStatus::Rejected => {}
-            AccessStatus::Pending => return SiteChoice::Pending,
-        }
-    }
-    SiteChoice::None
 }
 
 fn spawn_line_plan(commands: &mut Commands, owner: Entity, cell: IVec2, tuning: &Tuning) {
@@ -950,32 +702,6 @@ fn spawn_line_plan(commands: &mut Commands, owner: Entity, cell: IVec2, tuning: 
         transform,
         Visibility::default(),
     ));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_station_plan(
-    commands: &mut Commands,
-    inputs: &PowerPlanningInputs,
-    map: &mut CellMap,
-    owner: Entity,
-    cell: IVec2,
-    tuning: &Tuning,
-    layout: &mut super::construction_access::AccessLayout,
-    swarm: SwarmId,
-) {
-    let position = nav_cell_center(cell);
-    commands.spawn((
-        PlannedStructure::with_tuning(PlannedKind::PowerStation, world_to_cell(position), tuning),
-        OwnerSwarm(owner),
-        planned_visual_components(
-            PlannedKind::PowerStation,
-            &inputs.structure_sprites,
-            position,
-        ),
-    ));
-    let footprint = PlannedKind::PowerStation.footprint_transform(position.extend(0.0));
-    map.planned.extend(footprint_cells(&footprint));
-    layout.reserve(swarm, footprint);
 }
 
 #[cfg(test)]
@@ -1039,22 +765,6 @@ mod tests {
             reuse: &east,
         };
         assert_eq!(map.step_cost(&rule, cell), Some(1));
-    }
-
-    #[test]
-    fn station_sites_are_free_build_neighbours_nearest_the_target() {
-        let occupied = [IVec2::new(1, 1), IVec2::new(2, 1)].into_iter().collect();
-        let map = map_with(&occupied, &[]);
-        let build = |cell: IVec2| cell.y < 7;
-        let sites = station_sites(
-            &map,
-            &build,
-            &[IVec2::new(1, 1)],
-            nav_cell_center(IVec2::new(1, 3)),
-        );
-        assert_eq!(sites[0], IVec2::new(1, 2));
-        assert!(!sites.contains(&IVec2::new(2, 1)));
-        assert_eq!(sites.len(), 3);
     }
 
     #[test]

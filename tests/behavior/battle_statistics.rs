@@ -926,11 +926,10 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
 fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapses() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{
-            Cargo, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
-            Structure, StructureKind, structure_degradation_system,
+            Cargo, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, Structure,
+            StructureKind, structure_degradation_system,
         },
         resources::{ResourceKind, ResourceLedger},
-        tuning::Tuning,
     };
 
     let mut app = common::minimal_app();
@@ -949,29 +948,24 @@ fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapse
     let mut facility = ProductionFacility::new();
     facility.input_amount = 12;
     world.spawn((facility, owner));
-    world.spawn((
-        PowerStation {
-            amount: 7,
-            ..PowerStation::with_tuning(&Tuning::default())
-        },
-        owner,
-    ));
     let mut plan =
         PlannedStructure::new(PlannedKind::ProductionFacility, IVec2::ZERO).with_mineral_cost(10);
     plan.receive_minerals(6);
     world.spawn((plan, owner));
     world
         .resource_mut::<ResourceLedger>()
-        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 68);
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 61);
 
     let columns = ["unspent_minerals"];
     for _ in 0..60 {
         app.update();
     }
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [68.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [61.0]);
 
     let world = app.world_mut();
-    let maintenance = &world.resource::<Tuning>().maintenance;
+    let maintenance = &world
+        .resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .maintenance;
     let condition = Structure {
         kind: StructureKind::Basic,
         health: 1,
@@ -985,7 +979,7 @@ fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapse
         app.update();
     }
     assert!(app.world().get_entity(stockpile).is_err());
-    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [28.0]);
+    assert_eq!(latest_stat_columns(&mut app, 0, &columns), [21.0]);
 }
 
 fn advance(app: &mut App, ticks: usize) {
@@ -1266,12 +1260,11 @@ fn battle_samples_record_the_gather_quota_inputs() {
         .spawn((facility, owner, Transform::from_xyz(-300.0, 0.0, 0.0)));
     advance(&mut app, 60);
 
-    // One facility at default tuning spends 40 minerals and one of power per
-    // 10 s cycle.
+    // One facility at default tuning spends 40 minerals per 10 s cycle.
     let tuning = Tuning::default();
     let row = latest_row(&mut app, 0);
-    assert!((row["spending_capacity"].as_f64().unwrap() - 4.1).abs() < 1e-5);
-    assert_eq!(row["reserve_target"], 41);
+    assert!((row["spending_capacity"].as_f64().unwrap() - 4.0).abs() < 1e-5);
+    assert_eq!(row["reserve_target"], 40);
     // The stockpile is 600 units from the facility, a delivery longer than
     // the reserve horizon at default tuning, so it counts in part.
     let weighted = (30.0 * reserve_weight(&tuning, Some(600.0))).round() as u64;
@@ -1286,14 +1279,12 @@ fn battle_samples_record_the_gather_quota_inputs() {
 }
 
 #[test]
-fn power_samples_count_status_and_cumulative_unpowered_time_per_owner() {
+fn samples_count_production_facilities_per_owner() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        OwnerSwarm, PlannedKind, PowerPlugin, PowerStation, ProductionFacility, Structure,
-        StructureKind, nav_cell_center,
+        OwnerSwarm, PlannedKind, ProductionFacility, Structure, StructureKind, nav_cell_center,
     };
 
     let mut app = common::minimal_app();
-    app.add_plugins(PowerPlugin);
     record_battle(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
@@ -1309,62 +1300,16 @@ fn power_samples_count_status_and_cumulative_unpowered_time_per_owner() {
             ))
             .id()
     };
-    let powered_cell = IVec2::new(3, 30);
-    let powered = facility(&mut app, powered_cell, player);
-    common::spawn_power_station(
-        &mut app,
-        player,
-        nav_cell_center(powered_cell) + Vec2::X * 144.0,
-        5,
-    );
-    let unpowered_cell = IVec2::new(8, 30);
-    facility(&mut app, unpowered_cell, player);
-    let station = common::spawn_power_station(
-        &mut app,
-        player,
-        nav_cell_center(unpowered_cell) + Vec2::X * 144.0,
-        0,
-    );
-    let suspended_cell = IVec2::new(13, 30);
-    let suspended = facility(&mut app, suspended_cell, player);
-    common::spawn_power_station(
-        &mut app,
-        player,
-        nav_cell_center(suspended_cell) + Vec2::X * 144.0,
-        100,
-    );
-    app.world_mut()
-        .get_mut::<Structure>(suspended)
-        .unwrap()
-        .paint_suspended = true;
-    let enemy_cell = IVec2::new(3, 40);
-    facility(&mut app, enemy_cell, opponent);
-    common::spawn_power_station(
-        &mut app,
-        opponent,
-        nav_cell_center(enemy_cell) + Vec2::X * 144.0,
-        1,
-    );
+    facility(&mut app, IVec2::new(3, 30), player);
+    facility(&mut app, IVec2::new(8, 30), player);
+    facility(&mut app, IVec2::new(3, 40), opponent);
     advance(&mut app, 120);
 
-    let row = latest_row(&mut app, 0);
-    assert_eq!(row["powered_production_facilities"], 1);
-    assert_eq!(row["unpowered_production_facilities"], 2);
-    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 4.0).abs() < 1e-6);
-    let other = latest_row(&mut app, u64::from(enemy.0));
-    assert_eq!(other["unpowered_facility_seconds"].as_f64(), Some(0.0));
-    assert!(app.world().get::<PowerStation>(station).is_some());
-    assert!(app.world().get::<ProductionFacility>(powered).is_some());
-
-    app.world_mut()
-        .get_mut::<PowerStation>(station)
-        .unwrap()
-        .amount = 5;
-    advance(&mut app, 60);
-    let row = latest_row(&mut app, 0);
-    assert_eq!(row["powered_production_facilities"], 2);
-    assert_eq!(row["unpowered_production_facilities"], 1);
-    assert!((row["unpowered_facility_seconds"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+    assert_eq!(latest_row(&mut app, 0)["production_facilities"], 2);
+    assert_eq!(
+        latest_row(&mut app, u64::from(enemy.0))["production_facilities"],
+        1
+    );
 }
 
 #[test]
@@ -1420,13 +1365,6 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
         enemy,
         opponent,
     );
-    ready_plan(
-        &mut app,
-        PlannedKind::PowerStation,
-        IVec2::new(2, 2),
-        enemy,
-        opponent,
-    );
 
     for _ in 0..240 {
         app.update();
@@ -1434,7 +1372,6 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
     assert!(app.world().get_entity(cancelled).is_err());
 
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["power_stations_built"], 0);
     assert_eq!(row["filaments_built"], 0);
     assert_eq!(row["structures_built"], 0);
     let row = latest_row(&mut app, u64::from(enemy.0));
@@ -1443,21 +1380,8 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
         "clear site did not activate: {:?}; {row}",
         app.world().get::<StructureClearing>(completed),
     );
-    assert_eq!(row["power_stations_built"], 1);
     assert_eq!(row["filaments_built"], 1);
-    assert_eq!(row["structures_built"], 2);
-}
-
-#[test]
-fn power_samples_share_the_no_plugin_power_fallback() {
-    let mut app = common::minimal_app();
-    record_battle(&mut app);
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::spawn_home(&mut app, swarm);
-    advance(&mut app, 60);
-    let row = latest_row(&mut app, 0);
-    assert_eq!(row["powered_production_facilities"], 1);
-    assert_eq!(row["unpowered_facility_seconds"].as_f64(), Some(0.0));
+    assert_eq!(row["structures_built"], 1);
 }
 
 #[test]
@@ -1485,11 +1409,11 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
         intent::{IntentGrid, IntentKind},
-        nanobot::{GarrisonPost, PowerPlugin, nav_cell_center},
+        nanobot::{GarrisonPost, HeldGroundPlugin, nav_cell_center},
     };
 
     let mut app = common::minimal_app();
-    app.add_plugins(PowerPlugin);
+    app.add_plugins(HeldGroundPlugin);
     record_battle(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);

@@ -10,10 +10,10 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use super::PlannedStructure;
 use super::build::StructureKind;
 use super::components::{Swarm, SwarmId};
+use super::filament::{EDGE_NEIGHBOURS, Filament};
 use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
 use super::placement::footprint_intent_cells;
-use super::power::{EDGE_NEIGHBOURS, Filament};
 use super::production::OwnerSwarm;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::navigation::Obstacle;
@@ -108,8 +108,8 @@ impl HeldGround {
 }
 
 /// What the rules of building and gathering ask of held ground. Where held
-/// ground is not simulated (an app without the Power Plugin) every rule
-/// admits, as power rules do without Power Networks.
+/// ground is not simulated (an app without the Held Ground Plugin) every rule
+/// admits.
 #[derive(SystemParam)]
 pub struct HeldGroundRules<'w> {
     ground: Option<Res<'w, HeldGround>>,
@@ -199,11 +199,6 @@ pub(crate) fn publish_held_ground(world: &mut World) {
         return;
     }
     world.flush();
-    if world.contains_resource::<super::PowerNetworks>() {
-        world
-            .run_system_cached(super::power::power_network_system)
-            .expect("power networks publish");
-    }
     world
         .run_system_cached(held_ground_system)
         .expect("held ground publishes");
@@ -387,7 +382,7 @@ pub(crate) fn held_ground_system(
             };
             if !filament_is_live(&next_cells, transform, swarm, condition)
                 && ground.withering.get(&entity).map_or(1, |ticks| ticks + 1)
-                    >= tuning.power.wither_ticks
+                    >= tuning.filament.wither_ticks
                 && removed.insert(entity)
             {
                 commands.entity(entity).despawn();
@@ -427,6 +422,62 @@ pub(crate) fn held_ground_system(
         *cells = next_cells;
         *live = next_live;
         ground.set_changed();
+    }
+}
+
+/// Ordering point at the end of each fixed tick: held ground includes the
+/// tick's completed, destroyed and collapsed structures.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HeldGroundSet;
+
+/// Held ground, the Objective and Growing Cells, and the Filament planning
+/// that grows the ground.
+pub struct HeldGroundPlugin;
+
+impl Plugin for HeldGroundPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Tuning>()
+            .init_resource::<HeldGround>()
+            .init_resource::<super::Objectives>()
+            .init_resource::<super::GrowingCells>()
+            .add_systems(
+                FixedLast,
+                (
+                    held_ground_system,
+                    super::structure_lifecycle::remove_displaced_filaments_system,
+                    super::held_ground_buff::held_ground_buff_system,
+                    ApplyDeferred,
+                )
+                    .chain()
+                    .in_set(HeldGroundSet)
+                    .after(super::cargo::nanobot_death_cleanup_system)
+                    .before(super::SwarmEliminationSet),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    super::held_ground_buff::held_ground_buff_system,
+                    ApplyDeferred,
+                )
+                    .chain()
+                    .after(super::NanobotSimulationSet::Movement)
+                    .after(super::structure_lifecycle::StructurePaintSet)
+                    .before(super::NanobotSimulationSet::Combat),
+            )
+            // Maintenance sees which Filaments this tick's claim edits cut off.
+            .add_systems(
+                FixedUpdate,
+                refresh_withering_system
+                    .after(super::structure_lifecycle::StructurePaintSet)
+                    .before(super::NanobotSimulationSet::Maintenance),
+            )
+            // Plans exist before planned-structure work reads them.
+            .add_systems(
+                FixedUpdate,
+                super::filament_planning_system
+                    .after(super::RegionalAllocationSet::Acquire)
+                    .before(super::structure_lifecycle::worker_planned_structure_work_system),
+            );
     }
 }
 

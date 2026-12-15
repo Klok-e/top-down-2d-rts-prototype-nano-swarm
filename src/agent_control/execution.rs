@@ -8,8 +8,8 @@ use crate::{
         DefenderResponse, DirectMovementComponent, ExtractProgress, Filament, GatherAssignment,
         HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
         MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
-        Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
+        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure, SwarmId,
+        SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -97,7 +97,6 @@ fn planned_kind(kind: PlannedKind) -> &'static str {
         PlannedKind::SourceStockpile => "source_stockpile",
         PlannedKind::SinkStockpile => "sink_stockpile",
         PlannedKind::ProductionFacility => "production_facility",
-        PlannedKind::PowerStation => "power_station",
         PlannedKind::Filament => "filament",
     }
 }
@@ -230,7 +229,6 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
     let (total, entities) = {
         let mut query = world.query_filtered::<Entity, Or<(
             With<Structure>,
-            With<PowerStation>,
             With<Filament>,
             With<Stockpile>,
             With<ProductionFacility>,
@@ -244,16 +242,13 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
         .map(|entity| {
             let entity_ref = world.entity(entity);
             let structure = entity_ref.get::<Structure>();
-            let station = entity_ref.get::<PowerStation>();
             let line = entity_ref.contains::<Filament>();
             let stockpile = entity_ref.get::<Stockpile>();
             let facility = entity_ref.get::<ProductionFacility>();
             let build_site = entity_ref.get::<BuildSite>();
             let planned = entity_ref.get::<PlannedStructure>();
             let owner = entity_ref.get::<OwnerSwarm>();
-            let kind = if station.is_some() {
-                "power_station"
-            } else if line {
+            let kind = if line {
                 "filament"
             } else if stockpile.is_some() {
                 "stockpile"
@@ -278,21 +273,6 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                     "max": structure.kind.max_health(world.resource::<crate::tuning::Tuning>()),
                 })),
                 "maintenance_age_ticks": structure.map(|structure| structure.ticks_since_maintained),
-                "power_station": station.map(|station| serde_json::json!({
-                    "kind": resource_kind(station.kind),
-                    "amount": station.amount,
-                    "capacity": station.capacity,
-                    "mineral_credit": station.mineral_credit,
-                })),
-                "powered": (station.is_some()
-                    || line
-                    || facility.is_some())
-                .then(|| {
-                    crate::nanobot::is_powered(
-                            world.get_resource::<crate::nanobot::PowerNetworks>(),
-                            entity,
-                        )
-                }),
                 "stockpile": stockpile.map(|stockpile| serde_json::json!({
                     "kind": resource_kind(stockpile.kind),
                     "amount": stockpile.amount,

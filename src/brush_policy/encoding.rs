@@ -202,8 +202,6 @@ struct Totals {
     strength: f32,
     available: f32,
     structures: [u32; StructureKind::COUNT],
-    /// Minerals in built Power Stations.
-    power: u32,
     plans: u32,
     /// Cells with the swarm's paint, counted only for the observing swarm.
     tiles: u32,
@@ -449,9 +447,6 @@ impl Encoder {
                 total.plans += 1;
             } else {
                 total.structures[structure.kind as usize] += 1;
-                if structure.kind == StructureKind::PowerStation {
-                    total.power += structure.minerals;
-                }
             }
             let Some(index) = self.index_at(structure.center) else {
                 continue;
@@ -469,9 +464,6 @@ impl Encoder {
                     root(structure.minerals as f32, 400.0),
                 );
                 input.lower(planes.condition, index, share(structure.condition));
-                if !structure.powered {
-                    input.set(planes.unpowered, index, 255);
-                }
             }
         }
         for (plane, lines) in [Plane::OwnLine, Plane::HostileLine].into_iter().zip(&lines) {
@@ -563,7 +555,6 @@ struct StructurePlanes {
     kind: Plane,
     minerals: Plane,
     condition: Plane,
-    unpowered: Plane,
 }
 
 fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
@@ -573,14 +564,12 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Facility => Plane::OwnFacility,
             StructureKind::Source => Plane::OwnSource,
             StructureKind::Sink => Plane::OwnSink,
-            StructureKind::PowerStation => Plane::OwnStation,
             StructureKind::Filament => Plane::OwnLine,
         };
         StructurePlanes {
             kind,
             minerals: Plane::OwnMinerals,
             condition: Plane::OwnCondition,
-            unpowered: Plane::OwnUnpowered,
         }
     } else {
         let kind = match structure.kind {
@@ -588,14 +577,12 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Facility => Plane::HostileFacility,
             StructureKind::Source => Plane::HostileSource,
             StructureKind::Sink => Plane::HostileSink,
-            StructureKind::PowerStation => Plane::HostileStation,
             StructureKind::Filament => Plane::HostileLine,
         };
         StructurePlanes {
             kind,
             minerals: Plane::HostileMinerals,
             condition: Plane::HostileCondition,
-            unpowered: Plane::HostileUnpowered,
         }
     }
 }
@@ -671,15 +658,14 @@ fn encode_scalars(
                 32.0,
             ),
             log(total.structures[StructureKind::Sink as usize] as f32, 32.0),
-            log(
-                total.structures[StructureKind::PowerStation as usize] as f32,
-                32.0,
-            ),
+            // Power Stations no longer exist; the retired input reads zero.
+            0,
             log(
                 total.structures[StructureKind::Filament as usize] as f32,
                 256.0,
             ),
-            log(total.power as f32, 400.0),
+            // The retired power input reads zero.
+            0,
             log(total.plans as f32, 32.0),
         ];
         input.scalars_from(first, &values);

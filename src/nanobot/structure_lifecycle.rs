@@ -6,8 +6,7 @@ use std::collections::HashSet;
 
 use super::{
     Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules, InteractionRegion,
-    Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
-    SwarmMember,
+    Nanobot, NanobotType, OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
     gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
@@ -63,20 +62,19 @@ fn reconcile_structure_paint_system(
             Option<&mut Structure>,
             Has<ProductionFacility>,
             Option<&StockpileRole>,
-            (Has<PowerStation>, Has<Filament>),
+            Has<Filament>,
         ),
         Or<(
             With<PlannedStructure>,
             With<ProductionFacility>,
             With<Stockpile>,
-            With<PowerStation>,
             With<Filament>,
         )>,
     >,
     workers: ConstructionWorkers,
 ) {
     let mut cancelled = HashSet::new();
-    for (entity, transform, owner, plan, condition, facility, stockpile_role, (station, line)) in
+    for (entity, transform, owner, plan, condition, facility, stockpile_role, line) in
         &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
@@ -86,8 +84,6 @@ fn reconcile_structure_paint_system(
             plan.kind
         } else if facility {
             PlannedKind::ProductionFacility
-        } else if station {
-            PlannedKind::PowerStation
         } else if line {
             PlannedKind::Filament
         } else if stockpile_role == Some(&StockpileRole::Sink) {
@@ -508,9 +504,6 @@ fn complete_plan(
             counters.record(swarm, BattleEvent::FilamentBuilt);
         } else {
             counters.record(swarm, BattleEvent::StructureBuilt);
-        }
-        if plan.kind == PlannedKind::PowerStation {
-            counters.record(swarm, BattleEvent::PowerStationBuilt);
         }
         counters.record(swarm, BattleEvent::ConstructionSpent(plan.minerals()));
     }
@@ -1002,11 +995,6 @@ fn promote_planned_to_completion(
             // it and a hauler cannot pick it as a
             // stockpile source/sink.
             commands.entity(planned_entity).insert((facility, visual));
-        }
-        PlannedKind::PowerStation => {
-            commands
-                .entity(planned_entity)
-                .insert((PowerStation::with_tuning(tuning), visual));
         }
         PlannedKind::Filament => unreachable!("handled above"),
     }

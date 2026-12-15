@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    OpponentSwarm, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
-    Swarm, SwarmId, swarm_presentation_color,
+    OpponentSwarm, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, Swarm, SwarmId,
+    swarm_presentation_color,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::scenario::{clamp_to_map, map_bounds};
@@ -58,14 +58,10 @@ pub enum TacticalMarkerKind {
     Stockpile,
     /// A planned structure.
     Planned,
-    PowerStation,
 }
 
 impl TacticalMarkerKind {
     fn icon(self) -> (&'static str, Option<Rect>) {
-        if self == Self::PowerStation {
-            return (crate::structure_sprites::POWER_STATION_TEXTURE, None);
-        }
         // The sheet's 64px tiles follow the marker kinds' declaration order.
         let x = self as u8 as f32 * 64.0;
         (
@@ -76,9 +72,7 @@ impl TacticalMarkerKind {
 
     fn color(self, owner: SwarmId) -> Color {
         let color = match self {
-            Self::Facility | Self::Stockpile | Self::Planned | Self::PowerStation
-                if owner != UNOWNED_SWARM_ID =>
-            {
+            Self::Facility | Self::Stockpile | Self::Planned if owner != UNOWNED_SWARM_ID => {
                 swarm_presentation_color(owner)
             }
             _ => Color::WHITE,
@@ -396,10 +390,6 @@ pub fn tactical_overlay_update_system(
         (With<Stockpile>, Without<TacticalMarker>),
     >,
     planned: Query<(&Transform, Option<&OwnerSwarm>, &PlannedStructure), Without<TacticalMarker>>,
-    stations: Query<
-        (&Transform, Option<&OwnerSwarm>),
-        (With<PowerStation>, Without<TacticalMarker>),
-    >,
     mut existing: Query<
         (
             Entity,
@@ -469,13 +459,6 @@ pub fn tactical_overlay_update_system(
         source_cache.push(TacticalSource {
             position: transform.translation.truncate(),
             kind: TacticalMarkerKind::Planned,
-            owner: landmark_owner(owner),
-        });
-    }
-    for (transform, owner) in &stations {
-        source_cache.push(TacticalSource {
-            position: transform.translation.truncate(),
-            kind: TacticalMarkerKind::PowerStation,
             owner: landmark_owner(owner),
         });
     }

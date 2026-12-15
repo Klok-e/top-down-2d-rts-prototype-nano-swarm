@@ -44,10 +44,8 @@ pub enum PlannedKind {
     /// Completes into a [`ProductionFacility`]. The planner uses owned Build
     /// paint for recovery or expansion justified by funding and spare delivery.
     ProductionFacility,
-    /// Completes into a [`crate::nanobot::PowerStation`] that powers its network.
-    PowerStation,
-    /// Completes into a [`crate::nanobot::Filament`] that connects network
-    /// members and never blocks movement.
+    /// Completes into a [`crate::nanobot::Filament`] that holds the cell it
+    /// stands in and never blocks movement.
     Filament,
 }
 
@@ -59,14 +57,13 @@ impl PlannedKind {
             PlannedKind::SourceStockpile => 0,
             PlannedKind::SinkStockpile => 1,
             PlannedKind::ProductionFacility => 2,
-            PlannedKind::PowerStation => 3,
-            PlannedKind::Filament => 4,
+            PlannedKind::Filament => 3,
         }
     }
 
     /// Number of distinct planned kinds the foundation slice
     /// models.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 4;
 
     /// Every planned kind in stable declaration order. Useful
     /// for tests and future "iterate every kind" loops.
@@ -74,16 +71,13 @@ impl PlannedKind {
         PlannedKind::SourceStockpile,
         PlannedKind::SinkStockpile,
         PlannedKind::ProductionFacility,
-        PlannedKind::PowerStation,
         PlannedKind::Filament,
     ];
 
     pub const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile | Self::ProductionFacility | Self::PowerStation => {
-                IntentKind::Build
-            }
+            Self::SinkStockpile | Self::ProductionFacility => IntentKind::Build,
             Self::Filament => IntentKind::Defend,
         }
     }
@@ -115,7 +109,6 @@ impl PlannedKind {
             Self::SourceStockpile => construction.source_stockpile_cost,
             Self::SinkStockpile => construction.sink_stockpile_cost,
             Self::ProductionFacility => construction.production_facility_cost,
-            Self::PowerStation => construction.power_station_cost,
             Self::Filament => construction.filament_cost,
         }
     }
@@ -123,7 +116,7 @@ impl PlannedKind {
     /// Worker time one construction of this kind takes.
     pub fn work_ticks(self, tuning: &crate::tuning::Tuning) -> u32 {
         match self {
-            Self::Filament => tuning.power.filament_work_ticks,
+            Self::Filament => tuning.filament.filament_work_ticks,
             _ => tuning.construction.work_ticks,
         }
     }
@@ -133,10 +126,7 @@ impl PlannedKind {
     pub const fn footprint_cells(self) -> u32 {
         match self {
             PlannedKind::ProductionFacility => 3,
-            PlannedKind::SourceStockpile
-            | PlannedKind::SinkStockpile
-            | PlannedKind::PowerStation
-            | PlannedKind::Filament => 1,
+            PlannedKind::SourceStockpile | PlannedKind::SinkStockpile | PlannedKind::Filament => 1,
         }
     }
 
@@ -224,7 +214,7 @@ struct SinkDemandSite {
 /// [`super::sink_break_even_margin`]. A Sink pays while it does so for at least
 /// one own facility whose zone contains it; one that pays for none gets no
 /// Maintenance or new material and decays. A Planned Sink is still built.
-/// Power structures do not create Sink demand. Runs on the allocation
+/// Filaments do not create Sink demand. Runs on the allocation
 /// cadence because it computes walking paths.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn sink_stockpile_demand_system(
@@ -251,10 +241,7 @@ pub fn sink_stockpile_demand_system(
         Option<&OwnerSwarm>,
         Option<&SupportCondition>,
     )>,
-    terminals: Query<
-        (&Transform, Has<crate::nanobot::Filament>),
-        crate::nanobot::power::PowerStructure,
-    >,
+    filaments: Query<&Transform, With<crate::nanobot::Filament>>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     held: super::HeldGroundRules,
@@ -308,10 +295,10 @@ pub fn sink_stockpile_demand_system(
             });
         }
     }
-    // Power structures create no Sink Stockpile demand. They stay in the
+    // Filaments create no Sink Stockpile demand. They stay in the
     // obstacle list so facility-side sink plans cannot overlap them.
-    for (transform, filament) in &terminals {
-        obstacles.push(super::placement::placement_obstacle(transform, filament));
+    for transform in &filaments {
+        obstacles.push(super::placement::placement_obstacle(transform, true));
     }
     demand_sites.sort_by_key(|site| (site.cell.x, site.cell.y, site.facility));
 
@@ -482,11 +469,10 @@ mod tests {
                 PlannedKind::SourceStockpile,
                 PlannedKind::SinkStockpile,
                 PlannedKind::ProductionFacility,
-                PlannedKind::PowerStation,
                 PlannedKind::Filament,
             ]
         );
-        assert_eq!(PlannedKind::COUNT, 5);
+        assert_eq!(PlannedKind::COUNT, 4);
         assert_eq!(PlannedKind::default(), PlannedKind::SourceStockpile);
         for (expected_index, kind) in PlannedKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), expected_index);
@@ -557,7 +543,7 @@ mod tests {
         );
         assert_eq!(
             line.construction_progress(),
-            (0, tuning.power.filament_work_ticks)
+            (0, tuning.filament.filament_work_ticks)
         );
     }
 

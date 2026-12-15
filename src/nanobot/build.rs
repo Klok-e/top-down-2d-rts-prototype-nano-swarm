@@ -70,7 +70,7 @@ impl StructureKind {
     pub fn max_health(self, tuning: &Tuning) -> u32 {
         match self {
             Self::Basic => tuning.construction.max_health,
-            Self::Filament => tuning.power.filament_health,
+            Self::Filament => tuning.filament.filament_health,
         }
     }
 }

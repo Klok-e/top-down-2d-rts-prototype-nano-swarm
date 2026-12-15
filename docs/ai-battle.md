@@ -68,10 +68,10 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
-| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, planned structures, and Nanobot cargo. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate including production power. |
+| `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, planned structures, and Nanobot cargo. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
-| `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Power Station (in full within `reserve_seconds`). |
+| `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
 | `gathering_workers` | Workers travelling to, working at, or returning from a deposit, or holding gathered cargo, at sample time. Includes Spare Gathering. |
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
@@ -95,11 +95,10 @@ Power fields are recorded for each swarm.
 | Field | Measurement |
 | --- | --- |
 | `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
-| `power_stations_built`, `filaments_built` | Cumulative Power Stations and Filaments completed through construction, excluding scenario starting structures. |
+| `filaments_built` | Cumulative Filaments completed through construction, excluding scenario starting structures. |
 | `filaments_lost` | Cumulative Filaments destroyed. Filaments are excluded from `structures_built` and `structures_lost`. |
-| `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for production. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Included in `minerals_consumed`. |
 | `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
-| `powered_production_facilities`, `unpowered_production_facilities` | Counts of standing, completed Production Facilities by power state at sample time. |
+| `production_facilities` | Count of standing, completed Production Facilities at sample time. |
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
@@ -107,7 +106,6 @@ Power fields are recorded for each swarm.
 | `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
 | `garrison_defenders`, `reserve_defenders`, `gathered_defenders`, `wave_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, of the Reserve gathered in the Muster Cell, and out in a Wave, returning ones included, at sample time. |
 | `waves_set_out`, `waves_broken`, `waves_completed` | The Waves the swarm has sent out since the match began, and how many of them were broken or took their Objective. |
-| `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
 
 Strategic Controller fields are recorded for each swarm.
 

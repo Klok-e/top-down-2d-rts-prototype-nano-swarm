@@ -773,7 +773,7 @@ fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
         // swarm's completed structures.
         let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         if counterflow_routing {
-            common::spawn_power_station(&mut app, player, Vec2::new(36., 468.), 0);
+            spawn_structure(&mut app, player, Vec2::new(36., 468.));
             common::spawn_stationary_defender_at(&mut app, Vec2::new(880., lane_y), SwarmId(1));
         }
         let counterflow = [660., 735.].map(|x| {
@@ -821,7 +821,7 @@ fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
                     "the Defender first takes the same bend as any ordinary traveller"
                 );
             }
-            common::spawn_power_station(&mut app, player, Vec2::new(548., 468.), 0);
+            spawn_structure(&mut app, player, Vec2::new(548., 468.));
             common::spawn_stationary_defender_at(&mut app, Vec2::new(20., lane_y), SwarmId(1));
             bot
         } else {
@@ -863,4 +863,13 @@ fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
             );
         }
     }
+}
+
+/// A completed structure of `owner` standing at `position`.
+fn spawn_structure(app: &mut App, owner: Entity, position: Vec2) {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Structure, StructureKind};
+    let facility = common::spawn_facility_with_hopper(app, owner, position, 0);
+    app.world_mut()
+        .entity_mut(facility)
+        .insert(Structure::new(StructureKind::Basic));
 }

@@ -9,7 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     nanobot::{
         Cargo, ExtractProgress, Filament, HaulerLoad, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
+        MaintenanceProgress, PlannedKind, PlannedStructure, ProductionFacility,
         SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
@@ -147,23 +147,6 @@ fn an_unpaid_plan_shows_its_build_cost_until_paid_then_its_progress() {
     let overlay = find_overlay_for(&mut app, planned);
     assert_eq!(kind_of(&app, overlay), StructureOverlayKind::Planned);
     assert_fill_fraction(&app, overlay, StructureOverlayKind::Planned, 0.0);
-}
-
-#[test]
-fn power_station_overlay_bar_uses_amount_over_capacity() {
-    let mut app = build_app();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let station = common::spawn_power_station(&mut app, swarm, Vec2::ZERO, 10);
-    app.world_mut()
-        .get_mut::<PowerStation>(station)
-        .unwrap()
-        .capacity = 40;
-
-    app.update();
-
-    let overlay = find_overlay_for(&mut app, station);
-    assert_eq!(kind_of(&app, overlay), StructureOverlayKind::PowerStation);
-    assert_fill_fraction(&app, overlay, StructureOverlayKind::PowerStation, 0.25);
 }
 
 #[test]
@@ -849,8 +832,6 @@ fn overlay_spawns_for_every_kind_at_once() {
         .id();
     let planned =
         common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::SinkStockpile);
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let station = common::spawn_power_station(&mut app, swarm, common::cell_world_center(cell), 0);
     let hauler = common::spawn_hauler_at(&mut app, Vec2::new(256.0, 0.0));
     app.world_mut().entity_mut(hauler).insert(HaulerLoad {
         kind: ResourceKind::Minerals,
@@ -859,7 +840,7 @@ fn overlay_spawns_for_every_kind_at_once() {
 
     app.update();
 
-    let targets = [deposit, stockpile, facility, planned, station, hauler];
+    let targets = [deposit, stockpile, facility, planned, hauler];
     let mut kinds = Vec::with_capacity(targets.len());
     for target in targets {
         let overlay = find_overlay_for(&mut app, target);
@@ -872,7 +853,6 @@ fn overlay_spawns_for_every_kind_at_once() {
             StructureOverlayKind::Stockpile,
             StructureOverlayKind::Facility,
             StructureOverlayKind::Planned,
-            StructureOverlayKind::PowerStation,
             StructureOverlayKind::Hauler,
         ]
     );

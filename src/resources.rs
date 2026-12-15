@@ -2,7 +2,7 @@
 //!
 //! The simulation owns resources as plain Rust data with no
 //! dependency on Bevy rendering or shader storage buffers. Future
-//! systems (production facilities, Power Stations, maintenance) read the
+//! systems (production facilities, maintenance) read the
 //! same [`ResourceLedger`] to decide whether the swarm can keep
 //! going.
 //!
@@ -16,7 +16,7 @@
 //!     [`ResourceKind`] so future systems (e.g. production) can ask
 //!     "how many minerals does the swarm have?" without scanning
 //!     every entity. It is updated whenever material enters or leaves
-//!     a physical buffer (stockpile, terminal hopper, Power Station, or
+//!     a physical buffer (stockpile, terminal hopper, or
 //!     Planned Structure).
 
 use std::collections::HashMap;
@@ -153,7 +153,6 @@ impl SinkUpkeep {
 pub(crate) fn buffered_minerals(
     facility: Option<&crate::nanobot::ProductionFacility>,
     stockpile: Option<&Stockpile>,
-    station: Option<&crate::nanobot::PowerStation>,
 ) -> u32 {
     facility
         .filter(|facility| facility.input_kind == ResourceKind::Minerals)
@@ -162,11 +161,6 @@ pub(crate) fn buffered_minerals(
             stockpile
                 .filter(|stockpile| stockpile.kind == ResourceKind::Minerals)
                 .map_or(0, |stockpile| stockpile.amount),
-        )
-        .saturating_add(
-            station
-                .filter(|station| station.kind == ResourceKind::Minerals)
-                .map_or(0, |station| station.amount),
         )
 }
 
@@ -184,12 +178,6 @@ impl HeldMinerals for Stockpile {
 impl HeldMinerals for crate::nanobot::ProductionFacility {
     fn held_minerals(&self) -> (ResourceKind, u32) {
         (self.input_kind, self.input_amount)
-    }
-}
-
-impl HeldMinerals for crate::nanobot::PowerStation {
-    fn held_minerals(&self) -> (ResourceKind, u32) {
-        (self.kind, self.amount)
     }
 }
 
@@ -283,7 +271,7 @@ impl ResourceLedger {
         self.extracted_minerals.get(&swarm).copied().unwrap_or(0)
     }
 
-    /// Spend resources at a terminal: a production cycle or power for a produced nanobot.
+    /// Spend resources at a terminal: a production cycle.
     pub(crate) fn consume_for(
         &mut self,
         swarm: crate::nanobot::SwarmId,

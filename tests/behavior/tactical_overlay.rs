@@ -4,11 +4,10 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
-    nanobot::{OpponentSwarm, PlannedKind, PlannedStructure, PowerStation, Swarm, SwarmId},
+    nanobot::{OpponentSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId},
     tactical_overlay::{
         TACTICAL_MARKER_ALPHA, TacticalClusterKey, TacticalMarker, TacticalMarkerKind,
     },
-    tuning::Tuning,
 };
 
 #[path = "../common/mod.rs"]
@@ -754,10 +753,7 @@ fn deoverlap_separates_three_co_located_clusters() {
         },
     );
     spawn_facility_landmark_without_swarm(&mut app, Vec2::ZERO);
-    app.world_mut().spawn((
-        PowerStation::with_tuning(&Tuning::default()),
-        Transform::default(),
-    ));
+    common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 100);
     set_zoom(&mut app, 8.0);
     app.update();
 

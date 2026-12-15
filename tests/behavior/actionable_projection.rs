@@ -211,8 +211,6 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
         .world_mut()
         .spawn((ProductionFacility::new(), OwnerSwarm(swarm)))
         .id();
-    let station =
-        common::spawn_power_station(&mut app, swarm, common::cell_world_center(IVec2::ZERO), 0);
     for endpoint in [source, stocked_sink, empty_sink, unpaid_sink] {
         app.world_mut()
             .entity_mut(endpoint)
@@ -234,11 +232,8 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
     let mut expected = vec![
         (source, empty_sink),
         (source, facility),
-        (source, station),
         (stocked_sink, facility),
-        (stocked_sink, station),
         (unpaid_sink, facility),
-        (unpaid_sink, station),
     ];
     let mut actual = haul_pairs;
     expected.sort();

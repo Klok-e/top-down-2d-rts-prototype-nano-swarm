@@ -8,9 +8,9 @@ use crate::{
     nanobot::{
         Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
         Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm,
-        PlannedStructure, PowerNetworks, PowerStation, ProductionFacility, Structure, Swarm,
-        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves,
-        claimed_cells, is_powered, pending_cells, world_to_cell,
+        PlannedStructure, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
+        pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -51,25 +51,18 @@ pub struct BattleTotals {
     pub effective_damage_total: u64,
     pub effective_damage_nanobots: u64,
     pub effective_damage_structures: u64,
-    pub power_stations_built: u64,
     pub filaments_built: u64,
     pub filaments_lost: u64,
-    pub power_minerals_spent_on_production: u64,
     pub construction_minerals_spent: u64,
-    #[serde(skip)]
-    unpowered_facility_ticks: u64,
 }
 
 pub enum BattleEvent {
     Birth,
     Death(NanobotType),
-    PowerStationBuilt,
     FilamentBuilt,
     FilamentLost,
-    PowerSpentOnProduction(u32),
     /// Build Cost minerals a completed structure used up.
     ConstructionSpent(u32),
-    UnpoweredFacilityTick,
     Gathered {
         amount: u32,
         deposit: Entity,
@@ -118,18 +111,12 @@ impl BattleCounters {
                     NanobotType::Defender => &mut total.defender_deaths,
                 } += 1;
             }
-            BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
             BattleEvent::FilamentBuilt => total.filaments_built += 1,
             BattleEvent::FilamentLost => total.filaments_lost += 1,
-            BattleEvent::PowerSpentOnProduction(amount) => {
-                total.power_minerals_spent_on_production += u64::from(amount);
-                total.minerals_consumed += u64::from(amount);
-            }
             BattleEvent::ConstructionSpent(amount) => {
                 total.construction_minerals_spent += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
             }
-            BattleEvent::UnpoweredFacilityTick => total.unpowered_facility_ticks += 1,
             BattleEvent::Gathered {
                 amount,
                 deposit,
@@ -197,8 +184,7 @@ impl Plugin for BattleStatisticsPlugin {
             )
             .add_systems(
                 FixedLast,
-                (record_unpowered_facility_ticks, collect_tick)
-                    .chain()
+                collect_tick
                     .after(SwarmEliminationSet)
                     .run_if(resource_exists::<BattleRun>),
             );
@@ -253,9 +239,7 @@ pub struct SwarmSample {
     pub mineral_income: u64,
     pub mineral_starved_facility_seconds: f64,
     pub unspent_minerals: u32,
-    pub powered_production_facilities: u64,
-    pub unpowered_production_facilities: u64,
-    pub unpowered_facility_seconds: f64,
+    pub production_facilities: u64,
     #[serde(default)]
     pub held_cells: u64,
     #[serde(default)]
@@ -603,9 +587,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "mineral_income": s.mineral_income,
                 "mineral_starved_facility_seconds": s.mineral_starved_facility_seconds,
                 "unspent_minerals": s.unspent_minerals,
-                "powered_production_facilities": s.powered_production_facilities,
-                "unpowered_production_facilities": s.unpowered_production_facilities,
-                "unpowered_facility_seconds": s.unpowered_facility_seconds,
+                "production_facilities": s.production_facilities,
                 "held_cells": s.held_cells,
                 "cut_off_cells": s.cut_off_cells,
                 "filaments": s.filaments,
@@ -622,10 +604,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "waves_set_out": s.waves_set_out,
                 "waves_broken": s.waves_broken,
                 "waves_completed": s.waves_completed,
-                "power_stations_built": c.power_stations_built,
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
-                "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
                 "construction_minerals_spent": c.construction_minerals_spent,
                 "defend_erased": controller.defend_erased,
                 "spending_capacity": s.spending_capacity,
@@ -676,30 +656,19 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&Structure>,
         Option<&ProductionFacility>,
         Option<&Stockpile>,
-        Option<&PowerStation>,
     ), (
         Without<PlannedStructure>,
-        Or<(
-            With<ProductionFacility>,
-            With<Stockpile>,
-            With<PowerStation>,
-        )>,
+        Or<(With<ProductionFacility>, With<Stockpile>)>,
     )>();
-    let networks = world.get_resource::<PowerNetworks>();
-    for (entity, owner, condition, facility, stockpile, station) in structures.iter(world) {
+    for (_, owner, condition, facility, stockpile) in structures.iter(world) {
         if condition.is_none_or(|condition| !condition.is_collapsed())
             && let Ok(id) = owners.get(world, owner.0)
         {
             let swarm = swarms.entry(id.0).or_default();
-            let minerals = buffered_minerals(facility, stockpile, station);
+            let minerals = buffered_minerals(facility, stockpile);
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
-            let powered = is_powered(networks, entity);
             if facility.is_some() {
-                if powered {
-                    swarm.powered_production_facilities += 1;
-                } else {
-                    swarm.unpowered_production_facilities += 1;
-                }
+                swarm.production_facilities += 1;
             }
         }
     }
@@ -837,8 +806,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.waves_broken = counts.broken;
             swarm.waves_completed = counts.completed;
         }
-        swarm.unpowered_facility_seconds =
-            swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
         swarm.deposit_extraction = deposits
             .iter()
             .map(|&(cell, owner, deposit)| DepositExtraction {
@@ -886,26 +853,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         frame_timing,
         controllers,
         swarms,
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn record_unpowered_facility_ticks(
-    networks: Option<Res<PowerNetworks>>,
-    facilities: Query<
-        (Entity, &OwnerSwarm, Option<&Structure>),
-        (With<ProductionFacility>, Without<PlannedStructure>),
-    >,
-    owners: Query<&SwarmId, With<Swarm>>,
-    mut counters: ResMut<BattleCounters>,
-) {
-    for (entity, owner, structure) in &facilities {
-        if structure.is_none_or(|structure| !structure.is_collapsed())
-            && !is_powered(networks.as_deref(), entity)
-            && let Ok(&swarm) = owners.get(owner.0)
-        {
-            counters.record(swarm, BattleEvent::UnpoweredFacilityTick);
-        }
     }
 }
 

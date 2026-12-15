@@ -3,8 +3,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        DefenderResponse, Health, PowerPlugin, ResolvedCombatFact, Swarm, SwarmId, SwarmMember,
-        nanobot_death_cleanup_system, world_to_cell,
+        DefenderResponse, Health, HeldGroundPlugin, ResolvedCombatFact, Swarm, SwarmId,
+        SwarmMember, nanobot_death_cleanup_system, world_to_cell,
     },
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
     scenario::{LayoutSetup, cell_origin, default_rock_geometry},
@@ -54,7 +54,7 @@ fn hold(app: &mut App, owner: SwarmId, cell: IVec2) {
 #[test]
 fn a_hauler_on_held_flanks_edge_ground_is_killed() {
     let mut app = common::sim_app_with_combat();
-    app.add_plugins(PowerPlugin);
+    app.add_plugins(HeldGroundPlugin);
     app.add_systems(FixedLast, nanobot_death_cleanup_system);
     let layout = LayoutSetup::for_layout(AiBattleLayout::Flanks);
     let ground = install_terrain(
@@ -121,7 +121,7 @@ fn a_hauler_on_held_flanks_edge_ground_is_killed() {
 #[test]
 fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
     let mut app = common::sim_app_with_combat();
-    app.add_plugins(PowerPlugin);
+    app.add_plugins(HeldGroundPlugin);
     let start = Vec2::new(96.0, -100.0);
     let target = Vec2::new(420.0, 160.0);
     let ground = install_terrain(

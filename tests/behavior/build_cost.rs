@@ -9,8 +9,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, HaulerAssignment, LogisticsReservation, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructurePlugin, PowerStation, ProductionFacility, SwarmId,
-        configure_structure_paint, reconcile_economy_tuning, reconcile_logistics_tuning,
+        PlannedStructurePlugin, ProductionFacility, SwarmId, configure_structure_paint,
+        reconcile_economy_tuning, reconcile_logistics_tuning,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     tuning::Tuning,
@@ -168,13 +168,18 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
         "a full load, of which the plan claims only its Build Cost"
     );
 
-    // A Power Station beyond the plan has room for part of the rest.
+    // A Production Facility beyond the plan has room for part of the rest.
     let station_room = 10;
-    let station = common::spawn_power_station(
+    let station = common::spawn_facility_with_hopper(
         &mut app,
         swarm,
         plan_center + Vec2::new(300.0, 0.0),
-        tuning.power.power_station_capacity - station_room,
+        tuning.production.input_capacity - station_room,
+    );
+    app.world_mut().resource_mut::<ResourceLedger>().add_for(
+        SwarmId::PLAYER,
+        ResourceKind::Minerals,
+        tuning.production.input_capacity - station_room,
     );
     let mut loaded = false;
     for _ in 0..3000 {
@@ -189,8 +194,11 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
     let world = app.world();
     assert_eq!(world.get::<PlannedStructure>(plan).unwrap().minerals(), 3);
     assert_eq!(
-        world.get::<PowerStation>(station).unwrap().amount,
-        tuning.power.power_station_capacity,
+        world
+            .get::<ProductionFacility>(station)
+            .unwrap()
+            .input_amount,
+        tuning.production.input_capacity,
         "the rest topped up the next terminal with room"
     );
     assert_eq!(
@@ -198,7 +206,11 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
         100 - 3 - station_room,
         "what no terminal could take went back to a Stockpile"
     );
-    assert_eq!(swarm_minerals(&app), 100, "carried minerals were not lost");
+    assert_eq!(
+        swarm_minerals(&app),
+        100 + tuning.production.input_capacity - station_room,
+        "carried minerals were not lost"
+    );
 }
 
 #[test]

@@ -8,8 +8,8 @@ use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, Opport
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    HeldGroundRules, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Structure,
-    StructureKind, SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
+    HeldGroundRules, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, StructureKind,
+    SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
 use crate::resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole};
@@ -101,13 +101,6 @@ pub fn project_actionable_opportunities_system(
     facilities: Query<(
         Entity,
         Ref<ProductionFacility>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
-    stations: Query<(
-        Entity,
-        Ref<PowerStation>,
-        Ref<Transform>,
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
@@ -236,19 +229,6 @@ pub fn project_actionable_opportunities_system(
                 .as_ref()
                 .is_some_and(|condition| condition.is_changed())
     });
-    for (_, station, transform, owner, condition) in &stations {
-        if station.is_changed()
-            || owner.as_ref().is_some_and(|owner| owner.is_changed())
-            || condition
-                .as_ref()
-                .is_some_and(|condition| condition.is_changed())
-        {
-            projection.invalidate_cell(crate::nanobot::world_to_cell(
-                transform.translation.truncate(),
-            ));
-            haul_sinks_changed = true;
-        }
-    }
     if haul_sinks_changed {
         for (_, stockpile, transform, ..) in &stockpiles {
             if stockpile.amount > 0 {
@@ -309,25 +289,6 @@ pub fn project_actionable_opportunities_system(
                         free_space: facility.claimable_space(&tuning),
                         owner: Some(owner),
                         role: DestinationRole::ProductionFacility,
-                        accepts_fill: true,
-                    },
-                })
-            }),
-    );
-    sinks.extend(
-        stations
-            .iter()
-            .filter_map(|(entity, station, _, owner, condition)| {
-                if condition.is_some_and(|condition| !condition.is_operational()) {
-                    return None;
-                }
-                Some(SinkSnapshot {
-                    entity,
-                    destination: Destination {
-                        kind: station.kind,
-                        free_space: station.free_space(),
-                        owner: resolve_owner(owner.as_deref(), &swarms)?,
-                        role: DestinationRole::PowerStation,
                         accepts_fill: true,
                     },
                 })

@@ -23,7 +23,7 @@ fn losing_both_last_cells_in_one_tick_shows_a_dismissible_draw() {
     let mut app = common::sim_app();
     app.add_plugins((
         SwarmEliminationPlugin,
-        top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin,
     ))
     .add_systems(FixedLast, nanobot_death_cleanup_system)
     .insert_resource(FontsResource { font: default() })
@@ -96,77 +96,6 @@ fn hud_shows(app: &mut App, message: &str) -> bool {
         .any(|(text, node)| node.display != Display::None && text.0.contains(message))
 }
 
-#[test]
-fn the_hud_counts_station_minerals_until_a_payment_or_the_station_collapses() {
-    use bevy::ecs::system::RunSystemOnce;
-    use top_down_2d_rts_prototype_nano_swarm::{
-        ai_battle::AiBattleLayout,
-        nanobot::{
-            MaintenancePlugin, OpponentSwarmIdAlloc, PowerPlugin, PowerStation, Structure,
-            production_facility_work_system,
-        },
-        scenario::spawn_selected_scenario,
-        scenario_selection::Scenario,
-    };
-    let mut app = app_with_hud();
-    app.init_resource::<OpponentSwarmIdAlloc>()
-        .add_plugins((MaintenancePlugin, PowerPlugin))
-        .add_systems(FixedUpdate, production_facility_work_system);
-    app.world_mut().resource_mut::<Tuning>().power.power_per_bot = 3.0;
-    app.world_mut()
-        .run_system_once(
-            |mut commands: Commands,
-             mut grid: ResMut<IntentGrid>,
-             ids: ResMut<OpponentSwarmIdAlloc>,
-             tuning: Res<Tuning>| {
-                spawn_selected_scenario(
-                    Scenario::Sandbox,
-                    &mut commands,
-                    None,
-                    &mut grid,
-                    ids,
-                    AiBattleLayout::Standard,
-                    &tuning,
-                )
-                .unwrap();
-            },
-        )
-        .unwrap();
-    app.update();
-    assert!(hud_shows(&mut app, "Minerals: 40\n"));
-    assert!(hud_shows(&mut app, "Station minerals: 40"));
-
-    let world = app.world_mut();
-    let ticks = world.resource::<Tuning>().production.ticks_per_bot;
-    let mut query = world.query::<&mut ProductionFacility>();
-    let mut facility = query.single_mut(world).unwrap();
-    facility.current_target = Some(NanobotType::Worker);
-    facility.progress = ticks - 1;
-    app.update();
-    assert!(hud_shows(&mut app, "Minerals: 37\n"));
-    assert!(hud_shows(&mut app, "Station minerals: 37"));
-    app.update();
-    assert!(hud_shows(&mut app, "Minerals: 37\n"));
-
-    let world = app.world_mut();
-    let maintenance = world.resource::<Tuning>().maintenance.clone();
-    let mut stations = world.query_filtered::<&mut Structure, With<PowerStation>>();
-    let mut station = stations.single_mut(world).unwrap();
-    station.health = maintenance.degradation_per_step;
-    station.ticks_since_maintained =
-        maintenance.buffer_ticks + maintenance.degradation_interval_ticks - 1;
-    app.update();
-    assert_eq!(
-        app.world_mut()
-            .query_filtered::<(), With<PowerStation>>()
-            .iter(app.world())
-            .count(),
-        0,
-        "the station collapsed"
-    );
-    assert!(hud_shows(&mut app, "Minerals: 0\n"));
-}
-
 fn visible_combat_alert(app: &mut App) -> Option<BackgroundColor> {
     app.world_mut()
         .query::<(&Name, &Node, &BackgroundColor, Option<&Interaction>)>()
@@ -190,7 +119,7 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     app.init_resource::<ActionableProjection>()
         .init_resource::<TerritorySnapshot>()
         .add_plugins((CombatPlugin, SwarmEliminationPlugin, PopulationDemandPlugin))
-        .add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin)
+        .add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin)
         .add_systems(
             FixedUpdate,
             project_territory_snapshot_system.before(population_demand_system),
@@ -234,12 +163,6 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
         SwarmId::PLAYER,
     );
     common::hold_cells(&mut app, player, &[IVec2::ZERO, IVec2::Y]);
-    common::spawn_power_station(
-        &mut app,
-        player,
-        top_down_2d_rts_prototype_nano_swarm::nanobot::nav_cell_center(IVec2::new(4, 7)),
-        40,
-    );
 
     app.update();
     app.update();

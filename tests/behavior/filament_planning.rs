@@ -8,8 +8,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        GrowingCells, HeldGround, MaintenancePlugin, Objective, Objectives, OwnerSwarm,
-        PlannedKind, PlannedStructure, PowerPlugin, ProductionFacility, Structure, StructureKind,
+        GrowingCells, HeldGround, HeldGroundPlugin, MaintenancePlugin, Objective, Objectives,
+        OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, Structure, StructureKind,
         SwarmId, configure_structure_paint, growth_point, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
@@ -29,7 +29,7 @@ const ROOT: IVec2 = IVec2::new(5, 1);
 fn planning_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((PowerPlugin, MaintenancePlugin));
+        .add_plugins((HeldGroundPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
     app
 }
@@ -120,7 +120,7 @@ fn hostile_defender_in(app: &mut App, cell: IVec2) -> Entity {
 fn block(app: &mut App, cell: IVec2) {
     app.world_mut().spawn((
         Structure::new(StructureKind::Basic),
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        PlannedKind::SinkStockpile.footprint_transform(nav_cell_center(cell).extend(0.0)),
     ));
 }
 
@@ -647,7 +647,7 @@ fn a_facility_on_live_ground_that_no_path_can_join_gets_a_station_beside_it() {
     let stations = world
         .query::<(&PlannedStructure, &Transform)>()
         .iter(world)
-        .filter(|(plan, _)| plan.kind == PlannedKind::PowerStation)
+        .filter(|(plan, _)| plan.kind == PlannedKind::SinkStockpile)
         .map(|(_, transform)| {
             (transform.translation.truncate() / CELL_WIDTH)
                 .floor()
@@ -708,7 +708,7 @@ fn two_swarms_growing_into_one_cell_at_once_plan_different_navigation_cells() {
 #[test]
 #[ignore = "a timing measurement, not a check"]
 fn measure_the_planning_review_by_growing_cell_count() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::power_auto_creation_system;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::filament_planning_system;
     for count in [1usize, 10, 60] {
         let mut app = planning_app();
         app.insert_resource(IntentGrid::new(48, 48));
@@ -737,7 +737,7 @@ fn measure_the_planning_review_by_growing_cell_count() {
         for _ in 0..reviews {
             let start = std::time::Instant::now();
             app.world_mut()
-                .run_system_cached(power_auto_creation_system)
+                .run_system_cached(filament_planning_system)
                 .unwrap();
             let took = start.elapsed();
             total += took;

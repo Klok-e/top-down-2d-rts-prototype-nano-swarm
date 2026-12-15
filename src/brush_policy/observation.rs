@@ -56,18 +56,17 @@ pub enum StructureKind {
     Facility,
     Source,
     Sink,
-    PowerStation,
     Filament,
 }
 
 impl StructureKind {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 4;
 
     /// The owned intent that must cover the whole Building Footprint.
     pub fn placement_intent(self) -> IntentKind {
         match self {
             Self::Source => IntentKind::Gather,
-            Self::Facility | Self::Sink | Self::PowerStation | Self::Filament => IntentKind::Build,
+            Self::Facility | Self::Sink | Self::Filament => IntentKind::Build,
         }
     }
 }
@@ -82,8 +81,6 @@ pub struct StructureState {
     pub center: Vec2,
     pub half: Vec2,
     pub operational: bool,
-    /// False for a built Production Facility without power.
-    pub powered: bool,
     /// Remaining share of full health.
     pub condition: f32,
     pub minerals: u32,

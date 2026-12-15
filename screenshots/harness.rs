@@ -18,9 +18,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation,
-        ProductionFacility, Structure, StructureKind, SwarmId, footprint_intent_cells,
-        nav_cell_center,
+        Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, ProductionFacility, Structure,
+        StructureKind, SwarmId, footprint_intent_cells, nav_cell_center,
     },
     navigation::Obstacle,
     offscreen_frames::OffscreenFrames,
@@ -67,7 +66,7 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
     }
 }
 
-/// Give the swarm `owner` the ground a match gives it: its Root stands on
+/// Give the swarm `owner` the ground a match gives it: a Filament stands on
 /// navigation cell `root`, and Filaments run from it through the navigation
 /// cells that lead to each of `waypoints` in turn, along columns first. Every
 /// cell a Filament stands in gets the swarm's Defend paint, which a Filament
@@ -153,9 +152,7 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let swarm = *world
         .get::<SwarmId>(owner.0)
         .expect("fixture owner's swarm ID");
-    let intent = if world.get::<ProductionFacility>(entity).is_some()
-        || world.get::<PowerStation>(entity).is_some()
-    {
+    let intent = if world.get::<ProductionFacility>(entity).is_some() {
         IntentKind::Build
     } else {
         assert_eq!(

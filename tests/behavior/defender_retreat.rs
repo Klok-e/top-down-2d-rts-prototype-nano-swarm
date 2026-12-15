@@ -276,7 +276,7 @@ fn with_no_held_cell_a_rout_goes_to_the_nearest_safe_cell_with_a_completed_struc
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::ONE;
     let refuge = IVec2::new(3, 1);
-    common::spawn_power_station(&mut app, player, common::cell_world_center(refuge), 0);
+    spawn_structure(&mut app, player, common::cell_world_center(refuge));
     app.world_mut().resource_mut::<IntentGrid>().paint(
         cell - IVec2::X,
         IntentKind::Defend,
@@ -319,12 +319,7 @@ fn with_no_held_cell_a_rout_passes_a_nearer_structure_within_the_rout_radius_of_
     let unsafe_cell = cell - IVec2::X;
     let refuge = IVec2::new(3, 1);
     for structure_cell in [unsafe_cell, refuge] {
-        common::spawn_power_station(
-            &mut app,
-            player,
-            common::cell_world_center(structure_cell),
-            0,
-        );
+        spawn_structure(&mut app, player, common::cell_world_center(structure_cell));
     }
     app.update();
     let center = common::cell_world_center(cell);
@@ -406,4 +401,13 @@ fn rout_uses_the_accessible_part_of_a_retreat_cell_across_a_wall() {
         }
     }
     panic!("Defender failed to reach the accessible part of its retreat cell");
+}
+
+/// A completed structure of `owner` standing at `position`.
+fn spawn_structure(app: &mut App, owner: Entity, position: Vec2) {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Structure, StructureKind};
+    let facility = common::spawn_facility_with_hopper(app, owner, position, 0);
+    app.world_mut()
+        .entity_mut(facility)
+        .insert(Structure::new(StructureKind::Basic));
 }

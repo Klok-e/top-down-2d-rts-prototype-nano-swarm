@@ -9,10 +9,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Cargo, ExtractProgress, HeldGround, LogisticsReservation, MaintenanceAssignment,
-        MaintenancePlugin, MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure,
-        PopulationDemandPlugin, PowerPlugin, ProductionFacility, ProductionPlugin, Structure,
-        StructureKind, SwarmId, configure_structure_paint, footprint_intent_cells, nav_cell_center,
+        Cargo, ExtractProgress, HeldGround, HeldGroundPlugin, LogisticsReservation,
+        MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, OwnerSwarm, PlannedKind,
+        PlannedStructure, PopulationDemandPlugin, ProductionPlugin, Structure, SwarmId,
+        configure_structure_paint, footprint_intent_cells, nav_cell_center,
     },
     navigation::Obstacle,
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, StockpileRole},
@@ -53,7 +53,7 @@ impl Fixture {
     fn new(ground: Ground) -> Self {
         let mut app = common::sim_app_with_logistics_planned();
         app.insert_resource(IntentGrid::new(16, 16))
-            .add_plugins((PowerPlugin, MaintenancePlugin));
+            .add_plugins((HeldGroundPlugin, MaintenancePlugin));
         configure_structure_paint(&mut app);
         Self::standing(app, ground)
     }
@@ -255,50 +255,6 @@ fn a_source_stockpile_is_planned_only_on_live_ground() {
     }
 }
 
-#[test]
-fn a_power_station_is_planned_only_beside_a_member_on_live_ground() {
-    let mut fixture = Fixture::new(Ground::Live);
-    // The consumer stands on the south edge of `GROUND`. Its first choice of
-    // station site, the cell south of it, lies in a cell the swarm does not
-    // hold. A wall keeps any Filament path from joining it to the Root.
-    let south = GROUND - IVec2::Y;
-    fixture.paint(IntentKind::Build, [south]);
-    fixture.spawn_site_worker();
-    common::spawn_rock_rectangle(
-        &mut fixture.app,
-        Vec2::new(700.0, 0.0),
-        Vec2::new(20.0, 520.0),
-    );
-    let consumer_cell = IVec2::new(13, 0);
-    fixture.app.world_mut().spawn((
-        ProductionFacility::new(),
-        OwnerSwarm(fixture.swarm),
-        Structure::new(StructureKind::Basic),
-        PlannedKind::SourceStockpile
-            .footprint_transform(nav_cell_center(consumer_cell).extend(0.0)),
-    ));
-
-    assert!(
-        fixture.run_until_planned(PlannedKind::PowerStation, 120),
-        "the consumer gets a station"
-    );
-
-    let stations = fixture.plans(PlannedKind::PowerStation);
-    assert_eq!(stations.len(), 1);
-    let site = fixture
-        .app
-        .world()
-        .get::<Transform>(stations[0])
-        .expect("the plan stands somewhere")
-        .translation
-        .truncate();
-    assert_eq!(
-        site,
-        nav_cell_center(consumer_cell - IVec2::X),
-        "the station takes the nearest site on live ground, west of the consumer"
-    );
-}
-
 /// The cell `kind`'s plan stands in and the paint it needs.
 fn paint_for(kind: PlannedKind) -> IntentKind {
     match kind {
@@ -307,11 +263,10 @@ fn paint_for(kind: PlannedKind) -> IntentKind {
     }
 }
 
-const NON_FILAMENT_KINDS: [PlannedKind; 4] = [
+const NON_FILAMENT_KINDS: [PlannedKind; 3] = [
     PlannedKind::SourceStockpile,
     PlannedKind::SinkStockpile,
     PlannedKind::ProductionFacility,
-    PlannedKind::PowerStation,
 ];
 
 #[test]
@@ -418,7 +373,6 @@ fn spawn_completed(fixture: &mut Fixture, kind: PlannedKind) -> Entity {
             app.world_mut().entity_mut(facility).insert(footprint);
             facility
         }
-        PlannedKind::PowerStation => common::spawn_power_station(app, swarm, center, 10),
         PlannedKind::Filament => unreachable!("a Filament is no support structure"),
     };
     app.update();
@@ -518,7 +472,7 @@ fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
 fn gathering_fixture(ground: Ground) -> (Fixture, Entity) {
     let mut app = common::sim_app_with_gather();
     app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
-        PowerPlugin,
+        HeldGroundPlugin,
         MaintenancePlugin,
         PopulationDemandPlugin,
     ));

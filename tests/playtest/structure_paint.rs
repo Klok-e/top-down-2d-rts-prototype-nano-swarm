@@ -8,9 +8,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Cargo, ClearingEvacuation, DirectMovementComponent, HaulerAssignment, HaulerLoading,
         InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
         MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
-        Structure, StructureClearing, Swarm, SwarmId, SwarmMember,
-        construction_access::ConstructionAccess,
+        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure,
+        StructureClearing, Swarm, SwarmId, SwarmMember, construction_access::ConstructionAccess,
     },
     reachability::SwarmReachabilityMap,
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
@@ -307,13 +306,6 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
         .id();
-    // A full Power Station below the facility, clear of the erased edge.
-    let station = PowerStation::full(app.world().resource::<Tuning>());
-    app.world_mut().spawn((
-        station,
-        OwnerSwarm(owner),
-        PlannedKind::PowerStation.footprint_transform(Vec3::new(972., 108., 0.)),
-    ));
 
     let region = InteractionRegion::structure(&transform);
     let worker = common::spawn_worker_at(
@@ -525,16 +517,11 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
             "{role:?} loading did not resume after repainting"
         );
         assert_eq!(stock(&app) + cargo(&app) + received(&app), MINERALS);
-        let station_stock = app
-            .world()
-            .resource::<Tuning>()
-            .power
-            .power_station_capacity;
         assert_eq!(
             app.world()
                 .resource::<ResourceLedger>()
                 .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-            MINERALS + station_stock
+            MINERALS
         );
     }
 }

@@ -23,9 +23,9 @@ use crate::{
     reachability::{
         IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
     },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger},
+    resources::{ResourceDeposit, ResourceKind},
     strategic_runtime::{ControllerKind, ControllerTelemetry, DefaultController, OutsideOpponent},
-    structure_sprites::{POWER_STATION_TEXTURE, PRODUCTION_FACILITY_TEXTURE, StructureVisual},
+    structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
 mod layout;
@@ -123,7 +123,6 @@ struct HomeStart {
     /// deposit's cell that needs fewer starting Filaments.
     link: IVec2,
     facility: Transform,
-    station: Transform,
     /// Navigation cells of the starting Filaments.
     filaments: Vec<IVec2>,
 }
@@ -139,18 +138,8 @@ impl HomeStart {
         };
         let facility = PlannedKind::ProductionFacility
             .footprint_transform((cell_origin(home) + facility_offset).extend(GAMEPLAY_SPRITE_Z));
-        // The station shares the facility's footprint edge on the side away from
-        // the flank.
-        let station_offset = PlannedKind::ProductionFacility.footprint_half_extent()
-            + PlannedKind::PowerStation.footprint_half_extent();
-        let station = PlannedKind::PowerStation.footprint_transform(
-            (facility.translation.truncate() - Vec2::Y * direction as f32 * station_offset)
-                .extend(GAMEPLAY_SPRITE_Z),
-        );
-        let station_cells = footprint_cells(&station).collect::<Vec<_>>();
-        let occupied = footprint_cells(&facility)
-            .chain(station_cells.iter().copied())
-            .collect::<HashSet<_>>();
+        let facility_cells = footprint_cells(&facility).collect::<Vec<_>>();
+        let occupied = facility_cells.iter().copied().collect::<HashSet<_>>();
         let terrain = rocks
             .iter()
             .copied()
@@ -162,8 +151,12 @@ impl HomeStart {
         let (link, filaments) = [IVec2::new(deposit.x, home.y), IVec2::new(home.x, deposit.y)]
             .into_iter()
             .filter_map(|link| {
-                let filaments =
-                    starting_filaments(&occupied, &terrain, &station_cells, [home, link, deposit])?;
+                let filaments = starting_filaments(
+                    &occupied,
+                    &terrain,
+                    &facility_cells,
+                    [home, link, deposit],
+                )?;
                 Some((link, filaments))
             })
             .min_by_key(|(link, filaments)| (filaments.len(), link.y, link.x))
@@ -174,7 +167,6 @@ impl HomeStart {
             flank: home + IVec2::Y * direction,
             link,
             facility,
-            station,
             filaments,
         }
     }
@@ -361,11 +353,10 @@ fn spawn_deposit(commands: &mut Commands<'_, '_>, owner: Option<Entity>, world_p
 
 struct HomeTextures {
     facility: Handle<Image>,
-    power_station: Handle<Image>,
 }
 
-/// Spawn the home Production Facility, a full Power Station sharing an edge
-/// with it, and the starting Filaments. Starting structures are free.
+/// Spawn the home Production Facility and the starting Filaments. Starting
+/// structures are free.
 fn spawn_home_structures(
     commands: &mut Commands<'_, '_>,
     owner: Entity,
@@ -380,13 +371,6 @@ fn spawn_home_structures(
         StructureVisual::completed(PlannedKind::ProductionFacility)
             .components(textures.facility.clone(), start.facility),
     ));
-    let buffer = crate::nanobot::PowerStation::full(tuning);
-    commands.spawn((
-        buffer,
-        OwnerSwarm(owner),
-        StructureVisual::completed(PlannedKind::PowerStation)
-            .components(textures.power_station.clone(), start.station),
-    ));
     for &cell in &start.filaments {
         commands.spawn((
             Filament,
@@ -397,12 +381,6 @@ fn spawn_home_structures(
             Visibility::default(),
         ));
     }
-    commands.queue(move |world: &mut World| {
-        let swarm = *world.get::<SwarmId>(owner).expect("home station owner");
-        if let Some(mut ledger) = world.get_resource_mut::<ResourceLedger>() {
-            ledger.add_for(swarm, buffer.kind, buffer.amount);
-        }
-    });
 }
 
 /// Authored setup and session policy stay together in the scenario definition.
@@ -542,9 +520,6 @@ pub fn spawn_selected_scenario(
     let textures = HomeTextures {
         facility: assets
             .map(|assets| assets.load(PRODUCTION_FACILITY_TEXTURE))
-            .unwrap_or_default(),
-        power_station: assets
-            .map(|assets| assets.load(POWER_STATION_TEXTURE))
             .unwrap_or_default(),
     };
     spawn_player_scenario(
@@ -698,9 +673,8 @@ mod tests {
         assert_eq!(opponent.link, OPPONENT_LINK_CELL);
         for start in [player, opponent] {
             let alternative = start.home + start.deposit - start.link;
-            let occupied = footprint_cells(&start.facility)
-                .chain(footprint_cells(&start.station))
-                .collect::<HashSet<_>>();
+            let facility = footprint_cells(&start.facility).collect::<Vec<_>>();
+            let occupied = facility.iter().copied().collect::<HashSet<_>>();
             let terrain = rocks()
                 .into_iter()
                 .chain([Obstacle::deposit(
@@ -708,11 +682,10 @@ mod tests {
                     STARTING_WORK_RADIUS,
                 )])
                 .collect::<Vec<_>>();
-            let station = footprint_cells(&start.station).collect::<Vec<_>>();
             let other = starting_filaments(
                 &occupied,
                 &terrain,
-                &station,
+                &facility,
                 [start.home, alternative, start.deposit],
             );
             assert!(other.is_none_or(|other| other.len() > start.filaments.len()));
@@ -733,13 +706,13 @@ mod tests {
                 "{:?}",
                 start.filaments
             );
-            let station = footprint_cells(&start.station).collect::<Vec<_>>();
+            let facility = footprint_cells(&start.facility).collect::<Vec<_>>();
             let first = start.filaments[0];
             assert!(
-                station
+                facility
                     .iter()
                     .any(|cell| (*cell - first).abs().element_sum() == 1),
-                "the first Filament shares an edge with the starting station"
+                "the first Filament shares an edge with the starting facility"
             );
             assert!(
                 start

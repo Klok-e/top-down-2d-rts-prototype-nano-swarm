@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use super::HeldGround;
 use super::components::SwarmId;
-use super::power::EDGE_NEIGHBOURS;
+use super::filament::EDGE_NEIGHBOURS;
 use crate::intent::{IntentGrid, IntentKind};
 
 /// The cell a swarm is growing into, whether it is contested (a living

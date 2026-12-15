@@ -115,7 +115,6 @@ fn extract_effect_sprites(
         && !draw_arcs
         && rings.iter().next().is_none()
         && filaments.iter().len() == 0
-        && filaments.unpowered_consumers().is_empty()
     {
         return;
     }
@@ -205,27 +204,6 @@ fn extract_effect_sprites(
             batch.sized(decal.position, size, 0.0, color, art);
         }
         batch.begin_layer(EFFECT_Z);
-
-        if view.tier != CombatZoomTier::Far {
-            for &position in filaments.unpowered_consumers() {
-                batch.sized(position, Vec2::splat(31.0), 0.0, Color::BLACK, Art::Disc);
-                let color = Color::srgb(1.0, 0.68, 0.40);
-                batch.sized(
-                    position + Vec2::Y * 3.0,
-                    Vec2::new(4.0, 11.0),
-                    0.0,
-                    color,
-                    Art::RingSegment,
-                );
-                batch.sized(
-                    position - Vec2::Y * 6.0,
-                    Vec2::splat(4.0),
-                    0.0,
-                    color,
-                    Art::Disc,
-                );
-            }
-        }
 
         for bolt in bolts.iter() {
             if intensity == 0.0 || !view.contains_with_margin(bolt.position, 36.0) {

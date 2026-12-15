@@ -361,7 +361,7 @@ fn clearing_footprint_blocks_the_only_free_production_exit() {
     let clearing = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::PowerStation, IVec2::ZERO),
+            PlannedStructure::new(PlannedKind::SinkStockpile, IVec2::ZERO),
             StructureClearing::validated(Vec2::new(180., 36.), 0),
             Transform::from_xyz(108., 36., 0.).with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))

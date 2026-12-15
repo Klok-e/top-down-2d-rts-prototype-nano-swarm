@@ -43,13 +43,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
         ActionableProjection, Cargo, CombatPlugin, Commitment, DefenderEngagements, Filament,
         GatherPlugin, HaulPlugin, Health, LogisticsReservation, MaintenancePlugin, Nanobot,
         NanobotBundle, NanobotSimulationSet, NanobotType, NanobotVisual, OpponentSwarm, OwnerSwarm,
-        PlannedStructure, PlannedStructurePlugin, PopulationDemandPlugin, PowerStation,
-        ProductionFacility, ProductionPlugin, RegionalAllocationPlugin, ReturningToStockpile,
-        SoftWorkSlots, Structure, StructureKind, Swarm, SwarmEliminationPlugin, SwarmId,
-        SwarmMember, VelocityComponent, bot_debug_circle_system, defender_engagement_system,
-        defender_retreat_system, idle_spread_system, move_velocity_system,
-        project_actionable_opportunities_system, separation_system, velocity_system,
-        work_standing_system,
+        PlannedStructure, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
+        ProductionPlugin, RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure,
+        StructureKind, Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
+        bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
+        idle_spread_system, move_velocity_system, project_actionable_opportunities_system,
+        separation_system, velocity_system, work_standing_system,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     structure_overlay::StructureOverlayPlugin,
@@ -309,7 +308,7 @@ pub fn sim_app_with_elimination() -> App {
     let mut app = minimal_app();
     app.add_plugins((
         SwarmEliminationPlugin,
-        top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin,
     ))
     .add_systems(
         FixedLast,
@@ -962,9 +961,6 @@ pub fn spawn_empty_completed_structure(
         PlannedKind::ProductionFacility => {
             entity.insert(ProductionFacility::new());
         }
-        PlannedKind::PowerStation => {
-            entity.insert(PowerStation::with_tuning(&Tuning::default()));
-        }
         PlannedKind::Filament => {
             entity.insert(Filament);
         }
@@ -987,24 +983,6 @@ pub fn spawn_empty_completed_structure(
     entity.id()
 }
 
-/// Spawn a completed, standing Power Station owned by `owner` on the
-/// navigation cell holding `position`, with `amount` minerals.
-pub fn spawn_power_station(app: &mut App, owner: Entity, position: Vec2, amount: u32) -> Entity {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
-    let station = PowerStation {
-        amount,
-        ..PowerStation::with_tuning(app.world().resource::<Tuning>())
-    };
-    app.world_mut()
-        .spawn((
-            station,
-            OwnerSwarm(owner),
-            Structure::new(StructureKind::Basic),
-            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
-        ))
-        .id()
-}
-
 /// Spawn a completed, standing Filament owned by `owner` on the navigation
 /// cell holding `position`.
 pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
@@ -1022,7 +1000,7 @@ pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
 /// `sim_app` + held ground and Filament planning.
 pub fn sim_app_with_held_ground() -> App {
     let mut app = sim_app();
-    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin);
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin);
     app
 }
 

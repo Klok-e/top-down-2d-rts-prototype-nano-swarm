@@ -370,7 +370,7 @@ fn unsupported_opportunity_revokes_lease_in_the_same_app_update() {
     let plan = app
         .world_mut()
         .spawn(PlannedStructure::new(
-            PlannedKind::PowerStation,
+            PlannedKind::SinkStockpile,
             IVec2::ZERO,
         ))
         .id();
@@ -459,7 +459,10 @@ fn movement_toward_the_work_site_renews_the_lease() {
     let cell = IVec2::X;
     let plan = app
         .world_mut()
-        .spawn((PlannedStructure::new(PlannedKind::PowerStation, cell), site))
+        .spawn((
+            PlannedStructure::new(PlannedKind::SinkStockpile, cell),
+            site,
+        ))
         .id();
     let start = Vec2::new(100.0, 0.0);
     let bot = common::spawn_worker_at(&mut app, start);
@@ -470,7 +473,7 @@ fn movement_toward_the_work_site_renews_the_lease() {
             OpportunityCategory::PlannedBuild,
             OpportunityTarget::PlannedBuild {
                 structure: plan,
-                kind: PlannedKind::PowerStation,
+                kind: PlannedKind::SinkStockpile,
             },
             None,
             0,
@@ -575,7 +578,7 @@ fn run_construction_lease(working: bool, blocked: bool) -> (App, Entity, Entity)
     let plan = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::PowerStation, IVec2::ZERO).with_work_budget(10),
+            PlannedStructure::new(PlannedKind::SinkStockpile, IVec2::ZERO).with_work_budget(10),
             site,
         ))
         .id();

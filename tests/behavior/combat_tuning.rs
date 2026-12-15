@@ -2,8 +2,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         DefenderAttackCooldown, Health, HeldGroundBuff, Nanobot, NanobotBundle, NanobotType,
-        PowerStation, ResolvedCombatFact, SwarmId, SwarmMember, defender_combat_system,
-        reconcile_combat_tuning, reconcile_power_tuning,
+        ResolvedCombatFact, SwarmId, SwarmMember, defender_combat_system, reconcile_combat_tuning,
     },
     tuning::Tuning,
 };
@@ -70,19 +69,12 @@ fn combat_edits_change_existing_defender_reach_damage_and_attack_cadence() {
 }
 
 #[test]
-fn combat_and_power_reconcile_preserve_life_progress_and_material_custody() {
+fn combat_reconcile_preserves_life_and_progress() {
     let mut world = World::new();
     let old = Tuning::default();
     let mut new = old.clone();
     new.combat.nanobot_max_health = 200;
     new.combat.attack_interval_ticks = 60;
-    new.power.power_station_capacity = 10;
-    let station = world
-        .spawn(PowerStation {
-            amount: 90,
-            ..PowerStation::with_tuning(&old)
-        })
-        .id();
     let living = world
         .spawn((
             Nanobot {},
@@ -113,7 +105,6 @@ fn combat_and_power_reconcile_preserve_life_progress_and_material_custody() {
         .id();
 
     reconcile_combat_tuning(&mut world, &old, &new);
-    reconcile_power_tuning(&mut world, &old, &new);
 
     let health = world.get::<Health>(living).unwrap();
     assert_eq!((health.current, health.max), (50, 200));
@@ -125,11 +116,6 @@ fn combat_and_power_reconcile_preserve_life_progress_and_material_custody() {
             .unwrap()
             .ticks_remaining,
         30
-    );
-    let buffer = world.get::<PowerStation>(station).unwrap();
-    assert_eq!(
-        (buffer.amount, buffer.capacity, buffer.free_space()),
-        (90, 10, 0)
     );
 }
 

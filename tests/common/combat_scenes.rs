@@ -7,8 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     intent::IntentGrid,
     nanobot::{
-        CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
-        NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
+        CombatPlugin, Commitment, DefenderRout, Filament, Health, HeldGroundPlugin, Nanobot,
+        NanobotBundle, NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind,
         RegionalAllocationPlugin, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmBundle,
         SwarmId, SwarmMember, WaveMember, nav_cell_center, world_to_cell,
     },
@@ -101,8 +101,7 @@ fn nav_centre(cell: IVec2) -> IVec2 {
 }
 
 /// Claim and hold the block of Intent Grid cells `columns` by `rows` for
-/// `owner`: its Root below the centre of the block's first cell and
-/// Filaments, standing on their Defend paint in `grid`, along a spine up the
+/// `owner`: Filaments from below the centre of the block's first cell, standing on their Defend paint in `grid`, along a spine up the
 /// first column and along every row, so `owner` holds the whole block as live
 /// ground from the next published held ground.
 fn hold_block(
@@ -236,7 +235,7 @@ pub fn scene_app() -> App {
             NanobotPlugin::default(),
             CombatPlugin,
             RegionalAllocationPlugin,
-            PowerPlugin,
+            HeldGroundPlugin,
         ));
     app.world_mut().spawn(SwarmBundle::default());
     app.world_mut().spawn((

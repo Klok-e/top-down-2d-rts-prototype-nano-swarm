@@ -1,5 +1,5 @@
 //! Offscreen evidence of held ground drawn as a growth, on real simulation
-//! state: the player's ground around its Root with a cell that is still
+//! state: the player's ground around its home with a cell that is still
 //! spreading, a one-cell line whose last two cells are cut off early and late
 //! in their withering, the Opponent Swarm's ground meeting it along a seam,
 //! paint, structures and Nanobots on top, at close, middle and far zoom, and
@@ -12,11 +12,12 @@ use image::{GenericImage, RgbaImage};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
     fly_camera::CameraZoom2d,
-    growth::{GroundHistory, GrowthField},
+    growth::GroundHistory,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, PowerStation, StrategicController,
-        Structure, StructureKind, Swarm, SwarmId, footprint_cells, nav_cell_center, world_to_cell,
+        Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, ProductionFacility,
+        StrategicController, Structure, StructureKind, Swarm, SwarmId, footprint_cells,
+        nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
     resources::ResourceDeposit,
@@ -142,14 +143,14 @@ fn swarm(world: &mut World, id: SwarmId) -> (Entity, Vec2) {
         .iter(world)
         .find_map(|(entity, swarm)| (*swarm == id).then_some(entity))
         .expect("both swarms start");
-    let root = world
-        .query_filtered::<(&OwnerSwarm, &Transform), With<PowerStation>>()
+    let home = world
+        .query_filtered::<(&OwnerSwarm, &Transform), With<ProductionFacility>>()
         .iter(world)
-        .find_map(|(root_owner, transform)| {
-            (root_owner.0 == owner).then_some(transform.translation.truncate())
+        .find_map(|(home_owner, transform)| {
+            (home_owner.0 == owner).then_some(transform.translation.truncate())
         })
-        .expect("every swarm starts with a Root");
-    (owner, root)
+        .expect("every swarm starts with a Production Facility");
+    (owner, home)
 }
 
 fn setup_scene(world: &mut World) {
@@ -233,7 +234,7 @@ fn set_viewer(world: &mut World, viewer: Option<SwarmId>) {
 }
 
 /// Erase the paint under the player's Filaments in `cell`, so they stop
-/// being operational and the line beyond is cut off from the Root.
+/// being operational and the line beyond is cut off from the rest.
 fn cut(world: &mut World, cell: IVec2) {
     world.resource_mut::<IntentGrid>().erase(
         cell,
@@ -253,7 +254,6 @@ fn join(world: &mut World) {
 }
 
 fn assert_scene(world: &mut World) {
-    let root = nav_cell(swarm(world, SwarmId::PLAYER).1);
     let ground = world.resource::<HeldGround>();
     let held = |holder, cut_off| Some(HeldCell { holder, cut_off });
     for cell in [IVec2::ZERO, IVec2::new(0, 4), IVec2::new(-1, -1), SPREADING] {
@@ -283,9 +283,6 @@ fn assert_scene(world: &mut World) {
         "still spreading: {}",
         cover(SPREADING)
     );
-    let field = world.resource::<GrowthField>();
-    assert!(field.trunk_at(root).is_none_or(|trunk| !trunk.root));
-
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
         .single(world)

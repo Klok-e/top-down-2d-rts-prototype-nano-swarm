@@ -191,10 +191,6 @@ impl Tuning {
         if self.maintenance.needs_threshold > self.maintenance.buffer_ticks {
             return Err("Maintenance threshold must not exceed its buffer".into());
         }
-        let station_capacity = self.power.power_station_capacity as f32;
-        if self.power.power_per_bot > station_capacity {
-            return Err("Power Station capacity must cover one produced nanobot".into());
-        }
         if self.presentation.effects_far_zoom < self.presentation.effects_mid_zoom {
             return Err("Far combat effects zoom must be at or above mid zoom".into());
         }
@@ -305,13 +301,13 @@ mod tests {
     }
 
     #[test]
-    fn balance_files_from_before_later_power_fields_load_their_defaults() {
+    fn balance_files_from_before_later_filament_fields_load_their_defaults() {
         let directory = TestDirectory::new();
         let store = directory.store();
         let current = Tuning::default();
         store.save(&current).unwrap();
         let new_tuning = fs::read_to_string(store.path()).unwrap();
-        let previous_power = new_tuning
+        let previous_filament = new_tuning
             .lines()
             .filter(|line| {
                 !["filament_health:", "root_health:"]
@@ -320,15 +316,15 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(store.path(), &previous_power).unwrap();
+        fs::write(store.path(), &previous_filament).unwrap();
         let (_, loaded) = TuningStore::load(store.path()).unwrap();
         assert_eq!(current, loaded);
-        let missing_kept_power = previous_power
+        let missing_kept_filament = previous_filament
             .lines()
             .filter(|line| !line.trim_start().starts_with("filament_work_ticks:"))
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(store.path(), missing_kept_power).unwrap();
+        fs::write(store.path(), missing_kept_filament).unwrap();
         assert!(
             TuningStore::load(store.path())
                 .unwrap_err()

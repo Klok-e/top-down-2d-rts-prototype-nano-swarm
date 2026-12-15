@@ -9,7 +9,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        MaintenancePlugin, PowerPlugin, SwarmId, configure_structure_paint, nav_cell_center,
+        HeldGroundPlugin, MaintenancePlugin, SwarmId, configure_structure_paint, nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -53,7 +53,7 @@ fn layer_app() -> App {
 fn simulation_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((PowerPlugin, MaintenancePlugin));
+        .add_plugins((HeldGroundPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
     app
 }
@@ -244,7 +244,10 @@ fn a_live_change_of_the_wither_time_moves_no_cover() {
     }
     let before = cover_drawn(&mut app, REACH_CELL);
 
-    app.world_mut().resource_mut::<Tuning>().power.wither_ticks /= 6;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .filament
+        .wither_ticks /= 6;
     app.update();
     let after = cover_drawn(&mut app, REACH_CELL);
     assert!(

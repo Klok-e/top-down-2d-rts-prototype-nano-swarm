@@ -8,9 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
         DefenderResponse, DirectMovementComponent, ExtractProgress, GatherAssignment,
         HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
         MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerStation,
-        ProductionFacility, ReturningToStockpile, Structure, StructureKind, Swarm,
-        SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
+        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
+        ReturningToStockpile, Structure, StructureKind, Swarm, SwarmEliminationState, SwarmId,
+        SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -129,7 +129,7 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
 
     let mut app = App::new();
     let tuning = Tuning::default()
-        .with_value("power.filament_health", 23.0)
+        .with_value("filament.filament_health", 23.0)
         .unwrap();
     app.insert_resource(tuning.clone());
     let dead_target = app.world_mut().spawn_empty().id();
@@ -151,10 +151,9 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         .spawn((Swarm::default(), SwarmId::PLAYER))
         .id();
     let opponent_swarm = app.world_mut().spawn((Swarm::default(), SwarmId(9))).id();
-    let station = app
+    let plain = app
         .world_mut()
         .spawn((
-            PowerStation::with_tuning(&tuning),
             Structure {
                 kind: StructureKind::Basic,
                 health: 64,
@@ -280,11 +279,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             },
             MaintenanceAssignment {
                 cell: IVec2::new(3, 4),
-                target: station,
+                target: plain,
             },
             MaintenanceProgress {
                 cell: IVec2::new(3, 4),
-                target: station,
+                target: plain,
                 ticks_worked: 8,
             },
             HaulerAssignment {
@@ -372,19 +371,14 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             .find(|item| item["id"] == id.to_bits())
             .unwrap()
     };
-    assert_eq!(by_id(station)["owner"], 0);
-    assert_eq!(by_id(station)["owner_entity_id"], player_swarm.to_bits());
+    assert_eq!(by_id(plain)["owner"], 0);
+    assert_eq!(by_id(plain)["owner_entity_id"], player_swarm.to_bits());
     assert_eq!(
-        by_id(station)["health"],
+        by_id(plain)["health"],
         serde_json::json!({"current": 64, "max": 100})
     );
-    assert_eq!(by_id(station)["maintenance_age_ticks"], 123);
-    assert_eq!(by_id(station)["kind"], "power_station");
-    assert_eq!(
-        by_id(station)["powered"],
-        true,
-        "without power simulation every member is powered"
-    );
+    assert_eq!(by_id(plain)["maintenance_age_ticks"], 123);
+    assert_eq!(by_id(plain)["kind"], "basic");
     assert_eq!(by_id(stockpile)["stockpile"]["role"], "sink");
     assert_eq!(by_id(stockpile)["stockpile"]["amount"], 23);
     assert_eq!(by_id(facility)["owner"], 9);
@@ -401,7 +395,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     assert_eq!(by_id(planned)["planned_structure"]["total_work"], 40);
     assert_eq!(by_id(planned)["planned_structure"]["minerals"], 10);
     assert_eq!(by_id(planned)["planned_structure"]["mineral_cost"], 10);
-    assert!(by_id(planned)["powered"].is_null());
     assert_eq!(
         by_id(line)["health"],
         serde_json::json!({"current": 23, "max": 23})
@@ -672,12 +665,14 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     use serde_json::json;
     use top_down_2d_rts_prototype_nano_swarm::{
         intent::{IntentGrid, IntentKind},
-        nanobot::{MaintenancePlugin, PowerPlugin, configure_structure_paint, nav_cell_center},
+        nanobot::{
+            HeldGroundPlugin, MaintenancePlugin, configure_structure_paint, nav_cell_center,
+        },
     };
 
     let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((PowerPlugin, MaintenancePlugin));
+        .add_plugins((HeldGroundPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()

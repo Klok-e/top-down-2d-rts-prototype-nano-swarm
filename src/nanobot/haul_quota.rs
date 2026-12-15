@@ -214,7 +214,7 @@ impl Averaged {
 /// elsewhere cannot make the quota run away. Haulers beyond that count are not
 /// replaced when lost. Haulers that fail their trial in a [`delivery_short`]
 /// window are judged once more from that window, since delivery measured
-/// before a new facility, a power cut or a fight may no longer hold. That
+/// before a new facility, a cut of ground or a fight may no longer hold. That
 /// window is a low one, so a gain against it allows no further such judgement;
 /// only a window without the wait does.
 #[derive(Debug, Clone, Copy, Default)]
@@ -502,7 +502,7 @@ mod tests {
             guard.update(1200, sample(5.0, 5.0, 1.0), 5, false, &tuning),
             6
         );
-        // A power cut during the trial: the sixth Hauler raised nothing.
+        // A cut of ground during the trial: the sixth Hauler raised nothing.
         assert_eq!(
             guard.update(2400, sample(6.0, 4.9, 0.82), 6, false, &tuning),
             5
