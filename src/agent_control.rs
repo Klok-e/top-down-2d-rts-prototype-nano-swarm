@@ -31,10 +31,11 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, GarrisonPost, GatherQuotas, HaulQuotas,
-        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
-        SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, pending_cells,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost, GatherQuotas,
+        HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
+        pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1253,6 +1254,7 @@ fn collect_agent_state(
     let objectives = world.get_resource::<Objectives>();
     let waves = world.get_resource::<Waves>();
     let grid = world.get_resource::<IntentGrid>();
+    let tuning = world.get_resource::<crate::tuning::Tuning>();
     let ground = |id| {
         let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
         let held = |cut_off_only: bool| {
@@ -1278,6 +1280,9 @@ fn collect_agent_state(
             roles.count(objective, *standing);
         }
         let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
+        let wave_ready = grid.zip(tuning).map_or(0, |(grid, tuning)| {
+            DefenderTargets::of(grid, held_ground, objective, waves, id, tuning).wave_ready
+        });
         serde_json::json!({
             "held_cells": held(false),
             "cut_off_cells": held(true),
@@ -1295,6 +1300,7 @@ fn collect_agent_state(
                 "reserve": roles.reserve,
                 "gathered": roles.gathered,
                 "wave": roles.wave,
+                "wave_ready": wave_ready,
             },
             "waves": {
                 "set_out": counts.set_out,

@@ -284,7 +284,7 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
                 out.trunk_slot = owner;
             }
             if owner == holder && out.count < MAX_SEGMENTS {
-                out.own[out.count] = segment(p, a, b, da, db, live);
+                out.own[out.count] = segment(pw, a, b, da, db, live);
                 out.count++;
             }
         }
@@ -371,12 +371,26 @@ struct Threads {
 // how much nearer this trunk is than another whose threads meet these;
 // `edge` how far the point lies inside held ground; `s` the path length
 // from the Root where the threads leave the trunk.
-fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, px: f32) -> Threads {
+// How far along the trunk's frame `x` lies, in world units: `u` measures
+// path length up to the end at `fan.x` and an angle beyond it, where a unit
+// of it spans `fan.y` world units; `fan.z` is the side of the end, or zero
+// beside the trunk.
+fn frame_world(x: f32, fan: vec3<f32>) -> f32 {
+    let beyond = (x - fan.x) * fan.z > 0.0;
+    return select(x, fan.x + (x - fan.x) * fan.y, beyond);
+}
+
+fn threads(u: f32, v: f32, fan: vec3<f32>, side: f32, s: f32, live: f32, meet: f32, edge: f32, px: f32) -> Threads {
     var out = Threads(0.0, 0.0, 0.0);
     let seed = side * 0.5 + 1.5;
     var stack: array<Hypha, 12>;
     let i0 = floor(u / ROOT_SPACING);
+    // Once even the coarsest hyphae have faded out, none would show.
+    let shown = smoothstep(4.0, 10.0, ROOT_SPACING / px) > 0.0;
     for (var j = -3; j <= 3; j++) {
+        if !shown {
+            break;
+        }
         let i = i0 + f32(j);
         let h0 = hash3(i, 1.0, seed * 17.0);
         let root = Hypha(
@@ -408,9 +422,10 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
                 continue;
             }
             if fade > 0.0 && t <= h.len {
-                var d = abs(u - c);
+                let cw = frame_world(c, fan);
+                var d = abs(frame_world(u, fan) - cw);
                 if d < 24.0 {
-                    let slope = (hypha_u(h, v + 2.0) - c) / 2.0;
+                    let slope = (frame_world(hypha_u(h, v + 2.0), fan) - cw) / 2.0;
                     d = d / sqrt(1.0 + slope * slope);
                 }
                 let age = t / h.len;
@@ -454,33 +469,36 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
 const FAN_RADIUS: f32 = 140.0;
 
 fn frame_u(seg: Segment) -> f32 {
-    if abs(seg.ext) < 0.5 {
-        return seg.s;
-    }
     let along = abs(seg.ext);
     let lateral = sqrt(max(seg.d * seg.d - along * along, 0.0));
-    let angle = atan2(along, lateral);
+    // Zero beside the segment, where `along` is zero.
+    let angle = atan2(along, max(lateral, 1e-3));
     return seg.s + sign(seg.ext) * angle * FAN_RADIUS;
 }
 
-// Lateral distance from the line of `seg` beyond its end, or a large value
-// beside it.
+// Lateral distance from the line of `seg` beyond its end, growing without
+// a step to a large value beside it.
 fn fan_lateral(seg: Segment) -> f32 {
-    if abs(seg.ext) < 0.5 {
-        return 1e4;
-    }
-    return sqrt(max(seg.d * seg.d - seg.ext * seg.ext, 0.0));
+    let along = abs(seg.ext);
+    let lateral = sqrt(max(seg.d * seg.d - along * along, 0.0));
+    return lateral + (1.0 - smoothstep(0.0, 30.0, along)) * (MEET_BAND + 30.0);
 }
 
 fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
     let u = frame_u(seg);
     let lateral = fan_lateral(seg);
+    // Beside the segment `ext` is zero up to rounding: no fan there.
+    let fan = vec3<f32>(
+        seg.s,
+        clamp(seg.d / FAN_RADIUS, 0.05, 1.0),
+        select(0.0, sign(seg.ext), abs(seg.ext) > 0.01),
+    );
     if lateral >= MEET_BAND * 0.5 + 14.0 {
-        return threads(u, seg.d, seg.side, seg.s, seg.live, meet, edge, px);
+        return threads(u, seg.d, fan, seg.side, seg.s, seg.live, meet, edge, px);
     }
     // Straight ahead of a trunk's end the two sides' fans meet; interleave them.
-    var th = threads(u, seg.d, seg.side, seg.s, seg.live, min(meet, lateral * 2.0), edge, px);
-    let other = threads(u, seg.d, -seg.side, seg.s, seg.live, min(meet, -lateral * 2.0), edge, px);
+    var th = threads(u, seg.d, fan, seg.side, seg.s, seg.live, min(meet, lateral * 2.0), edge, px);
+    let other = threads(u, seg.d, fan, -seg.side, seg.s, seg.live, min(meet, -lateral * 2.0), edge, px);
     th.cover = max(th.cover, other.cover);
     th.glow = max(th.glow, other.glow);
     th.fine = max(th.fine, other.fine);
@@ -593,7 +611,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 e_enemy = min(e_enemy, length(local - corner));
             }
         }
-        let frill = ((vnoise(p / 23.0) - 0.5) * 30.0 + (vnoise(p / 8.0) - 0.5) * 10.0) * fine_detail;
+        var frill = 0.0;
+        if fine_detail > 0.0 {
+            frill = ((vnoise(p / 23.0) - 0.5) * 30.0 + (vnoise(p / 8.0) - 0.5) * 10.0) * fine_detail;
+        }
         let edge = e_out + frill;
 
         // The nearest stretch of the holder's trunk, and the nearest distinct
@@ -654,8 +675,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 th.fine *= behind;
             }
             // Dying threads break apart.
-            let crumble = smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
-            th.cover *= select(1.0, crumble, cut_off);
+            if cut_off {
+                th.cover *= smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
+            }
 
             // Depth: the ground darkens under the growth, and a glow in the
             // swarm's colour lies under the threads, strongest beside the
@@ -679,7 +701,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             // Felt: short hairs standing out from the trunk, dense beside it;
             // where they are finer than the pixels, their mean density.
             if has_trunk && d1 < 80.0 && close > 0.0 {
+                // Beside the trunk only: it stops where the trunk ends.
                 let felt = felt_at(trunks.own[first], px) * exp(-d1 / 40.0)
+                    * (1.0 - smoothstep(0.0, 20.0, abs(trunks.own[first].ext)))
+                    * (1.0 - smoothstep(50.0, 80.0, d1)) * smoothstep(0.0, 0.3, close)
                     * mix(1.0, smoothstep(30.0, 110.0, front), growing);
                 out = over(out, base * 0.9, felt * decay * inside);
             }
@@ -727,7 +752,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let packet = light(trunks.trunk_s) * live;
         // The light swells the trunk as it passes.
         let bead = line_cover(trunks.trunk_d, width + 10.0 * packet, px);
-        let aura = exp(-trunks.trunk_d / 16.0);
+        // Gone before 40 units, past which pixels off held ground are not drawn.
+        let aura = exp(-trunks.trunk_d / 16.0) * (1.0 - smoothstep(24.0, 40.0, trunks.trunk_d));
         out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), bead * packet);
         glow += tcol * packet * (bead * 5.0 + aura * 1.4) + tcol * 0.3 * trunk * live;
     }
