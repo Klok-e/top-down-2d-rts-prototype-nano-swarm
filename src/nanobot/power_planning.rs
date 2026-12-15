@@ -455,6 +455,8 @@ pub fn power_auto_creation_system(
         }
     }
     planning.last_review = Some(now);
+    // Without held ground a site is admitted, as in every other rule of it.
+    let simulated = ground.is_some();
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
 
@@ -660,7 +662,7 @@ pub fn power_auto_creation_system(
                 continue;
             };
             let mut sites = station_sites(&map, &build, &cells, consumer.center);
-            sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
+            sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
             let layout = layout.get_or_insert_with(|| access.snapshot());
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
@@ -726,7 +728,7 @@ pub fn power_auto_creation_system(
                     .flat_map(|node| node.cells.iter().copied())
                     .collect::<Vec<_>>();
                 let mut sites = station_sites(&map, &build, &cells, fallback);
-                sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
+                sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
                 if !stockpiles.is_empty() {
                     let nearest = |cell: &IVec2| {
                         stockpiles
@@ -769,7 +771,15 @@ pub fn power_auto_creation_system(
 
 /// Whether a Power Station on navigation `cell` stands only on `swarm`'s live
 /// ground.
-fn station_on_live_ground(ground: &HeldGround, swarm: SwarmId, cell: IVec2) -> bool {
+fn station_on_live_ground(
+    ground: &HeldGround,
+    simulated: bool,
+    swarm: SwarmId,
+    cell: IVec2,
+) -> bool {
+    if !simulated {
+        return true;
+    }
     let footprint =
         PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0));
     let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {

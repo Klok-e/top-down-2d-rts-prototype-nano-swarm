@@ -9,12 +9,13 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, HeldGround, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin, PowerPlugin,
-        ProductionPlugin, Structure, StructureKind, SwarmId, configure_structure_paint,
-        nav_cell_center,
+        Charger, ExtractProgress, HeldGround, MaintenanceAssignment, MaintenancePlugin,
+        MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin,
+        PowerPlugin, ProductionPlugin, Structure, StructureKind, SwarmId,
+        configure_structure_paint, footprint_intent_cells, nav_cell_center,
     },
-    resources::{ResourceDeposit, StockpileRole},
+    navigation::Obstacle,
+    resources::{ResourceDeposit, ResourceKind, ResourceLedger, StockpileRole},
     tuning::Tuning,
 };
 
@@ -28,6 +29,8 @@ const LINK: IVec2 = IVec2::new(6, 1);
 const REACH: IVec2 = IVec2::new(7, 1);
 /// The cell the Filament at `REACH` holds.
 const GROUND: IVec2 = IVec2::X;
+/// The cell east of `GROUND`, held only after [`Fixture::hold_east`].
+const EAST: IVec2 = IVec2::new(2, 0);
 
 /// How the swarm stands on `GROUND`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +111,30 @@ impl Fixture {
         );
     }
 
+    /// Production planning on top of the shared fixture.
+    fn with_production(mut self) -> Self {
+        self.app
+            .add_plugins((PopulationDemandPlugin, ProductionPlugin));
+        self
+    }
+
+    /// Lay Filaments east from `GROUND` so that `EAST` is held too, and return
+    /// the one that holds it.
+    fn hold_east(&mut self) -> Entity {
+        self.paint(IntentKind::Defend, [EAST]);
+        let mut tail = None;
+        for x in 8..=14 {
+            tail = Some(common::spawn_filament(
+                &mut self.app,
+                self.swarm,
+                nav_cell_center(IVec2::new(x, 1)),
+            ));
+        }
+        self.app.update();
+        assert!(self.held(EAST, false), "the cell east is live ground");
+        tail.expect("Filaments were laid")
+    }
+
     fn held(&self, cell: IVec2, cut_off: bool) -> bool {
         self.app
             .world()
@@ -176,10 +203,7 @@ const PLANNING_TICKS: u32 = 900;
 #[test]
 fn a_production_facility_is_planned_only_on_live_ground() {
     for ground in GROUNDS {
-        let mut fixture = Fixture::new(ground);
-        let mut app = std::mem::replace(&mut fixture.app, App::new());
-        app.add_plugins((PopulationDemandPlugin, ProductionPlugin));
-        fixture.app = app;
+        let mut fixture = Fixture::new(ground).with_production();
         fixture.paint(IntentKind::Build, [GROUND]);
         fixture.spawn_site_worker();
 
@@ -320,11 +344,33 @@ fn a_plan_is_cancelled_with_its_delivered_cost_when_a_cell_under_it_stops_being_
         let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
         let mut entity = fixture.app.world_mut().entity_mut(plan);
         entity.insert(OwnerSwarm(fixture.swarm));
-        let delivered = entity
-            .get_mut::<PlannedStructure>()
+        // The fixture's plans are free; this one costs 10 and has received 3.
+        let mut paid = entity
+            .get::<PlannedStructure>()
+            .copied()
             .expect("the plan exists")
-            .receive_minerals(3);
+            .with_mineral_cost(10);
+        let delivered = paid.receive_minerals(3);
+        assert_eq!(delivered, 3);
+        entity.insert(paid);
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<ResourceLedger>()
+            .add_for(SwarmId::PLAYER, ResourceKind::Minerals, delivered);
+        let in_custody = |fixture: &Fixture| {
+            fixture
+                .app
+                .world()
+                .resource::<ResourceLedger>()
+                .total_for(SwarmId::PLAYER, ResourceKind::Minerals)
+        };
         fixture.run(5);
+        assert_eq!(
+            in_custody(&fixture),
+            delivered,
+            "{kind:?} holds its Build Cost"
+        );
         assert!(
             fixture.app.world().get::<PlannedStructure>(plan).is_some(),
             "{kind:?} stands on live ground (delivered {delivered})"
@@ -336,12 +382,22 @@ fn a_plan_is_cancelled_with_its_delivered_cost_when_a_cell_under_it_stops_being_
             fixture.app.world().get::<PlannedStructure>(plan).is_some(),
             "{kind:?} survives a cut: the cell is still held"
         );
+        assert_eq!(
+            in_custody(&fixture),
+            delivered,
+            "{kind:?} keeps its Build Cost"
+        );
 
         fixture.drop_ground();
         fixture.run(5);
         assert!(
             fixture.app.world().get_entity(plan).is_err(),
             "{kind:?} is cancelled once its cell is no longer held"
+        );
+        assert_eq!(
+            in_custody(&fixture),
+            0,
+            "{kind:?} loses its delivered Build Cost"
         );
     }
 }
@@ -585,4 +641,165 @@ fn a_worker_stops_extracting_when_its_deposit_cell_is_lost() {
     fixture.run(600);
 
     assert_eq!(deposit_amount(&fixture, deposit), settled);
+}
+
+#[test]
+fn a_production_facility_is_not_planned_across_a_held_and_an_unheld_cell() {
+    for east_held in [false, true] {
+        let mut fixture = Fixture::new(Ground::Live).with_production();
+        // Rocks leave a strip along the east edge of `GROUND`, too narrow for a
+        // facility, so that the only sites are in or across `EAST`.
+        common::spawn_rock_rectangle(
+            &mut fixture.app,
+            Vec2::new(740.0, 256.0),
+            Vec2::new(140.0, 256.0),
+        );
+        fixture.paint(IntentKind::Build, [GROUND, EAST]);
+        if east_held {
+            fixture.hold_east();
+        }
+        common::spawn_worker_at(&mut fixture.app, nav_cell_center(IVec2::new(13, 6)));
+
+        let planned = fixture.run_until_planned(PlannedKind::ProductionFacility, PLANNING_TICKS);
+
+        assert_eq!(planned, east_held, "east held: {east_held}");
+    }
+}
+
+/// A Production Facility plan whose centre stands in `GROUND` and whose
+/// footprint reaches into `EAST`.
+fn spawn_straddling_plan(fixture: &mut Fixture) -> Entity {
+    let kind = PlannedKind::ProductionFacility;
+    let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
+    let footprint = kind.footprint_transform(Vec3::new(972.0, 252.0, 0.0));
+    let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
+        unreachable!("a facility footprint is a rectangle");
+    };
+    let cells = footprint_intent_cells(center, half).collect::<Vec<_>>();
+    assert!(
+        cells.contains(&GROUND) && cells.contains(&EAST),
+        "the plan straddles two cells: {cells:?}"
+    );
+    let mut entity = fixture.app.world_mut().entity_mut(plan);
+    entity.insert((OwnerSwarm(fixture.swarm), footprint));
+    plan
+}
+
+#[test]
+fn a_plan_across_two_cells_is_cancelled_when_the_second_cell_stops_being_held() {
+    let mut fixture = Fixture::new(Ground::Live);
+    fixture.paint(IntentKind::Build, [GROUND, EAST]);
+    let tail = fixture.hold_east();
+    let plan = spawn_straddling_plan(&mut fixture);
+    fixture.run(5);
+    assert!(
+        fixture.app.world().get::<PlannedStructure>(plan).is_some(),
+        "both cells are held"
+    );
+
+    fixture.app.world_mut().despawn(tail);
+    fixture.app.update();
+    assert!(
+        fixture.held(GROUND, false),
+        "the cell of its centre stays held"
+    );
+    assert_eq!(
+        fixture.app.world().resource::<HeldGround>().cell(EAST),
+        None
+    );
+    fixture.run(5);
+
+    assert!(
+        fixture.app.world().get_entity(plan).is_err(),
+        "a cell under the footprint is no longer held"
+    );
+}
+
+/// A Worker on its way to a stale Source Stockpile, or at its work.
+fn maintenance_fixture() -> (Fixture, Entity, Entity) {
+    let mut fixture = Fixture::new(Ground::Live);
+    fixture.paint(IntentKind::Gather, [GROUND]);
+    let structure = spawn_completed(&mut fixture, PlannedKind::SourceStockpile);
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<Structure>(structure)
+        .expect("the structure has a condition")
+        .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
+    let worker = common::spawn_worker_at(
+        &mut fixture.app,
+        common::cell_world_center(GROUND) + Vec2::new(200.0, 200.0),
+    );
+    (fixture, structure, worker)
+}
+
+#[test]
+fn a_maintenance_visit_ends_when_the_ground_is_lost_on_the_way_or_at_work() {
+    for working in [false, true] {
+        let (mut fixture, structure, worker) = maintenance_fixture();
+        let reached = (0..600).any(|_| {
+            fixture.app.update();
+            let world = fixture.app.world();
+            if working {
+                world.get::<MaintenanceProgress>(worker).is_some()
+            } else {
+                world.get::<MaintenanceAssignment>(worker).is_some()
+                    && world.get::<MaintenanceProgress>(worker).is_none()
+            }
+        });
+        assert!(reached, "working: {working}");
+
+        // The ground published at the end of the tick that removed it reaches
+        // the visit on the next.
+        fixture.drop_ground();
+        let age = |fixture: &Fixture| {
+            fixture
+                .app
+                .world()
+                .get::<Structure>(structure)
+                .unwrap()
+                .ticks_since_maintained
+        };
+        let before = age(&fixture);
+        fixture.run(1);
+
+        let world = fixture.app.world();
+        assert!(
+            world.get::<MaintenanceAssignment>(worker).is_none()
+                && world.get::<MaintenanceProgress>(worker).is_none(),
+            "the visit ends (working: {working})"
+        );
+        assert_eq!(
+            age(&fixture),
+            before + 1,
+            "the visit does not reset the age (working: {working})"
+        );
+        fixture.run(10);
+        assert_eq!(age(&fixture), before + 11, "no later visit starts");
+    }
+}
+
+#[test]
+fn a_worker_extracting_stops_when_its_deposit_cell_stops_being_held() {
+    let (mut fixture, deposit) = gathering_fixture(Ground::Live);
+    let extracting = (0..600).find_map(|_| {
+        fixture.app.update();
+        let world = fixture.app.world_mut();
+        world
+            .query_filtered::<Entity, With<ExtractProgress>>()
+            .iter(world)
+            .next()
+    });
+    let worker = extracting.expect("a Worker starts extracting on held ground");
+
+    fixture.drop_ground();
+    fixture.run(2);
+
+    assert!(
+        fixture.app.world().get::<ExtractProgress>(worker).is_none(),
+        "the Worker stops extracting"
+    );
+    let stock = deposit_amount(&fixture, deposit);
+    fixture.run(60);
+    assert_eq!(deposit_amount(&fixture, deposit), stock);
 }
