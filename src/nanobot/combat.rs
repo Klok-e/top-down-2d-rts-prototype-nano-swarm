@@ -295,8 +295,10 @@ pub fn defender_combat_system(
     swarms: Query<&SwarmId, With<Swarm>>,
     (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
     mut commands: Commands,
-    mut facts: MessageWriter<ResolvedCombatFact>,
-    mut counters: Option<ResMut<BattleCounters>>,
+    (mut facts, mut counters): (
+        MessageWriter<ResolvedCombatFact>,
+        Option<ResMut<BattleCounters>>,
+    ),
 ) {
     let tick = fixed_time.as_deref().map_or(0, elapsed_fixed_ticks);
     let snapshot = combatants
