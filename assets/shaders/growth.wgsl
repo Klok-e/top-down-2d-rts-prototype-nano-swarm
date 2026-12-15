@@ -657,10 +657,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             // swarm's colour lies under the threads, strongest beside the
             // trunks and patchy where the threads clump.
             let near_trunk = exp(-d1 / 170.0);
-            let inner = smoothstep(-10.0, 90.0, edge);
+            // Close up, the wash ends in bays and tongues inside the cell
+            // while the thread tips run on to its edge.
+            // Full close up, about half at middle zoom, none far out.
+            let close = clamp((16.0 / px - 1.0) / 3.0, 0.0, 1.0);
+            let meander = (vnoise(p / 120.0) * 0.7 + vnoise(p / 45.0 + vec2<f32>(7.0, 3.0)) * 0.3)
+                * 70.0 * close;
+            let inner = smoothstep(-10.0, 90.0, edge - meander);
             out = over(out, vec3<f32>(0.0), 0.2 * inner * inside);
             let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
-            let body = (0.025 + 0.075 * near_trunk) * patchiness * inner + th.fine;
+            // Close up the threads and felt carry the shape: the wash thins,
+            // most of it kept beside the trunks.
+            let wash = mix(0.025 + 0.075 * near_trunk, 0.008 + 0.07 * exp(-d1 / 110.0), close);
+            let body = wash * patchiness * inner + th.fine * mix(1.0, 0.45 * inner, close);
             out = over(out, base * 0.75, body * decay * inside);
             // Felt: short hairs standing out from the trunk, dense beside it;
             // where they are finer than the pixels, their mean density.
