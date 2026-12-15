@@ -134,6 +134,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::defender_staging::DefenderStagingLayouts>()
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
+            .init_resource::<super::waves::Waves>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
             .init_resource::<RegionalAllocationWake>()
@@ -174,6 +175,8 @@ impl Plugin for RegionalAllocationPlugin {
                 FixedUpdate,
                 (
                     super::garrisons::review_garrison_posts_system,
+                    ApplyDeferred,
+                    super::waves::wave_system,
                     ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,

@@ -14,9 +14,24 @@ use super::{
 };
 use crate::nanobot::{
     CombatIdentity, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot,
-    NanobotType, OwnerSwarm, RegionalLease, Structure, Swarm, SwarmId, SwarmMember, combat_key,
-    world_to_cell,
+    NanobotType, OwnerSwarm, RegionalLease, Structure, Swarm, SwarmId, SwarmMember, WaveMember,
+    combat_key, world_to_cell,
 };
+
+/// The Defenders that answer a set of Threats: a swarm's Defenders that are
+/// not out in a Wave, answering the Threats in its Held Cells, or its Wave,
+/// answering only the Threats in its contested Objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Side {
+    swarm: SwarmId,
+    wave: bool,
+}
+
+impl From<SwarmId> for Side {
+    fn from(swarm: SwarmId) -> Self {
+        Self { swarm, wave: false }
+    }
+}
 use crate::{intent::IntentGrid, reachability::SwarmReachabilityMap};
 
 /// One explicit pursuit claim on one hostile entity.
@@ -32,6 +47,7 @@ struct DefenderState {
     position: Vec2,
     region: AllocationRegion,
     swarm: SwarmId,
+    side: Side,
     available: bool,
     previous_response: Option<DefenderResponse>,
     target: Option<ThreatSnapshot>,
@@ -49,7 +65,9 @@ type ThreatsByTier = BTreeMap<ThreatPriority, ThreatsByRegion>;
 
 #[derive(Debug, Clone, Copy)]
 struct ThreatOccurrence {
-    swarm: SwarmId,
+    side: Side,
+    /// How many Defenders of the side may answer it.
+    capacity: usize,
     tier: ThreatPriority,
     region: AllocationRegion,
     key: ThreatOrderKey,
@@ -59,7 +77,7 @@ struct ThreatOccurrence {
 /// Empty and saturated regions leave the candidate bounds.
 #[derive(Debug, Default)]
 struct ResponseWorkIndex {
-    by_swarm: BTreeMap<SwarmId, ThreatsByTier>,
+    by_swarm: BTreeMap<Side, ThreatsByTier>,
     occurrences: EntityHashMap<Vec<ThreatOccurrence>>,
     claims: EntityHashMap<usize>,
     defender_capacity: usize,
@@ -86,19 +104,25 @@ impl ResponseWorkIndex {
                     index.add_occurrence(swarm, region, *threat);
                 }
             }
+            let wave = Side { swarm, wave: true };
+            for threat in territory.wave_threats(swarm) {
+                index.add_occurrence(wave, AllocationRegion::for_cell(threat.cell), *threat);
+            }
         }
         index
     }
 
     fn add_occurrence(
         &mut self,
-        swarm: SwarmId,
+        side: impl Into<Side>,
         region: AllocationRegion,
         snapshot: ThreatSnapshot,
     ) {
+        let side = side.into();
         let key = (snapshot.cell.y, snapshot.cell.x, snapshot.combat_key);
         let occurrence = ThreatOccurrence {
-            swarm,
+            side,
+            capacity: response_capacity(side, snapshot.kind, self.defender_capacity),
             tier: threat_danger_rank(snapshot.kind),
             region,
             key,
@@ -108,14 +132,14 @@ impl ResponseWorkIndex {
             .entry(snapshot.entity)
             .or_default()
             .push(occurrence);
-        // A preemption can reopen work in a swarm whose Threats are all saturated.
-        self.by_swarm.entry(swarm).or_default();
+        // A preemption can reopen work in a side whose Threats are all saturated.
+        self.by_swarm.entry(side).or_default();
         if self
             .claims
             .get(&snapshot.entity)
             .copied()
             .unwrap_or_default()
-            < response_capacity(snapshot.kind, self.defender_capacity)
+            < occurrence.capacity
         {
             self.insert_occurrence(occurrence);
         }
@@ -123,7 +147,7 @@ impl ResponseWorkIndex {
 
     fn insert_occurrence(&mut self, occurrence: ThreatOccurrence) {
         self.by_swarm
-            .entry(occurrence.swarm)
+            .entry(occurrence.side)
             .or_default()
             .entry(occurrence.tier)
             .or_default()
@@ -132,15 +156,19 @@ impl ResponseWorkIndex {
             .insert(occurrence.key, occurrence.snapshot);
     }
 
-    fn claim(&mut self, threat: ThreatSnapshot) -> bool {
+    /// Count one more Defender answering `threat`, and return the sides for
+    /// which it is now saturated.
+    fn claim(&mut self, threat: ThreatSnapshot) -> Vec<Side> {
         let count = self.claims.entry(threat.entity).or_default();
         *count += 1;
-        if *count < response_capacity(threat.kind, self.defender_capacity) {
-            return false;
-        }
-        let occurrences = &self.occurrences[&threat.entity];
-        for occurrence in occurrences {
-            if let Some(tiers) = self.by_swarm.get_mut(&occurrence.swarm) {
+        let count = *count;
+        let mut saturated = Vec::new();
+        for occurrence in &self.occurrences[&threat.entity] {
+            if count != occurrence.capacity {
+                continue;
+            }
+            saturated.push(occurrence.side);
+            if let Some(tiers) = self.by_swarm.get_mut(&occurrence.side) {
                 let mut remove_tier = false;
                 if let Some(regions) = tiers.get_mut(&occurrence.tier) {
                     let remove_region =
@@ -158,34 +186,37 @@ impl ResponseWorkIndex {
                 }
             }
         }
-        true
+        saturated
     }
 
-    fn release(&mut self, threat: ThreatSnapshot) -> Vec<SwarmId> {
+    /// Count one Defender fewer answering `threat`, and return the sides for
+    /// which it has room again.
+    fn release(&mut self, threat: ThreatSnapshot) -> Vec<Side> {
         let count = self.claims.get_mut(&threat.entity).unwrap();
         *count -= 1;
-        let mut affected_swarms = Vec::new();
-        if *count + 1 == response_capacity(threat.kind, self.defender_capacity)
-            && let Some(occurrences) = self.occurrences.get(&threat.entity).cloned()
-        {
+        let count = *count;
+        let mut affected = Vec::new();
+        if let Some(occurrences) = self.occurrences.get(&threat.entity).cloned() {
             for occurrence in occurrences {
-                affected_swarms.push(occurrence.swarm);
-                self.insert_occurrence(occurrence);
+                if count + 1 == occurrence.capacity {
+                    affected.push(occurrence.side);
+                    self.insert_occurrence(occurrence);
+                }
             }
         }
-        affected_swarms
+        affected
     }
 
     fn bounded(
         &self,
-        swarm: SwarmId,
+        side: Side,
         source_region: AllocationRegion,
         bounds: CandidateBounds,
     ) -> Vec<ThreatSnapshot> {
         if bounds.max_regions == 0 || bounds.max_candidates == 0 {
             return Vec::new();
         }
-        let Some(tiers) = self.by_swarm.get(&swarm) else {
+        let Some(tiers) = self.by_swarm.get(&side) else {
             return Vec::new();
         };
         let Some((_, regions)) = tiers.first_key_value() else {
@@ -210,9 +241,12 @@ fn region_distance(left: AllocationRegion, right: AllocationRegion) -> u32 {
     left.x.abs_diff(right.x) + left.y.abs_diff(right.y)
 }
 
-fn response_capacity(kind: ThreatKind, defender_capacity: usize) -> usize {
+/// How many Defenders of `side` may answer a Threat of `kind`: each hostile
+/// structure in a Wave's Objective accepts every member of the Wave.
+fn response_capacity(side: Side, kind: ThreatKind, defender_capacity: usize) -> usize {
     match kind {
         ThreatKind::DefenderNanobot => defender_capacity,
+        ThreatKind::Structure if side.wave => usize::MAX,
         ThreatKind::OtherNanobot | ThreatKind::Structure => 1,
     }
 }
@@ -321,7 +355,7 @@ impl ResponseGroup {
         pending: &mut BinaryHeap<Reverse<ResponsePair>>,
     ) {
         let source = &states[self.defenders[0]];
-        let page = work.bounded(source.swarm, source.region, bounds);
+        let page = work.bounded(source.side, source.region, bounds);
         let mut candidates = EntityHashMap::with_capacity(page.len());
         for target in page {
             candidates.insert(target.entity, target);
@@ -345,9 +379,9 @@ fn assign_responses(
         .enumerate()
         .filter(|(_, state)| phase.includes(state))
     {
-        if work.by_swarm.contains_key(&state.swarm) {
+        if work.by_swarm.contains_key(&state.side) {
             by_region
-                .entry((state.swarm, state.region))
+                .entry((state.side, state.region))
                 .or_default()
                 .defenders
                 .push(index);
@@ -372,19 +406,22 @@ fn assign_responses(
             continue;
         }
 
+        let side = states[pair.defender].side;
         let previous = states[pair.defender].target.replace(target);
-        let saturated = work.claim(target);
-        let released_swarms = previous.map_or_else(Vec::new, |previous| work.release(previous));
-        if saturated || !released_swarms.is_empty() {
+        let saturated_sides = work.claim(target);
+        let released_sides = previous.map_or_else(Vec::new, |previous| work.release(previous));
+        if !saturated_sides.is_empty() || !released_sides.is_empty() {
             for (index, group) in groups.iter_mut().enumerate() {
-                if (saturated && group.candidates.contains_key(&target_entity))
-                    || released_swarms.contains(&states[group.defenders[0]].swarm)
+                let group_side = states[group.defenders[0]].side;
+                if (saturated_sides.contains(&group_side)
+                    && group.candidates.contains_key(&target_entity))
+                    || released_sides.contains(&group_side)
                 {
                     group.refresh(index, states, phase, work, bounds, &mut pending);
                 }
             }
         }
-        if !saturated {
+        if !saturated_sides.contains(&side) {
             pending.extend(groups[pair.group].best_pair(pair.group, states, phase, target));
         }
     }
@@ -410,6 +447,7 @@ pub fn reconcile_defender_responses_system(
             Option<&DefenderResponse>,
             Option<&CombatIdentity>,
             Has<DefenderRout>,
+            Option<&WaveMember>,
         ),
         With<Nanobot>,
     >,
@@ -469,7 +507,18 @@ pub fn reconcile_defender_responses_system(
         .iter()
         .filter(|(_, _, kind, ..)| **kind == NanobotType::Defender)
         .map(
-            |(entity, transform, _, member, commitment, health, response, identity, routing)| {
+            |(
+                entity,
+                transform,
+                _,
+                member,
+                commitment,
+                health,
+                response,
+                identity,
+                routing,
+                out,
+            )| {
                 let position = transform.translation.truncate();
                 DefenderState {
                     entity,
@@ -477,11 +526,17 @@ pub fn reconcile_defender_responses_system(
                     position,
                     region: AllocationRegion::for_cell(world_to_cell(position)),
                     swarm: member.0,
+                    side: Side {
+                        swarm: member.0,
+                        wave: out.is_some(),
+                    },
                     previous_response: response.copied(),
                     target: None,
+                    // A member returning from an ended Wave answers no Threat.
                     available: health.is_none_or(|health| health.current > 0)
                         && *commitment == Commitment::Idle
-                        && !routing,
+                        && !routing
+                        && out.is_none_or(|out| out.returning_to.is_none()),
                 }
             },
         )
@@ -508,8 +563,13 @@ pub fn reconcile_defender_responses_system(
         let Some(target) = live_target(response.target) else {
             continue;
         };
+        let in_reach = if state.side.wave {
+            territory.wave_pursuit_is_valid(state.swarm, target.snapshot.cell)
+        } else {
+            territory.pursuit_claim_is_spatially_valid(state.swarm, target.snapshot.cell)
+        };
         if target.swarm == state.swarm
-            || !territory.pursuit_claim_is_spatially_valid(state.swarm, target.snapshot.cell)
+            || !in_reach
             || reachability.as_ref().is_some_and(|map| {
                 !map.position_is_reachable(state.swarm, target.snapshot.position, &grid)
             })
@@ -517,16 +577,19 @@ pub fn reconcile_defender_responses_system(
             continue;
         }
         let count = claims.entry(response.target).or_default();
-        if *count < response_capacity(target.snapshot.kind, capacity) {
+        if *count < response_capacity(state.side, target.snapshot.kind, capacity) {
             *count += 1;
             state.target = Some(target.snapshot);
         }
     }
 
     if states.iter().any(|state| {
-        territory.threat_count(state.swarm) > 0
-            && (AssignmentPhase::Available.includes(state)
-                || AssignmentPhase::Preemption.includes(state))
+        (if state.side.wave {
+            !territory.wave_threats(state.swarm).is_empty()
+        } else {
+            territory.threat_count(state.swarm) > 0
+        }) && (AssignmentPhase::Available.includes(state)
+            || AssignmentPhase::Preemption.includes(state))
     }) {
         let mut work = ResponseWorkIndex::from_territory(&territory, claims, capacity);
         if !work.is_empty() {
@@ -593,7 +656,7 @@ mod tests {
             }
         }
         index
-            .bounded(SwarmId::PLAYER, defender_region, bounds)
+            .bounded(SwarmId::PLAYER.into(), defender_region, bounds)
             .into_iter()
             .min_by_key(|target| pair_rank(0, defender_position, defender_region, *target))
     }
@@ -813,6 +876,7 @@ mod tests {
             position,
             region: AllocationRegion::for_cell(IVec2::ZERO),
             swarm: SwarmId::PLAYER,
+            side: SwarmId::PLAYER.into(),
             available: true,
             previous_response: None,
             target: Some(threat(

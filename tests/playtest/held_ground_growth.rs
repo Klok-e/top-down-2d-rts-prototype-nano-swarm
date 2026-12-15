@@ -1,5 +1,6 @@
 //! Scripted Sandbox playtests through player paint: a claim grows into a Held
-//! Cell, claims beside the start each get a Garrison once held, an erased
+//! Cell, claims beside the start each get a Garrison once held, a claim on a
+//! cell the Opponent Swarm holds with a Garrison is taken by a Wave, an erased
 //! claim withers away unless repainted in time, and a one-cell-wide line of
 //! ground that is cut withers until the swarm rejoins it.
 
@@ -191,6 +192,62 @@ fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
             "the Garrison of {cell} stands in it"
         );
     }
+}
+
+#[test]
+fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_a_garrison() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{NanobotType, Waves};
+
+    let mut app = sandbox(3600);
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
+    // The opponent's Root stands in FAR_EAST, its Filaments reach into EAST,
+    // and it claims both cells, so its eight Defenders garrison them.
+    let opponent = common::spawn_opponent_swarm_with_nanobots(
+        &mut app,
+        common::cell_world_center(EAST),
+        &[(NanobotType::Defender, 8)],
+    );
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    common::claim_cells(&mut app, enemy, [FAR_EAST, EAST]);
+    common::hold_cells(&mut app, opponent, &[FAR_EAST, EAST]);
+    assert!(
+        run_until(&mut app, 30, |app| {
+            app.world().resource::<HeldGround>().is_held_by(EAST, enemy)
+        }),
+        "the opponent holds EAST"
+    );
+    for _ in 0..30 * SECONDS {
+        if garrison(&mut app, EAST) == garrison_size {
+            break;
+        }
+        app.update();
+    }
+    assert_eq!(
+        garrison(&mut app, EAST),
+        garrison_size,
+        "a full Garrison guards EAST"
+    );
+    // The player's Reserve, standing on its start.
+    for index in 0..24 {
+        common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(IVec2::ZERO)
+                + Vec2::new(
+                    (index % 6) as f32 * 30.0 - 75.0,
+                    (index / 6) as f32 * 30.0 - 45.0,
+                ),
+        );
+    }
+
+    claim(&mut app, EAST);
+    let taken = run_until(&mut app, 300, |app| held(app, EAST) == live(false));
+    let counts = app.world().resource::<Waves>().counts(SwarmId::PLAYER);
+    assert!(
+        taken,
+        "the player holds EAST: {:?}, Waves {counts:?}",
+        held(&app, EAST)
+    );
+    assert!(counts.set_out >= 1, "a Wave took it: {counts:?}");
 }
 
 #[test]

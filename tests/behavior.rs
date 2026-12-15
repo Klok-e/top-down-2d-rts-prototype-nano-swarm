@@ -182,3 +182,5 @@ mod hitch_recorder;
 
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
+#[path = "behavior/waves.rs"]
+mod waves;

@@ -9,8 +9,8 @@ use crate::{
     ZONE_BLOCK_SIZE,
     intent::IntentGrid,
     nanobot::{
-        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, Structure, Swarm,
-        SwarmId, SwarmMember, combat_key, world_to_cell,
+        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, Objectives, OwnerSwarm,
+        Structure, Swarm, SwarmId, SwarmMember, Waves, combat_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
     spatial::FixedSpatialBuckets,
@@ -82,11 +82,20 @@ struct SwarmTerritory {
     threat_count: u32,
 }
 
+/// A Wave that is out for a contested Objective, and the hostile Nanobots
+/// and structures in that Objective, which are Threats to the Wave only.
+#[derive(Debug)]
+struct WaveFront {
+    objective: IVec2,
+    threats: Vec<ThreatSnapshot>,
+}
+
 /// Deterministic regional view of each swarm's Held Cells and the Threats in
-/// them.
+/// them, and of the Threats to each swarm's Wave.
 #[derive(Debug, Default, Resource)]
 pub struct TerritorySnapshot {
     by_swarm: BTreeMap<SwarmId, SwarmTerritory>,
+    waves: BTreeMap<SwarmId, WaveFront>,
 }
 
 impl TerritorySnapshot {
@@ -128,6 +137,23 @@ impl TerritorySnapshot {
             .map_or(&[], |region| region.threats.as_slice())
     }
 
+    /// The Threats to `swarm`'s Wave, ordered by combat identity: empty
+    /// unless a Wave is out for a contested Objective.
+    pub fn wave_threats(&self, swarm: SwarmId) -> &[ThreatSnapshot] {
+        self.waves
+            .get(&swarm)
+            .map_or(&[], |front| front.threats.as_slice())
+    }
+
+    /// Whether a Wave member's existing claim may continue pursuing a target
+    /// in `cell`: the Wave's Objective is contested and `cell` is in it or
+    /// in the one-cell band around it.
+    pub fn wave_pursuit_is_valid(&self, swarm: SwarmId, cell: IVec2) -> bool {
+        self.waves
+            .get(&swarm)
+            .is_some_and(|front| pursuit_claim_is_spatially_valid(cell, &[front.objective]))
+    }
+
     /// Whether an existing claim may continue pursuing a target in `cell`.
     pub fn pursuit_claim_is_spatially_valid(&self, swarm: SwarmId, cell: IVec2) -> bool {
         let Some(territory) = self.by_swarm.get(&swarm) else {
@@ -153,7 +179,11 @@ impl TerritorySnapshot {
 #[allow(clippy::type_complexity)]
 pub fn project_territory_snapshot_system(
     grid: Res<IntentGrid>,
-    ground: Option<Res<HeldGround>>,
+    (ground, objectives, waves): (
+        Option<Res<HeldGround>>,
+        Option<Res<Objectives>>,
+        Option<Res<Waves>>,
+    ),
     reachability: Option<Res<SwarmReachabilityMap>>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     nanobots: Query<
@@ -177,6 +207,7 @@ pub fn project_territory_snapshot_system(
     mut snapshot: ResMut<TerritorySnapshot>,
 ) {
     snapshot.by_swarm.clear();
+    snapshot.waves.clear();
     let mut live_swarms = swarms
         .iter()
         .map(|(_, swarm)| *swarm)
@@ -271,6 +302,35 @@ pub fn project_territory_snapshot_system(
                 .saturating_add(u32::try_from(region.threats.len()).unwrap_or(u32::MAX));
         }
         snapshot.by_swarm.insert(swarm, territory);
+
+        let front = waves
+            .as_deref()
+            .and_then(|waves| waves.out(swarm))
+            .filter(|wave| {
+                objectives
+                    .as_deref()
+                    .and_then(|objectives| objectives.get(swarm))
+                    .is_some_and(|objective| {
+                        objective.cell == wave.objective && objective.contested
+                    })
+            });
+        if let Some(wave) = front {
+            let threats = threats
+                .entries(wave.objective)
+                .iter()
+                .filter(|candidate| {
+                    candidate.swarm != swarm && candidate.snapshot.cell == wave.objective
+                })
+                .map(|candidate| candidate.snapshot)
+                .collect();
+            snapshot.waves.insert(
+                swarm,
+                WaveFront {
+                    objective: wave.objective,
+                    threats,
+                },
+            );
+        }
     }
 }
 

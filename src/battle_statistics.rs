@@ -9,8 +9,8 @@ use crate::{
         Cargo, Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
         Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, PowerNetworks,
         PowerStation, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
-        SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, is_gathered, is_powered,
-        pending_cells, world_to_cell,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells, is_gathered,
+        is_powered, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
@@ -267,14 +267,25 @@ pub struct SwarmSample {
     /// The Muster Cell's Intent Grid cell, while there is an Objective.
     #[serde(default)]
     pub muster_cell: Option<[i32; 2]>,
-    /// Living Defenders posted to Garrisons, in the Reserve, and of the
-    /// Reserve gathered in the Muster Cell.
+    /// Living Defenders posted to Garrisons, in the Reserve, of the Reserve
+    /// gathered in the Muster Cell, and out in a Wave, returning ones
+    /// included.
     #[serde(default)]
     pub garrison_defenders: u64,
     #[serde(default)]
     pub reserve_defenders: u64,
     #[serde(default)]
     pub gathered_defenders: u64,
+    #[serde(default)]
+    pub wave_defenders: u64,
+    /// Waves the swarm has sent out, and how many of them were broken or took
+    /// their Objective, since the match began.
+    #[serde(default)]
+    pub waves_set_out: u32,
+    #[serde(default)]
+    pub waves_broken: u32,
+    #[serde(default)]
+    pub waves_completed: u32,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -594,6 +605,10 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "garrison_defenders": s.garrison_defenders,
                 "reserve_defenders": s.reserve_defenders,
                 "gathered_defenders": s.gathered_defenders,
+                "wave_defenders": s.wave_defenders,
+                "waves_set_out": s.waves_set_out,
+                "waves_broken": s.waves_broken,
+                "waves_completed": s.waves_completed,
                 "power_stations_built": c.power_stations_built,
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
@@ -703,9 +718,10 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&Health>,
         &Transform,
         Option<&GarrisonPost>,
+        Has<WaveMember>,
     ), With<Nanobot>>();
     let objectives = world.get_resource::<Objectives>();
-    for (owner, kind, cargo, health, transform, post) in nanobots.iter(world) {
+    for (owner, kind, cargo, health, transform, post, out) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -725,6 +741,8 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 }
                 if post.is_some() {
                     s.garrison_defenders += 1;
+                } else if out {
+                    s.wave_defenders += 1;
                 } else {
                     s.reserve_defenders += 1;
                 }
@@ -732,6 +750,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 s.gathered_defenders += u64::from(is_gathered(
                     objective,
                     post,
+                    out,
                     transform.translation.truncate(),
                 ));
             }
@@ -795,6 +814,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.objective = Some([objective.cell.x, objective.cell.y]);
             swarm.objective_contested = objective.contested;
             swarm.muster_cell = Some([objective.muster.x, objective.muster.y]);
+        }
+        if let Some(waves) = world.get_resource::<Waves>() {
+            let counts = waves.counts(swarm_id);
+            swarm.waves_set_out = counts.set_out;
+            swarm.waves_broken = counts.broken;
+            swarm.waves_completed = counts.completed;
         }
         swarm.unpowered_facility_seconds =
             swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
