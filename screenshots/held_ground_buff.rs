@@ -1,5 +1,6 @@
 //! Offscreen evidence of the Held Ground buff core: one Defender on its
-//! swarm's live ground and one beside it off that ground, side by side.
+//! swarm's live ground and one beside it off that ground, side by side, and
+//! then a crowd of two hundred across the edge of live ground at middle zoom.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -22,6 +23,12 @@ const LIVE_CELL: IVec2 = IVec2::new(0, 5);
 
 #[derive(Component)]
 struct BuffDefender;
+
+#[derive(Component)]
+struct CrowdDefender;
+
+/// Middle zoom, where a match is played zoomed out.
+const CROWD_ZOOM: f32 = 4.0;
 
 fn cell_center(cell: IVec2) -> Vec2 {
     Vec2::new(
@@ -94,6 +101,55 @@ fn setup_scene(world: &mut World) {
     spawn_defender(world, center + Vec2::X * 338.0, SwarmId::PLAYER);
 }
 
+/// Two hundred Defenders in rows across the eastern edge of live ground.
+fn spawn_crowd(world: &mut World) {
+    let edge = cell_center(CELL) + Vec2::X * ZONE_BLOCK_SIZE / 2.0;
+    for index in 0..200 {
+        let (column, row) = (index % 20, index / 20);
+        let position = edge
+            + Vec2::new(
+                (column as f32 - 9.5) * 44.0 + (row % 2) as f32 * 22.0,
+                (row as f32 - 4.5) * 44.0,
+            );
+        let defender = spawn_defender(world, position, SwarmId::PLAYER);
+        world
+            .entity_mut(defender)
+            .remove::<BuffDefender>()
+            .insert(CrowdDefender);
+    }
+    let mut camera = world
+        .query_filtered::<(&mut Transform, &mut Projection, &mut CameraZoom2d), With<Camera2d>>();
+    for (mut transform, mut projection, mut zoom) in camera.iter_mut(world) {
+        transform.translation.x = edge.x - 300.0;
+        transform.translation.y = edge.y;
+        zoom.zoom = CROWD_ZOOM;
+        if let Projection::Orthographic(orthographic) = &mut *projection {
+            orthographic.scale = CROWD_ZOOM;
+        }
+    }
+}
+
+fn assert_crowd(world: &mut World) {
+    let (mut buffed, mut unbuffed) = (0, 0);
+    for (transform, has_buff) in world
+        .query_filtered::<(&Transform, Has<HeldGroundBuff>), With<CrowdDefender>>()
+        .iter(world)
+    {
+        let live = world_to_cell(transform.translation.truncate()) == LIVE_CELL;
+        assert_eq!(has_buff, live, "only the crowd on live ground is buffed");
+        if live {
+            buffed += 1;
+        } else {
+            unbuffed += 1;
+        }
+    }
+    assert_eq!(buffed + unbuffed, 200);
+    assert!(
+        buffed >= 80 && unbuffed >= 80,
+        "{buffed} buffed, {unbuffed} not"
+    );
+}
+
 fn assert_buff_state(world: &mut World) {
     let ground = world.resource::<HeldGround>();
     assert!(
@@ -129,6 +185,15 @@ pub fn held_ground_buff(ctx: &mut TestContext) -> TestFlow {
         12 => {
             assert_buff_state(ctx.world);
             TestFlow::Screenshot("held_ground_buff".to_string())
+        }
+        13 => {
+            spawn_crowd(ctx.world);
+            TestFlow::Continue
+        }
+        14..=24 => TestFlow::Continue,
+        25 => {
+            assert_crowd(ctx.world);
+            TestFlow::Screenshot("held_ground_buff_crowd".to_string())
         }
         _ => TestFlow::Exit,
     }

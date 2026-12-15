@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use crate::intent::IntentGrid;
 use crate::nanobot::{
     ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, OpportunityCategory,
-    OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot, claimed_cells,
-    garrisons::defender_population_demand, gather_quota_system, haul_quota_system,
+    OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
+    garrisons::DefenderTargets, gather_quota_system, haul_quota_system,
     production_facility_pick_target_system,
 };
 
@@ -260,22 +260,11 @@ pub fn population_demand_system(
             NanobotType::Worker,
             gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
         );
-        let claimed = claimed_cells(&grid, swarm);
-        let held = ground.as_deref().map_or(0, |ground| {
-            claimed
-                .iter()
-                .filter(|&&cell| ground.is_held_by(cell, swarm))
-                .count()
-        });
         demand.add(
             swarm,
             NanobotType::Defender,
-            defender_population_demand(
-                held as u32,
-                (claimed.len() - held) as u32,
-                territory.threat_count(swarm),
-                tuning.combat.garrison_size,
-            ),
+            DefenderTargets::of(&grid, ground.as_deref(), swarm, tuning.combat.garrison_size)
+                .demand(territory.threat_count(swarm)),
         );
     }
     // Work owned by a swarm missing from the territory snapshot.

@@ -34,7 +34,19 @@ impl Objectives {
         self.by_swarm.get(&swarm).copied()
     }
 
-    pub(crate) fn set(&mut self, swarm: SwarmId, objective: Option<Objective>) {
+    /// Every swarm's Objective, by swarm.
+    pub fn iter(&self) -> impl Iterator<Item = (SwarmId, Objective)> + '_ {
+        let mut objectives = self
+            .by_swarm
+            .iter()
+            .map(|(&swarm, &objective)| (swarm, objective))
+            .collect::<Vec<_>>();
+        objectives.sort_unstable_by_key(|(swarm, _)| *swarm);
+        objectives.into_iter()
+    }
+
+    /// Publish `swarm`'s Objective, or that it has none.
+    pub fn set(&mut self, swarm: SwarmId, objective: Option<Objective>) {
         if self.get(swarm) == objective {
             return;
         }

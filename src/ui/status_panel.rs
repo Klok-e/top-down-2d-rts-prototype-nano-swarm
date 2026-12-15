@@ -4,8 +4,10 @@ use bevy::prelude::*;
 use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, UiRect};
 
 use crate::{
+    intent::IntentGrid,
     nanobot::{
-        Filament, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        DefenderRoles, DefenderTargets, Filament, GarrisonPost, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm, OwnerSwarm,
         PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, ResolvedCombatFact,
         SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, is_powered,
         swarm_presentation_color,
@@ -13,6 +15,7 @@ use crate::{
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
+    tuning::Tuning,
 };
 
 use super::ui_setup::FontsResource;
@@ -47,6 +50,10 @@ struct SwarmHudState {
     worker_demand: u32,
     hauler_demand: u32,
     defender_demand: u32,
+    roles: DefenderRoles,
+    targets: DefenderTargets,
+    /// Whether the swarm's Objective is contested.
+    contested: bool,
     facilities: u32,
     power_stations: u32,
     station_minerals: u32,
@@ -88,7 +95,7 @@ impl ProductionStatus {
 
 fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
-        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\nDefenders: {} / {}\n\nProduction: {}",
+        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\n{}\n\nProduction: {}",
         state.minerals,
         home_deposit_minerals,
         state.facilities,
@@ -98,40 +105,60 @@ fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> Stri
         state.worker_demand,
         state.haulers,
         state.hauler_demand,
-        state.defenders,
-        state.defender_demand,
+        format_defenders(state),
         format_production(state),
     )
 }
 
 fn format_spectator_details(state: SwarmHudState) -> String {
     format!(
-        "\nWorkers: {} / {}    Haulers: {} / {}\nDefenders: {} / {}\nMinerals: {}    Facilities: {}",
+        "\nWorkers: {} / {}    Haulers: {} / {}\n{}\nMinerals: {}    Facilities: {}",
         state.workers,
         state.worker_demand,
         state.haulers,
         state.hauler_demand,
-        state.defenders,
-        state.defender_demand,
+        format_defenders(state),
         state.minerals,
         state.facilities,
     )
 }
 
+/// Defenders against demand, the Garrisons and the Reserve against what is
+/// asked of them, and while the Objective is contested the gathered Reserve
+/// against the number the next Wave needs.
+fn format_defenders(state: SwarmHudState) -> String {
+    let mut text = format!(
+        "Defenders: {} / {}\n  Garrisons: {} / {}\n  Reserve: {} / {}",
+        state.defenders,
+        state.defender_demand,
+        state.roles.garrison,
+        state.targets.garrisons,
+        state.roles.reserve,
+        state.targets.reserve,
+    );
+    if state.contested {
+        text.push_str(&format!(
+            "\n  Next Wave: {} / {} gathered",
+            state.roles.gathered, state.targets.next_wave,
+        ));
+    }
+    text
+}
+
 fn format_power(state: SwarmHudState) -> String {
     format!(
-        "Power stations: {}    Lines: {}\nStation minerals: {}",
+        "Power stations: {}    Filaments: {}\nStation minerals: {}",
         state.power_stations, state.filaments, state.station_minerals,
     )
 }
 
 fn format_unpowered(state: SwarmHudState) -> String {
-    format!("Unpowered: {} Facility", state.unpowered_facilities)
+    format!("Facilities without power: {}", state.unpowered_facilities)
 }
 
 fn format_production(state: SwarmHudState) -> String {
     match state.production_status {
-        ProductionStatus::DemandMet => "demand met".into(),
+        ProductionStatus::DemandMet => "idle, demand met".into(),
         ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
         ProductionStatus::NoHaulers => "no Haulers to deliver".into(),
         ProductionStatus::Unavailable => "unavailable".into(),
@@ -251,7 +278,22 @@ pub(super) fn setup_status_panel(
 pub(super) fn update_status_panel_system(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
     rules: Res<SessionRules>,
-    nanobots: Query<(&NanobotType, &SwarmMember), With<Nanobot>>,
+    nanobots: Query<
+        (
+            &NanobotType,
+            &SwarmMember,
+            &Transform,
+            Option<&GarrisonPost>,
+            Option<&Health>,
+        ),
+        With<Nanobot>,
+    >,
+    (grid, ground, objectives, tuning): (
+        Option<Res<IntentGrid>>,
+        Option<Res<HeldGround>>,
+        Option<Res<Objectives>>,
+        Option<Res<Tuning>>,
+    ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
     (facilities, power_structures, networks): (
         Query<(
@@ -266,11 +308,13 @@ pub(super) fn update_status_panel_system(
         >,
         Option<Res<PowerNetworks>>,
     ),
-    ledger: Res<ResourceLedger>,
-    population_demand: Option<Res<PopulationDemand>>,
-    territory: Option<Res<TerritorySnapshot>>,
-    outcome: Option<Res<MatchOutcome>>,
-    generation: Option<Res<SessionGeneration>>,
+    (ledger, population_demand, territory, outcome, generation): (
+        Res<ResourceLedger>,
+        Option<Res<PopulationDemand>>,
+        Option<Res<TerritorySnapshot>>,
+        Option<Res<MatchOutcome>>,
+        Option<Res<SessionGeneration>>,
+    ),
     time: Option<Res<Time<Virtual>>>,
     mut combat: Option<MessageReader<ResolvedCombatFact>>,
     mut recent_attack: Local<RecentAttack>,
@@ -317,19 +361,43 @@ pub(super) fn update_status_panel_system(
                 .as_deref()
                 .map_or(0, |demand| demand.desired_for(id, kind))
         };
+        let objective = objectives
+            .as_deref()
+            .and_then(|objectives| objectives.get(id));
         let mut state = SwarmHudState {
             minerals: ledger.total_for(id, ResourceKind::Minerals),
             worker_demand: demand(NanobotType::Worker),
             hauler_demand: demand(NanobotType::Hauler),
             defender_demand: demand(NanobotType::Defender),
+            targets: grid
+                .as_deref()
+                .map_or_else(DefenderTargets::default, |grid| {
+                    DefenderTargets::of(
+                        grid,
+                        ground.as_deref(),
+                        id,
+                        tuning.as_deref().map_or_else(
+                            || Tuning::default().combat.garrison_size,
+                            |tuning| tuning.combat.garrison_size,
+                        ),
+                    )
+                }),
+            contested: objective.is_some_and(|objective| objective.contested),
             ..default()
         };
-        for (kind, member) in &nanobots {
+        for (kind, member, transform, post, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
                     NanobotType::Hauler => state.haulers += 1,
-                    NanobotType::Defender => state.defenders += 1,
+                    NanobotType::Defender => {
+                        state.defenders += 1;
+                        if health.is_none_or(|health| health.current > 0) {
+                            state
+                                .roles
+                                .count(objective, post, transform.translation.truncate());
+                        }
+                    }
                 }
             }
         }
@@ -589,7 +657,7 @@ mod tests {
         app.update();
 
         let text = &app.world().entity(text).get::<Text>().unwrap().0;
-        assert!(text.contains("Production: demand met"));
+        assert!(text.contains("Production: idle, demand met"));
         assert!(text.contains("Facilities: 0"));
     }
 
@@ -617,5 +685,94 @@ mod tests {
             text.ends_with("\nProduction: 1 Defender"),
             "only the active facility contributes to production: {text}"
         );
+    }
+
+    /// The player's panel with two held claims and one pending, one Defender
+    /// posted to a Garrison and two in the Reserve, one of them in the Muster
+    /// Cell of an Objective that is `contested` or clear.
+    fn panel_with_objective(contested: bool) -> String {
+        use crate::nanobot::Objective;
+        let mut app = App::new();
+        app.init_resource::<crate::resources::ResourceLedger>()
+            .init_resource::<SessionRules>()
+            .init_resource::<Objectives>()
+            .init_resource::<Tuning>()
+            .add_systems(Update, update_status_panel_system);
+        let held = [IVec2::new(0, 0), IVec2::new(1, 0)];
+        let objective = Objective {
+            cell: IVec2::new(2, 0),
+            contested,
+            muster: IVec2::new(1, 0),
+        };
+        let mut grid = IntentGrid::new(8, 8);
+        for cell in held.into_iter().chain([objective.cell]) {
+            grid.paint(cell, crate::intent::IntentKind::Defend, SwarmId::PLAYER);
+        }
+        app.insert_resource(grid)
+            .insert_resource(HeldGround::from_holders(
+                held.map(|cell| (cell, SwarmId::PLAYER)),
+            ));
+        app.world_mut()
+            .resource_mut::<Objectives>()
+            .set(SwarmId::PLAYER, Some(objective));
+        app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+        let at =
+            |cell| Transform::from_translation(crate::ai::get_world_from_zone(cell).extend(0.0));
+        for (cell, post) in [
+            (IVec2::ZERO, Some(GarrisonPost { cell: IVec2::ZERO })),
+            (objective.muster, None),
+            (IVec2::ZERO, None),
+        ] {
+            let mut defender = app.world_mut().spawn((
+                Nanobot {},
+                NanobotType::Defender,
+                SwarmMember::new(SwarmId::PLAYER),
+                at(cell),
+            ));
+            if let Some(post) = post {
+                defender.insert(post);
+            }
+        }
+        let text = app
+            .world_mut()
+            .spawn((Text::new(""), StatusPanelText::Player))
+            .id();
+
+        app.update();
+
+        app.world().entity(text).get::<Text>().unwrap().0.clone()
+    }
+
+    #[test]
+    fn the_panel_shows_garrisons_and_the_reserve_against_their_targets() {
+        let text = panel_with_objective(false);
+        assert!(
+            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1 / 8\n  Reserve: 2 / 4\n\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Wave"),
+            "no Wave is asked for while the Objective is clear"
+        );
+    }
+
+    #[test]
+    fn a_contested_objective_shows_the_gathered_reserve_against_the_next_wave() {
+        let text = panel_with_objective(true);
+        assert!(
+            text.contains("  Reserve: 2 / 4\n  Next Wave: 1 / 9 gathered\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_panel_names_filaments_facilities_without_power_and_idle_production() {
+        let text = panel_with_objective(false);
+        assert!(
+            text.contains("Power stations: 0    Filaments: 0\n"),
+            "{text}"
+        );
+        assert!(text.contains("\nFacilities without power: 0\n"), "{text}");
+        assert!(text.ends_with("\nProduction: idle, demand met"), "{text}");
     }
 }

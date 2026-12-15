@@ -30,10 +30,10 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot,
-        NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
-        Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, is_gathered,
-        pending_cells,
+        DefenderRoles, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand,
+        ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
+        claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::SwarmReachabilityMap,
@@ -1124,12 +1124,10 @@ fn collect_agent_state(
             .zip(held_ground)
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
         let objective = objectives.and_then(|objectives| objectives.get(id));
-        let own = defenders.iter().filter(|(swarm, ..)| *swarm == id);
-        let garrison = own.clone().filter(|(.., post)| post.is_some()).count();
-        let gathered = own
-            .clone()
-            .filter(|(_, position, post)| is_gathered(objective, post.as_ref(), *position))
-            .count();
+        let mut roles = DefenderRoles::default();
+        for (_, position, post) in defenders.iter().filter(|(swarm, ..)| *swarm == id) {
+            roles.count(objective, post.as_ref(), *position);
+        }
         serde_json::json!({
             "held_cells": held(false),
             "cut_off_cells": held(true),
@@ -1143,9 +1141,9 @@ fn collect_agent_state(
             }),
             "muster_cell": objective.map(|objective| [objective.muster.x, objective.muster.y]),
             "defenders": {
-                "garrison": garrison,
-                "reserve": own.count() - garrison,
-                "gathered": gathered,
+                "garrison": roles.garrison,
+                "reserve": roles.reserve,
+                "gathered": roles.gathered,
             },
         })
     };

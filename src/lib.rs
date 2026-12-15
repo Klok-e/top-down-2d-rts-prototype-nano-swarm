@@ -17,6 +17,7 @@ pub mod materials;
 pub mod nanobot;
 pub mod navigation;
 pub mod navigation_runtime;
+pub mod objective_markers;
 pub mod perf;
 pub mod physical_world;
 pub mod reachability;
@@ -227,7 +228,11 @@ fn build_app_with_logging(
     app.add_plugins(session_lifecycle::SessionLifecyclePlugin)
         .add_plugins(NanobotPlugin::default());
     if renders {
-        app.add_plugins((NanobotPresentationPlugin, growth::GrowthPlugin));
+        app.add_plugins((
+            NanobotPresentationPlugin,
+            growth::GrowthPlugin,
+            objective_markers::ObjectiveMarkerPlugin,
+        ));
     }
     nanobot::structure_lifecycle::configure_structure_paint(&mut app);
     app

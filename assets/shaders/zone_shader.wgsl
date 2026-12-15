@@ -20,6 +20,8 @@ const DEFEND: u32 = 2u;
 const KINDS: u32 = 15u;
 const SECOND_SHIFT: u32 = 4u;
 const FIRST_HOLDS: u32 = 256u;
+// Most screen pixels from a paint mark's centre to its edge.
+const MARK_PX: f32 = 6.0;
 const SECOND_HOLDS: u32 = 512u;
 
 struct Swatch {
@@ -64,10 +66,11 @@ fn perimeter(value: u32, x: u32, y: u32, local: vec2<f32>, pixel: vec2<f32>) -> 
 }
 
 // A small mark of `kind` centred on `centre`: a disc for Gather, a square
-// for Build and a diamond for Corridor.
+// for Build and a diamond for Corridor. It keeps a small size on screen when
+// a cell is large.
 fn mark(kind: u32, local: vec2<f32>, centre: vec2<f32>, pixel: vec2<f32>) -> f32 {
     let q = abs(local - centre);
-    let size = 0.045;
+    let size = min(0.045, MARK_PX * max(pixel.x, pixel.y));
     var d = 0.0;
     if kind == GATHER {
         d = length(q) - size;
@@ -116,7 +119,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             alpha = border * 0.14;
         } else {
             let row_top = select(0.0, 0.5, overlap && use_second);
-            let centre = vec2<f32>(sw.left + min(0.09, (sw.right - sw.left) * 0.5), row_top + 0.09);
+            let inset = min(vec2<f32>(0.09), MARK_PX * 2.0 * pixel);
+            let centre = vec2<f32>(sw.left + min(inset.x, (sw.right - sw.left) * 0.5), row_top + inset.y);
             alpha = max(border * 0.5, mark(sw.kind, local, centre, pixel) * 0.7);
         }
     } else if sw.kind == DEFEND {
