@@ -324,9 +324,11 @@ struct Hypha {
 }
 
 fn hypha_u(h: Hypha, v: f32) -> f32 {
-    let t = v - h.v0;
-    let n = vnoise(vec2<f32>(v / 60.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
-    return h.u0 + h.slope * t + n * 30.0 * smoothstep(0.0, 45.0, t);
+    let t = max(v - h.v0, 0.0);
+    let n = vnoise(vec2<f32>(v / 80.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
+    // A branch leaves along its parent and bends away over its first stretch.
+    let bend = select(t, t * t / (t + 30.0), h.level > 0u);
+    return h.u0 + h.slope * bend + n * 34.0 * smoothstep(0.0, 60.0, t);
 }
 
 // How crowded the hyphae are around (u, v): clumps and bare patches.
@@ -411,7 +413,8 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
                     d = d / sqrt(1.0 + slope * slope);
                 }
                 let age = t / h.len;
-                let w = h.width * (1.0 - 0.7 * age);
+                // Thick where it leaves, hair-fine at its tip.
+                let w = h.width * pow(1.0 - age, 1.3) + 0.35;
                 // Each hypha ends at its own distance from the meeting line and
                 // from the edge of held ground, so neither shows as a crease.
                 let r = hash3(h.seed, 5.0, 13.0);
@@ -419,7 +422,9 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
                 let ends = smoothstep(cut, cut + 14.0, meet)
                     * smoothstep(0.0, 16.0, edge + (hash3(h.seed, 6.0, 17.0) - 0.3) * 70.0);
                 let tip = 1.0 - smoothstep(0.85, 1.0, age);
-                let cover = line_cover(d, w, px) * fade * tip * ends * (1.0 - 0.18 * f32(h.level));
+                // Brightest where it leaves the trunk, dim toward its tip.
+                let strength = mix(1.0, 0.3, age) * (1.0 - 0.15 * f32(h.level));
+                let cover = line_cover(d, w, px) * fade * tip * ends * strength;
                 out.cover = max(out.cover, cover);
             }
             if h.level < LEVELS {
@@ -433,6 +438,7 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
             }
         }
     }
+    out.cover *= mix(0.45, 1.0, exp(-v / 260.0));
     out.glow = light(s + v) * out.cover * exp(-v / 260.0) * live;
     // Mean coverage of the hyphae that have faded out at this zoom.
     let coarse = smoothstep(4.0, 10.0, ROOT_SPACING / px);
@@ -478,6 +484,34 @@ fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
     th.glow = max(th.glow, other.glow);
     th.fine = max(th.fine, other.fine);
     return th;
+}
+
+// Short hairs out of a trunk at frame position of `seg`, one in each band
+// of `HAIR_SPACING` along it, and their mean cover where they are too fine.
+const HAIR_SPACING: f32 = 7.0;
+
+fn felt_at(seg: Segment, px: f32) -> f32 {
+    let u = frame_u(seg);
+    let v = seg.d;
+    let side = seg.side * 3.0 + 5.0;
+    let visible = smoothstep(1.5, 4.0, HAIR_SPACING / px);
+    var hair = 0.0;
+    if visible > 0.0 {
+        let band = floor(u / HAIR_SPACING);
+        for (var j = -1; j <= 1; j++) {
+            let k = band + f32(j);
+            let len = 16.0 + 46.0 * hash3(k, side, 21.0);
+            let along = v - 3.0 * hash3(k, side, 22.0);
+            if along <= 0.0 || along >= len {
+                continue;
+            }
+            let slant = (hash3(k, side, 23.0) - 0.5) * 0.9;
+            let centre = (k + 0.5 + (hash3(k, side, 24.0) - 0.5) * 0.6) * HAIR_SPACING + slant * along;
+            let age = along / len;
+            hair = max(hair, line_cover(abs(u - centre), 1.2 * (1.0 - age) + 0.3, px) * (1.0 - age));
+        }
+    }
+    return mix(0.1, hair * 0.45, visible);
 }
 
 // ---------------------------------------------------------------- compose
@@ -628,8 +662,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
             let body = (0.025 + 0.075 * near_trunk) * patchiness * inner + th.fine;
             out = over(out, base * 0.75, body * decay * inside);
-            out = over(out, base * 1.25, th.cover * 0.92 * decay * inside);
-            glow += base * (th.glow * 3.0 + th.cover * 0.18 * near_trunk) * inside * decay;
+            // Felt: short hairs standing out from the trunk, dense beside it;
+            // where they are finer than the pixels, their mean density.
+            if has_trunk && d1 < 80.0 {
+                let felt = felt_at(trunks.own[first], px) * exp(-d1 / 40.0)
+                    * mix(1.0, smoothstep(30.0, 110.0, front), growing);
+                out = over(out, base * 0.9, felt * decay * inside);
+            }
+            out = over(out, base * 0.95, th.cover * 0.85 * decay * inside);
+            glow += base * th.glow * 1.6 * inside * decay;
 
             // The spreading front: a bright rim with a soft membrane behind it.
             let rim = exp(-max(front, 0.0) / 6.0) * growing;
