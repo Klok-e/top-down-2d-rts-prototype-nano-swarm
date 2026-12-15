@@ -249,6 +249,7 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.logistics.material_work_ticks = 24;
+        tuning.combat.garrison_size = 1;
     }
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(440.0, 0.0));
@@ -1308,10 +1309,16 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     fixture
         .app
         .world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
+    fixture
+        .app
+        .world_mut()
         .entity_mut(fixture.fast_hauler)
         .insert(Commitment::Working);
     fixture.fill_hopper();
-    for x in 0..4 {
+    for x in 0..2 {
         assert!(fixture.app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 0),
             IntentKind::Defend,
@@ -1333,7 +1340,7 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     );
     assert!(fixture.picked_source().is_none());
 
-    for x in 0..2 {
+    for x in 0..1 {
         assert!(fixture.app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 1),
             IntentKind::Defend,

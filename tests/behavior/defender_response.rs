@@ -12,18 +12,21 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
+/// An app in which the player holds `cells`, after held ground is published.
+fn held_app(cells: &[IVec2]) -> App {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::hold_cells(&mut app, player, cells);
+    app.update();
+    app
+}
+
 #[test]
 fn worker_and_structure_threats_each_accept_one_response() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
 
     let center = common::cell_world_center(threatened_cell);
     let hostile_nanobot = common::spawn_worker_at(&mut app, center + Vec2::new(-70.0, 0.0));
@@ -87,14 +90,10 @@ fn worker_and_structure_threats_each_accept_one_response() {
 
 #[test]
 fn hostile_defender_accepts_only_its_two_best_responders() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let cell = IVec2::new(2, 2);
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+    let mut app = held_app(&[cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let center = common::cell_world_center(cell);
     let hostile = common::spawn_defender_at(&mut app, center);
     app.world_mut()
@@ -117,16 +116,10 @@ fn hostile_defender_accepts_only_its_two_best_responders() {
 
 #[test]
 fn response_coverage_pages_beyond_the_per_defender_candidate_bound() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let center = common::cell_world_center(threatened_cell);
     let threats = (0..129)
         .map(|index| {
@@ -161,17 +154,15 @@ fn response_coverage_pages_beyond_the_per_defender_candidate_bound() {
 
 #[test]
 fn responder_crosses_neutral_and_hostile_gaps_without_releasing_its_claim() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let start_cell = IVec2::ZERO;
     let threatened_cell = IVec2::new(3, 0);
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     {
         let mut grid = app.world_mut().resource_mut::<IntentGrid>();
         grid.paint(start_cell, IntentKind::Corridor, SwarmId::PLAYER);
         grid.paint(IVec2::new(2, 0), IntentKind::Build, opponent);
-        grid.paint(threatened_cell, IntentKind::Gather, SwarmId::PLAYER);
     }
     let defender = common::spawn_defender_at(&mut app, common::cell_world_center(start_cell));
     let target = common::spawn_worker_at(&mut app, common::cell_world_center(threatened_cell));
@@ -211,22 +202,16 @@ fn responder_crosses_neutral_and_hostile_gaps_without_releasing_its_claim() {
             .get::<DefenderResponse>()
             .map(|response| response.target),
         Some(target),
-        "crossing unowned space must not invalidate a target that remains on a Swarm Tile",
+        "crossing unheld space must not invalidate a target that remains in a Held Cell",
     );
 }
 
 #[test]
 fn higher_danger_preempts_while_same_tier_response_stays_stable() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let center = common::cell_world_center(threatened_cell);
     let structure = app
         .world_mut()
@@ -292,16 +277,10 @@ fn higher_danger_preempts_while_same_tier_response_stays_stable() {
 
 #[test]
 fn existing_claim_crosses_diagonal_halo_but_halo_does_not_create_work() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let territory_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        territory_cell,
-        IntentKind::Corridor,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[territory_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let target = common::spawn_worker_at(&mut app, common::cell_world_center(territory_cell));
     app.world_mut()
         .entity_mut(target)

@@ -175,3 +175,6 @@ mod tuning_transaction;
 
 #[path = "behavior/hitch_recorder.rs"]
 mod hitch_recorder;
+
+#[path = "behavior/garrisons.rs"]
+mod garrisons;

@@ -54,6 +54,8 @@
         nanobot_max_health: 100,
         base_attack: 26.0,
         base_defense: 10.0,
+        garrison_size: 4,
+        garrison_review_ticks: 300,
     ),
     held_ground: (
         held_attack_bonus: 0.5,

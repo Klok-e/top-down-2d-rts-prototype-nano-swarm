@@ -679,6 +679,10 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins((PowerPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let claim = |app: &mut App, cell| {
         app.world_mut().resource_mut::<IntentGrid>().paint(
@@ -707,10 +711,15 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "claimed_cells": [[0, 0], [1, 0]],
             "pending_cells": [],
             "objective": null,
+            "muster_cell": null,
+            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0 },
         })
     );
 
     claim(&mut app, IVec2::new(2, 0));
+    for _ in 0..3 {
+        common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    }
     for _ in 0..12 {
         app.update();
     }
@@ -722,6 +731,12 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     assert_eq!(
         state["swarms"][0]["ground"]["objective"],
         json!({ "cell": [2, 0], "contested": false })
+    );
+    assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!([1, 0]));
+    assert_eq!(
+        state["swarms"][0]["ground"]["defenders"],
+        json!({ "garrison": 3, "reserve": 0, "gathered": 0 }),
+        "three Defenders spread over two Garrisons of four"
     );
 
     app.world_mut().despawn(link);

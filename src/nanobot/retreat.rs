@@ -4,13 +4,14 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
     ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderResponse,
-    DirectMovementComponent, Health, Nanobot, NanobotType, RegionalLease, STOP_THRESHOLD, SwarmId,
-    SwarmMember, combat_key, world_to_cell,
+    DirectMovementComponent, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm,
+    PlannedStructure, RegionalLease, STOP_THRESHOLD, Structure, Swarm, SwarmId, SwarmMember,
+    combat_key, world_to_cell,
 };
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    intent::{IntentGrid, IntentKind},
+    intent::IntentGrid,
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
     tuning::{Tuning, elapsed_fixed_ticks},
@@ -58,19 +59,26 @@ impl DefenderEngagements {
     }
 }
 
+/// The safe cells `swarm`'s Defenders may rout to: its Held Cells, or with
+/// none the cells its completed structures stand in.
 fn retreat_cells(
     swarm: SwarmId,
     grid: &IntentGrid,
+    ground: Option<&HeldGround>,
+    structure_cells: impl FnOnce() -> Vec<IVec2>,
     engagements: &DefenderEngagements,
     radius: f32,
     reachability: Option<&SwarmReachabilityMap>,
 ) -> Vec<IVec2> {
-    let mut cells: Vec<_> = grid
-        .iter_active_cells()
-        .filter_map(|(cell, intent)| intent.has_owned(IntentKind::Defend, swarm).then_some(cell))
-        .collect();
+    let mut cells = ground.map_or_else(Vec::new, |ground| {
+        ground
+            .held_cells(swarm)
+            .into_iter()
+            .map(|(cell, _)| cell)
+            .collect()
+    });
     if cells.is_empty() {
-        cells = grid.swarm_tiles(swarm);
+        cells = structure_cells();
     }
     cells.retain(|&cell| {
         reachability.is_none_or(|map| map.contains(swarm, cell, grid))
@@ -157,10 +165,13 @@ pub fn defender_retreat_system(
     mut engagements: ResMut<DefenderEngagements>,
     mut understrength_ticks: Local<EntityHashMap<u32>>,
     grid: Res<IntentGrid>,
+    held_ground: Option<Res<HeldGround>>,
     navigation: Res<Navigation>,
     reachability: Option<Res<SwarmReachabilityMap>>,
     tuning: Res<Tuning>,
     time: Res<Time<Fixed>>,
+    structures: Query<(&Transform, &OwnerSwarm, &Structure), Without<PlannedStructure>>,
+    swarms: Query<&SwarmId, With<Swarm>>,
     mut bots: Query<
         (
             Entity,
@@ -226,7 +237,30 @@ pub fn defender_retreat_system(
                 *ticks = ticks.saturating_add(1);
                 if *ticks >= tuning.combat.rout_confirm_ticks {
                     let cells = safe_cells.entry(swarm).or_insert_with(|| {
-                        retreat_cells(swarm, &grid, &engagements, radius, reachability.as_deref())
+                        let structure_cells = || {
+                            let mut cells = structures
+                                .iter()
+                                .filter(|(_, owner, structure)| {
+                                    !structure.is_collapsed()
+                                        && swarms.get(owner.0).is_ok_and(|id| *id == swarm)
+                                })
+                                .map(|(transform, ..)| {
+                                    world_to_cell(transform.translation.truncate())
+                                })
+                                .collect::<Vec<_>>();
+                            cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+                            cells.dedup();
+                            cells
+                        };
+                        retreat_cells(
+                            swarm,
+                            &grid,
+                            held_ground.as_deref(),
+                            structure_cells,
+                            &engagements,
+                            radius,
+                            reachability.as_deref(),
+                        )
                     });
                     if let Some(&cell) = cells.iter().min_by(|a, b| {
                         position

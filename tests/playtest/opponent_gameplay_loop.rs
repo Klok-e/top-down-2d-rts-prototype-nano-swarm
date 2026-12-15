@@ -51,6 +51,7 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
         .insert_resource(Time::<Fixed>::from_duration(cadence))
         .insert_resource(TimeUpdateStrategy::ManualDuration(cadence))
         .add_plugins((CombatPlugin, SwarmEliminationPlugin))
+        .add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin)
         .add_systems(FixedLast, nanobot_death_cleanup_system);
     app.update();
 
@@ -73,11 +74,8 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
     let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
     let target_cell = IVec2::new(6, 0);
     let target = common::cell_world_center(target_cell);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        target_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    // The enemy facility stands in a cell the player holds.
+    common::hold_cells(&mut app, player, &[target_cell]);
     let facility = app
         .world_mut()
         .spawn((
@@ -314,6 +312,7 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     app.init_resource::<ActionableProjection>()
         .init_resource::<TerritorySnapshot>()
         .add_plugins((CombatPlugin, SwarmEliminationPlugin, PopulationDemandPlugin))
+        .add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin)
         .add_systems(
             FixedUpdate,
             project_territory_snapshot_system.before(population_demand_system),
@@ -340,6 +339,9 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
         .spawn((
             producing,
             OwnerSwarm(player),
+            top_down_2d_rts_prototype_nano_swarm::nanobot::Structure::new(
+                top_down_2d_rts_prototype_nano_swarm::nanobot::StructureKind::Basic,
+            ),
             Transform::from_translation((home + Vec2::Y * 256.0).extend(0.0)),
         ))
         .id();
@@ -348,7 +350,10 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
         IntentKind::Build,
         SwarmId::PLAYER,
     );
+    // The Filaments up to the cell above also join the facility to the Root.
+    common::hold_cells(&mut app, player, &[IVec2::ZERO, IVec2::Y]);
 
+    app.update();
     app.update();
     let intrusion = visible_combat_alert(&mut app).expect("a hostile is inside player territory");
     assert!(!hud_shows(&mut app, "Hostiles in your territory"));

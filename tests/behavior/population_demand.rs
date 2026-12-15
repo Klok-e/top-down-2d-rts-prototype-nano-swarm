@@ -13,30 +13,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-#[test]
-fn swarm_tiles_create_rounded_reserve() {
-    let mut app = common::sim_app_with_population_demand();
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(IVec2::new(1, 0), IntentKind::Build, SwarmId::PLAYER);
-        grid.paint(IVec2::new(2, 0), IntentKind::Defend, SwarmId::PLAYER);
-    }
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker), 0);
-    assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler), 0);
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        2,
-        "three unique Swarm Tiles require a peaceful reserve of two Defenders",
-    );
+fn garrison_size(app: &App) -> u32 {
+    app.world().resource::<Tuning>().combat.garrison_size
 }
 
 #[test]
-fn single_owner_paint_creates_no_defender_demand_for_other_swarms() {
+fn a_claim_asks_for_defenders_only_from_its_owner() {
     let mut app = common::sim_app_with_population_demand();
     let opponent = SwarmId(7);
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
@@ -52,13 +34,13 @@ fn single_owner_paint_creates_no_defender_demand_for_other_swarms() {
     let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1
+        garrison_size(&app)
     );
     assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 0);
 }
 
 #[test]
-fn overlapping_defend_creates_one_swarm_tile_for_each_owner() {
+fn overlapping_claims_each_ask_their_owner_for_defenders_until_erased() {
     let mut app = common::sim_app_with_population_demand();
     let opponent = SwarmId(7);
     let cell = IVec2::ZERO;
@@ -71,27 +53,13 @@ fn overlapping_defend_creates_one_swarm_tile_for_each_owner() {
     }
     app.update();
 
+    let size = garrison_size(&app);
     let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1,
+        size
     );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 1);
-}
-
-#[test]
-fn erasing_one_owners_overlap_preserves_the_other_owners_demand() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    let cell = IVec2::ZERO;
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, opponent);
-    }
-    app.update();
+    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), size);
 
     app.world_mut()
         .resource_mut::<IntentGrid>()
@@ -103,21 +71,30 @@ fn erasing_one_owners_overlap_preserves_the_other_owners_demand() {
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
         0,
     );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 1);
+    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), size);
 }
 
 #[test]
-fn active_threat_count_replaces_peaceful_reserve_when_larger() {
+fn active_threat_count_replaces_the_garrisons_when_larger() {
     let mut app = common::sim_app_with_population_demand();
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
     let opponent = SwarmId(7);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        for x in 0..4 {
-            grid.paint(IVec2::new(x, 0), IntentKind::Corridor, SwarmId::PLAYER);
-        }
-    }
+    common::hold_cells(&mut app, player, &[IVec2::ZERO]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        1,
+        "one Garrison of one"
+    );
     for x in [64.0, 128.0, 192.0] {
         let hostile = common::spawn_worker_at(&mut app, Vec2::new(x, 64.0));
         app.world_mut()
@@ -127,11 +104,12 @@ fn active_threat_count_replaces_peaceful_reserve_when_larger() {
 
     app.update();
 
-    let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         3,
-        "three physical Threats exceed the four-tile peaceful reserve of two",
+        "three Threats in the Held Cell exceed the Garrison owed",
     );
 }
 
@@ -164,13 +142,14 @@ fn gather_work_creates_worker_demand_not_generic_population() {
     // Neither swarm spends minerals, so each keeps one gatherer on the deposit.
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker), 1);
     assert_eq!(demand.desired_for(SwarmId(7), NanobotType::Worker), 1);
-    assert_eq!(demand.desired_for(SwarmId(7), NanobotType::Defender), 1);
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler), 0);
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1,
-        "owned Gather intent is also one Swarm Tile",
-    );
+    for swarm in [SwarmId::PLAYER, SwarmId(7)] {
+        assert_eq!(
+            demand.desired_for(swarm, NanobotType::Defender),
+            0,
+            "Gather paint asks for no Defenders",
+        );
+    }
 }
 
 fn gather_quota_app() -> (App, Entity, Entity) {
@@ -776,9 +755,9 @@ fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
     assert_eq!(desired(&app, NanobotType::Hauler), 1);
 }
 
-/// Paint Defend on rows 1 to 3 of the default grid: 24 Swarm Tiles keep
-/// Defender demand above what one facility produces during these tests, so it
-/// never runs out of demand.
+/// Paint Defend on rows 1 to 3 of the default grid: 24 claims keep Defender
+/// demand above what one facility produces during these tests, so it never
+/// runs out of demand.
 fn paint_defend_rows(app: &mut App) {
     for x in -4..4 {
         for y in 1..4 {
