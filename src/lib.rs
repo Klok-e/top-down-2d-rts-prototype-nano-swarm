@@ -18,6 +18,7 @@ pub mod nanobot;
 pub mod navigation;
 pub mod navigation_runtime;
 pub mod objective_markers;
+pub mod offscreen_frames;
 pub mod perf;
 pub mod physical_world;
 pub mod reachability;
@@ -197,6 +198,7 @@ fn build_app_with_logging(
             let mut image =
                 Image::new_target_texture(width, height, TextureFormat::bevy_default(), None);
             image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            app.add_plugins(offscreen_frames::OffscreenFramesPlugin);
             Some(app.world_mut().resource_mut::<Assets<Image>>().add(image))
         }
         Presentation::SimulationOnly => {
