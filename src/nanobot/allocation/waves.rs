@@ -261,6 +261,9 @@ pub(super) fn wave_system(
     waves.barred.retain(|_, until| tick < *until);
 
     let mut by_swarm = BTreeMap::<SwarmId, SwarmDefenders>::new();
+    // Living Defenders by the cell they stand in and their swarm, so a new
+    // Wave weighs the hostile Defenders in its Objective as they stand now.
+    let mut standing = HashMap::<(IVec2, SwarmId), u32>::new();
     for (entity, transform, kind, member, health, identity, posted, wave_member, routing) in
         &defenders
     {
@@ -269,6 +272,9 @@ pub(super) fn wave_system(
         }
         let swarm = member.0;
         let position = transform.translation.truncate();
+        *standing
+            .entry((world_to_cell(position), swarm))
+            .or_default() += 1;
         let defenders = by_swarm.entry(swarm).or_default();
         match wave_member {
             Some(&member) => {
@@ -381,7 +387,19 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                Some(WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).ready)
+                let hostile_defenders = standing
+                    .iter()
+                    .filter(|&(&(cell, other), _)| cell == objective.cell && other != swarm)
+                    .map(|(_, &count)| count)
+                    .sum();
+                Some(
+                    WaveNeeds::of(
+                        wave_target(&grid, ground, swarm, &tuning),
+                        hostile_defenders,
+                        &tuning,
+                    )
+                    .ready,
+                )
             }
             None => None,
         });

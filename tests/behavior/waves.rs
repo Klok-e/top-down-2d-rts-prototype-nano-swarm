@@ -1367,3 +1367,90 @@ fn the_wave_target_stops_at_wave_cap() {
     assert_eq!(out(&mut app).len(), 8);
     assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 8);
 }
+
+/// A swarm that out of every pair of its Reserve Defenders holds `count`
+/// mobile ones gathered in `cell`.
+fn mobile_in(app: &mut App, swarm: SwarmId, cell: IVec2, count: usize) -> Vec<Entity> {
+    (0..count)
+        .map(|index| {
+            let offset = Vec2::new((index % 5) as f32 * 30.0 - 60.0, (index / 5) as f32 * 30.0);
+            let defender = common::spawn_defender_at(app, common::cell_world_center(cell) + offset);
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(SwarmMember::new(swarm));
+            defender
+        })
+        .collect()
+}
+
+/// The opponent's Root stands in FAR and its Filaments reach OBJECTIVE; it
+/// claims MUSTER, so each swarm's Objective is the other's Muster Cell.
+fn facing_reserves() -> (Scene, IVec2) {
+    const FAR: IVec2 = IVec2::new(4, 1);
+    let mut scene = scene_with(&[FAR, OBJECTIVE], &[OBJECTIVE], true);
+    {
+        let mut tuning = tuning(&mut scene.app);
+        // A ready count of at least twelve, so no Reserve sets out before
+        // the odds count the other.
+        tuning.combat.wave_min = 12;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    common::claim_cells(&mut scene.app, scene.enemy, [FAR, OBJECTIVE, MUSTER]);
+    advance(&mut scene.app, 12);
+    (scene, FAR)
+}
+
+#[test]
+fn two_facing_reserves_fight_and_the_larger_ones_wave_takes_its_objective() {
+    let (scene, _) = facing_reserves();
+    let Scene { mut app, enemy, .. } = scene;
+    let theirs = mobile_in(&mut app, enemy, OBJECTIVE, 12);
+    let ours = mobile_in(&mut app, SwarmId::PLAYER, MUSTER, 17);
+    advance(&mut app, 12);
+    let objectives = app.world().resource::<Objectives>();
+    assert_eq!(
+        objectives.get(enemy).map(|objective| objective.muster),
+        Some(OBJECTIVE)
+    );
+    assert_eq!(objective(&app), Some(OBJECTIVE));
+    assert!(
+        out(&mut app).is_empty(),
+        "seventeen against twelve wait for eighteen"
+    );
+
+    let mut set_out = None;
+    for tick in 0..10_800 {
+        app.update();
+        if set_out.is_none() && waves(&app).counts(SwarmId::PLAYER).set_out > 0 {
+            set_out = Some(tick);
+        }
+        if !app
+            .world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, enemy)
+        {
+            break;
+        }
+    }
+    let lost = |defenders: &[Entity]| {
+        defenders
+            .iter()
+            .filter(|defender| {
+                app.world()
+                    .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(**defender)
+                    .is_none_or(|health| health.current < health.max)
+            })
+            .count()
+    };
+    assert!(
+        lost(&theirs) > 0 && lost(&ours) > 0,
+        "the two Reserves fought: both took damage"
+    );
+    assert!(set_out.is_some(), "the larger Reserve's Wave set out");
+    assert!(
+        !app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, enemy),
+        "and cleared the opponent from its Objective"
+    );
+}
