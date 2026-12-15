@@ -713,7 +713,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "growing_cells": [],
             "objective": null,
             "muster_cell": null,
-            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0, "wave": 0 },
+            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0, "wave": 0, "wave_ready": 0 },
             "waves": { "set_out": 0, "broken": 0, "completed": 0 },
         })
     );
@@ -742,7 +742,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!(null));
     assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
-        json!({ "garrison": 3, "reserve": 0, "gathered": 0, "wave": 0 }),
+        json!({ "garrison": 3, "reserve": 0, "gathered": 0, "wave": 0, "wave_ready": 0 }),
         "three Defenders spread over two Garrisons of four"
     );
 
@@ -807,8 +807,8 @@ fn state_get_reports_each_swarms_waves_and_wave_members() {
     );
     assert_eq!(
         ground["defenders"],
-        json!({ "garrison": 0, "reserve": 0, "gathered": 0, "wave": 5 }),
-        "all five gathered set out together"
+        json!({ "garrison": 0, "reserve": 0, "gathered": 0, "wave": 5, "wave_ready": 4 }),
+        "all five gathered set out together, and the next group would set out at four"
     );
     assert_eq!(
         ground["waves"],
