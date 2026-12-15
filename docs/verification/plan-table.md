@@ -61,7 +61,7 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
   - The median decided match between plans other than Idle lasts 20 to 40 simulated minutes.
   A target the run cannot show, such as the first without Idle or the second without a decided match, counts as missed and says why.
 - **Edits:** per plan, the edits it chose, those the game applied, and those the write rules rejected.
-- **Ground at the end:** per plan, the median Held Cells and cut-off cells at the end of its matches, the matches in which it no longer held a cell it started holding, and those in which it gathered nothing over the last simulated minute.
+- **Ground at the end:** per plan, the median Held Cells and cut-off cells at the end of its matches, and the matches in which it no longer held a cell it started holding. Of the matches in which it gathered nothing over the last simulated minute, *needed nothing* counts those in which its Population Demand was met, and *stalled* those in which it was not.
 
 ## Checks
 
