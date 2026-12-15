@@ -19,8 +19,8 @@ use crate::{
     ai::get_world_from_zone,
     intent::IntentGrid,
     nanobot::{
-        CombatIdentity, DefenderRout, GarrisonPost, Health, HeldGround, Nanobot, NanobotType,
-        Objectives, SwarmId, SwarmMember, combat_key, pending_cells, world_to_cell,
+        CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
+        NanobotType, Objectives, SwarmId, SwarmMember, combat_key, pending_cells, world_to_cell,
     },
     tuning::{Tuning, elapsed_fixed_ticks},
 };
@@ -234,12 +234,18 @@ pub(super) fn wave_system(
                     defenders.wave.push(out);
                 }
             }
-            None if posted || routing => {}
             None => {
-                let objective = objectives
-                    .as_deref()
-                    .and_then(|objectives| objectives.get(swarm));
-                if objective.is_some_and(|objective| world_to_cell(position) == objective.muster) {
+                let standing = DefenderStanding {
+                    posted,
+                    out: false,
+                    routing,
+                    position,
+                };
+                if standing.is_gathered(
+                    objectives
+                        .as_deref()
+                        .and_then(|objectives| objectives.get(swarm)),
+                ) {
                     defenders.gathered.push(entity);
                 }
             }

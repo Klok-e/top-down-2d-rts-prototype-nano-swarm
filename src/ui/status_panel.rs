@@ -6,11 +6,11 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 use crate::{
     intent::IntentGrid,
     nanobot::{
-        DefenderRoles, DefenderTargets, Filament, GarrisonPost, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, ResolvedCombatFact,
-        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves,
-        is_powered, swarm_presentation_color,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
+        Health, HeldGround, MatchOutcome, Nanobot, NanobotSprites, NanobotType, Objectives,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation,
+        ProductionFacility, ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember,
+        TerritorySnapshot, WaveMember, Waves, is_powered, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -288,8 +288,9 @@ pub(super) fn update_status_panel_system(
             &NanobotType,
             &SwarmMember,
             &Transform,
-            Option<&GarrisonPost>,
+            Has<GarrisonPost>,
             Has<WaveMember>,
+            Has<DefenderRout>,
             Option<&Health>,
         ),
         With<Nanobot>,
@@ -402,7 +403,7 @@ pub(super) fn update_status_panel_system(
                 .is_some_and(|waves| waves.out(id).is_some()),
             ..default()
         };
-        for (kind, member, transform, post, out, health) in &nanobots {
+        for (kind, member, transform, posted, out, routing, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
@@ -412,9 +413,12 @@ pub(super) fn update_status_panel_system(
                         if health.is_none_or(|health| health.current > 0) {
                             state.roles.count(
                                 objective,
-                                post,
-                                out,
-                                transform.translation.truncate(),
+                                DefenderStanding {
+                                    posted,
+                                    out,
+                                    routing,
+                                    position: transform.translation.truncate(),
+                                },
                             );
                         }
                     }

@@ -28,18 +28,28 @@ pub struct GarrisonPost {
     pub cell: IVec2,
 }
 
-/// Whether a Defender of the Reserve, neither posted to a Garrison nor out in
-/// a Wave, stands in the Muster Cell of its swarm's `objective` and so counts
-/// as gathered.
-pub fn is_gathered(
-    objective: Option<Objective>,
-    post: Option<&GarrisonPost>,
-    out: bool,
-    position: Vec2,
-) -> bool {
-    post.is_none()
-        && !out
-        && objective.is_some_and(|objective| world_to_cell(position) == objective.muster)
+/// A living Defender as the counts of what Defenders are doing see it.
+#[derive(Debug, Clone, Copy)]
+pub struct DefenderStanding {
+    /// Posted to a Garrison.
+    pub posted: bool,
+    /// Out in a Wave, returning ones included.
+    pub out: bool,
+    /// In a Rout.
+    pub routing: bool,
+    pub position: Vec2,
+}
+
+impl DefenderStanding {
+    /// Whether it is gathered: a Defender of the Reserve, neither posted, out
+    /// in a Wave nor in a Rout, standing in the Muster Cell of its swarm's
+    /// `objective`, so that it counts toward setting a Wave out.
+    pub fn is_gathered(self, objective: Option<Objective>) -> bool {
+        !self.posted
+            && !self.out
+            && !self.routing
+            && objective.is_some_and(|objective| world_to_cell(self.position) == objective.muster)
+    }
 }
 
 /// What a swarm asks of its Defenders.
@@ -115,23 +125,16 @@ pub struct DefenderRoles {
 }
 
 impl DefenderRoles {
-    /// Count a living Defender with `post`, out in a Wave or not, standing at
-    /// `position`, for its swarm's `objective`.
-    pub fn count(
-        &mut self,
-        objective: Option<Objective>,
-        post: Option<&GarrisonPost>,
-        out: bool,
-        position: Vec2,
-    ) {
-        if post.is_some() {
+    /// Count a living Defender for its swarm's `objective`.
+    pub fn count(&mut self, objective: Option<Objective>, defender: DefenderStanding) {
+        if defender.posted {
             self.garrison += 1;
-        } else if out {
+        } else if defender.out {
             self.wave += 1;
         } else {
             self.reserve += 1;
         }
-        self.gathered += u32::from(is_gathered(objective, post, out, position));
+        self.gathered += u32::from(defender.is_gathered(objective));
     }
 }
 
@@ -147,6 +150,9 @@ pub fn garrisoned_cells(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId) 
 #[derive(Debug, Default, Resource)]
 pub(super) struct GarrisonReview {
     last_tick: Option<u64>,
+    /// The Objective cell each swarm's Reserve has been drawn for, kept until
+    /// that Objective ends.
+    drawn_for: HashMap<SwarmId, IVec2>,
 }
 
 /// A living Defender as a review of posts sees it.
@@ -173,14 +179,17 @@ impl PostCandidate {
     }
 }
 
-/// While its Objective is contested, a swarm's Reserve comes first, up to
-/// `target`, the Wave target: Garrisons above `floor` give Defenders to it,
+/// From the time its Objective is contested until that Objective ends, a
+/// swarm's Reserve comes first, up to `target`, what the Wave can still take:
+/// no vacancy takes a Reserve Defender below it, and if `draw`, while the
+/// Objective is contested, Garrisons above `floor` give Defenders to it,
 /// nearest the Muster Cell `muster` first.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReserveFirst {
     pub target: usize,
     pub floor: usize,
     pub muster: IVec2,
+    pub draw: bool,
 }
 
 /// The posts after a review: each candidate's Garrison cell, or `None` for the
@@ -188,7 +197,7 @@ pub(crate) struct ReserveFirst {
 ///
 /// A post to a cell no longer `owed` is released, and so are a Garrison's
 /// Defenders beyond `garrison_size`, farthest from its centre first. With
-/// `reserve_first`, while the Reserve is short of its target, the fullest
+/// `reserve_first` and its `draw`, while the Reserve is short of its target, the fullest
 /// Garrison above the floor, among equally full ones the cell nearest the
 /// Muster Cell and then the lower row and column, gives its Defender nearest
 /// the Muster Cell to the Reserve. Then each vacancy, in the emptiest
@@ -225,7 +234,7 @@ pub(crate) fn review_posts(
         }
     }
     let mut reserve = posts.iter().filter(|post| post.is_none()).count();
-    if let Some(first) = reserve_first {
+    if let Some(first) = reserve_first.filter(|first| first.draw) {
         let muster = get_world_from_zone(first.muster);
         while reserve < first.target {
             let Some(cell) = owed
@@ -326,6 +335,7 @@ pub(super) fn review_garrison_posts_system(
         With<Nanobot>,
     >,
 ) {
+    let review = &mut *review;
     let tick = elapsed_fixed_ticks(&time);
     let interval = u64::from(tuning.combat.garrison_review_ticks.max(1));
     if review
@@ -337,10 +347,16 @@ pub(super) fn review_garrison_posts_system(
     review.last_tick = Some(tick);
 
     let mut by_swarm = BTreeMap::<SwarmId, Vec<PostCandidate>>::new();
+    // Each swarm's living Defenders out in a Wave, returning ones included.
+    let mut away = HashMap::<SwarmId, usize>::new();
     for (entity, transform, kind, member, health, post, identity, out) in &defenders {
-        // A Defender out in a Wave is neither posted nor in the Reserve.
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) || out
-        {
+        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
+            continue;
+        }
+        // A Defender out in a Wave is neither posted nor a candidate for the
+        // Reserve, but it counts against what the Wave can still take.
+        if out {
+            *away.entry(member.0).or_default() += 1;
             continue;
         }
         by_swarm.entry(member.0).or_default().push(PostCandidate {
@@ -352,17 +368,31 @@ pub(super) fn review_garrison_posts_system(
     }
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
+    // An Objective the swarm has come to hold has ended, though it is
+    // published until the next Filament planning review.
+    let objective = |swarm| {
+        objectives
+            .as_deref()
+            .and_then(|objectives| objectives.get(swarm))
+            .filter(|objective| !ground.is_held_by(objective.cell, swarm))
+    };
+    review
+        .drawn_for
+        .retain(|&swarm, cell| objective(swarm).is_some_and(|objective| objective.cell == *cell));
     for (swarm, mut candidates) in by_swarm {
         candidates.sort_unstable_by_key(|candidate| candidate.combat_key);
         let owed = garrisoned_cells(&grid, ground, swarm);
-        let reserve_first = objectives
-            .as_deref()
-            .and_then(|objectives| objectives.get(swarm))
-            .filter(|objective| objective.contested)
+        if let Some(objective) = objective(swarm).filter(|objective| objective.contested) {
+            review.drawn_for.insert(swarm, objective.cell);
+        }
+        let reserve_first = objective(swarm)
+            .filter(|objective| review.drawn_for.get(&swarm) == Some(&objective.cell))
             .map(|objective| ReserveFirst {
-                target: super::wave_target(&grid, ground, swarm, &tuning) as usize,
+                target: (super::wave_target(&grid, ground, swarm, &tuning) as usize)
+                    .saturating_sub(away.get(&swarm).copied().unwrap_or_default()),
                 floor: tuning.combat.garrison_floor as usize,
                 muster: objective.muster,
+                draw: objective.contested,
             });
         let posts = review_posts(
             &owed,
@@ -501,18 +531,25 @@ mod tests {
             muster: IVec2::new(1, 0),
         };
         let mut roles = DefenderRoles::default();
-        let post = GarrisonPost { cell: IVec2::ZERO };
-        roles.count(Some(objective), Some(&post), false, at(IVec2::new(1, 0)));
-        roles.count(Some(objective), None, false, at(IVec2::new(1, 0)));
-        roles.count(Some(objective), None, true, at(IVec2::new(1, 0)));
-        roles.count(Some(objective), None, false, at(IVec2::ZERO));
-        roles.count(None, None, false, at(IVec2::new(1, 0)));
+        let standing = |posted, out, routing, cell| DefenderStanding {
+            posted,
+            out,
+            routing,
+            position: at(cell),
+        };
+        let muster = IVec2::new(1, 0);
+        roles.count(Some(objective), standing(true, false, false, muster));
+        roles.count(Some(objective), standing(false, false, false, muster));
+        roles.count(Some(objective), standing(false, true, false, muster));
+        roles.count(Some(objective), standing(false, false, true, muster));
+        roles.count(Some(objective), standing(false, false, false, IVec2::ZERO));
+        roles.count(None, standing(false, false, false, muster));
         assert_eq!(
             roles,
             DefenderRoles {
                 garrison: 1,
                 wave: 1,
-                reserve: 3,
+                reserve: 4,
                 gathered: 1
             }
         );
@@ -654,6 +691,7 @@ mod tests {
             target: 4,
             floor,
             muster,
+            draw: true,
         };
         let posts = review_posts(&owed, &defenders, 4, Some(first(1)));
         // 4,2,3 -> 3,2,3 -> 3,2,2 (a tie, nearer the Muster Cell) -> 2,2,2
@@ -676,6 +714,7 @@ mod tests {
             target: 2,
             floor: 4,
             muster: IVec2::new(1, 1),
+            draw: false,
         };
         let mut defenders = posted(&owed, &[3]);
         defenders.push(defender(10, at(IVec2::new(1, 1)), None));

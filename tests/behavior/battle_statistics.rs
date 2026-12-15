@@ -1611,3 +1611,58 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
         "a returning member is out in the Wave until it arrives"
     );
 }
+
+#[test]
+fn a_reserve_defender_in_a_rout_is_not_gathered() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        intent::IntentGrid,
+        nanobot::{CombatPlugin, DefenderRout, WaveMember},
+    };
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(IntentGrid::new(32, 32))
+        .add_plugins(CombatPlugin);
+    record_battle(&mut app);
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = u32::MAX;
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
+    common::hold_cells(&mut app, opponent, &[objective]);
+    common::claim_cells(
+        &mut app,
+        SwarmId::PLAYER,
+        [IVec2::new(0, 1), muster, objective],
+    );
+    advance(&mut app, 12);
+    // A Reserve Defender in the Muster Cell, 200 units from three hostile
+    // Wave members: engaged and outnumbered, out of their attack range.
+    let edge = common::cell_world_center(muster) + Vec2::X * 200.0;
+    let routed = common::spawn_stationary_defender_at(&mut app, edge, SwarmId::PLAYER);
+    for dy in [-30.0, 0.0, 30.0] {
+        let hostile =
+            common::spawn_stationary_defender_at(&mut app, edge + Vec2::new(200.0, dy), enemy);
+        app.world_mut().entity_mut(hostile).insert(WaveMember {
+            muster: objective,
+            returning_to: None,
+        });
+    }
+    let mut ticks = 0;
+    while app.world().get::<DefenderRout>(routed).is_none() {
+        app.update();
+        ticks += 1;
+        assert!(ticks < 300, "the Reserve Defender routs");
+    }
+    advance(&mut app, 60);
+    assert!(app.world().get::<DefenderRout>(routed).is_some());
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["reserve_defenders"], 1);
+    assert_eq!(
+        row["gathered_defenders"], 0,
+        "a Defender in a Rout does not set a Wave out, so it is not gathered"
+    );
+}
