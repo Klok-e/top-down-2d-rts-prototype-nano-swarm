@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use super::{Objectives, SwarmId};
 
 /// A Defender, as the rule sees it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Actor {
     pub swarm: SwarmId,
     /// Out in a Wave, returning members included.
@@ -19,6 +19,19 @@ pub(crate) struct Actor {
     pub answering: Option<Entity>,
     /// Mustering: in the Reserve of a swarm whose Objective is contested.
     pub mustering: bool,
+}
+
+impl Actor {
+    /// A Defender of `swarm` posted to a Garrison and answering no Threat.
+    pub(crate) fn posted(swarm: SwarmId) -> Self {
+        Self {
+            swarm,
+            wave: false,
+            objective: None,
+            answering: None,
+            mustering: false,
+        }
+    }
 }
 
 /// A hostile Nanobot or structure, as the rule sees it.
