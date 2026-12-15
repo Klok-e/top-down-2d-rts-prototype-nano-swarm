@@ -671,14 +671,14 @@ pub fn power_auto_creation_system(
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let contested = |cell| is_contested(&defended, ground, swarm, cell);
+        let tick = elapsed_fixed_ticks(&time);
+        let barred = |cell| {
+            waves
+                .as_deref()
+                .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
+        };
         let candidates = if root.is_some() {
-            let tick = elapsed_fixed_ticks(&time);
-            let mut pending = super::claims::pending_cells(&grid, ground, swarm);
-            pending.retain(|&cell| {
-                !waves
-                    .as_deref()
-                    .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
-            });
+            let pending = super::claims::pending_cells(&grid, ground, swarm);
             candidates(&map, &held_rule, &live_start, &pending, &live_ground)
         } else {
             Vec::new()
@@ -688,12 +688,14 @@ pub fn power_auto_creation_system(
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm));
             // A new Objective is a contested candidate; one already chosen
-            // stays while it is a candidate, contested or clear.
+            // stays while it is a candidate, contested or clear. A cell a
+            // broken Wave left is barred from being the Objective only.
             let eligible = candidates
                 .iter()
                 .copied()
                 .filter(|&cell| {
-                    contested(cell) || current.is_some_and(|current| current.cell == cell)
+                    !barred(cell)
+                        && (contested(cell) || current.is_some_and(|current| current.cell == cell))
                 })
                 .collect::<Vec<_>>();
             // A Wave that has set out commits the swarm to its Objective.
