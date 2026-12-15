@@ -1603,3 +1603,73 @@ fn a_reserve_crowded_out_of_a_rocky_muster_cell_still_gathers_and_sets_out() {
         "four gathered beside MUSTER set out"
     );
 }
+
+#[test]
+fn a_wave_at_exactly_the_shipped_odds_takes_a_garrisoned_cell_unbroken() {
+    // The opponent's Root stands in FAR, beyond OBJECTIVE.
+    let Scene {
+        mut app,
+        mut player,
+        enemy,
+        ..
+    } = scene_with(&[IVec2::new(4, 1), OBJECTIVE], &[OBJECTIVE], true);
+    let (_, shipped) = top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::load(
+        top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::default_path(),
+    )
+    .expect("the shipped balance");
+    let odds = shipped.combat.wave_odds;
+    *tuning(&mut app) = shipped;
+    // Posts stay as placed, and the fallen leave the field.
+    tuning(&mut app).combat.garrison_review_ticks = u32::MAX;
+    app.add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    common::claim_cells(&mut app, enemy, [OBJECTIVE]);
+    // A Garrison of eight on its own ground, free to engage and rout.
+    for index in 0..8 {
+        let defender = common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(OBJECTIVE)
+                + Vec2::new((index % 4) as f32 * 30.0 - 45.0, (index / 4) as f32 * 30.0),
+        );
+        app.world_mut()
+            .entity_mut(defender)
+            .insert((SwarmMember(enemy), GarrisonPost { cell: OBJECTIVE }));
+    }
+    advance(&mut app, 12);
+    let ready = (8.0 * odds).ceil() as usize;
+    assert!(ready > 9, "the odds, not wave_min, set the Wave's size");
+    for index in 0..ready {
+        common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(MUSTER)
+                + Vec2::new((index % 6) as f32 * 30.0 - 75.0, (index / 6) as f32 * 30.0),
+        );
+    }
+    let held_by = |app: &App, swarm| {
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, swarm)
+    };
+    let mut grown = false;
+    for _ in 0..10_800 {
+        app.update();
+        let counts = waves(&app).counts(SwarmId::PLAYER);
+        if counts.broken > 0 || counts.completed > 0 {
+            break;
+        }
+        // Once the Wave has cut the opponent's hold, the player's Workers
+        // would grow a Filament into the cell.
+        if !grown && counts.set_out > 0 && !held_by(&app, enemy) {
+            player.extend(&mut app, MUSTER, OBJECTIVE);
+            grown = true;
+        }
+    }
+    let counts = waves(&app).counts(SwarmId::PLAYER);
+    assert_eq!(
+        (counts.set_out, counts.broken, counts.completed),
+        (1, 0, 1),
+        "a Wave of {ready}, the odds of {odds} against eight, took its cell unbroken"
+    );
+}
