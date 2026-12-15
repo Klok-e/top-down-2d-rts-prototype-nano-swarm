@@ -3287,15 +3287,21 @@ mod tests {
 
     #[test]
     fn offscreen_frames_are_drawn_only_while_a_frame_wait_or_a_capture_wants_them() {
-        use bevy::{camera::RenderTarget, prelude::*, render::view::screenshot::Screenshot};
+        use bevy::{
+            camera::{RenderTarget, visibility::VisibilitySystems},
+            prelude::*,
+            render::view::screenshot::Screenshot,
+        };
+
+        #[derive(Resource, Default)]
+        struct SeenByVisibility(bool);
+
+        fn see(camera: Single<&Camera, With<MainCamera>>, mut seen: ResMut<SeenByVisibility>) {
+            seen.0 = camera.is_active;
+        }
 
         fn drawn(app: &mut App) -> bool {
-            let world = app.world_mut();
-            world
-                .query_filtered::<&Camera, With<MainCamera>>()
-                .single(world)
-                .unwrap()
-                .is_active
+            app.world().resource::<SeenByVisibility>().0
         }
 
         let directory = std::env::temp_dir().join(format!(
@@ -3304,7 +3310,9 @@ mod tests {
         ));
         let mut app = App::new();
         app.insert_resource(AgentScreenshotDirectory(directory.clone()))
-            .add_plugins(crate::offscreen_frames::OffscreenFramesPlugin);
+            .add_plugins(crate::offscreen_frames::OffscreenFramesPlugin)
+            .init_resource::<SeenByVisibility>()
+            .add_systems(PostUpdate, see.in_set(VisibilitySystems::CheckVisibility));
         app.world_mut().spawn((
             MainCamera,
             Camera::default(),

@@ -2,7 +2,9 @@
 //! headless run advances at the speed of its simulation rather than of its
 //! drawing.
 
-use bevy::{prelude::*, render::view::screenshot::Screenshot};
+use bevy::{
+    camera::visibility::VisibilitySystems, prelude::*, render::view::screenshot::Screenshot,
+};
 
 use crate::MainCamera;
 
@@ -25,8 +27,12 @@ pub struct OffscreenFramesPlugin;
 
 impl Plugin for OffscreenFramesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<OffscreenFrames>()
-            .add_systems(Last, draw_requested_frames);
+        // Visibility is computed only for active cameras, so a camera must be
+        // switched on before it, or its first frame draws no entity.
+        app.init_resource::<OffscreenFrames>().add_systems(
+            PostUpdate,
+            draw_requested_frames.before(VisibilitySystems::CheckVisibility),
+        );
     }
 }
 
