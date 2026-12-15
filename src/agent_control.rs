@@ -34,7 +34,7 @@ use crate::{
         DefenderRoles, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
         Nanobot, NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand,
         ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
-        claimed_cells, pending_cells,
+        WaveMember, Waves, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1196,14 +1196,20 @@ fn collect_agent_state(
             Option<&Health>,
             &Transform,
             Option<&GarrisonPost>,
+            Has<WaveMember>,
         ), With<Nanobot>>();
         query
             .iter(world)
             .filter(|(_, kind, health, ..)| {
                 **kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0)
             })
-            .map(|(member, _, _, transform, post)| {
-                (member.0, transform.translation.truncate(), post.copied())
+            .map(|(member, _, _, transform, post, out)| {
+                (
+                    member.0,
+                    transform.translation.truncate(),
+                    post.copied(),
+                    out,
+                )
             })
             .collect::<Vec<_>>()
     };
@@ -1241,6 +1247,7 @@ fn collect_agent_state(
     };
     let held_ground = world.get_resource::<HeldGround>();
     let objectives = world.get_resource::<Objectives>();
+    let waves = world.get_resource::<Waves>();
     let grid = world.get_resource::<IntentGrid>();
     let ground = |id| {
         let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
@@ -1263,9 +1270,10 @@ fn collect_agent_state(
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
         let objective = objectives.and_then(|objectives| objectives.get(id));
         let mut roles = DefenderRoles::default();
-        for (_, position, post) in defenders.iter().filter(|(swarm, ..)| *swarm == id) {
-            roles.count(objective, post.as_ref(), *position);
+        for (_, position, post, out) in defenders.iter().filter(|(swarm, ..)| *swarm == id) {
+            roles.count(objective, post.as_ref(), *out, *position);
         }
+        let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
         serde_json::json!({
             "held_cells": held(false),
             "cut_off_cells": held(true),
@@ -1282,6 +1290,12 @@ fn collect_agent_state(
                 "garrison": roles.garrison,
                 "reserve": roles.reserve,
                 "gathered": roles.gathered,
+                "wave": roles.wave,
+            },
+            "waves": {
+                "set_out": counts.set_out,
+                "broken": counts.broken,
+                "completed": counts.completed,
             },
         })
     };

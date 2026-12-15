@@ -300,6 +300,54 @@ fn with_no_held_cell_a_rout_goes_to_the_nearest_safe_cell_with_a_completed_struc
 }
 
 #[test]
+fn with_no_held_cell_a_rout_passes_a_nearer_structure_within_the_rout_radius_of_a_hostile() {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let cell = IVec2::ONE;
+    let unsafe_cell = cell - IVec2::X;
+    let refuge = IVec2::new(3, 1);
+    for structure_cell in [unsafe_cell, refuge] {
+        common::spawn_power_station(
+            &mut app,
+            player,
+            common::cell_world_center(structure_cell),
+            0,
+        );
+    }
+    app.update();
+    let center = common::cell_world_center(cell);
+    let hostile = center - Vec2::X * 160.0;
+    let radius = app.world().resource::<Tuning>().combat.rout_radius;
+    assert!(
+        hostile.distance(common::cell_world_center(unsafe_cell)) < radius,
+        "the hostile stands within the Rout radius of the nearer structure's cell"
+    );
+    common::spawn_stationary_defender_at(&mut app, hostile, OPPONENT);
+    let defender = common::spawn_defender_at(&mut app, center);
+    app.world_mut().entity_mut(defender).insert(Health {
+        current: 20,
+        max: 100,
+    });
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .rout_confirm_ticks = 1;
+
+    for _ in 0..4 {
+        app.update();
+        if app.world().get::<DefenderRout>(defender).is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        app.world()
+            .get::<DefenderRout>(defender)
+            .map(|rout| rout.cell),
+        Some(refuge)
+    );
+}
+
+#[test]
 fn rout_uses_the_accessible_part_of_a_retreat_cell_across_a_wall() {
     let start_cell = IVec2::ONE;
     let retreat_cell = start_cell - IVec2::X;

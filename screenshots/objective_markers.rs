@@ -1,8 +1,9 @@
 //! Offscreen evidence of the Objective and Muster markers and the status
-//! panel, close and far, for a clear and then a contested Objective, as the
-//! player and as a spectator. The scene is a Standard match: the player's
-//! Objective is a cell it claims east of its home; then Opponent Defenders
-//! stand in it and it is published contested.
+//! panel, close and far, for a clear Objective, a contested one and one a
+//! Wave is out against, as the player and as a spectator. The scene is a
+//! Standard match: the player's Objective is a cell it claims east of its
+//! home; then Opponent Defenders stand in it, it is published contested, and
+//! the gathered Reserve sets out as a Wave.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -14,8 +15,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         Commitment, DefenderRoles, DefenderTargets, GarrisonPost, Health, HeldGround, Nanobot,
         NanobotBundle, NanobotType, Objective, Objectives, SwarmId, SwarmMember, VelocityComponent,
+        Wave, WaveMember, Waves,
     },
-    objective_markers::{MarkerKind, ObjectiveMarker},
+    objective_markers::{MarkerKind, ObjectiveMarker, ObjectiveState},
     session::SessionRules,
     tuning::Tuning,
 };
@@ -66,6 +68,14 @@ fn steps() -> Vec<Step> {
         Step::Shot("objective_markers_contested_far", FAR),
         Step::Act(|world| set_viewer(world, None)),
         Step::Shot("objective_markers_contested_spectator", MAP),
+        Step::Act(|world| set_viewer(world, Some(SwarmId::PLAYER))),
+        Step::Act(unpause),
+        Step::WaitUntil("a Wave out against the Objective", |world| {
+            wave_out(world).is_some()
+        }),
+        Step::Act(pause),
+        Step::Shot("objective_markers_wave", CLOSE),
+        Step::Shot("objective_markers_wave_far", FAR),
     ]
 }
 
@@ -73,29 +83,41 @@ fn objective(world: &World) -> Option<Objective> {
     world.resource::<Objectives>().get(SwarmId::PLAYER)
 }
 
+/// The player's Wave, while one is out against its Objective.
+fn wave_out(world: &World) -> Option<Wave> {
+    let objective = objective(world)?;
+    world
+        .resource::<Waves>()
+        .out(SwarmId::PLAYER)
+        .filter(|wave| wave.objective == objective.cell)
+}
+
 /// Whether the player's Garrisons are full and at least four of its Reserve
 /// have gathered.
 fn settled(world: &mut World) -> bool {
     let objective = objective(world);
     let mut roles = DefenderRoles::default();
-    for (kind, member, transform, post) in world
+    for (kind, member, transform, post, out) in world
         .query_filtered::<(
             &NanobotType,
             &SwarmMember,
             &Transform,
             Option<&GarrisonPost>,
+            Has<WaveMember>,
         ), With<Nanobot>>()
         .iter(world)
     {
         if *kind == NanobotType::Defender && member.0 == SwarmId::PLAYER {
-            roles.count(objective, post, transform.translation.truncate());
+            roles.count(objective, post, out, transform.translation.truncate());
         }
     }
     let owed = DefenderTargets::of(
         world.resource::<IntentGrid>(),
         Some(world.resource::<HeldGround>()),
+        objective,
+        Some(world.resource::<Waves>()),
         SwarmId::PLAYER,
-        world.resource::<Tuning>().combat.garrison_size,
+        world.resource::<Tuning>(),
     )
     .garrisons;
     roles.garrison >= owed && roles.gathered >= 4
@@ -115,8 +137,7 @@ fn claim_east(world: &mut World) {
 }
 
 /// Opponent Defenders stand in the player's Objective, which is published
-/// contested. Until Waves exist a Garrison fires at every hostile in range,
-/// so the simulation, paused here, does not keep them standing there.
+/// contested at once rather than at the next planning review.
 fn contest_the_objective(world: &mut World) {
     let mut objective = objective(world).expect("an Objective");
     let centre = get_world_from_zone(objective.cell);
@@ -153,6 +174,10 @@ fn pause(world: &mut World) {
     world.resource_mut::<Time<Virtual>>().pause();
 }
 
+fn unpause(world: &mut World) {
+    world.resource_mut::<Time<Virtual>>().unpause();
+}
+
 fn focus_camera(world: &mut World, scale: f32) {
     let centre = if scale == MAP {
         Vec2::splat(6144.0)
@@ -178,6 +203,14 @@ fn focus_camera(world: &mut World, scale: f32) {
 fn assert_shot(world: &mut World, name: &str) {
     let objective = objective(world).expect("an Objective");
     let viewer = world.resource::<SessionRules>().player_swarm;
+    let wave_out = wave_out(world).is_some();
+    let state = if wave_out {
+        ObjectiveState::WaveOut
+    } else if objective.contested {
+        ObjectiveState::Contested
+    } else {
+        ObjectiveState::Clear
+    };
     let markers = world
         .query::<&ObjectiveMarker>()
         .iter(world)
@@ -186,9 +219,7 @@ fn assert_shot(world: &mut World, name: &str) {
     assert!(
         markers.contains(&ObjectiveMarker {
             swarm: SwarmId::PLAYER,
-            kind: MarkerKind::Objective {
-                contested: objective.contested
-            },
+            kind: MarkerKind::Objective(state),
             cell: objective.cell,
         }),
         "{name}: {markers:?}"
@@ -207,16 +238,28 @@ fn assert_shot(world: &mut World, name: &str) {
         viewer.is_none() && opponent_objective,
         "{name}: only a spectator sees the Opponent's markers"
     );
-    if objective.contested {
-        let panel = world
-            .query::<&Text>()
-            .iter(world)
-            .map(|text| text.0.clone())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if viewer.is_some() {
-            assert!(panel.contains("\n  Next Wave: "), "{name}: {panel}");
-        }
+    let panel = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let wave_line = match state {
+        ObjectiveState::Clear => None,
+        ObjectiveState::Contested => Some("\n  Wave: gathering "),
+        ObjectiveState::WaveOut => Some("\n  Wave: out, "),
+    };
+    if viewer.is_some() {
+        assert_eq!(
+            wave_line.map(|line| panel.contains(line)),
+            wave_line.map(|_| true),
+            "{name}: {panel}"
+        );
+        assert_eq!(
+            wave_line.is_none(),
+            !panel.contains("\n  Wave: "),
+            "{name}: {panel}"
+        );
     }
 }
 

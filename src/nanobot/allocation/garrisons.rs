@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::*;
 
+use super::waves::{Waves, ready_count, wave_target};
 use crate::{
     ai::get_world_from_zone,
     intent::IntentGrid,
@@ -27,69 +28,75 @@ pub struct GarrisonPost {
     pub cell: IVec2,
 }
 
-/// Whether a Defender of the Reserve, not posted to a Garrison, stands in the
-/// Muster Cell of its swarm's `objective` and so counts as gathered.
+/// Whether a Defender of the Reserve, neither posted to a Garrison nor out in
+/// a Wave, stands in the Muster Cell of its swarm's `objective` and so counts
+/// as gathered.
 pub fn is_gathered(
     objective: Option<Objective>,
     post: Option<&GarrisonPost>,
+    out: bool,
     position: Vec2,
 ) -> bool {
-    post.is_none() && objective.is_some_and(|objective| world_to_cell(position) == objective.muster)
+    post.is_none()
+        && !out
+        && objective.is_some_and(|objective| world_to_cell(position) == objective.muster)
 }
-
-/// Fewest and most Defenders a Wave is asked for, and the part of its target
-/// that must have gathered before it sets out.
-const WAVE_MIN: u32 = 12;
-const WAVE_CAP: u32 = 48;
-const WAVE_READY_FRACTION: f32 = 0.75;
 
 /// What a swarm asks of its Defenders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefenderTargets {
     /// Defenders owed to the Garrisons of its claimed and held cells.
     pub garrisons: u32,
-    /// Defenders its Reserve should hold: a Garrison's worth for each pending
-    /// cell.
+    /// The Reserve target: a Garrison's worth for each pending cell, or the
+    /// Wave target if greater while the Objective is contested.
     pub reserve: u32,
-    /// Gathered Defenders the next Wave needs before it sets out against a
-    /// contested Objective: `WAVE_READY_FRACTION` of the Wave target, which
-    /// is a Garrison's worth for each pending cell another swarm holds, kept
-    /// between `WAVE_MIN` and `WAVE_CAP`.
-    pub next_wave: u32,
+    /// While the Objective is contested, the gathered count that sets the
+    /// next group of its Wave out; otherwise zero.
+    pub wave_ready: u32,
+    /// Living Defenders out in a Wave, returning ones included.
+    pub wave_members: u32,
 }
 
 impl DefenderTargets {
     pub fn of(
         grid: &IntentGrid,
         ground: Option<&HeldGround>,
+        objective: Option<Objective>,
+        waves: Option<&Waves>,
         swarm: SwarmId,
-        garrison_size: u32,
+        tuning: &Tuning,
     ) -> Self {
-        let claimed = claimed_cells(grid, swarm);
-        let holder = |cell| ground.and_then(|ground| ground.holder(cell));
-        let held = claimed
-            .iter()
-            .filter(|&&cell| holder(cell) == Some(swarm))
-            .count() as u32;
-        let taken = claimed
-            .iter()
-            .filter(|&&cell| holder(cell).is_some_and(|holder| holder != swarm))
-            .count() as u32;
-        let wave_target = garrison_size
-            .saturating_mul(taken)
-            .clamp(WAVE_MIN, WAVE_CAP);
+        let claimed = claimed_cells(grid, swarm).len() as u32;
+        let held = ground.map_or(0, |ground| {
+            garrisoned_cells(grid, ground, swarm).len() as u32
+        });
+        let garrison_size = tuning.combat.garrison_size;
+        let wave = waves.and_then(|waves| waves.out(swarm));
+        let contested = objective.filter(|objective| objective.contested);
+        let wave_target = contested
+            .zip(ground)
+            .map_or(0, |(_, ground)| wave_target(grid, ground, swarm, tuning));
+        let wave_ready = match (contested, wave) {
+            (None, _) => 0,
+            (Some(objective), Some(wave)) if wave.objective == objective.cell => wave.ready,
+            (Some(_), _) => ready_count(wave_target, tuning.combat.wave_ready_fraction),
+        };
         Self {
             garrisons: garrison_size.saturating_mul(held),
-            reserve: garrison_size.saturating_mul(claimed.len() as u32 - held),
-            next_wave: (wave_target as f32 * WAVE_READY_FRACTION).ceil() as u32,
+            reserve: garrison_size
+                .saturating_mul(claimed - held)
+                .max(wave_target),
+            wave_ready,
+            wave_members: waves.map_or(0, |waves| waves.living_members(swarm)),
         }
     }
 
-    /// Defender Population Demand: the Garrisons owed plus the Reserve
-    /// target, or the active Threats if they are more.
+    /// Defender Population Demand: the Garrisons owed, the Reserve target
+    /// and the living Wave members, or the active Threats if they are more.
     pub fn demand(self, threat_count: u32) -> u32 {
         self.garrisons
             .saturating_add(self.reserve)
+            .saturating_add(self.wave_members)
             .max(threat_count)
     }
 }
@@ -99,6 +106,8 @@ impl DefenderTargets {
 pub struct DefenderRoles {
     /// Posted to a Garrison.
     pub garrison: u32,
+    /// Out in a Wave, returning ones included.
+    pub wave: u32,
     /// In the Reserve.
     pub reserve: u32,
     /// Of the Reserve, gathered in the Muster Cell.
@@ -106,20 +115,23 @@ pub struct DefenderRoles {
 }
 
 impl DefenderRoles {
-    /// Count a living Defender with `post` standing at `position`, for its
-    /// swarm's `objective`.
+    /// Count a living Defender with `post`, out in a Wave or not, standing at
+    /// `position`, for its swarm's `objective`.
     pub fn count(
         &mut self,
         objective: Option<Objective>,
         post: Option<&GarrisonPost>,
+        out: bool,
         position: Vec2,
     ) {
         if post.is_some() {
             self.garrison += 1;
+        } else if out {
+            self.wave += 1;
         } else {
             self.reserve += 1;
         }
-        self.gathered += u32::from(is_gathered(objective, post, position));
+        self.gathered += u32::from(is_gathered(objective, post, out, position));
     }
 }
 
@@ -256,6 +268,7 @@ pub(super) fn review_garrison_posts_system(
             Option<&Health>,
             Option<&GarrisonPost>,
             Option<&CombatIdentity>,
+            Has<super::WaveMember>,
         ),
         With<Nanobot>,
     >,
@@ -271,8 +284,10 @@ pub(super) fn review_garrison_posts_system(
     review.last_tick = Some(tick);
 
     let mut by_swarm = BTreeMap::<SwarmId, Vec<PostCandidate>>::new();
-    for (entity, transform, kind, member, health, post, identity) in &defenders {
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
+    for (entity, transform, kind, member, health, post, identity, out) in &defenders {
+        // A Defender out in a Wave is neither posted nor in the Reserve.
+        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) || out
+        {
             continue;
         }
         by_swarm.entry(member.0).or_default().push(PostCandidate {
@@ -327,14 +342,16 @@ mod tests {
 
     #[test]
     fn demand_is_a_garrison_per_claimed_cell_or_the_threats_if_more() {
-        let targets = |garrisons, reserve| DefenderTargets {
+        let targets = |garrisons, reserve, wave_members| DefenderTargets {
             garrisons,
             reserve,
-            next_wave: 0,
+            wave_members,
+            wave_ready: 0,
         };
-        assert_eq!(targets(12, 4).demand(0), 16);
-        assert_eq!(targets(0, 0).demand(0), 0);
-        assert_eq!(targets(4, 0).demand(9), 9);
+        assert_eq!(targets(12, 4, 0).demand(0), 16);
+        assert_eq!(targets(12, 12, 9).demand(0), 33, "Wave members on top");
+        assert_eq!(targets(0, 0, 0).demand(0), 0);
+        assert_eq!(targets(4, 0, 0).demand(9), 9);
     }
 
     #[test]
@@ -346,7 +363,12 @@ mod tests {
         for cell in held.into_iter().chain([IVec2::new(2, 0)]).chain(taken) {
             grid.paint(cell, crate::intent::IntentKind::Defend, SwarmId::PLAYER);
         }
-        let targets = |taken_by_enemy: usize, garrison_size| {
+        let objective = |contested| Objective {
+            cell: taken[0],
+            contested,
+            muster: IVec2::new(1, 0),
+        };
+        let targets = |taken_by_enemy: usize, garrison_size, contested| {
             let ground = HeldGround::from_holders(
                 held.map(|cell| (cell, SwarmId::PLAYER)).into_iter().chain(
                     taken
@@ -355,35 +377,57 @@ mod tests {
                         .map(|cell| (cell, enemy)),
                 ),
             );
-            DefenderTargets::of(&grid, Some(&ground), SwarmId::PLAYER, garrison_size)
+            let mut tuning = Tuning::default();
+            tuning.combat.garrison_size = garrison_size;
+            DefenderTargets::of(
+                &grid,
+                Some(&ground),
+                Some(objective(contested)),
+                None,
+                SwarmId::PLAYER,
+                &tuning,
+            )
         };
 
-        let clear = targets(0, 4);
-        assert_eq!((clear.garrisons, clear.reserve), (8, 20));
-        assert_eq!(clear.next_wave, 9, "a Wave is asked for at least twelve");
+        let clear = targets(0, 4, false);
         assert_eq!(
-            targets(4, 4).next_wave,
+            (clear.garrisons, clear.reserve, clear.wave_ready),
+            (8, 20, 0)
+        );
+        let contested = targets(1, 2, true);
+        assert_eq!(
+            (contested.reserve, contested.wave_ready),
+            (12, 9),
+            "the Wave target, at least twelve, outweighs five pending cells of two"
+        );
+        assert_eq!(
+            targets(4, 4, true).wave_ready,
             12,
             "four cells taken ask for sixteen"
         );
         assert_eq!(
-            targets(4, 20).next_wave,
+            targets(4, 20, true).wave_ready,
             36,
-            "the target stops at forty-eight"
+            "the Wave target stops at forty-eight"
         );
         assert_eq!(
-            DefenderTargets::of(&grid, None, SwarmId::PLAYER, 4),
+            DefenderTargets::of(&grid, None, None, None, SwarmId::PLAYER, &{
+                let mut tuning = Tuning::default();
+                tuning.combat.garrison_size = 4;
+                tuning
+            }),
             DefenderTargets {
                 garrisons: 0,
                 reserve: 28,
-                next_wave: 9
+                wave_ready: 0,
+                wave_members: 0,
             },
             "without held ground every claim is pending"
         );
     }
 
     #[test]
-    fn roles_count_garrisons_the_reserve_and_who_has_gathered() {
+    fn roles_count_garrisons_the_wave_the_reserve_and_who_has_gathered() {
         let objective = Objective {
             cell: IVec2::new(2, 0),
             contested: true,
@@ -391,14 +435,16 @@ mod tests {
         };
         let mut roles = DefenderRoles::default();
         let post = GarrisonPost { cell: IVec2::ZERO };
-        roles.count(Some(objective), Some(&post), at(IVec2::new(1, 0)));
-        roles.count(Some(objective), None, at(IVec2::new(1, 0)));
-        roles.count(Some(objective), None, at(IVec2::ZERO));
-        roles.count(None, None, at(IVec2::new(1, 0)));
+        roles.count(Some(objective), Some(&post), false, at(IVec2::new(1, 0)));
+        roles.count(Some(objective), None, false, at(IVec2::new(1, 0)));
+        roles.count(Some(objective), None, true, at(IVec2::new(1, 0)));
+        roles.count(Some(objective), None, false, at(IVec2::ZERO));
+        roles.count(None, None, false, at(IVec2::new(1, 0)));
         assert_eq!(
             roles,
             DefenderRoles {
                 garrison: 1,
+                wave: 1,
                 reserve: 3,
                 gathered: 1
             }

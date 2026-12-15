@@ -9,8 +9,8 @@ use crate::{
         DefenderRoles, DefenderTargets, Filament, GarrisonPost, Health, HeldGround, MatchOutcome,
         Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm, OwnerSwarm,
         PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, ResolvedCombatFact,
-        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, is_powered,
-        swarm_presentation_color,
+        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves,
+        is_powered, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -54,6 +54,8 @@ struct SwarmHudState {
     targets: DefenderTargets,
     /// Whether the swarm's Objective is contested.
     contested: bool,
+    /// Whether the swarm has a Wave out.
+    wave_out: bool,
     facilities: u32,
     power_stations: u32,
     station_minerals: u32,
@@ -123,9 +125,10 @@ fn format_spectator_details(state: SwarmHudState) -> String {
     )
 }
 
-/// Defenders against demand, the Garrisons and the Reserve against what is
-/// asked of them, and while the Objective is contested the gathered Reserve
-/// against the number the next Wave needs.
+/// Defenders against demand, and the Garrisons and the Reserve against what
+/// is asked of them. While a Wave is out, how many of it are alive; otherwise,
+/// while the Objective is contested, the gathered Reserve against the number
+/// that sets the Wave out.
 fn format_defenders(state: SwarmHudState) -> String {
     let mut text = format!(
         "Defenders: {} / {}\n  Garrisons: {} / {}\n  Reserve: {} / {}",
@@ -136,10 +139,12 @@ fn format_defenders(state: SwarmHudState) -> String {
         state.roles.reserve,
         state.targets.reserve,
     );
-    if state.contested {
+    if state.wave_out {
+        text.push_str(&format!("\n  Wave: out, {} alive", state.roles.wave));
+    } else if state.contested {
         text.push_str(&format!(
-            "\n  Next Wave: {} / {} gathered",
-            state.roles.gathered, state.targets.next_wave,
+            "\n  Wave: gathering {} / {}",
+            state.roles.gathered, state.targets.wave_ready,
         ));
     }
     text
@@ -284,14 +289,16 @@ pub(super) fn update_status_panel_system(
             &SwarmMember,
             &Transform,
             Option<&GarrisonPost>,
+            Has<WaveMember>,
             Option<&Health>,
         ),
         With<Nanobot>,
     >,
-    (grid, ground, objectives, tuning): (
+    (grid, ground, objectives, waves, tuning): (
         Option<Res<IntentGrid>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
+        Option<Res<Waves>>,
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
@@ -352,6 +359,14 @@ pub(super) fn update_status_panel_system(
         }
     }
 
+    let default_tuning;
+    let tuning = match tuning.as_deref() {
+        Some(tuning) => tuning,
+        None => {
+            default_tuning = Tuning::default();
+            &default_tuning
+        }
+    };
     let player = swarms
         .iter()
         .find(|(_, id, _)| Some(**id) == rules.player_swarm);
@@ -375,17 +390,19 @@ pub(super) fn update_status_panel_system(
                     DefenderTargets::of(
                         grid,
                         ground.as_deref(),
+                        objective,
+                        waves.as_deref(),
                         id,
-                        tuning.as_deref().map_or_else(
-                            || Tuning::default().combat.garrison_size,
-                            |tuning| tuning.combat.garrison_size,
-                        ),
+                        tuning,
                     )
                 }),
             contested: objective.is_some_and(|objective| objective.contested),
+            wave_out: waves
+                .as_deref()
+                .is_some_and(|waves| waves.out(id).is_some()),
             ..default()
         };
-        for (kind, member, transform, post, health) in &nanobots {
+        for (kind, member, transform, post, out, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
@@ -393,9 +410,12 @@ pub(super) fn update_status_panel_system(
                     NanobotType::Defender => {
                         state.defenders += 1;
                         if health.is_none_or(|health| health.current > 0) {
-                            state
-                                .roles
-                                .count(objective, post, transform.translation.truncate());
+                            state.roles.count(
+                                objective,
+                                post,
+                                out,
+                                transform.translation.truncate(),
+                            );
                         }
                     }
                 }
@@ -689,8 +709,9 @@ mod tests {
 
     /// The player's panel with two held claims and one pending, one Defender
     /// posted to a Garrison and two in the Reserve, one of them in the Muster
-    /// Cell of an Objective that is `contested` or clear.
-    fn panel_with_objective(contested: bool) -> String {
+    /// Cell of an Objective that is `contested` or clear, and with
+    /// `wave_out`, two out in a Wave.
+    fn panel_with_objective(contested: bool, wave_out: bool) -> String {
         use crate::nanobot::Objective;
         let mut app = App::new();
         app.init_resource::<crate::resources::ResourceLedger>()
@@ -716,6 +737,28 @@ mod tests {
             .resource_mut::<Objectives>()
             .set(SwarmId::PLAYER, Some(objective));
         app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+        if wave_out {
+            let wave = crate::nanobot::Wave {
+                objective: objective.cell,
+                ready: 9,
+                set_out: 9,
+            };
+            app.insert_resource(Waves::with_out(SwarmId::PLAYER, wave, 2));
+            for _ in 0..2 {
+                app.world_mut().spawn((
+                    Nanobot {},
+                    NanobotType::Defender,
+                    SwarmMember::new(SwarmId::PLAYER),
+                    WaveMember {
+                        muster: objective.muster,
+                        returning_to: None,
+                    },
+                    Transform::from_translation(
+                        crate::ai::get_world_from_zone(objective.cell).extend(0.0),
+                    ),
+                ));
+            }
+        }
         let at =
             |cell| Transform::from_translation(crate::ai::get_world_from_zone(cell).extend(0.0));
         for (cell, post) in [
@@ -745,7 +788,7 @@ mod tests {
 
     #[test]
     fn the_panel_shows_garrisons_and_the_reserve_against_their_targets() {
-        let text = panel_with_objective(false);
+        let text = panel_with_objective(false, false);
         assert!(
             text.contains("\nDefenders: 3 / 0\n  Garrisons: 1 / 8\n  Reserve: 2 / 4\n\n"),
             "{text}"
@@ -757,17 +800,29 @@ mod tests {
     }
 
     #[test]
-    fn a_contested_objective_shows_the_gathered_reserve_against_the_next_wave() {
-        let text = panel_with_objective(true);
+    fn a_contested_objective_shows_the_gathered_reserve_against_the_wave_ready_count() {
+        let text = panel_with_objective(true, false);
         assert!(
-            text.contains("  Reserve: 2 / 4\n  Next Wave: 1 / 9 gathered\n"),
-            "{text}"
+            text.contains("  Reserve: 2 / 12\n  Wave: gathering 1 / 9\n"),
+            "the Reserve target is the Wave target, at least twelve: {text}"
         );
     }
 
     #[test]
+    fn a_wave_out_shows_how_many_of_it_are_alive() {
+        let text = panel_with_objective(true, true);
+        assert!(
+            text.contains(
+                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Reserve: 2 / 12\n  Wave: out, 2 alive\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("gathering"), "{text}");
+    }
+
+    #[test]
     fn the_panel_names_filaments_facilities_without_power_and_idle_production() {
-        let text = panel_with_objective(false);
+        let text = panel_with_objective(false, false);
         assert!(
             text.contains("Power stations: 0    Filaments: 0\n"),
             "{text}"

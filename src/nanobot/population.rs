@@ -8,9 +8,9 @@ use bevy::prelude::*;
 
 use crate::intent::IntentGrid;
 use crate::nanobot::{
-    ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, OpportunityCategory,
-    OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
-    garrisons::DefenderTargets, gather_quota_system, haul_quota_system,
+    ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, Objectives,
+    OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
+    Waves, garrisons::DefenderTargets, gather_quota_system, haul_quota_system,
     production_facility_pick_target_system,
 };
 
@@ -154,13 +154,17 @@ impl Backlog {
 /// Haulers from its Haul Quota. The Work Backlog adds the Workers and Haulers
 /// that clear it within the backlog horizon, Haulers only beyond the quota.
 /// Defenders come from the swarm's claims and its active Threats.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
     projection: Res<ActionableProjection>,
     territory: Res<TerritorySnapshot>,
     grid: Res<IntentGrid>,
-    ground: Option<Res<HeldGround>>,
+    (ground, objectives, waves): (
+        Option<Res<HeldGround>>,
+        Option<Res<Objectives>>,
+        Option<Res<Waves>>,
+    ),
     mut demand: ResMut<PopulationDemand>,
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
@@ -260,11 +264,21 @@ pub fn population_demand_system(
             NanobotType::Worker,
             gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
         );
+        let objective = objectives
+            .as_deref()
+            .and_then(|objectives| objectives.get(swarm));
         demand.add(
             swarm,
             NanobotType::Defender,
-            DefenderTargets::of(&grid, ground.as_deref(), swarm, tuning.combat.garrison_size)
-                .demand(territory.threat_count(swarm)),
+            DefenderTargets::of(
+                &grid,
+                ground.as_deref(),
+                objective,
+                waves.as_deref(),
+                swarm,
+                &tuning,
+            )
+            .demand(territory.threat_count(swarm)),
         );
     }
     // Work owned by a swarm missing from the territory snapshot.

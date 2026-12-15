@@ -76,14 +76,16 @@ pub fn pending_cells(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId) -> 
 }
 
 /// The Objective among `candidates`: a current Objective that is still a
-/// candidate stays, unless it is not a lost cell and a lost cell is a
-/// candidate. Otherwise lost cells come first, then the cell whose centre is
-/// nearest `root`, ties by lower row and then lower column.
+/// candidate stays, unless no Wave has set out for it (`committed`), it is
+/// not a lost cell and a lost cell is a candidate. Otherwise lost cells come
+/// first, then the cell whose centre is nearest `root`, ties by lower row and
+/// then lower column.
 pub(crate) fn choose_objective(
     current: Option<IVec2>,
     candidates: &[IVec2],
     lost: impl Fn(IVec2) -> bool,
     root: Vec2,
+    committed: bool,
 ) -> Option<IVec2> {
     let nearer = nearest_root(root);
     let best = candidates
@@ -91,7 +93,7 @@ pub(crate) fn choose_objective(
         .copied()
         .min_by(|a, b| lost(*b).cmp(&lost(*a)).then(nearer(a, b)));
     match current.filter(|cell| candidates.contains(cell)) {
-        Some(current) if lost(current) || !best.is_some_and(&lost) => Some(current),
+        Some(current) if committed || lost(current) || !best.is_some_and(&lost) => Some(current),
         _ => best,
     }
 }
@@ -132,7 +134,7 @@ mod tests {
     fn the_candidate_nearest_the_root_wins_with_ties_by_row_then_column() {
         let candidates = [IVec2::new(1, 0), IVec2::new(0, 1), IVec2::new(2, 2)];
         assert_eq!(
-            choose_objective(None, &candidates, |_| false, ROOT),
+            choose_objective(None, &candidates, |_| false, ROOT, false),
             Some(IVec2::new(1, 0))
         );
     }
@@ -144,16 +146,22 @@ mod tests {
         let candidates = [near, lost];
         let was_lost = |cell| cell == lost;
         assert_eq!(
-            choose_objective(None, &candidates, was_lost, ROOT),
+            choose_objective(None, &candidates, was_lost, ROOT, false),
             Some(lost)
         );
         assert_eq!(
-            choose_objective(Some(near), &candidates, was_lost, ROOT),
+            choose_objective(Some(near), &candidates, was_lost, ROOT, false),
             Some(lost)
         );
         let other = IVec2::new(0, 3);
         assert_eq!(
-            choose_objective(Some(lost), &[near, lost, other], |cell| cell != near, ROOT),
+            choose_objective(
+                Some(lost),
+                &[near, lost, other],
+                |cell| cell != near,
+                ROOT,
+                false
+            ),
             Some(lost),
             "a lost Objective keeps its place"
         );
@@ -181,14 +189,33 @@ mod tests {
         let far = IVec2::new(3, 0);
         let near = IVec2::new(1, 0);
         assert_eq!(
-            choose_objective(Some(far), &[far, near], |_| false, ROOT),
+            choose_objective(Some(far), &[far, near], |_| false, ROOT, false),
             Some(far)
         );
         assert_eq!(
-            choose_objective(Some(far), &[near], |_| false, ROOT),
+            choose_objective(Some(far), &[near], |_| false, ROOT, false),
             Some(near),
             "an Objective that stops being a candidate ends"
         );
-        assert_eq!(choose_objective(Some(far), &[], |_| false, ROOT), None);
+        assert_eq!(
+            choose_objective(Some(far), &[], |_| false, ROOT, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_lost_cell_does_not_replace_an_objective_a_wave_has_set_out_for() {
+        let near = IVec2::new(1, 0);
+        let lost = IVec2::new(3, 0);
+        let was_lost = |cell| cell == lost;
+        assert_eq!(
+            choose_objective(Some(near), &[near, lost], was_lost, ROOT, true),
+            Some(near)
+        );
+        assert_eq!(
+            choose_objective(Some(near), &[lost], was_lost, ROOT, true),
+            Some(lost),
+            "a committed Objective still ends when it stops being a candidate"
+        );
     }
 }

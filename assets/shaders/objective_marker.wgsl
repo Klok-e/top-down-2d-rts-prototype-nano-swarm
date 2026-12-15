@@ -4,8 +4,9 @@
 struct MarkerParams {
     color: vec4<f32>,
     contested_color: vec4<f32>,
-    // x: 0 for an Objective, 1 for a Muster Cell; y: 1 while contested;
-    // z: the side of the cell as a fraction of the marker's side.
+    // x: 0 for an Objective, 1 for a Muster Cell; y: 1 while contested, 2
+    // while a Wave is out against it; z: the side of the cell as a fraction
+    // of the marker's side.
     shape: vec4<f32>,
     // xy: for a Muster Cell, the direction of its Objective.
     toward: vec4<f32>,
@@ -61,17 +62,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     if params.shape.x < 0.5 {
         let contested = params.shape.y > 0.5;
+        let wave_out = params.shape.y > 1.5;
         let clash = params.contested_color.rgb;
         // Corner brackets: the cell the swarm grows into.
         let reach = max(0.16, 14.0 * px);
         let corner = step(edge - reach, min(abs(p.x), abs(p.y)));
-        let frame = select(base, clash, contested);
-        out = stroke(out, box_d, lw * 1.4, px, select(bright, clash, contested), corner);
-        out = over(out, frame, line(box_d, lw * 0.6, px) * select(0.25, 0.55, contested));
         if contested {
-            // A second, inner bracket: the cell is fought over.
-            let inner = abs(max(abs(p.x), abs(p.y)) - (edge - 3.0 * lw));
+            // Hazard-striped brackets, doubled: the cell is fought over.
+            let stripe = step(0.5, fract((p.x + p.y) / max(0.05, 10.0 * px)));
+            let hazard = mix(clash, vec3<f32>(0.05), stripe);
+            out = stroke(out, box_d, lw * 2.6, px, hazard, corner);
+            let inner = abs(max(abs(p.x), abs(p.y)) - (edge - 4.0 * lw));
             out = stroke(out, inner, lw, px, clash, corner * 0.85);
+            out = over(out, clash, line(box_d, lw * 0.6, px) * 0.55);
+        } else {
+            out = stroke(out, box_d, lw * 1.4, px, bright, corner);
+            out = over(out, base, line(box_d, lw * 0.6, px) * 0.25);
         }
 
         // The sprout: a seed with shoots reaching outward, and a ring that
@@ -94,13 +100,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 cross = min(cross, segment(p, -dir * r * 1.1, dir * r * 1.1));
             }
             out = stroke(out, shoots, lw, px, base, 0.8);
-            let flicker = 0.75 + 0.25 * sin(t * 9.0);
-            out = stroke(out, cross, lw * 1.3, px, clash, flicker);
+            out = stroke(out, cross, lw * 1.3, px, clash, 1.0);
         } else {
             out = stroke(out, shoots, lw, px, bright, 1.0);
             let phase = fract(t * 0.5);
             let wave = line(abs(radius - r * (0.4 + 0.9 * phase)), lw, px) * (1.0 - phase);
             out = over(out, bright, wave * 0.8);
+        }
+        if wave_out {
+            // A Wave is in: arrowheads from all four sides sweep onto the
+            // seed.
+            let phase = fract(t * 1.2);
+            var arrows = 1e5;
+            for (var k = 0; k < 4; k++) {
+                let angle = f32(k) * 1.5707964 + 0.7853982;
+                let inward = -vec2<f32>(cos(angle), sin(angle));
+                let side = vec2<f32>(-inward.y, inward.x);
+                for (var j = 0; j < 2; j++) {
+                    let travel = fract(phase + f32(j) * 0.5);
+                    let apex = -inward * r * (2.3 - 1.0 * travel);
+                    let back = apex - inward * r * 0.45;
+                    arrows = min(
+                        arrows,
+                        min(segment(p, back + side * r * 0.45, apex), segment(p, back - side * r * 0.45, apex)),
+                    );
+                }
+            }
+            out = stroke(out, arrows, lw * 1.5, px, clash, 1.0);
         }
     } else {
         // A dashed frame and chevrons closing in: the Reserve gathers here.

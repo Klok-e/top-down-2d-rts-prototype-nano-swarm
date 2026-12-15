@@ -6,6 +6,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{Objective, Objectives, SwarmId},
     objective_markers::{
         MarkerKind, ObjectiveMarker, ObjectiveMarkerLayerPlugin, ObjectiveMarkerMaterial,
+        ObjectiveState,
     },
     session::SessionRules,
 };
@@ -66,7 +67,7 @@ fn a_player_sees_only_their_own_objective_and_muster_markers() {
             marker(SwarmId::PLAYER, MarkerKind::Muster, IVec2::new(2, 2)),
             marker(
                 SwarmId::PLAYER,
-                MarkerKind::Objective { contested: false },
+                MarkerKind::Objective(ObjectiveState::Clear),
                 IVec2::new(3, 2)
             ),
         ]
@@ -87,7 +88,7 @@ fn a_spectator_sees_both_swarms_markers_and_the_contested_objective() {
     assert_eq!(shown.len(), 4, "{shown:?}");
     assert!(shown.contains(&marker(
         OPPONENT,
-        MarkerKind::Objective { contested: true },
+        MarkerKind::Objective(ObjectiveState::Contested),
         IVec2::new(9, 8)
     )));
     assert!(shown.contains(&marker(OPPONENT, MarkerKind::Muster, IVec2::new(8, 8))));
@@ -111,7 +112,7 @@ fn markers_follow_their_objective_and_go_with_it() {
             marker(SwarmId::PLAYER, MarkerKind::Muster, IVec2::new(4, 5)),
             marker(
                 SwarmId::PLAYER,
-                MarkerKind::Objective { contested: true },
+                MarkerKind::Objective(ObjectiveState::Contested),
                 IVec2::new(5, 5)
             ),
         ]

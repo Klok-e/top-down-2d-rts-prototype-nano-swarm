@@ -1,8 +1,8 @@
 //! Markers on each swarm's Objective, the cell it is growing into, and its
 //! Muster Cell, where its Reserve gathers. A player sees only their own
 //! swarm's markers; a spectator sees every swarm's. The markers are drawn in
-//! the world under structures and Nanobots and take no input, so a click on
-//! one paints the cell under it.
+//! the world under structures and Nanobots, or over the landmark icons once
+//! those show, and take no input, so a click on one paints the cell under it.
 
 use bevy::{
     asset::Asset,
@@ -16,22 +16,38 @@ use bevy::{
 use crate::{
     MainCamera, ZONE_BLOCK_SIZE, ZONE_OVERLAY_Z,
     ai::get_world_from_zone,
-    nanobot::{Objectives, SwarmId, swarm_presentation_color},
+    nanobot::{Objectives, SwarmId, Waves, swarm_presentation_color},
     session::SessionRules,
+    tactical_overlay::{TACTICAL_MARKER_Z, tactical_visibility_for_zoom},
+    tuning::Tuning,
 };
 
 /// Over the paint, under structures and Nanobots.
 pub const OBJECTIVE_MARKER_Z: f32 = ZONE_OVERLAY_Z + 0.5;
+/// Over the landmark icons, while they show.
+pub const FAR_OBJECTIVE_MARKER_Z: f32 = TACTICAL_MARKER_Z + 0.5;
 /// Fewest screen pixels a marker spans, so that it reads when zoomed out.
 const MIN_SCREEN_PX: f32 = 64.0;
-/// The colour of a contested Objective's clash.
-const CONTESTED_COLOR: Color = Color::srgb(1.0, 0.45, 0.22);
+/// The colour of a contested Objective's clash: an amber that no paint
+/// uses, striped with black.
+const CONTESTED_COLOR: Color = Color::srgb(1.0, 0.66, 0.0);
 
 /// What a marker marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkerKind {
-    Objective { contested: bool },
+    Objective(ObjectiveState),
     Muster,
+}
+
+/// Whether another swarm contests an Objective, and whether a Wave is out
+/// against it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveState {
+    Clear,
+    /// Contested, with the Reserve gathering for a Wave.
+    Contested,
+    /// A Wave is out against it.
+    WaveOut,
 }
 
 /// A marker on `swarm`'s Objective or Muster Cell, standing on `cell`.
@@ -109,8 +125,9 @@ fn spawn_marker_slots(
 struct MarkerParams {
     color: Vec4,
     contested_color: Vec4,
-    /// `x`: 0 for an Objective, 1 for a Muster Cell; `y`: 1 while contested;
-    /// `z`: the side of the cell as a fraction of the marker's side.
+    /// `x`: 0 for an Objective, 1 for a Muster Cell; `y`: 1 while contested,
+    /// 2 while a Wave is out against it; `z`: the side of the cell as a
+    /// fraction of the marker's side.
     shape: Vec4,
     /// `xy`: for a Muster Cell, the direction of its Objective.
     toward: Vec4,
@@ -139,7 +156,9 @@ fn linear(color: Color) -> Vec4 {
 
 fn params(marker: ObjectiveMarker, toward: Vec2, cell_fraction: f32) -> MarkerParams {
     let (kind, contested) = match marker.kind {
-        MarkerKind::Objective { contested } => (0.0, f32::from(u8::from(contested))),
+        MarkerKind::Objective(ObjectiveState::Clear) => (0.0, 0.0),
+        MarkerKind::Objective(ObjectiveState::Contested) => (0.0, 1.0),
+        MarkerKind::Objective(ObjectiveState::WaveOut) => (0.0, 2.0),
         MarkerKind::Muster => (1.0, 0.0),
     };
     MarkerParams {
@@ -155,19 +174,28 @@ fn params(marker: ObjectiveMarker, toward: Vec2, cell_fraction: f32) -> MarkerPa
 /// Objective.
 fn visible_markers(
     objectives: &Objectives,
+    waves: Option<&Waves>,
     viewer: Option<SwarmId>,
 ) -> Vec<(ObjectiveMarker, Vec2)> {
     objectives
         .iter()
         .filter(|(swarm, _)| viewer.is_none_or(|viewer| viewer == *swarm))
         .flat_map(|(swarm, objective)| {
+            let wave_out = waves
+                .and_then(|waves| waves.out(swarm))
+                .is_some_and(|wave| wave.objective == objective.cell);
+            let state = if wave_out {
+                ObjectiveState::WaveOut
+            } else if objective.contested {
+                ObjectiveState::Contested
+            } else {
+                ObjectiveState::Clear
+            };
             [
                 (
                     ObjectiveMarker {
                         swarm,
-                        kind: MarkerKind::Objective {
-                            contested: objective.contested,
-                        },
+                        kind: MarkerKind::Objective(state),
                         cell: objective.cell,
                     },
                     Vec2::ZERO,
@@ -190,8 +218,8 @@ fn visible_markers(
 #[allow(clippy::type_complexity)]
 fn update_objective_markers(
     mut commands: Commands,
-    objectives: Option<Res<Objectives>>,
-    rules: Option<Res<SessionRules>>,
+    (objectives, waves): (Option<Res<Objectives>>, Option<Res<Waves>>),
+    (rules, tuning): (Option<Res<SessionRules>>, Option<Res<Tuning>>),
     camera: Query<&Projection, With<MainCamera>>,
     mut slots: Query<
         (
@@ -207,8 +235,9 @@ fn update_objective_markers(
     mesh: Res<MarkerMesh>,
 ) {
     let viewer = rules.map_or(Some(SwarmId::PLAYER), |rules| rules.player_swarm);
-    let wanted =
-        objectives.map_or_else(Vec::new, |objectives| visible_markers(&objectives, viewer));
+    let wanted = objectives.map_or_else(Vec::new, |objectives| {
+        visible_markers(&objectives, waves.as_deref(), viewer)
+    });
     let zoom = camera
         .iter()
         .find_map(|projection| match projection {
@@ -218,6 +247,15 @@ fn update_objective_markers(
         .unwrap_or(1.0);
     let side = ZONE_BLOCK_SIZE.max(MIN_SCREEN_PX * zoom);
     let cell_fraction = ZONE_BLOCK_SIZE / side;
+    let icons_show = tuning.is_some_and(|tuning| {
+        tactical_visibility_for_zoom(zoom, tuning.presentation.overlay_zoom_threshold)
+            != Visibility::Hidden
+    });
+    let z = if icons_show {
+        FAR_OBJECTIVE_MARKER_Z
+    } else {
+        OBJECTIVE_MARKER_Z
+    };
 
     let mut free = slots.iter().map(|(entity, ..)| entity).collect::<Vec<_>>();
     free.sort_unstable();
@@ -231,7 +269,7 @@ fn update_objective_markers(
         if current != Some(&marker) {
             commands.entity(entity).insert(marker);
         }
-        let translation = get_world_from_zone(marker.cell).extend(OBJECTIVE_MARKER_Z);
+        let translation = get_world_from_zone(marker.cell).extend(z);
         transform.set_if_neq(
             Transform::from_translation(translation).with_scale(Vec3::new(side, side, 1.0)),
         );
@@ -253,5 +291,49 @@ fn update_objective_markers(
             commands.entity(entity).remove::<ObjectiveMarker>();
         }
         visibility.set_if_neq(Visibility::Hidden);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nanobot::{Objective, Wave};
+
+    #[test]
+    fn a_wave_out_against_the_objective_marks_it_apart_from_a_gathering_one() {
+        let objective = Objective {
+            cell: IVec2::new(3, 2),
+            contested: true,
+            muster: IVec2::new(2, 2),
+        };
+        let mut objectives = Objectives::default();
+        objectives.set(SwarmId::PLAYER, Some(objective));
+        let state = |waves: Option<&Waves>| {
+            visible_markers(&objectives, waves, Some(SwarmId::PLAYER))
+                .into_iter()
+                .find_map(|(marker, _)| match marker.kind {
+                    MarkerKind::Objective(state) => Some(state),
+                    MarkerKind::Muster => None,
+                })
+        };
+        let wave_against = |cell| {
+            let wave = Wave {
+                objective: cell,
+                ready: 9,
+                set_out: 9,
+            };
+            Waves::with_out(SwarmId::PLAYER, wave, 9)
+        };
+
+        assert_eq!(state(None), Some(ObjectiveState::Contested));
+        assert_eq!(
+            state(Some(&wave_against(objective.cell))),
+            Some(ObjectiveState::WaveOut)
+        );
+        assert_eq!(
+            state(Some(&wave_against(IVec2::ZERO))),
+            Some(ObjectiveState::Contested),
+            "a Wave out against another cell"
+        );
     }
 }

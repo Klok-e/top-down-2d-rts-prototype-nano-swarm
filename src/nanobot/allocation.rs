@@ -8,6 +8,7 @@ pub mod lease;
 pub mod projection;
 pub mod runtime;
 pub mod territory;
+pub mod waves;
 
 use bevy::prelude::{Entity, IVec2, Resource, World};
 
@@ -22,6 +23,7 @@ pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;
 pub use territory::*;
+pub use waves::{Wave, WaveCounts, WaveMember, Waves, wave_target};
 
 /// Intent cells per deterministic allocation region axis.
 pub const ALLOCATION_REGION_CELLS: i32 = 8;
@@ -38,6 +40,7 @@ pub(super) fn reset_session(world: &mut World) {
     reset_resource::<defender_staging::DefenderStagingLayouts>(world);
     reset_resource::<DefenderStagingAssignments>(world);
     reset_resource::<garrisons::GarrisonReview>(world);
+    reset_resource::<waves::Waves>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);
     reset_resource::<RegionalAllocationWake>(world);

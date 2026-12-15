@@ -712,7 +712,8 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "pending_cells": [],
             "objective": null,
             "muster_cell": null,
-            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0 },
+            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0, "wave": 0 },
+            "waves": { "set_out": 0, "broken": 0, "completed": 0 },
         })
     );
 
@@ -735,7 +736,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!([1, 0]));
     assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
-        json!({ "garrison": 3, "reserve": 0, "gathered": 0 }),
+        json!({ "garrison": 3, "reserve": 0, "gathered": 0, "wave": 0 }),
         "three Defenders spread over two Garrisons of four"
     );
 
@@ -749,5 +750,62 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     assert_eq!(
         state["swarms"][0]["ground"]["cut_off_cells"],
         json!([[1, 0]])
+    );
+}
+
+#[test]
+fn state_get_reports_each_swarms_waves_and_wave_members() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid;
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(IntentGrid::new(32, 32));
+    {
+        let mut tuning = app
+            .world_mut()
+            .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
+        tuning.combat.garrison_review_ticks = u32::MAX;
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
+    common::hold_cells(&mut app, opponent, &[objective]);
+    common::claim_cells(
+        &mut app,
+        SwarmId::PLAYER,
+        [IVec2::new(0, 1), muster, objective],
+    );
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    for _ in 0..12 {
+        app.update();
+    }
+    for index in 0..5 {
+        common::spawn_stationary_defender_at(
+            &mut app,
+            common::cell_world_center(muster) + Vec2::X * (index as f32 * 20.0 - 40.0),
+            SwarmId::PLAYER,
+        );
+    }
+    app.update();
+
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(
+        ground["objective"],
+        json!({ "cell": [2, 1], "contested": true })
+    );
+    assert_eq!(
+        ground["defenders"],
+        json!({ "garrison": 0, "reserve": 0, "gathered": 0, "wave": 5 }),
+        "all five gathered set out together"
+    );
+    assert_eq!(
+        ground["waves"],
+        json!({ "set_out": 1, "broken": 0, "completed": 0 })
     );
 }
