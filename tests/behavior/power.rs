@@ -557,11 +557,13 @@ fn an_unpowered_charger_rejoins_the_roots_network_reusing_own_lines() {
     assert!(!powered(&app, fed), "plans power nothing until built");
 }
 
-fn block(app: &mut App, cell: IVec2) {
-    app.world_mut().spawn((
-        Structure::new(StructureKind::Basic),
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
-    ));
+fn block(app: &mut App, cell: IVec2) -> Entity {
+    app.world_mut()
+        .spawn((
+            Structure::new(StructureKind::Basic),
+            PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        ))
+        .id()
 }
 
 #[test]
@@ -1034,5 +1036,58 @@ fn a_hauler_waiting_on_an_unpowered_facility_restocks_its_power_station() {
             .iter(world)
             .any(|(kind, member)| *kind == NanobotType::Defender && member.0 == SwarmId::PLAYER),
         "production resumed"
+    );
+}
+
+#[test]
+fn a_shortfall_station_is_planned_only_where_its_whole_footprint_is_live_ground() {
+    let mut app = power_app();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .charge
+        .pulse_interval_ticks = 1;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    // The swarm holds only the first cell. Navigation column 7 straddles its
+    // east edge, and a Stockpile further east makes the sites on that column
+    // the nearest ones to it.
+    paint_build(&mut app, [IVec2::ZERO, IVec2::X]);
+    common::hold_cell(&mut app, swarm, IVec2::ZERO);
+    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 5)));
+    let stockpile = common::spawn_stockpile(&mut app, nav_cell_center(IVec2::new(13, 2)), 0, 20);
+    app.world_mut()
+        .entity_mut(stockpile)
+        .insert(OwnerSwarm(swarm));
+    charger(&mut app, swarm, IVec2::new(6, 3));
+    let supply = station(&mut app, swarm, IVec2::new(6, 2), 0);
+    let defender = common::spawn_defender_at(&mut app, nav_cell_center(IVec2::new(1, 3)));
+    let capacity = app
+        .world()
+        .resource::<Tuning>()
+        .power
+        .power_station_capacity;
+    for _ in 0..60 {
+        app.update();
+    }
+    // The network fills, then runs dry while charging.
+    app.world_mut()
+        .get_mut::<PowerStation>(supply)
+        .unwrap()
+        .amount = capacity;
+    app.update();
+    app.world_mut()
+        .get_mut::<PowerStation>(supply)
+        .unwrap()
+        .amount = 0;
+    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.0;
+    for _ in 0..60 {
+        app.update();
+    }
+
+    let stations = plans(&mut app, PlannedKind::PowerStation);
+    assert_eq!(stations.len(), 1, "the dry network gets a station");
+    assert_eq!(
+        stations[0].1,
+        IVec2::new(6, 1),
+        "the nearest site on live ground, not the nearer ones that straddle its edge"
     );
 }
