@@ -4,15 +4,16 @@ status: accepted
 
 # Garrisons, the Reserve and Waves
 
-Defend paint used to be a move order: free Defenders spread over whatever Defend cells existed, at once and for free, so repainting relocated the army and the faster painter gained. Defender demand followed every painted cell of any kind, and any painted cell made the hostiles in it Threats. Defend paint is now a claim on ground (ADR 0063), so the army follows the ground a swarm is asked to hold, and changes reach it only at a periodic review (#166).
+Defend paint used to be a move order: free Defenders spread over whatever Defend cells existed, at once and for free, so repainting relocated the army and the faster painter gained. Defender demand followed every painted cell of any kind, and any painted cell made the hostiles in it Threats. Defend paint is now a claim on ground (ADR 0063), so the army follows the ground a swarm is asked to hold, and changes reach it only at a periodic review. A claim on ground another swarm holds or defends is taken by a Wave: the gathered Reserve goes in together (#166).
 
 ## Decision
 
 ### Garrisons
 
-Every cell that a swarm both claims and holds is owed a **Garrison** of `garrison_size` (4) Defenders, cut off or not. The swarm's other Defenders are its **Reserve**.
+Every cell that a swarm both claims and holds is owed a **Garrison** of `garrison_size` (4) Defenders, cut off or not. The swarm's Defenders that are neither posted nor out in a Wave are its **Reserve**.
 
-- Garrisons fill before the Reserve and evenly: no cell gets a second Defender while another has none.
+- Garrisons fill evenly: no cell gets a second Defender while another has none. They fill before the Reserve, except while the Objective is contested (see Waves).
+- A Defender out in a Wave is neither posted nor in the Reserve, so a review neither posts it nor counts it.
 - Posts are reviewed every `garrison_review_ticks` (300 ticks, five seconds). A review moves the fewest Defenders that restore those rules. A post to a cell that is no longer claimed and held is released, and so are a Garrison's Defenders beyond `garrison_size`, farthest from its centre first. Then each vacancy, in the emptiest Garrison first with ties by lower row and then lower column, takes the Reserve Defender nearest its centre. With no Reserve left, an empty Garrison takes the nearest Defender of the Garrisons that hold the most, while those hold at least two. Equal distances break by the lower row and then lower column of the Defender's post, or of the cell it stands in for the Reserve, then by simulation identity.
 - Paint edits and changes of held ground reach posts only at a review. A new Defender joins the Reserve and is posted at the next review.
 - A posted Defender roams inside its cell. It keeps its post through Threat responses and Routs, and returns to it afterwards.
@@ -24,21 +25,36 @@ The **Muster Cell** is the cell of the swarm's live ground that shares an edge w
 
 ### Defender demand
 
-Defender Population Demand is the Garrisons owed plus the Reserve target, or the swarm's active Threat count if that is greater. The Reserve target is `garrison_size` times the swarm's pending cells. Paint of other kinds raises no Defender demand. Workers and Haulers are still served first (ADR 0061).
+Defender Population Demand is the Garrisons owed, plus the Reserve target, plus the living members of the swarm's Waves, returning ones included; or the swarm's active Threat count if that is greater. The Reserve target is `garrison_size` times the swarm's pending cells, or the Wave target while the Objective is contested, whichever is greater. Paint of other kinds raises no Defender demand. Workers and Haulers are still served first (ADR 0061).
 
-Until Waves exist, no Wave target or Wave member counts toward demand.
+### Waves
+
+A swarm still grows into a cell another swarm holds only once that swarm's Filaments there are gone (ADR 0063). It takes a contested Objective with a **Wave**, which clears the cell for its Filaments and guards the Workers that lay them.
+
+- The **Wave target** is `garrison_size` times the swarm's pending cells that another swarm holds, at least `wave_min` (12) and at most `wave_cap` (48).
+- While the Objective is contested, a Wave sets out when the Reserve gathered in the Muster Cell reaches `wave_ready_fraction` (0.75) of the Wave target, rounded up: every Reserve Defender gathered at that moment, except one in a Rout. The number is kept for the Wave. While it is out, each time the gathered count reaches that number again, those Defenders set out and join it, unless it already has `wave_cap` living members. A Reserve that cannot reach the number waits.
+- **While the Objective is contested, the Reserve comes first, up to the Wave target.** A Defender with no post stays in the Reserve while the Reserve is short of the Wave target, and a review moves Defenders from Garrisons to the Reserve until it is not: from the fullest Garrison first, among equally full ones the cell nearest the Muster Cell, then the lower row and column, never taking a Garrison below `garrison_floor` (1); within that Garrison, the Defender nearest the Muster Cell. A vacancy takes only Reserve Defenders beyond the Wave target. So a contested Objective draws group after group from production and from the Garrisons above the floor, up to `wave_cap` living members, and once the Objective ends the next review sends the Reserve's surplus back to the emptiest Garrisons. A swarm whose Garrisons are all at the floor attacks from production alone.
+- A Wave is **broken** when fewer than half of all the Defenders that have set out in it are alive and not in a Rout. A broken Wave ends its Objective.
+- A Wave that has set out is committed: its members roam in the Objective, it ends only when its Objective ends, and a cell the swarm lost does not replace its Objective. Erasing the claim under it keeps the cell the Objective until the cell is clear; the swarm lays no Filament there, because its Filaments grow only into claimed cells.
+- If the Objective ends while a Wave is out and the swarm does not hold the cell, the cell is no candidate for `objective_retry_ticks` (3600 ticks, a minute).
+- When the swarm comes to hold the Objective, the `garrison_size` Wave members nearest the cell's centre, ties by simulation identity, are posted to it where they stand. If fewer are alive, all of them are, and the next review fills the rest. The Wave has then completed.
+- Every other member of an ended Wave returns to the Muster Cell it set out from, or, if the swarm no longer holds that cell, to the nearest cell of its live ground. It stays out in the Wave, for every rule, until it arrives, and then rejoins the Reserve; with no live ground it rejoins at once.
 
 ### Threats and Routs
 
-A **Threat** is a hostile Nanobot or structure in one of the swarm's Held Cells, cut off or not, and the Pursuit Halo surrounds Held Cells. Paint alone makes no Threat. A Rout heads for the nearest safe Held Cell, or with no Held Cell for the nearest safe cell that holds one of the swarm's completed structures.
+A **Threat** is a hostile Nanobot or structure in one of the swarm's Held Cells, cut off or not, and the Pursuit Halo surrounds Held Cells. Paint alone makes no Threat. The hostile Nanobots and structures in a contested Objective are Threats to its Wave only, and each hostile structure there accepts every Wave member as a responder. A Wave answers no other Threat, a Wave member may keep answering a Threat that leaves the Objective for the one-cell band around it, and a member returning from an ended Wave answers none. A Rout heads for the nearest safe Held Cell, or with no Held Cell for the nearest safe cell that holds one of the swarm's completed structures.
 
 The Threat projection, Reserve staging and Rout destinations all read the published held ground, so what Defenders protect is defined in one place. The Swarm Tile, a cell under any of a swarm's paint, is no longer used.
 
-Until Waves exist, a contested Objective waits, as ADR 0063 describes, and Defenders still fire at every hostile in range.
+Defenders still fire at every hostile in range.
 
-AI Battle statistics and the agent control state report each swarm's Muster Cell and its living Defenders in Garrisons, in the Reserve and gathered in the Muster Cell.
+AI Battle statistics and the agent control state report each swarm's Muster Cell; its living Defenders in Garrisons, in the Reserve, gathered in the Muster Cell and out in a Wave, returning ones included; and the Waves it has sent out, and how many of them were broken or completed.
 
 Considered options:
 
 - **Rebalance posts whenever paint or held ground changes.** Repainting would move Defenders at once, so the faster painter would again gain; a five-second review lets changes of plan through without rewarding speed.
 - **Level Garrisons to within one Defender.** Moving Defenders between Garrisons that both have one already would cost more moves than the rule needs; without a Reserve, a review moves only the Defenders that fill an empty Garrison.
+- **Call a Wave back when its claim is erased.** A quick hand could then pull an attack out the moment before it broke and send it again.
+- **Count Wave members against the Reserve target.** Production stops at demand, so no further group could gather behind a Wave that is out.
+- **Send a Wave for a single enemy cell at its Garrison's size.** Three Defenders would set out against a Garrison of four with the Held Ground buff, and then three more; `wave_min` sends enough to win.
+- **Fill every Garrison before the Reserve, contested Objective or not.** Headless Standard matches in which both swarms claimed a band between their starts found both Objectives contested from minute 6, yet no Wave ever set out: by minute 9 the player held 28 claimed cells, was owed 112 Defenders, had 65, and every one was posted. Filaments are free, so a growing swarm never finishes its Garrisons and would never gather a Reserve or attack.

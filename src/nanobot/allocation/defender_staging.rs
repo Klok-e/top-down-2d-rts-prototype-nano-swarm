@@ -1,9 +1,10 @@
 //! Staging and continuous local roaming for Defenders without a response.
 //!
-//! A Defender posted to a Garrison roams in its post. The Reserve gathers in
-//! the Muster Cell while its swarm has an Objective, and otherwise stages
-//! evenly over the swarm's Held Cells; with no Held Cell, each Reserve
-//! Defender stays in its current cell.
+//! A Defender posted to a Garrison roams in its post. A Defender out in a
+//! Wave roams in the Wave's Objective, or once the Wave has ended travels to
+//! the cell it returns to. The Reserve gathers in the Muster Cell while its
+//! swarm has an Objective, and otherwise stages evenly over the swarm's Held
+//! Cells; with no Held Cell, each Reserve Defender stays in its current cell.
 //!
 //! Even layouts retain exact balance and minimize incumbent and returner
 //! relocation. Small cohorts then minimize total travel exactly; large cohorts
@@ -33,7 +34,8 @@ use crate::{
     intent::IntentGrid,
     nanobot::{
         ClearingEvacuation, Commitment, DefenderResponse, DefenderRout, DirectMovementComponent,
-        Health, HeldGround, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, world_to_cell,
+        Health, HeldGround, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, WaveMember,
+        Waves, world_to_cell,
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
@@ -90,7 +92,9 @@ struct DefenderSnapshot {
     current_cell: IVec2,
     swarm: SwarmId,
     staging: Option<DefenderStaging>,
-    post: Option<IVec2>,
+    /// The Garrison post, or for a Defender out in a Wave the cell it holds
+    /// to: the Wave's Objective, or the cell it returns to.
+    assigned: Option<IVec2>,
 }
 
 struct BoundedStagingTargets {
@@ -660,7 +664,7 @@ pub(super) fn reconcile_defender_staging_system(
     grid: Res<IntentGrid>,
     navigation: Res<Navigation>,
     ground: Option<Res<HeldGround>>,
-    objectives: Option<Res<Objectives>>,
+    (objectives, waves): (Option<Res<Objectives>>, Option<Res<Waves>>),
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut layouts: ResMut<DefenderStagingLayouts>,
     mut published: ResMut<DefenderStagingAssignments>,
@@ -679,7 +683,7 @@ pub(super) fn reconcile_defender_staging_system(
             Option<&DirectMovementComponent>,
             Has<DefenderRout>,
             Has<ClearingEvacuation>,
-            Option<&GarrisonPost>,
+            (Option<&GarrisonPost>, Option<&WaveMember>),
         ),
         With<Nanobot>,
     >,
@@ -697,7 +701,7 @@ pub(super) fn reconcile_defender_staging_system(
         _,
         routing,
         evacuating,
-        post,
+        (post, wave_member),
     ) in &mut defenders
     {
         let available = *kind == NanobotType::Defender
@@ -720,7 +724,14 @@ pub(super) fn reconcile_defender_staging_system(
             current_cell: world_to_cell(position),
             swarm: member.0,
             staging: staging.copied(),
-            post: post.map(|post| post.cell),
+            assigned: post.map(|post| post.cell).or_else(|| {
+                let out = wave_member?;
+                let objective = waves
+                    .as_deref()
+                    .and_then(|waves| waves.out(member.0))
+                    .map(|wave| wave.objective);
+                Some(out.returning_to.or(objective).unwrap_or(out.muster))
+            }),
         });
     }
 
@@ -738,7 +749,7 @@ pub(super) fn reconcile_defender_staging_system(
             .map_or(snapshots.len(), |offset| start + offset);
         let mut cohort = Vec::with_capacity(end - start);
         for defender in &snapshots[start..end] {
-            match defender.post {
+            match defender.assigned {
                 Some(cell) => {
                     assignments.insert(defender.entity, cell);
                 }
@@ -873,7 +884,7 @@ mod tests {
             position,
             current_cell: world_to_cell(position),
             swarm: SwarmId::PLAYER,
-            post: None,
+            assigned: None,
             staging: staging.map(|cell| DefenderStaging {
                 cell,
                 waypoint_index: 0,

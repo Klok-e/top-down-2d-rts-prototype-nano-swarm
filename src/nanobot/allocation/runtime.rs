@@ -35,6 +35,7 @@ use crate::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
         },
         power::PowerStation,
+        work_access::WorkReachability,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
@@ -134,6 +135,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::defender_staging::DefenderStagingLayouts>()
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
+            .init_resource::<super::waves::Waves>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
             .init_resource::<RegionalAllocationWake>()
@@ -174,6 +176,8 @@ impl Plugin for RegionalAllocationPlugin {
                 FixedUpdate,
                 (
                     super::garrisons::review_garrison_posts_system,
+                    ApplyDeferred,
+                    super::waves::wave_system,
                     ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,
@@ -378,11 +382,13 @@ const HANDOFF_MIN_SAVING: f32 = 4.0 * crate::navigation::CELL_WIDTH;
 /// Hand Maintenance and Planned Build work from a Worker still travelling to
 /// it to a much nearer idle Worker. Each job holds one Worker, so without this
 /// the first idle Worker anywhere keeps it while Workers beside it gather on.
+/// Planned Build work is not handed to a Worker whose swarm has upkeep waiting.
 #[allow(clippy::too_many_arguments)]
 fn hand_off_travelling_worker_jobs(
     commands: &mut Commands,
     candidates: &mut Vec<BotSnapshot>,
     travelling: &TravellingWorkers,
+    upkeep_waiting: &std::collections::BTreeSet<SwarmId>,
     structures: &Query<&Transform>,
     planned: &mut PlannedSites,
     navigation: &Navigation,
@@ -405,6 +411,11 @@ fn hand_off_travelling_worker_jobs(
             else {
                 continue;
             };
+            if lease.category == OpportunityCategory::PlannedBuild
+                && upkeep_waiting.contains(&bot.swarm)
+            {
+                continue;
+            }
             let Ok(target) = structures.get(structure) else {
                 continue;
             };
@@ -640,45 +651,6 @@ pub fn regional_allocation_acquisition_system(
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|bot| bot.entity.to_bits());
-    hand_off_travelling_worker_jobs(
-        &mut commands,
-        &mut candidates,
-        &terminal.travelling,
-        &structures,
-        &mut planned,
-        &navigation,
-        clock.tick(),
-        tuning.autonomy.lease_no_progress_ttl_ticks,
-    );
-
-    let mut unused_workers = candidates
-        .iter()
-        .copied()
-        .filter(|bot| bot.kind == NanobotType::Worker)
-        .collect::<Vec<_>>();
-    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
-
-    let work_by_kind = NanobotType::ALL.map(|kind| {
-        projection
-            .iter_regions()
-            .filter_map(|(region, opportunities)| {
-                let eligible = opportunities
-                    .iter()
-                    .copied()
-                    .filter(|work| kind_allows(kind, work.category))
-                    .collect::<Vec<_>>();
-                (!eligible.is_empty()).then_some((region, eligible))
-            })
-            .collect::<Vec<_>>()
-    });
-    let all_candidates = || {
-        candidates
-            .iter()
-            .chain(spare_workers.iter().map(|(bot, ..)| bot))
-    };
-    let candidate_swarms = all_candidates()
-        .map(|bot| bot.swarm)
-        .collect::<std::collections::BTreeSet<_>>();
     let mut spare_counts = BTreeMap::<SwarmId, u32>::new();
     let mut ring_claims = BTreeMap::<Entity, usize>::new();
     let mut required_trips = Vec::new();
@@ -718,6 +690,56 @@ pub fn regional_allocation_acquisition_system(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    // Swarms whose idle Workers stay off Planned Structures this pass.
+    let mut upkeep_waiting = candidates
+        .iter()
+        .chain(spare_workers.iter().map(|(bot, ..)| bot))
+        .map(|bot| bot.swarm)
+        .collect::<std::collections::BTreeSet<_>>();
+    upkeep_waiting.retain(|&swarm| {
+        gather_takeable(terminal.gather_quotas.as_deref(), &gather_open, swarm)
+            || maintenance_unattended(&projection, &claim_counts, &terminal.gathering, swarm)
+    });
+    hand_off_travelling_worker_jobs(
+        &mut commands,
+        &mut candidates,
+        &terminal.travelling,
+        &upkeep_waiting,
+        &structures,
+        &mut planned,
+        &navigation,
+        clock.tick(),
+        tuning.autonomy.lease_no_progress_ttl_ticks,
+    );
+
+    let mut unused_workers = candidates
+        .iter()
+        .copied()
+        .filter(|bot| bot.kind == NanobotType::Worker)
+        .collect::<Vec<_>>();
+    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
+
+    let work_by_kind = NanobotType::ALL.map(|kind| {
+        projection
+            .iter_regions()
+            .filter_map(|(region, opportunities)| {
+                let eligible = opportunities
+                    .iter()
+                    .copied()
+                    .filter(|work| kind_allows(kind, work.category))
+                    .collect::<Vec<_>>();
+                (!eligible.is_empty()).then_some((region, eligible))
+            })
+            .collect::<Vec<_>>()
+    });
+    let all_candidates = || {
+        candidates
+            .iter()
+            .chain(spare_workers.iter().map(|(bot, ..)| bot))
+    };
+    let candidate_swarms = all_candidates()
+        .map(|bot| bot.swarm)
+        .collect::<std::collections::BTreeSet<_>>();
     let mut work_by_swarm_kind = BTreeMap::new();
     for swarm in candidate_swarms.iter().copied() {
         for (kind, regional_work) in work_by_kind.iter().enumerate() {
@@ -729,6 +751,10 @@ pub fn regional_allocation_acquisition_system(
                         .copied()
                         .filter(|work| work.owner.is_none_or(|owner| owner == swarm))
                         .filter(|work| !gather_closed(&gather_open, swarm, *work))
+                        .filter(|work| {
+                            work.category != OpportunityCategory::PlannedBuild
+                                || !upkeep_waiting.contains(&swarm)
+                        })
                         .collect::<Vec<_>>();
                     (!compatible.is_empty()).then_some((*region, compatible))
                 })
@@ -1451,6 +1477,40 @@ fn gather_closed(
     work.category == OpportunityCategory::Gather && gather_open.get(&swarm) == Some(&0)
 }
 
+/// Upkeep before growth: gathering `swarm` could take below its Gather Quota,
+/// at a free Work Position beside a Source Stockpile with room, holds its
+/// Workers back from Planned Structures.
+fn gather_takeable(
+    quotas: Option<&GatherQuotas>,
+    gather_open: &BTreeMap<SwarmId, u32>,
+    swarm: SwarmId,
+) -> bool {
+    gather_open.get(&swarm).is_some_and(|open| *open > 0)
+        && quotas
+            .and_then(|quotas| quotas.economy(swarm))
+            .is_some_and(|economy| economy.income_headroom > 0.0)
+}
+
+/// Upkeep before growth: a structure of `swarm` due for Maintenance that no
+/// Worker holds, and that its Workers can reach, holds them back from Planned
+/// Structures.
+fn maintenance_unattended(
+    projection: &ActionableProjection,
+    claim_counts: &ClaimCounts,
+    gathering: &GatheringInputs,
+    swarm: SwarmId,
+) -> bool {
+    projection
+        .iter_regions()
+        .flat_map(|(_, opportunities)| opportunities)
+        .any(|work| {
+            work.category == OpportunityCategory::Maintenance
+                && work.owner.is_none_or(|owner| owner == swarm)
+                && claims_for(claim_counts, *work) == 0
+                && gathering.access.opportunity(swarm, work.target) != WorkReachability::Unreachable
+        })
+}
+
 /// Gather pressure limited to the loads the open quota slots can carry. Raw
 /// deposit minerals would hand Gather nearly every pull slot, and Workers
 /// refused at the quota would then find no budget left for other work.
@@ -1504,7 +1564,8 @@ fn opportunity_capacity(work: ActionableOpportunity, tuning: &crate::tuning::Tun
 }
 
 /// Work still open to another claimant. Fully claimed opportunities exert no
-/// pull, so they cannot reserve an idle bot's only category slot.
+/// pull, so they cannot reserve an idle bot's only category slot. Work a
+/// single claimant takes asks for that one Worker however long it lasts.
 fn unclaimed_work(
     work: ActionableOpportunity,
     claims: usize,
@@ -1514,7 +1575,7 @@ fn unclaimed_work(
         return 0;
     }
     let Some(unit) = claim_unit(work.category, tuning) else {
-        return work.available_work;
+        return work.available_work.min(1);
     };
     let claimed = u32::try_from(claims)
         .unwrap_or(u32::MAX)
@@ -1692,6 +1753,22 @@ mod tests {
         assert_eq!(unclaimed_work(gather, 3, &tuning), 0);
         assert_eq!(unclaimed_work(maintenance, 0, &tuning), 1);
         assert_eq!(unclaimed_work(maintenance, 1, &tuning), 0);
+
+        let plan = ActionableOpportunity {
+            category: OpportunityCategory::PlannedBuild,
+            target: OpportunityTarget::PlannedBuild {
+                structure: Entity::PLACEHOLDER,
+                kind: crate::nanobot::PlannedKind::Filament,
+            },
+            available_work: 120,
+            ..gather
+        };
+        assert_eq!(
+            unclaimed_work(plan, 0, &tuning),
+            1,
+            "a plan asks for the one Worker it can use, not its work ticks"
+        );
+        assert_eq!(unclaimed_work(plan, 1, &tuning), 0);
 
         tuning.logistics.hauler_carry_capacity = 10;
         let haul = ActionableOpportunity {
