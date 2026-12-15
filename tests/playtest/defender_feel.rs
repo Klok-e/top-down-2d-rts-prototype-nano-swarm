@@ -867,11 +867,17 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
     }
     assert_eq!(
         app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::GrowingCells>()
+            .get(SwarmId::PLAYER),
+        [PLAYER_BUILD_FLANK_CELL],
+        "the home flank cell starts pending and grows"
+    );
+    assert!(
+        app.world()
             .resource::<Objectives>()
             .get(SwarmId::PLAYER)
-            .map(|objective| objective.cell),
-        Some(PLAYER_BUILD_FLANK_CELL),
-        "the home flank cell starts pending"
+            .is_none(),
+        "with nothing contested there is no Objective"
     );
     for _ in 0..90 * 60 {
         app.update();
@@ -973,7 +979,9 @@ fn recovery_plan_has_the_starting_facility_footprint() {
     let mut app = default_headless_app();
     let (_, tuning) = TuningStore::load(TuningStore::default_path())
         .expect("the authored economy uses the shipped balance");
-    let recovery_ticks = tuning.production.pressure_ticks + 300;
+    // Long enough for the home flank to be held: the home cell's Filaments
+    // may leave no room for a second facility there.
+    let recovery_ticks = tuning.production.pressure_ticks + 3600;
     app.insert_resource(tuning);
     app.update();
     let world = app.world_mut();

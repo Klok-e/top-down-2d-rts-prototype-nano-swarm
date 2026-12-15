@@ -487,6 +487,7 @@ impl Plugin for PowerPlugin {
             .init_resource::<PowerShortfalls>()
             .init_resource::<super::HeldGround>()
             .init_resource::<super::Objectives>()
+            .init_resource::<super::GrowingCells>()
             .add_systems(
                 FixedLast,
                 (

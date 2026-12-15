@@ -1,5 +1,5 @@
 //! Plan Filaments and Power Stations: grow each swarm's ground into its
-//! Objective, keep its Filaments joined to its Root, and power its
+//! growing cells, keep its Filaments joined to its Root, and power its
 //! Production Facilities.
 //!
 //! Planning sees built and planned structures together, so a member whose
@@ -8,17 +8,21 @@
 //! the swarm's own Filaments free to reuse; a path's new Filaments are planned
 //! all at once. Each review, per swarm:
 //!
-//! - the Objective is kept, or chosen among the swarm's candidates;
+//! - the Objective is kept while it is a candidate, or chosen among the
+//!   swarm's contested candidates; every candidate no other swarm holds is a
+//!   growing cell;
 //! - **Rejoin:** every connected group of its Filaments, Power Stations and
 //!   Production Facilities outside its Root's Power Network gets a path to it,
 //!   with new Filaments only in cells the swarm claims and holds;
 //! - a group with a Production Facility on live ground and no station, that no
 //!   path can join, gets a Power Station on the free Build cell beside it
 //!   nearest its center;
-//! - **Grow:** while no other swarm holds the Objective, the swarm plans the
-//!   path from its live Filaments or its Root to the free navigation cell in
-//!   the Objective nearest the Objective's centre, with new Filaments only in
-//!   claimed cells it holds or the Objective;
+//! - **Grow:** into each growing cell, nearest the Root first, the swarm plans
+//!   the path from its live Filaments or its Root to the cell's growth point,
+//!   or failing that the reachable navigation cell in it nearest that point,
+//!   with new Filaments only in claimed cells it holds or is growing into.
+//!   All paths come from one shortest-path tree, so they share its branches,
+//!   and a growing cell its own Filaments already reach costs nothing;
 //! - a network that reached station capacity and then could not pay for a
 //!   member within `power_shortfall_ticks` gets another Power Station on the
 //!   free Build cell beside it nearest the swarm's Stockpiles.
@@ -49,8 +53,8 @@ use super::{
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
     claims::{
-        DefendersByCell, Objective, Objectives, choose_objective, is_contested, muster_cell,
-        weighed_defenders,
+        DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
+        muster_cell, nearest_root, weighed_defenders,
     },
     components::Health,
     construction_access::ConstructionAccess,
@@ -322,35 +326,72 @@ fn line_path(
     explored.best.map(|cell| explored.path_to(cell))
 }
 
-/// The Grow path from `start` into `objective`: the cheapest path to the
-/// reachable navigation cell standing in it whose centre is nearest the
-/// Objective's, ties by lower row and then lower column.
-fn grow_path(
-    map: &CellMap,
-    rule: &PathRule,
-    start: &[IVec2],
-    objective: IVec2,
-) -> Option<Vec<IVec2>> {
+/// The cheapest path from `start` into `cell`, ending on the reachable
+/// navigation cell standing in it nearest its centre.
+fn centre_path(map: &CellMap, rule: &PathRule, start: &[IVec2], cell: IVec2) -> Option<Vec<IVec2>> {
     let explored = explore(map, rule, start, |_| false);
-    let centre = get_world_from_zone(objective);
-    let target = explored
+    grow_target(&explored, cell, get_world_from_zone(cell)).map(|target| explored.path_to(target))
+}
+
+/// The reachable navigation cell standing in `cell` whose centre is nearest
+/// `aim`, ties by lower row and then lower column.
+fn grow_target(explored: &Explored, cell: IVec2, aim: Vec2) -> Option<IVec2> {
+    explored
         .cost
         .keys()
         .copied()
-        .filter(|&cell| stands_in(cell) == objective)
+        .filter(|&nav| stands_in(nav) == cell)
         .min_by(|a, b| {
             nav_cell_center(*a)
-                .distance_squared(centre)
-                .total_cmp(&nav_cell_center(*b).distance_squared(centre))
+                .distance_squared(aim)
+                .total_cmp(&nav_cell_center(*b).distance_squared(aim))
                 .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
-        })?;
-    Some(explored.path_to(target))
+        })
 }
 
-/// The navigation cells of the Filaments a swarm starts with, laid as the Grow
-/// rule would lay them: from the Root's footprint `root` into `link`, then
-/// from there into `deposit`, around `occupied` cells and `terrain`. `None`
-/// when either step finds no path.
+/// The navigation cell in which `swarm`'s Grow path into `cell` ends while it
+/// is free and reachable: one of the cell's navigation cells at least one
+/// navigation cell inside its edge, picked by a fixed hash of the cell and
+/// the swarm, so each cell's wire ends somewhere of its own.
+pub fn growth_point(cell: IVec2, swarm: SwarmId) -> IVec2 {
+    let low = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+        .floor()
+        .as_ivec2()
+        - IVec2::ONE;
+    let high = ((cell + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+        .ceil()
+        .as_ivec2();
+    let inside = (low.y..=high.y)
+        .flat_map(|y| (low.x..=high.x).map(move |x| IVec2::new(x, y)))
+        .filter(|nav| stands_in(*nav) == cell)
+        .collect::<Vec<_>>();
+    let inner = inside
+        .iter()
+        .copied()
+        .filter(|nav| {
+            EDGE_NEIGHBOURS
+                .iter()
+                .all(|step| stands_in(*nav + *step) == cell)
+        })
+        .collect::<Vec<_>>();
+    let choices = if inner.is_empty() { inside } else { inner };
+    let key = (u64::from(cell.x as u32) | (u64::from(cell.y as u32) << 32))
+        ^ u64::from(swarm.0).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    choices[(mix(key) % choices.len() as u64) as usize]
+}
+
+/// The SplitMix64 finaliser: a fixed, well-spread hash of `key`.
+fn mix(key: u64) -> u64 {
+    let mut z = key.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The navigation cells of the Filaments a swarm starts with, laid by the
+/// cheapest paths from the Root's footprint `root` into the centre of `link`,
+/// then from there into the centre of `deposit`, around `occupied` cells and
+/// `terrain`. `None` when either step finds no path.
 pub(crate) fn starting_filaments(
     occupied: &HashSet<IVec2>,
     terrain: &[Obstacle],
@@ -368,7 +409,7 @@ pub(crate) fn starting_filaments(
         new: &into_link,
         reuse: &into_link,
     };
-    let mut filaments = grow_path(&map, &rule, root, link)?;
+    let mut filaments = centre_path(&map, &rule, root, link)?;
     map.own_lines.extend(filaments.iter().copied());
     let into_deposit = |cell| into_link(cell) || cell == deposit;
     let rule = PathRule {
@@ -376,13 +417,31 @@ pub(crate) fn starting_filaments(
         reuse: &into_deposit,
     };
     let start = root.iter().chain(&filaments).copied().collect::<Vec<_>>();
-    let onward = grow_path(&map, &rule, &start, deposit)?;
+    let onward = centre_path(&map, &rule, &start, deposit)?;
     filaments.extend(
         onward
             .into_iter()
             .filter(|cell| !map.own_lines.contains(cell)),
     );
     Some(filaments)
+}
+
+/// The Intent Grid cells in which the swarm's own built or planned Filaments
+/// joined to `start` stand.
+fn reached_cells(map: &CellMap, start: &[IVec2]) -> HashSet<IVec2> {
+    let mut seen = start.iter().copied().collect::<HashSet<_>>();
+    let mut queue = start.iter().copied().collect::<VecDeque<_>>();
+    let mut reached = HashSet::new();
+    while let Some(cell) = queue.pop_front() {
+        for step in EDGE_NEIGHBOURS {
+            let next = cell + step;
+            if map.own_lines.contains(&next) && seen.insert(next) {
+                reached.insert(stands_in(next));
+                queue.push_back(next);
+            }
+        }
+    }
+    reached
 }
 
 /// Pending cells beside `live_ground` that the Grow rule could reach from
@@ -465,7 +524,7 @@ pub fn power_auto_creation_system(
     inputs: PowerPlanningInputs,
     (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
-    mut objectives: Option<ResMut<Objectives>>,
+    (mut objectives, mut growing_cells): (Option<ResMut<Objectives>>, Option<ResMut<GrowingCells>>),
     networks: Option<Res<PowerNetworks>>,
     mut shortfalls: Option<ResMut<PowerShortfalls>>,
     mut planning: Local<PowerPlanning>,
@@ -567,6 +626,9 @@ pub fn power_auto_creation_system(
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
             }
+            if let Some(growing_cells) = growing_cells.as_deref_mut() {
+                growing_cells.set(swarm, Vec::new());
+            }
             continue;
         };
         let owned = |cell: IVec2, kind| {
@@ -632,18 +694,33 @@ pub fn power_auto_creation_system(
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let contested = |cell| is_contested(&defended, ground, swarm, cell);
+        let tick = elapsed_fixed_ticks(&time);
+        let barred = |cell| {
+            waves
+                .as_deref()
+                .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
+        };
+        let candidates = if root.is_some() {
+            let pending = super::claims::pending_cells(&grid, ground, swarm);
+            candidates(&map, &held_rule, &live_start, &pending, &live_ground)
+        } else {
+            Vec::new()
+        };
         let objective = root.and_then(|(root, _)| {
-            let tick = elapsed_fixed_ticks(&time);
-            let mut pending = super::claims::pending_cells(&grid, ground, swarm);
-            pending.retain(|&cell| {
-                !waves
-                    .as_deref()
-                    .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
-            });
-            let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
             let current = objectives
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm));
+            // A new Objective is a contested candidate; one already chosen
+            // stays while it is a candidate, contested or clear. A cell a
+            // broken Wave left is barred from being the Objective only.
+            let eligible = candidates
+                .iter()
+                .copied()
+                .filter(|&cell| {
+                    !barred(cell)
+                        && (contested(cell) || current.is_some_and(|current| current.cell == cell))
+                })
+                .collect::<Vec<_>>();
             // A Wave that has set out commits the swarm to its Objective.
             let committed = current.filter(|current| {
                 waves
@@ -657,7 +734,7 @@ pub fn power_auto_creation_system(
                 Some(current) if !claimed(current.cell) && contested(current.cell) => current.cell,
                 _ => choose_objective(
                     current.map(|current| current.cell),
-                    &candidates,
+                    &eligible,
                     |cell| ground.was_lost_by(cell, swarm),
                     root.center,
                     committed.is_some(),
@@ -680,7 +757,15 @@ pub fn power_auto_creation_system(
                 }),
             );
         }
-        let objective = objective.map(|(cell, _)| cell);
+        // Every candidate no other swarm holds grows at once.
+        let growing = candidates
+            .iter()
+            .copied()
+            .filter(|&cell| !held_by_other(cell))
+            .collect::<Vec<_>>();
+        if let Some(growing_cells) = growing_cells.as_deref_mut() {
+            growing_cells.set(swarm, growing.clone());
+        }
 
         let mut station_planned = station_plans.contains(&swarm);
         for (component, group) in groups.iter().enumerate() {
@@ -735,19 +820,39 @@ pub fn power_auto_creation_system(
             }
         }
 
-        if let Some(objective) = objective
-            && !held_by_other(objective)
-        {
-            let grow =
-                |cell| claimed(cell) && (ground.is_held_by(cell, swarm) || cell == objective);
+        if let Some((root, _)) = root {
+            let growing_set = growing.iter().copied().collect::<HashSet<_>>();
+            let grow = |cell| {
+                claimed(cell) && (ground.is_held_by(cell, swarm) || growing_set.contains(&cell))
+            };
             let rule = PathRule {
                 new: &grow,
                 reuse: &reusable,
             };
-            if let Some(path) = grow_path(&map, &rule, &live_start, objective) {
-                for cell in path {
-                    if map.plan_line(cell) {
-                        spawn_line_plan(&mut commands, owner, cell, &tuning);
+            let mut reached = reached_cells(&map, &live_start);
+            let mut order = growing;
+            // A growing cell the swarm's own lines already reach needs nothing.
+            order.retain(|cell| !reached.contains(cell));
+            order.sort_by(nearest_root(root.center));
+            // One shortest-path tree serves every growing cell, so their paths
+            // share its branches and no navigation cell is planned twice.
+            let explored =
+                (!order.is_empty()).then(|| explore(&map, &rule, &live_start, |_| false));
+            for cell in order {
+                if reached.contains(&cell) {
+                    continue;
+                }
+                let aim = nav_cell_center(growth_point(cell, swarm));
+                let Some(target) = explored
+                    .as_ref()
+                    .and_then(|tree| grow_target(tree, cell, aim))
+                else {
+                    continue;
+                };
+                for line in explored.as_ref().unwrap().path_to(target) {
+                    reached.insert(stands_in(line));
+                    if map.plan_line(line) {
+                        spawn_line_plan(&mut commands, owner, line, &tuning);
                     }
                 }
             }
@@ -992,7 +1097,68 @@ mod tests {
     }
 
     #[test]
-    fn growth_ends_on_the_free_cell_nearest_the_objectives_centre() {
+    fn growth_points_lie_inside_their_cells_edge_and_vary_from_cell_to_cell() {
+        let mut offsets = HashSet::new();
+        let mut centred = 0;
+        let mut by_swarm = 0;
+        for y in -10..10 {
+            for x in -10..10 {
+                let cell = IVec2::new(x, y);
+                let point = growth_point(cell, SwarmId::PLAYER);
+                assert_eq!(point, growth_point(cell, SwarmId::PLAYER));
+                assert_eq!(stands_in(point), cell);
+                assert!(
+                    EDGE_NEIGHBOURS
+                        .iter()
+                        .all(|step| stands_in(point + *step) == cell),
+                    "{cell}: {point} is one navigation cell inside the edge"
+                );
+                let first =
+                    (get_world_from_zone(cell) - Vec2::splat(ZONE_BLOCK_SIZE / 2.0)) / CELL_WIDTH;
+                offsets.insert(point - first.ceil().as_ivec2());
+                if nav_cell_center(point).distance(get_world_from_zone(cell)) < CELL_WIDTH {
+                    centred += 1;
+                }
+                if growth_point(cell, SwarmId(1)) != point {
+                    by_swarm += 1;
+                }
+            }
+        }
+        assert!(offsets.len() >= 20, "{} places in a cell", offsets.len());
+        assert!(centred < 100, "{centred} of 400 at the centre");
+        assert!(by_swarm > 300, "{by_swarm} of 400 differ by swarm");
+    }
+
+    #[test]
+    fn a_growth_point_on_rock_falls_back_to_the_nearest_free_reachable_navigation_cell() {
+        let cell = IVec2::X;
+        let point = growth_point(cell, SwarmId::PLAYER);
+        let into = |intent: IVec2| intent == IVec2::ZERO || intent == cell;
+        let rule = PathRule {
+            new: &into,
+            reuse: &into,
+        };
+        let occupied = HashSet::new();
+        let rock = [Obstacle::Rectangle {
+            center: nav_cell_center(point),
+            half: Vec2::splat(CELL_WIDTH / 4.0),
+        }];
+        let mut map = map_with(&occupied, &[]);
+        map.terrain = &rock;
+        let explored = explore(&map, &rule, &[IVec2::new(5, 3)], |_| false);
+        assert!(
+            !explored.cost.contains_key(&point),
+            "rock is not open ground"
+        );
+        assert_eq!(
+            grow_target(&explored, cell, nav_cell_center(point)),
+            Some(point + IVec2::NEG_Y),
+            "the nearest free navigation cell, ties by lower row"
+        );
+    }
+
+    #[test]
+    fn a_path_to_a_cells_centre_ends_on_the_free_cell_nearest_it() {
         let objective = IVec2::X;
         let into = |cell: IVec2| cell == IVec2::ZERO || cell == objective;
         let rule = PathRule {
@@ -1003,7 +1169,7 @@ mod tests {
         // next nearest is (11, 3).
         let occupied = [IVec2::new(10, 3)].into_iter().collect();
         let map = map_with(&occupied, &[]);
-        let path = grow_path(&map, &rule, &[IVec2::new(5, 3)], objective).unwrap();
+        let path = centre_path(&map, &rule, &[IVec2::new(5, 3)], objective).unwrap();
         assert_eq!(path.last(), Some(&IVec2::new(11, 3)), "{path:?}");
         assert_eq!(path.len(), 8, "the cheapest path around the blocked cell");
         assert!(path.iter().all(|cell| into(stands_in(*cell))));

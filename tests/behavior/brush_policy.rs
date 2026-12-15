@@ -334,10 +334,9 @@ fn each_swarm_observes_its_starting_ground_objective_and_full_root_at_the_start_
         assert_eq!(shown("OwnHeld"), cells(own), "swarm {swarm}");
         assert_eq!(shown("HostileHeld"), cells(&hostile), "swarm {swarm}");
         assert!(shown("OwnCutOff").is_empty(), "swarm {swarm}");
-        assert_eq!(
-            shown("OwnObjective"),
-            cells(&[*flank]),
-            "swarm {swarm} grows into its home flank first, and sees no other Objective"
+        assert!(
+            shown("OwnObjective").is_empty(),
+            "swarm {swarm} grows into its clear home flank {flank} with no Objective"
         );
         assert_eq!((scalar("OwnRoot"), scalar("HostileRoot")), (255, 255));
         assert_eq!(scalar("OwnHeld"), scalar("HostileHeld"));
@@ -356,7 +355,7 @@ fn count_scale(count: u64) -> u8 {
 fn each_swarm_observes_its_own_muster_cell_reserve_and_wave_as_agent_control_reports_them() {
     use top_down_2d_rts_prototype_nano_swarm::{
         agent_control::{AgentControlCorePlugin, parse_request_line},
-        nanobot::{Nanobot, NanobotType, Objectives, SwarmMember},
+        nanobot::{GrowingCells, Nanobot, NanobotType, Objectives, SwarmMember},
     };
 
     let latest = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
@@ -385,6 +384,20 @@ fn each_swarm_observes_its_own_muster_cell_reserve_and_wave_as_agent_control_rep
             .map(|(entity, ..)| entity)
             .unwrap()
     };
+    // Two hostile Defenders hold out in the player's growing flank: its
+    // Objective, which its smaller Reserve gathers for and cannot yet attack.
+    while app
+        .world()
+        .resource::<GrowingCells>()
+        .get(SwarmId::PLAYER)
+        .is_empty()
+    {
+        app.update();
+    }
+    let flank = app.world().resource::<GrowingCells>().get(SwarmId::PLAYER)[0];
+    for offset in [Vec2::new(200.0, 200.0), Vec2::new(300.0, 300.0)] {
+        common::spawn_stationary_defender_at(&mut app, cell_origin(flank) + offset, OPPONENT);
+    }
     let homes = [PLAYER_CELL, OPPONENT_CELL];
     let mut compared = 0;
     let mut contested = 0;
@@ -410,12 +423,20 @@ fn each_swarm_observes_its_own_muster_cell_reserve_and_wave_as_agent_control_rep
         })
     };
     for _ in 0..900 {
-        // A player Defender standing in the opponent's Objective contests it.
+        // A player Defender standing in the opponent's Objective, or in a cell
+        // it grows into while it has none, contests it.
         let objective = app
             .world()
             .resource::<Objectives>()
             .get(OPPONENT)
-            .map(|objective| objective.cell);
+            .map(|objective| objective.cell)
+            .or_else(|| {
+                app.world()
+                    .resource::<GrowingCells>()
+                    .get(OPPONENT)
+                    .first()
+                    .copied()
+            });
         if let Some(mut transform) = objective.and_then(|_| {
             app.world_mut()
                 .get_entity_mut(intruder)
@@ -469,11 +490,9 @@ fn each_swarm_observes_its_own_muster_cell_reserve_and_wave_as_agent_control_rep
             }
             let is_contested = reported["objective"]["contested"] == true;
             assert_eq!(scalar("OwnContested"), if is_contested { 255 } else { 0 });
-            assert!(
-                !is_contested || swarm == 1,
-                "only the opponent's Objective is contested"
+            contested += usize::from(
+                is_contested && swarm == 1 && defenders["wave_ready"].as_u64() > Some(0),
             );
-            contested += usize::from(is_contested && defenders["wave_ready"].as_u64() > Some(0));
             gathered += usize::from(defenders["gathered"].as_u64() > Some(0));
             out += usize::from(defenders["wave"].as_u64() > Some(0));
         }

@@ -393,6 +393,51 @@ fn without_an_objective_the_reserve_stages_evenly_over_held_cells() {
 }
 
 #[test]
+fn a_swarm_growing_only_into_clear_claims_has_no_objective_and_stages_its_reserve_over_held_cells()
+{
+    let growing = EAST + IVec2::X;
+    let mut app = garrison_app(&[WEST, MIDDLE, EAST], &[WEST, MIDDLE, EAST, growing], 1);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
+    let defenders = defenders_in(&mut app, WEST, 6);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(
+        app.world()
+            .resource::<Objectives>()
+            .get(SwarmId::PLAYER)
+            .is_none(),
+        "growth into a clear claim has no Objective and no Muster Cell"
+    );
+    assert_eq!(
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::GrowingCells>()
+            .get(SwarmId::PLAYER),
+        [growing]
+    );
+    let reserve = defenders
+        .iter()
+        .copied()
+        .filter(|defender| post(&app, *defender).is_none())
+        .collect::<Vec<_>>();
+    assert_eq!(reserve.len(), 3);
+    let heading = |cell| {
+        reserve
+            .iter()
+            .filter(|defender| destination(&app, **defender) == Some(cell))
+            .count()
+    };
+    assert_eq!(
+        [heading(WEST), heading(MIDDLE), heading(EAST)],
+        [1, 1, 1],
+        "the Reserve stages over the Held Cells, not beside the growth"
+    );
+}
+
+#[test]
 fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
     let objective = EAST + IVec2::X;
     let mut app = garrison_app(&[WEST, MIDDLE, EAST], &[WEST, MIDDLE, EAST, objective], 1);
@@ -401,6 +446,11 @@ fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
         .combat
         .garrison_size = 1;
     let defenders = defenders_in(&mut app, WEST, 5);
+    common::spawn_stationary_defender_at(
+        &mut app,
+        common::cell_world_center(objective) + Vec2::splat(100.0),
+        OPPONENT,
+    );
     for _ in 0..8 {
         app.update();
     }
@@ -408,7 +458,7 @@ fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
         .world()
         .resource::<Objectives>()
         .get(SwarmId::PLAYER)
-        .expect("the pending claim beside held ground is the Objective");
+        .expect("the contested claim beside held ground is the Objective");
     assert_eq!((found.cell, found.muster), (objective, EAST));
     let reserve = defenders
         .iter()

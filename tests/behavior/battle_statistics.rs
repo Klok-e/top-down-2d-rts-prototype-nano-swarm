@@ -1515,9 +1515,13 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     assert_eq!(row["withering_filaments"], 0);
     assert_eq!(row["claimed_cells"], 3);
     assert_eq!(row["pending_cells"], 1);
-    assert_eq!(row["objective"], serde_json::json!([2, 0]));
+    assert_eq!(
+        row["objective"],
+        serde_json::Value::Null,
+        "growth into a clear claim has no Objective"
+    );
     assert_eq!(row["objective_contested"], false);
-    assert_eq!(row["muster_cell"], serde_json::json!([1, 0]));
+    assert_eq!(row["muster_cell"], serde_json::Value::Null);
 
     let posted = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
     app.world_mut()
@@ -1530,8 +1534,8 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     assert_eq!(row["garrison_defenders"], 1);
     assert_eq!(row["reserve_defenders"], 2);
     assert_eq!(
-        row["gathered_defenders"], 1,
-        "the Reserve Defender in the Muster Cell"
+        row["gathered_defenders"], 0,
+        "without a Muster Cell nobody is gathered"
     );
 
     app.world_mut().despawn(link);

@@ -455,14 +455,14 @@ fn a_reserve_without_a_contested_objective_neither_acts_nor_is_acted_on() {
     let theirs =
         [-30.0, 0.0, 30.0].map(|dy| defender(&mut app, at_border(40.0) + Vec2::Y * dy, enemy));
     advance(&mut app, 120);
-    // A clear Objective, a free cell beside BORDER, is no contest either.
+    // Growth into a free cell beside BORDER is no contest either.
     common::claim_cells(&mut app, SwarmId::PLAYER, [BORDER + IVec2::Y]);
     advance(&mut app, 180);
     assert!(
         app.world()
             .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::Objectives>()
             .get(SwarmId::PLAYER)
-            .is_some_and(|objective| !objective.contested)
+            .is_none()
     );
     for defender in ours.into_iter().chain(theirs) {
         assert_eq!(health(&app, defender), 100);

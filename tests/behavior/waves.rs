@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        CombatPlugin, DefenderResponse, DefenderRout, GarrisonPost, NanobotType, Objectives,
-        PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin, SwarmId,
-        SwarmMember, WaveMember, Waves, world_to_cell,
+        CombatPlugin, DefenderResponse, DefenderRout, GarrisonPost, GrowingCells, NanobotType,
+        Objectives, PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin,
+        SwarmId, SwarmMember, WaveMember, Waves, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -154,13 +154,18 @@ fn take_objective(scene: &mut Scene) {
 }
 
 #[test]
-fn no_wave_sets_out_for_a_clear_objective() {
-    let Scene { mut app, .. } = scene(&[], &[OBJECTIVE]);
+fn no_wave_sets_out_for_an_objective_that_turned_clear() {
+    let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
+    let intruder =
+        common::spawn_stationary_defender_at(&mut app, common::cell_world_center(OBJECTIVE), enemy);
+    advance(&mut app, 12);
+    app.world_mut().despawn(intruder);
+    advance(&mut app, 12);
     let objective = app
         .world()
         .resource::<Objectives>()
         .get(SwarmId::PLAYER)
-        .expect("the claim beside held ground is the Objective");
+        .expect("the contested claim stays the Objective once clear");
     assert_eq!((objective.cell, objective.muster), (OBJECTIVE, MUSTER));
     assert!(!objective.contested);
     stationary_in(&mut app, MUSTER, 20);
@@ -376,6 +381,39 @@ fn an_objective_a_wave_left_unheld_is_barred_for_objective_retry_ticks() {
     assert!(
         barred_for + 1 >= retry as usize,
         "the cell is no Objective for {retry} ticks, only {barred_for}"
+    );
+}
+
+#[test]
+fn a_cell_barred_after_its_wave_broke_is_no_objective_but_keeps_growing() {
+    let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    // Only a hostile Defender contests the claim; no other swarm holds it.
+    common::spawn_stationary_defender_at(&mut app, common::cell_world_center(OBJECTIVE), enemy);
+    advance(&mut app, 12);
+    assert_eq!(objective(&app), Some(OBJECTIVE));
+    stationary_in(&mut app, MUSTER, 4);
+    app.update();
+    let wave = out(&mut app);
+    assert_eq!(wave.len(), 4);
+    for member in &wave {
+        app.world_mut().despawn(*member);
+    }
+    app.update();
+    assert_eq!(waves(&app).counts(SwarmId::PLAYER).broken, 1);
+
+    advance(&mut app, 12);
+    assert_ne!(objective(&app), Some(OBJECTIVE), "the bar holds");
+    assert!(
+        app.world()
+            .resource::<GrowingCells>()
+            .get(SwarmId::PLAYER)
+            .contains(&OBJECTIVE),
+        "a barred cell no other swarm holds still grows"
     );
 }
 
