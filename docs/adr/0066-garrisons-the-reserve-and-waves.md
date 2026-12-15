@@ -46,7 +46,16 @@ A **Threat** is a hostile Nanobot or structure in one of the swarm's Held Cells,
 
 The Threat projection, Reserve staging and Rout destinations all read the published held ground, so what Defenders protect is defined in one place. The Swarm Tile, a cell under any of a swarm's paint, is no longer used.
 
-Defenders still fire at every hostile in range.
+### Which hostiles a Defender acts on
+
+A Defender **acts on** a hostile when it fires at it, engages it, counts it toward a Rout, or keeps a Rout going because of it. It acts on a hostile only in these cases and ignores every other, so two Garrisons do not fight across a border, and Workers are safe beside one:
+
+- A Defender out in a Wave, returning members included, acts on every hostile Nanobot, and on a hostile structure only when it stands in the Wave's Objective.
+- Any other Defender acts on a hostile that stands in one of its swarm's Held Cells, cut off or not, on the Threat it is answering, and on a hostile Defender out in a Wave.
+
+Among the hostiles a Defender acts on, target priority, response capacity, danger tiers, preemption, cadence and engagement keep ADR 0025's rules. Rout strength sums only the hostile Defenders the Defender acts on; a Rout ends once none of those is within twice the rout radius; and a Rout heads for a cell with no hostile Defender within the rout radius that a posted Defender there would act on. Without published held ground, as in some test apps, every hostile is acted on.
+
+This replaces ADR 0025's rules that a Defender in range fires at every hostile, engages every hostile Defender within twice its attack range, counts every living hostile Defender toward a Rout, and ends a Rout or judges a cell safe by every hostile Defender.
 
 AI Battle statistics and the agent control state report each swarm's Muster Cell; its living Defenders in Garrisons, in the Reserve, gathered in the Muster Cell and out in a Wave, returning ones included; and the Waves it has sent out, and how many of them were broken or completed.
 
@@ -57,4 +66,6 @@ Considered options:
 - **Call a Wave back when its claim is erased.** A quick hand could then pull an attack out the moment before it broke and send it again.
 - **Count Wave members against the Reserve target.** Production stops at demand, so no further group could gather behind a Wave that is out.
 - **Send a Wave for a single enemy cell at its Garrison's size.** Three Defenders would set out against a Garrison of four with the Held Ground buff, and then three more; `wave_min` sends enough to win.
+- **Act on every hostile in range, as ADR 0025 did.** Two swarms' Garrisons along a shared border would fight forever, both sides would keep losing Defenders and Workers to an exchange no one ordered, and attacking would need no Wave. Only a Wave takes the fight into another swarm's ground.
+- **Leave Rout endings and safe cells to every hostile Defender.** A Garrison that routed near a border would stay in a Rout while the hostile Garrison across it stood, since the two would always be within twice the rout radius.
 - **Fill every Garrison before the Reserve, contested Objective or not.** Headless Standard matches in which both swarms claimed a band between their starts found both Objectives contested from minute 6, yet no Wave ever set out: by minute 9 the player held 28 claimed cells, was owed 112 Defenders, had 65, and every one was posted. Filaments are free, so a growing swarm never finishes its Garrisons and would never gather a Reserve or attack.

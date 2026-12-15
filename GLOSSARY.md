@@ -29,7 +29,7 @@ A swarm-owned spatial region inside its Swarm-Reachable Map that expresses what 
 _Avoid_: Group zone, activity zone, command area
 
 **Threat**:
-A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. Paint alone makes no Threat. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in a contested Objective are Threats to the swarm's Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
+A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. Paint alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in a contested Objective are Threats to the swarm's Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only
 
 **Pursuit Halo**:
@@ -250,7 +250,7 @@ Shared space between Nanobots of the same swarm during ordinary travel or depart
 A soft route cost based on paths other Nanobots in the same swarm are currently following. A busy route remains usable.
 
 **Defender**:
-A nanobot that protects its swarm by firing on nearby hostiles and pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It holds a fighting distance from nearby hostile Defenders and otherwise, when free, roams in its Garrison's cell or in its Wave's Objective, or moves with the Reserve. It has the Held Ground buff while it stands on its swarm's live ground.
+A nanobot that protects its swarm by pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It acts on a hostile, that is fires at it, engages it and counts it toward a Rout, only when the hostile stands in one of its swarm's Held Cells, is the Threat it is answering, or is a Defender out in a Wave; a Defender out in a Wave acts on every hostile Nanobot, and on a hostile structure only in its Wave's Objective. It ignores every other hostile, so two Garrisons do not fight across a border and Workers are safe beside one. It holds a fighting distance from nearby hostile Defenders it acts on and otherwise, when free, roams in its Garrison's cell or in its Wave's Objective, or moves with the Reserve. It has the Held Ground buff while it stands on its swarm's live ground.
 _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:
