@@ -14,8 +14,8 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
     brush_policy::{
-        Board, BrushAction, BrushModel, CELLS, InputNames, ModelError, PLANES, SCALARS,
-        gameplay_balance,
+        Board, BrushAction, BrushModel, CELLS, InputNames, ModelError, PLANES, RETIRED_PLANES,
+        RETIRED_SCALARS, SCALARS, gameplay_balance,
     },
     build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
@@ -108,10 +108,6 @@ fn read_values(model: &BrushModel, input: &[u8]) -> (Vec<u8>, Vec<u8>) {
         })
         .collect();
     (planes, scalars.to_vec())
-}
-
-fn position(names: &[&str], name: &str) -> u8 {
-    names.iter().position(|&it| it == name).unwrap() as u8
 }
 
 pub(crate) fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
@@ -350,57 +346,56 @@ fn a_model_is_fed_its_inputs_in_its_manifests_order() {
     planes.reverse();
     scalars.rotate_left(1);
     let model = load_model(&planes, &scalars, InputNames::ENCODED).unwrap();
-    let names = InputNames::ENCODED;
-    let (read_planes, read_scalars) = read_values(&model, &numbered_input(names));
-    let expected_planes: Vec<u8> = planes
+    let (read_planes, read_scalars) = read_values(&model, &numbered_input(InputNames::ENCODED));
+    assert_eq!(read_planes, expected(&planes, PLANES, 1));
+    assert_eq!(read_scalars, expected(&scalars, SCALARS, 101));
+}
+
+/// What a network reading `names` reads from [`numbered_input`]: each encoded
+/// input's position plus `offset`, and zero for a retired one.
+fn expected(names: &[String], encoded: &[&str], offset: u8) -> Vec<u8> {
+    names
         .iter()
-        .map(|name| position(PLANES, name) + 1)
-        .collect();
-    let expected_scalars: Vec<u8> = scalars
-        .iter()
-        .map(|name| position(SCALARS, name) + 101)
-        .collect();
-    assert_eq!(read_planes, expected_planes);
-    assert_eq!(read_scalars, expected_scalars);
+        .map(|name| match encoded.iter().position(|it| it == name) {
+            Some(index) => index as u8 + offset,
+            None => 0,
+        })
+        .collect()
 }
 
 #[test]
 fn a_model_naming_a_retired_input_loads_and_reads_zeros_there() {
-    let (planes, scalars) = fixture_inputs();
-    let encoded_planes: Vec<&str> = PLANES
-        .iter()
-        .copied()
-        .filter(|&it| it != "OwnSink")
-        .collect();
-    let encoded_scalars: Vec<&str> = SCALARS
-        .iter()
-        .copied()
-        .filter(|&it| it != "OwnSinks")
-        .collect();
-    let names = InputNames {
-        planes: &encoded_planes,
-        scalars: &encoded_scalars,
-        retired_planes: &["OwnSink"],
-        retired_scalars: &["OwnSinks"],
+    // The fixture and the released policy were made while the game still
+    // encoded the Charger and Charge inputs, which it has retired since.
+    let retired = |names: &[String], retired: &[&str]| {
+        names
+            .iter()
+            .filter(|name| retired.contains(&name.as_str()))
+            .count()
     };
-    let model = load_model(&planes, &scalars, names).unwrap();
-    let (read_planes, read_scalars) = read_values(&model, &numbered_input(names));
-    for (name, value) in planes.iter().zip(read_planes) {
-        let expected = if name == "OwnSink" {
-            0
-        } else {
-            position(&encoded_planes, name) + 1
-        };
-        assert_eq!(value, expected, "plane {name}");
+    let (planes, scalars) = fixture_inputs();
+    assert_eq!(retired(&planes, RETIRED_PLANES), 4);
+    assert_eq!(retired(&scalars, RETIRED_SCALARS), 4);
+    for name in RETIRED_PLANES {
+        assert!(!PLANES.contains(name), "{name} is still encoded");
     }
-    for (name, value) in scalars.iter().zip(read_scalars) {
-        let expected = if name == "OwnSinks" {
-            0
-        } else {
-            position(&encoded_scalars, name) + 101
-        };
-        assert_eq!(value, expected, "scalar {name}");
+    for name in RETIRED_SCALARS {
+        assert!(!SCALARS.contains(name), "{name} is still encoded");
     }
+    let input = numbered_input(InputNames::ENCODED);
+    let model = load_model(&planes, &scalars, InputNames::ENCODED).unwrap();
+    let (read_planes, read_scalars) = read_values(&model, &input);
+    assert_eq!(read_planes, expected(&planes, PLANES, 1));
+    assert_eq!(read_scalars, expected(&scalars, SCALARS, 101));
+
+    let released = BrushModel::released();
+    let inputs = &released.manifest().observation;
+    assert_eq!(retired(&inputs.planes, RETIRED_PLANES), 4);
+    let read = released.read(&input);
+    let (board, scalar_values) = read.split_at(inputs.planes.len() * CELLS);
+    let plane_values: Vec<u8> = board.chunks(CELLS).map(|plane| plane[0]).collect();
+    assert_eq!(plane_values, expected(&inputs.planes, PLANES, 1));
+    assert_eq!(scalar_values, expected(&inputs.scalars, SCALARS, 101));
 }
 
 #[test]

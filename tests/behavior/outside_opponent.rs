@@ -256,3 +256,32 @@ fn without_the_outside_opponent_an_edit_for_the_opponent_is_refused_and_its_cont
     assert_ne!(paint(&app, OPPONENT), opponent);
     assert!(opponent_profile(&app).1 > 0);
 }
+
+#[test]
+fn the_outside_opponent_returns_with_standard_after_other_scenarios_ignore_it() {
+    let (mut app, control) = standard(true);
+    assert_eq!(outside_controllers(&mut app), [true]);
+    for (scenario, outside) in [
+        (Scenario::AiBattle, vec![false, false]),
+        (Scenario::Sandbox, vec![]),
+        (Scenario::Standard, vec![true]),
+    ] {
+        app.world_mut().write_message(StartScenario(scenario));
+        for _ in 0..40 {
+            app.update();
+        }
+        assert_eq!(outside_controllers(&mut app), outside, "{scenario:?}");
+        let refused = apply(&mut app, &control, "paint", "defend", OPPONENT_CELL, 1);
+        let unserved = request(
+            &mut app,
+            &control,
+            r#"{"id":4,"method":"observation.get","params":{"swarm":1}}"#,
+        );
+        if scenario == Scenario::Standard {
+            assert!(refused.ok && unserved.ok, "{scenario:?}");
+        } else {
+            assert_eq!(error_code(&refused), "swarm_not_driven", "{scenario:?}");
+            assert_eq!(error_code(&unserved), "swarm_not_driven", "{scenario:?}");
+        }
+    }
+}

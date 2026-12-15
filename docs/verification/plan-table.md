@@ -69,7 +69,7 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
 | --- | --- | --- |
 | Table arithmetic, resume logic and plan rules, without workers | `python3 check_plan_table.py` | `plan table check passed` in about a second |
 | Smoke run: two plans, one seed, 5 simulated minutes, both layouts and seats | `rm -rf .work/plan-table/smoke && python3 plan_table.py .work/plan-table/smoke --plans idle,lance --seeds 1 --max-ticks 18000` | Four matches and a rendered table in under five minutes once the worker is built |
-| A plan driving the Opponent Swarm over agent control sees and does what it does in the table | `python3 check_opponent_driver.py` | `opponent driver check passed at tick 1801 with 4 Held Cells: …` once the game and worker are built |
+| A plan driving the Opponent Swarm over agent control sees and does what it does in the table | `python3 check_opponent_driver.py` | `opponent driver check passed: 3 Held Cells at tick 1 where agent control reports them, and the same view and edits as the worker at tick 1801 …` once the game and worker are built |
 
 ## Playing against a plan
 
