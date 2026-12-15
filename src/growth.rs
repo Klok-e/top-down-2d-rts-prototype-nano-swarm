@@ -13,6 +13,7 @@ pub use field::{
 
 use bevy::{
     asset::Asset,
+    ecs::system::SystemParam,
     prelude::*,
     reflect::TypePath,
     render::{
@@ -56,7 +57,19 @@ impl Plugin for GrowthStatePlugin {
                 FixedLast,
                 record_ground_history.after_ignore_deferred(HeldGroundSet),
             )
-            .add_systems(PostUpdate, rebuild_growth_field);
+            // Held ground is also published outside fixed ticks, as when a
+            // session starts, and the tuning can change while paused.
+            .add_systems(
+                PostUpdate,
+                (record_ground_history, rebuild_growth_field).chain(),
+            );
+    }
+}
+
+/// Forget the previous session's ground.
+pub(crate) fn reset_session(world: &mut World) {
+    if world.contains_resource::<GroundHistory>() {
+        world.insert_resource(GroundHistory::default());
     }
 }
 
@@ -66,14 +79,25 @@ pub struct GrowthPlugin;
 impl Plugin for GrowthPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
-            GrowthStatePlugin,
+            GrowthLayerPlugin,
             Material2dPlugin::<GrowthMaterial>::default(),
-        ))
-        .add_systems(Startup, spawn_growth_layer)
-        .add_systems(
-            PostUpdate,
-            update_growth_material.after(rebuild_growth_field),
-        );
+        ));
+    }
+}
+
+/// Keeps a [`GrowthMaterial`] and its buffers current with [`GrowthField`]:
+/// everything of [`GrowthPlugin`] but the renderer. Needs the asset storages
+/// of meshes, storage buffers and growth materials.
+pub struct GrowthLayerPlugin;
+
+impl Plugin for GrowthLayerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(GrowthStatePlugin)
+            .add_systems(Startup, spawn_growth_layer)
+            .add_systems(
+                PostUpdate,
+                update_growth_material.after(rebuild_growth_field),
+            );
     }
 }
 
@@ -83,7 +107,7 @@ fn record_ground_history(
     tuning: Res<Tuning>,
     mut history: ResMut<GroundHistory>,
 ) {
-    if !ground.is_changed() {
+    if !ground.is_changed() && !tuning.is_changed() {
         return;
     }
     if history.bypass_change_detection().record(
@@ -95,11 +119,13 @@ fn record_ground_history(
     }
 }
 
+/// Power Network members that appeared or went away since the last frame.
+#[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
-fn rebuild_growth_field(
-    history: Res<GroundHistory>,
-    ground: Res<HeldGround>,
+struct MemberTurnover<'w, 's> {
     added: Query<
+        'w,
+        's,
         (),
         Or<(
             Added<Filament>,
@@ -108,12 +134,36 @@ fn rebuild_growth_field(
             Added<Root>,
         )>,
     >,
-    mut removed: (
-        RemovedComponents<Filament>,
-        RemovedComponents<PowerStation>,
-        RemovedComponents<ProductionFacility>,
-        RemovedComponents<PlannedStructure>,
+    removed: (
+        RemovedComponents<'w, 's, Filament>,
+        RemovedComponents<'w, 's, PowerStation>,
+        RemovedComponents<'w, 's, ProductionFacility>,
+        RemovedComponents<'w, 's, PlannedStructure>,
     ),
+}
+
+impl MemberTurnover<'_, '_> {
+    /// Whether any member appeared or went away; forgets what it reported.
+    fn happened(&mut self) -> bool {
+        let removed = &mut self.removed;
+        let gone = !removed.0.is_empty()
+            || !removed.1.is_empty()
+            || !removed.2.is_empty()
+            || !removed.3.is_empty();
+        removed.0.clear();
+        removed.1.clear();
+        removed.2.clear();
+        removed.3.clear();
+        gone || !self.added.is_empty()
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn rebuild_growth_field(
+    mut not_operating: Local<Vec<Entity>>,
+    history: Res<GroundHistory>,
+    ground: Res<HeldGround>,
+    mut turnover: MemberTurnover,
     members: Query<
         (
             Entity,
@@ -131,15 +181,19 @@ fn rebuild_growth_field(
     swarms: Query<&SwarmId, With<Swarm>>,
     mut field: ResMut<GrowthField>,
 ) {
-    let removed_any = !removed.0.is_empty()
-        || !removed.1.is_empty()
-        || !removed.2.is_empty()
-        || !removed.3.is_empty();
-    removed.0.clear();
-    removed.1.clear();
-    removed.2.clear();
-    removed.3.clear();
-    if !history.is_changed() && !ground.is_changed() && added.is_empty() && !removed_any {
+    let turned_over = turnover.happened();
+    // Whether a member operates decides the path from the Root, as it decides
+    // its Power Network.
+    let operating = |condition: Option<&Structure>| condition.is_none_or(Structure::is_operational);
+    let mut stopped = members
+        .iter()
+        .filter(|(.., condition)| !operating(*condition))
+        .map(|(entity, ..)| entity)
+        .collect::<Vec<_>>();
+    stopped.sort_unstable();
+    let restarted = *not_operating != stopped;
+    *not_operating = stopped;
+    if !history.is_changed() && !ground.is_changed() && !turned_over && !restarted {
         return;
     }
     let members = members
@@ -151,15 +205,14 @@ fn rebuild_growth_field(
                     live: ground.is_live(entity),
                 }
             } else if root {
-                MemberKind::Root {
-                    operational: condition.is_none_or(Structure::is_operational),
-                }
+                MemberKind::Root
             } else {
                 MemberKind::Other
             };
             Some(Member {
                 swarm,
                 kind,
+                operational: operating(condition),
                 cells: footprint_cells(transform).collect(),
             })
         })
@@ -197,6 +250,18 @@ pub struct GrowthMaterial {
     near: Handle<ShaderStorageBuffer>,
     #[uniform(3)]
     params: GrowthParams,
+}
+
+impl GrowthMaterial {
+    /// The storage buffers of the field's cells, trunks and nearby trunks.
+    pub fn buffers(&self) -> [&Handle<ShaderStorageBuffer>; 3] {
+        [&self.cells, &self.nav, &self.near]
+    }
+
+    /// Seconds over which the shader draws cut-off ground back.
+    pub fn wither_seconds(&self) -> f32 {
+        self.params.clock.w
+    }
 }
 
 impl Material2d for GrowthMaterial {
@@ -237,7 +302,7 @@ fn spawn_growth_layer(
         params: GrowthParams {
             cell_rect: rect_param(field.cell_rect),
             nav_rect: rect_param(field.nav_rect),
-            clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, 60.0),
+            clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, 0.0),
             player: linear(swarm_presentation_color(SwarmId::PLAYER)),
             other: linear(swarm_presentation_color(SwarmId(1))),
             roots: [Vec4::ZERO; MAX_ROOTS],
@@ -255,8 +320,8 @@ fn spawn_growth_layer(
 fn update_growth_material(
     layer: Option<Res<GrowthLayer>>,
     field: Res<GrowthField>,
+    history: Res<GroundHistory>,
     time: Res<Time<Fixed>>,
-    tuning: Res<Tuning>,
     mut materials: ResMut<Assets<GrowthMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
 ) {
@@ -268,7 +333,7 @@ fn update_growth_material(
     let Some(current) = materials.get(&layer.material) else {
         return;
     };
-    let wither = wither_seconds(&tuning);
+    let wither = history.wither_seconds();
     if current.params.clock.x == now && current.params.clock.w == wither && !field.is_changed() {
         return;
     }

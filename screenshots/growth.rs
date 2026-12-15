@@ -267,7 +267,7 @@ fn assert_scene(world: &mut World) {
     }
     let now = world.resource::<Time<Fixed>>().elapsed_secs();
     let history = world.resource::<GroundHistory>();
-    let cover = |cell| history.cell(cell).expect("held").cover(now);
+    let cover = |cell| history.cover(cell, now).expect("held");
     assert!(
         cover(LATE_CUT) < 0.25,
         "late in its withering: {}",
