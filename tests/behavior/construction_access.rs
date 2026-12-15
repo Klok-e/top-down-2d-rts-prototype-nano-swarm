@@ -3,70 +3,13 @@ use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId, charger_auto_creation_system,
-        construction_access::{CancelledSites, ConstructionAccess},
+        OwnerSwarm, PlannedKind, PlannedStructure, Swarm, SwarmId,
+        construction_access::ConstructionAccess,
     },
     navigation::AccessStatus,
-    tuning::Tuning,
 };
 #[path = "../common/mod.rs"]
 mod common;
-
-fn charger_plan(app: &mut App) -> Option<Vec2> {
-    app.world_mut()
-        .query::<(&PlannedStructure, &Transform)>()
-        .iter(app.world())
-        .find(|(plan, _)| plan.kind == PlannedKind::Charger)
-        .map(|(_, transform)| transform.translation.truncate())
-}
-
-/// Spawn a Defender outside every Charger radius and let one such Defender
-/// justify a Charger plan.
-fn spawn_defender_with_charger_demand(app: &mut App, position: Vec2) -> Entity {
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .charger_min_uncovered_defenders = 1;
-    common::spawn_defender_at(app, position)
-}
-
-#[test]
-fn automatic_construction_does_not_require_disconnected_friendly_networks_to_join() {
-    let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2))
-        .add_systems(Update, charger_auto_creation_system);
-    let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
-    common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    // A full-height wall separates two friendly Stockpiles. The builder and
-    // proposed Charger are in the right-hand network, which has usable space.
-    for (center, half, owner) in [
-        (Vec2::new(-36.0, 0.0), Vec2::new(36.0, 512.0), enemy),
-        (Vec2::new(-252.0, 252.0), Vec2::splat(36.0), friendly),
-        (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
-    ] {
-        let entity = common::spawn_stockpile(&mut app, center, u32::from(center.x > 400.0) * 6, 20);
-        app.world_mut().entity_mut(entity).insert((
-            Transform::from_translation(center.extend(0.0)).with_scale((half / 32.0).extend(1.0)),
-            OwnerSwarm(owner),
-        ));
-    }
-    common::spawn_hauler_at(&mut app, Vec2::new(390.0, 310.0));
-    for _ in 0..150 {
-        app.update();
-        if charger_plan(&mut app).is_some() {
-            break;
-        }
-    }
-    let chosen = charger_plan(&mut app).expect("existing disconnection must not veto a safe site");
-    assert!(chosen.x > 72.0 && chosen.y > 0.0);
-}
 
 #[test]
 fn construction_access_allows_closing_an_enemy_only_connection() {
@@ -102,7 +45,7 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
                     &access.snapshot(),
                     &grid,
                     SwarmId::PLAYER,
-                    PlannedKind::Charger,
+                    PlannedKind::PowerStation,
                     Vec2::new(252.0, 252.0),
                 )
             })
@@ -174,13 +117,6 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             .resource_mut::<IntentGrid>()
             .paint(IVec2::ZERO, intent, swarm);
         match kind {
-            PlannedKind::Charger => {
-                let defender = spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
-                app.world_mut()
-                    .entity_mut(defender)
-                    .insert(SwarmMember(swarm));
-                app.add_systems(Update, charger_auto_creation_system);
-            }
             PlannedKind::SourceStockpile => {
                 let deposit = common::spawn_deposit(
                     &mut app,
@@ -275,11 +211,6 @@ fn sink_planner_waits_for_builder_access_for_both_swarms() {
 }
 
 #[test]
-fn charger_planner_waits_for_builder_access_for_both_swarms() {
-    assert_planner_waits_for_builder(PlannedKind::Charger);
-}
-
-#[test]
 fn production_planner_waits_for_builder_access_for_both_swarms() {
     assert_planner_waits_for_builder(PlannedKind::ProductionFacility);
 }
@@ -287,208 +218,4 @@ fn production_planner_waits_for_builder_access_for_both_swarms() {
 #[test]
 fn power_station_planner_waits_for_builder_access_for_both_swarms() {
     assert_planner_waits_for_builder(PlannedKind::PowerStation);
-}
-
-#[test]
-fn automatic_construction_considers_both_passages_when_another_plan_closes_one() {
-    for lower_passage_planned in [false, true] {
-        let mut app = common::minimal_app();
-        app.insert_resource(IntentGrid::new(2, 2))
-            .add_systems(Update, charger_auto_creation_system);
-        let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
-        common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-        spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::ZERO,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
-        // The wall has two 144-unit openings, at y=-108..36 and 180..324.
-        // A centered 72-unit plan closes either opening to a 68-unit body.
-        for (center, half, owner) in [
-            (Vec2::new(252.0, -310.0), Vec2::new(36.0, 202.0), enemy),
-            (Vec2::new(252.0, 108.0), Vec2::new(36.0, 72.0), enemy),
-            (Vec2::new(252.0, 418.0), Vec2::new(36.0, 94.0), enemy),
-            (Vec2::new(36.0, 252.0), Vec2::splat(36.0), friendly),
-            (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
-        ] {
-            let entity =
-                common::spawn_stockpile(&mut app, center, u32::from(center.x == 36.0) * 6, 20);
-            app.world_mut().entity_mut(entity).insert((
-                Transform::from_translation(center.extend(0.0))
-                    .with_scale((half / 32.0).extend(1.0)),
-                OwnerSwarm(owner),
-            ));
-        }
-        common::spawn_hauler_at(&mut app, Vec2::new(110.0, 170.0));
-        if lower_passage_planned {
-            let plan = common::spawn_planned_structure_of_kind_at_cell(
-                &mut app,
-                IVec2::new(0, -1),
-                PlannedKind::SourceStockpile,
-            );
-            app.world_mut().entity_mut(plan).insert((
-                Transform::from_xyz(252.0, -36.0, 0.0).with_scale(Vec3::new(1.125, 1.125, 1.0)),
-                OwnerSwarm(friendly),
-            ));
-        }
-        for _ in 0..200 {
-            app.update();
-            if charger_plan(&mut app).is_some() {
-                break;
-            }
-        }
-        let chosen = charger_plan(&mut app).expect("demand must find a safe Charger site");
-        if lower_passage_planned {
-            assert!(
-                chosen.distance(Vec2::new(252.0, 252.0)) >= 144.0,
-                "both plans together must not seal the friendly connection: {chosen}"
-            );
-        }
-    }
-}
-
-#[test]
-fn charger_demand_chooses_another_site_after_cancellation_without_layout_change() {
-    let mut app = common::minimal_app();
-    app.init_resource::<CancelledSites>()
-        .add_systems(Update, charger_auto_creation_system);
-    let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::spawn_worker_at(&mut app, Vec2::new(-108.0, 180.0));
-    spawn_defender_with_charger_demand(&mut app, Vec2::splat(256.0));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    common::spawn_charger_supply(&mut app, friendly, Vec2::new(430.0, 252.0));
-    let next_plan = |app: &mut App| {
-        (0..200).find_map(|_| {
-            app.update();
-            let world = app.world_mut();
-            world
-                .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
-                .single(world)
-                .ok()
-                .map(|(entity, transform)| (entity, *transform))
-        })
-    };
-    let mut cancelled = Vec::new();
-    for _ in 0..7 {
-        let (entity, transform) = next_plan(&mut app)
-            .unwrap_or_else(|| panic!("demand stalled after cancelling {cancelled:?}"));
-        assert!(!cancelled.contains(&transform.translation));
-        let layout = app
-            .world_mut()
-            .run_system_once(|access: ConstructionAccess| access.snapshot())
-            .unwrap();
-        app.world_mut().resource_mut::<CancelledSites>().record(
-            &layout,
-            entity,
-            SwarmId::PLAYER,
-            PlannedKind::Charger,
-            &transform,
-        );
-        app.world_mut().despawn(entity);
-        cancelled.push(transform.translation);
-    }
-    let (_, alternative) =
-        next_plan(&mut app).expect("continued demand must find a site beyond the rejected ones");
-    assert!(!cancelled.contains(&alternative.translation));
-    for coordinate in [alternative.translation.x, alternative.translation.y] {
-        assert!(
-            ((coordinate - 36.0) / 72.0).fract().abs() < 0.001,
-            "alternative site remains snapped to the physical grid"
-        );
-    }
-    for _ in 0..100 {
-        app.update();
-    }
-    assert_eq!(
-        app.world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn automatic_charger_chooses_an_alternate_site_preserving_the_literal_wall_passage() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{InteractionRegion, OwnerSwarm, Swarm},
-        navigation::{Navigation, Obstacle, RouteOutcome},
-    };
-    let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2))
-        .add_systems(Update, charger_auto_creation_system);
-    let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
-    common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    spawn_defender_with_charger_demand(&mut app, Vec2::splat(252.0));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    let mut shapes = Vec::new();
-    // Opponent wall pieces leave only y=180..324 open; closing its middle
-    // leaves 36-unit gaps, too small for a 68-unit body.
-    for (center, half, owner) in [
-        (Vec2::new(252.0, -166.0), Vec2::new(36.0, 346.0), enemy),
-        (Vec2::new(252.0, 418.0), Vec2::new(36.0, 94.0), enemy),
-        (Vec2::new(36.0, 252.0), Vec2::splat(36.0), friendly),
-        (Vec2::new(468.0, 252.0), Vec2::splat(36.0), friendly),
-    ] {
-        let entity = common::spawn_stockpile(&mut app, center, u32::from(center.x == 36.0) * 6, 20);
-        let transform =
-            Transform::from_translation(center.extend(0.0)).with_scale((half / 32.0).extend(1.0));
-        app.world_mut()
-            .entity_mut(entity)
-            .insert((transform, OwnerSwarm(owner)));
-        shapes.push(Obstacle::structure(&transform));
-    }
-    common::spawn_hauler_at(&mut app, Vec2::new(112.0, 167.0));
-    for _ in 0..150 {
-        app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .next()
-            .is_some()
-        {
-            break;
-        }
-    }
-    let chosen = *app
-        .world_mut()
-        .query_filtered::<&Transform, With<PlannedStructure>>()
-        .single(app.world())
-        .expect("safe alternative remains in the painted zone");
-    assert!(
-        chosen
-            .translation
-            .truncate()
-            .distance(Vec2::new(252.0, 252.0))
-            >= 144.0,
-        "nearest placement would seal the only friendly passage"
-    );
-    shapes.push(Obstacle::structure(&chosen));
-    let navigation = Navigation::new(app.world().resource::<IntentGrid>(), shapes);
-    let target = Transform::from_xyz(468.0, 252.0, 0.0).with_scale(Vec3::new(1.125, 1.125, 1.0));
-    assert!(
-        matches!(
-            navigation.route_to_interaction(
-                Vec2::new(108.0, 252.0),
-                InteractionRegion::structure(&target),
-                app.world().resource::<IntentGrid>(),
-                SwarmId::PLAYER,
-                false
-            ),
-            RouteOutcome::Found(_)
-        ),
-        "friendly stockpiles remain connected after the selected plan becomes solid"
-    );
 }

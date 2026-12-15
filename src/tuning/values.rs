@@ -7,8 +7,6 @@ use serde::{
 use super::TuningField;
 use crate::nanobot::NanobotType;
 
-const MAX_CHARGE_AMOUNT: f64 = 3_600.0;
-
 macro_rules! tuning_schema {
     ($( $(#[$section_meta:meta])* $section:ident: $section_type:ident { $( $field:ident: $ty:ty = $default:expr => ($label:literal, $unit:literal, $scale:expr, $step:expr, $min:expr, $max:expr); )* } $(=> ignore [$($retired:ident),*] $(=> added [$($added:ident),+])?)? )*) => {
         #[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -147,11 +145,10 @@ tuning_schema! {
         source_stockpile_cost: u32 = 0 => ("Source Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         sink_stockpile_cost: u32 = 0 => ("Sink Stockpile cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         production_facility_cost: u32 = 0 => ("Production Facility cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        charger_cost: u32 = 0 => ("Charger cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         power_station_cost: u32 = 0 => ("Power Station cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
         filament_cost: u32 = 0 => ("Filament cost", "", 1.0, 1.0, 0.0, 1_000_000.0);
     }
-    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, charger_cost, power_station_cost, filament_cost]
+    => ignore [] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, power_station_cost, filament_cost]
     logistics: LogisticsTuning {
         deposit_work_positions: u32 = 2 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
@@ -190,19 +187,11 @@ tuning_schema! {
         garrison_review_ticks: u32 = 300 => ("Garrison review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
     }
     => ignore [] => added [garrison_size, garrison_review_ticks]
-    charge: ChargeTuning {
-        max_charge: f32 = 1.0 => ("Max charge", "", 1.0, 0.05, 0.000001, MAX_CHARGE_AMOUNT);
-        drain_per_tick: f32 = 0.000125 => ("Charge drain", "/s", 60.0, 0.001, 0.0, 1.0);
-        pulse_interval_ticks: u16 = 150 => ("Charging interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 65535.0);
-        minerals_per_full_charge: f32 = 2.0 => ("Minerals per full Charge", "", 1.0, 0.5, 0.0, 1_000_000.0);
-        charged_attack_bonus: f32 = 0.5 => ("Charged attack bonus", "%", 100.0, 5.0, 0.0, 10.0);
-        charged_defense_bonus: f32 = 0.5 => ("Charged defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
-        charger_defense_bonus: f32 = 0.5 => ("Charger defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
-        charging_radius: f32 = 360.0 => ("Charging radius", "world", 1.0, 8.0, 0.0, 1_000_000.0);
-        charger_min_uncovered_defenders: u32 = 4 => ("Uncovered Defenders that plan a Charger", "", 1.0, 1.0, 1.0, 1_000_000.0);
+    held_ground: HeldGroundTuning {
+        held_attack_bonus: f32 = 0.5 => ("Held Ground attack bonus", "%", 100.0, 5.0, 0.0, 10.0);
+        held_defense_bonus: f32 = 0.5 => ("Held Ground defense bonus", "%", 100.0, 5.0, 0.0, 10.0);
     }
-    => ignore [per_pulse, material_per_pulse, weakened_threshold, weakened_strength_floor, low_threshold, empty_damage_interval_ticks, empty_health_damage, max_defenders_per_charger, delivery_allowance_ticks, charger_capacity]
-    => added [minerals_per_full_charge, charged_attack_bonus, charged_defense_bonus, charger_defense_bonus, charging_radius, charger_min_uncovered_defenders]
+    => ignore [] => added [held_attack_bonus, held_defense_bonus]
     // Balance files from before the power network have no power section.
     #[serde(default)]
     power: PowerTuning {
@@ -232,7 +221,7 @@ tuning_schema! {
         regional_fairness_promotion_ticks: u32 = 8 => ("Regional fairness promotion passes", "passes", 1.0, 1.0, 1.0, 1_000_000_000.0);
         lease_no_progress_ttl_ticks: u64 = 30 => ("Lease stall timeout", "s", 0.1, 0.1, 1.0, 1_000_000_000.0);
     }
-    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction, controller_review_period_ticks, controller_switch_margin, controller_switch_bias, strategy_ledger_supply_weight, strategy_buffer_supply_weight, strategy_readiness_supply_target, strategy_readiness_penalty_weight, strategy_expansion_income_weight, strategy_expansion_travel_cost, strategy_expansion_haul_cost, strategy_expansion_exposure_cost, strategy_home_income_lead, strategy_mineral_reserve, strategy_charger_reserve, strategy_defender_baseline, strategy_income_spending_weight, strategy_bank_spending_seconds, strategy_production_room_cells, strategy_raid_charger_value, strategy_raid_stockpile_value, strategy_raid_facility_value, strategy_raid_vulnerability_weight, strategy_raid_base, strategy_raid_supply_cap, strategy_raid_supply_weight, strategy_raid_cargo_weight, strategy_raid_force_weight, strategy_raid_enemy_weight, strategy_raid_distance_cost, strategy_hunt_defender_value, strategy_hunt_hauler_value, strategy_hunt_worker_value, strategy_hunt_vulnerability_weight, strategy_hunt_distance_cost, strategy_force_base_weight, strategy_force_charge_weight]
+    => ignore [strategy_production_mineral_threshold, strategy_hunt_remnant_base, strategy_hunt_force_weight, strategy_staging_spacing_cells, strategy_staging_arrival_fraction, controller_review_period_ticks, controller_switch_margin, controller_switch_bias, strategy_ledger_supply_weight, strategy_buffer_supply_weight, strategy_readiness_supply_target, strategy_readiness_penalty_weight, strategy_expansion_income_weight, strategy_expansion_travel_cost, strategy_expansion_haul_cost, strategy_expansion_exposure_cost, strategy_home_income_lead, strategy_mineral_reserve, strategy_defender_baseline, strategy_income_spending_weight, strategy_bank_spending_seconds, strategy_production_room_cells, strategy_raid_stockpile_value, strategy_raid_facility_value, strategy_raid_vulnerability_weight, strategy_raid_base, strategy_raid_supply_cap, strategy_raid_supply_weight, strategy_raid_cargo_weight, strategy_raid_force_weight, strategy_raid_enemy_weight, strategy_raid_distance_cost, strategy_hunt_defender_value, strategy_hunt_hauler_value, strategy_hunt_worker_value, strategy_hunt_vulnerability_weight, strategy_hunt_distance_cost, strategy_force_base_weight]
     presentation: PresentationTuning {
         effects_intensity: f32 = 1.0 => ("Combat effects intensity", "", 1.0, 0.1, 0.0, 4.0);
         bloom_intensity: f32 = 0.3 => ("Bloom intensity", "", 1.0, 0.05, 0.0, 1.2);

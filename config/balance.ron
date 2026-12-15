@@ -18,7 +18,6 @@
         source_stockpile_cost: 5,
         sink_stockpile_cost: 5,
         production_facility_cost: 60,
-        charger_cost: 10,
         power_station_cost: 10,
         filament_cost: 0,
     ),
@@ -58,16 +57,9 @@
         garrison_size: 4,
         garrison_review_ticks: 300,
     ),
-    charge: (
-        max_charge: 540.0,
-        drain_per_tick: 0.1,
-        pulse_interval_ticks: 120,
-        minerals_per_full_charge: 2.0,
-        charged_attack_bonus: 0.5,
-        charged_defense_bonus: 0.5,
-        charger_defense_bonus: 0.5,
-        charging_radius: 360.0,
-        charger_min_uncovered_defenders: 4,
+    held_ground: (
+        held_attack_bonus: 0.5,
+        held_defense_bonus: 0.5,
     ),
     power: (
         power_station_capacity: 40,

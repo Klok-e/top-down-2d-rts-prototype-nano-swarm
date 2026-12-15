@@ -16,10 +16,6 @@ mod brush_policy;
 mod build_cost;
 #[path = "behavior/build_on_held_ground.rs"]
 mod build_on_held_ground;
-#[path = "behavior/charger.rs"]
-mod charger;
-#[path = "behavior/charger_planned.rs"]
-mod charger_planned;
 #[path = "behavior/combat.rs"]
 mod combat;
 #[path = "behavior/combat_presentation.rs"]
@@ -52,6 +48,8 @@ mod growth;
 mod hauler_corridor;
 #[path = "behavior/held_ground.rs"]
 mod held_ground;
+#[path = "behavior/held_ground_buff.rs"]
+mod held_ground_buff;
 #[path = "behavior/idle_spread.rs"]
 mod idle_spread;
 #[path = "behavior/intent_brush.rs"]

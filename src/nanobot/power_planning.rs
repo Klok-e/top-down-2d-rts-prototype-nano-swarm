@@ -9,12 +9,12 @@
 //! all at once. Each review, per swarm:
 //!
 //! - the Objective is kept, or chosen among the swarm's candidates;
-//! - **Rejoin:** every connected group of its Filaments, Power Stations,
-//!   Production Facilities and Chargers outside its Root's Power Network gets
-//!   a path to it, with new Filaments only in cells the swarm claims and holds;
-//! - a group with a Production Facility or Charger on live ground and no
-//!   station, that no path can join, gets a Power Station on the free Build
-//!   cell beside it nearest its center;
+//! - **Rejoin:** every connected group of its Filaments, Power Stations and
+//!   Production Facilities outside its Root's Power Network gets a path to it,
+//!   with new Filaments only in cells the swarm claims and holds;
+//! - a group with a Production Facility on live ground and no station, that no
+//!   path can join, gets a Power Station on the free Build cell beside it
+//!   nearest its center;
 //! - **Grow:** while no other swarm holds the Objective, the swarm plans the
 //!   path from its live Filaments or its Root to the free navigation cell in
 //!   the Objective nearest the Objective's centre, with new Filaments only in
@@ -45,7 +45,7 @@ use crate::{
 };
 
 use super::{
-    Charger, Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+    Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember,
     claims::{Objective, Objectives, choose_objective, muster_cell},
@@ -74,7 +74,6 @@ pub struct PowerPlanningInputs<'w, 's> {
             Option<&'static PlannedStructure>,
             Option<&'static SupportCondition>,
             (
-                Has<Charger>,
                 Has<ProductionFacility>,
                 Has<PowerStation>,
                 Has<Filament>,
@@ -86,7 +85,6 @@ pub struct PowerPlanningInputs<'w, 's> {
             With<Structure>,
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
             With<PowerStation>,
             With<Filament>,
         )>,
@@ -114,7 +112,7 @@ pub struct PowerPlanning {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NodeRole {
-    /// A Charger or Production Facility.
+    /// A Production Facility.
     Consumer,
     Station,
     Line,
@@ -470,16 +468,14 @@ pub fn power_auto_creation_system(
     let mut station_plans = HashSet::<SwarmId>::new();
     let mut ordered = inputs.structures.iter().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, transform, owner, plan, condition, (charger, facility, station, line, root)) in
-        ordered
-    {
+    for (entity, transform, owner, plan, condition, (facility, station, line, root)) in ordered {
         let cells = footprint_cells(transform).collect::<Vec<_>>();
         occupied.extend(cells.iter().copied());
         let Some(swarm) = swarm_of(owner) else {
             continue;
         };
         let role = match plan.map(|plan| plan.kind) {
-            Some(PlannedKind::Charger | PlannedKind::ProductionFacility) => NodeRole::Consumer,
+            Some(PlannedKind::ProductionFacility) => NodeRole::Consumer,
             Some(PlannedKind::PowerStation) => {
                 station_plans.insert(swarm);
                 NodeRole::Station
@@ -489,7 +485,7 @@ pub fn power_auto_creation_system(
             None if !condition.is_some_and(SupportCondition::is_operational) => continue,
             None if station => NodeRole::Station,
             None if line => NodeRole::Line,
-            None if charger || facility => NodeRole::Consumer,
+            None if facility => NodeRole::Consumer,
             None => continue,
         };
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {

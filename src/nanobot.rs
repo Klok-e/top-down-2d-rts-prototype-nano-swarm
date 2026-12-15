@@ -5,8 +5,6 @@ pub mod allocation;
 mod autonomy;
 mod build;
 mod cargo;
-mod charge;
-mod charger_planning;
 mod claims;
 mod combat;
 mod combat_identity;
@@ -23,6 +21,7 @@ mod gather_quota;
 mod haul;
 mod haul_quota;
 mod held_ground;
+mod held_ground_buff;
 mod interaction;
 mod logistics_leg;
 mod maintenance;
@@ -46,8 +45,6 @@ pub use allocation::*;
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
-pub use charge::*;
-pub use charger_planning::charger_auto_creation_system;
 pub use claims::{Objective, Objectives, claimed_cells, pending_cells};
 pub use combat::*;
 pub(crate) use combat_identity::combat_key;
@@ -64,6 +61,7 @@ pub use haul::*;
 pub use haul_quota::*;
 pub(crate) use held_ground::publish_held_ground;
 pub use held_ground::{HeldCell, HeldGround, HeldGroundRules, Root};
+pub use held_ground_buff::*;
 pub use interaction::*;
 pub use maintenance::*;
 pub use motion_presentation::PresentedNanobot;
@@ -116,26 +114,6 @@ impl Default for NanobotBundle {
     }
 }
 
-/// Attach type-specific lifecycle state whenever a nanobot type is introduced.
-/// This is the single authority used by scenario, opponent, production, and tests.
-pub fn initialize_nanobot_type_components(
-    added: On<Add, NanobotType>,
-    mut commands: Commands,
-    types: Query<&NanobotType>,
-    tuning: Res<crate::tuning::Tuning>,
-) {
-    let Ok(kind) = types.get(added.entity) else {
-        return;
-    };
-    if *kind == NanobotType::Defender {
-        commands
-            .entity(added.entity)
-            .insert(Charge::with_tuning(&tuning));
-    } else {
-        commands.entity(added.entity).remove::<Charge>();
-    }
-}
-
 /// Ordered phases shared across simulation plugins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
 pub enum NanobotSimulationSet {
@@ -174,7 +152,6 @@ impl Plugin for NanobotPlugin {
             app.add_plugins(CombatIdentityPlugin);
         }
         app.init_resource::<DefenderEngagements>()
-            .add_observer(initialize_nanobot_type_components)
             .configure_sets(
                 FixedUpdate,
                 (

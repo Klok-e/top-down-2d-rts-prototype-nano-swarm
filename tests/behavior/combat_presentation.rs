@@ -5,12 +5,12 @@ use bevy::{asset::AssetPlugin, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, MainCamera,
     nanobot::{
-        ActiveCombatBolts, ActiveCombatEffects, ActiveCombatIndicators, Charge, CombatAppearance,
-        CombatIndicatorKind, CombatParticleKind, CombatVisualSnapshot, Health,
-        NanobotPresentationPlugin, NanobotType, PlannedKind, PresentedNanobot, ResolvedCombatDeath,
-        ResolvedCombatFact, ResolvedCombatHit, Structure, StructureCombatAppearance, StructureKind,
-        Swarm, SwarmId, SwarmMember, UNCHARGED_CORE_BRIGHTNESS, completed_visual_color,
-        reconcile_combat_presentation_tuning, swarm_presentation_color,
+        ActiveCombatBolts, ActiveCombatEffects, ActiveCombatIndicators, CombatAppearance,
+        CombatIndicatorKind, CombatParticleKind, CombatVisualSnapshot, DIM_CORE_BRIGHTNESS, Health,
+        HeldGroundBuff, NanobotPresentationPlugin, NanobotType, PlannedKind, PresentedNanobot,
+        ResolvedCombatDeath, ResolvedCombatFact, ResolvedCombatHit, Structure,
+        StructureCombatAppearance, StructureKind, Swarm, SwarmId, SwarmMember,
+        completed_visual_color, reconcile_combat_presentation_tuning, swarm_presentation_color,
     },
     structure_sprites::{StructureSprites, StructureVisual},
     tuning::{PresentationTuning, Tuning},
@@ -138,9 +138,9 @@ fn crossing_zoom_tiers_changes_bolts_impacts_fragments_and_indicators() {
         assert_eq!(
             indicators
                 .iter()
-                .any(|indicator| indicator.kind == CombatIndicatorKind::ChargeCore),
+                .any(|indicator| indicator.kind == CombatIndicatorKind::HeldGroundCore),
             zoom < 8.0,
-            "charge core at zoom {zoom}"
+            "held ground core at zoom {zoom}"
         );
         assert_eq!(
             indicators
@@ -611,7 +611,7 @@ fn structure_hit_flashes_at_its_center_and_live_retuning_preserves_progress() {
         .with_rotation(Quat::from_rotation_z(0.37))
         .with_scale(Vec3::new(1.25, 0.8, 1.0));
     let neutral_color = completed_visual_color();
-    let visual = StructureVisual::completed(PlannedKind::Charger);
+    let visual = StructureVisual::completed(PlannedKind::ProductionFacility);
     let target = app
         .world_mut()
         .spawn((
@@ -902,17 +902,13 @@ fn health_arc_tracks_current_damage_band_and_fades_from_the_drawn_position() {
 }
 
 #[test]
-fn charge_core_shows_swarm_colour_while_charged_and_dims_without_charge() {
+fn held_ground_core_shows_swarm_colour_while_buffed_and_dims_otherwise() {
     let mut app = presentation_app();
     let position = Vec2::new(-20.0, 40.0);
     let defender = common::spawn_defender_at(&mut app, position);
-    app.world_mut().entity_mut(defender).insert((
-        SwarmMember::new(OPPONENT),
-        Charge {
-            current: 0.01,
-            max: 1.0,
-        },
-    ));
+    app.world_mut()
+        .entity_mut(defender)
+        .insert((SwarmMember::new(OPPONENT), HeldGroundBuff));
     advance(&mut app, 10);
 
     let brightness = |app: &App| {
@@ -921,9 +917,9 @@ fn charge_core_shows_swarm_colour_while_charged_and_dims_without_charge() {
             .resource::<ActiveCombatIndicators>()
             .iter()
             .find(|indicator| {
-                indicator.owner == defender && indicator.kind == CombatIndicatorKind::ChargeCore
+                indicator.owner == defender && indicator.kind == CombatIndicatorKind::HeldGroundCore
             })
-            .expect("a Defender should have a charge core");
+            .expect("a Defender should have a held ground core");
         assert_position(core.position, position);
         let actual = core.color.to_linear();
         let faction = swarm_presentation_color(OPPONENT).to_linear();
@@ -934,11 +930,13 @@ fn charge_core_shows_swarm_colour_while_charged_and_dims_without_charge() {
     };
     assert_abs_diff_eq!(brightness(&app), 1.0, epsilon = 1e-5);
 
-    app.world_mut().get_mut::<Charge>(defender).unwrap().current = 0.0;
+    app.world_mut()
+        .entity_mut(defender)
+        .remove::<HeldGroundBuff>();
     advance(&mut app, 10);
-    assert_abs_diff_eq!(brightness(&app), UNCHARGED_CORE_BRIGHTNESS, epsilon = 1e-5);
+    assert_abs_diff_eq!(brightness(&app), DIM_CORE_BRIGHTNESS, epsilon = 1e-5);
     advance(&mut app, 167);
-    assert_abs_diff_eq!(brightness(&app), UNCHARGED_CORE_BRIGHTNESS, epsilon = 1e-5);
+    assert_abs_diff_eq!(brightness(&app), DIM_CORE_BRIGHTNESS, epsilon = 1e-5);
 }
 
 #[test]
@@ -958,7 +956,7 @@ fn reduced_effects_keep_sparks_and_smoke_for_structures_below_half_health() {
     let structure = common::spawn_owned_completed_structure(
         &mut app,
         owner,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
         Transform::default(),
         Some(half_health),
     );

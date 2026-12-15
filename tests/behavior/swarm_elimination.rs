@@ -27,7 +27,6 @@ fn each_empty_completed_structure_prevents_elimination_only_for_its_owner() {
         PlannedKind::ProductionFacility,
         PlannedKind::SourceStockpile,
         PlannedKind::SinkStockpile,
-        PlannedKind::Charger,
     ] {
         for remove_player in [false, true] {
             let mut app = common::sim_app_with_elimination();
@@ -74,7 +73,6 @@ fn plans_and_owned_terrain_do_not_keep_an_empty_swarm_alive() {
             PlannedKind::ProductionFacility,
             PlannedKind::SourceStockpile,
             PlannedKind::SinkStockpile,
-            PlannedKind::Charger,
         ] {
             let plan = common::spawn_planned_structure_of_kind_at_cell(&mut app, IVec2::ZERO, kind);
             app.world_mut().entity_mut(plan).insert(OwnerSwarm(owner));

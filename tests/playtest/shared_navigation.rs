@@ -107,18 +107,11 @@ fn both_swarms_and_all_types_detour_around_completed_structure() {
             NanobotType::Hauler,
             NanobotType::Defender,
         ] {
-            for blocker_kind in ["stockpile", "charger", "facility", "deposit"] {
+            for blocker_kind in ["stockpile", "facility", "deposit"] {
                 let mut app = common::sim_app_with_movement();
                 let owner = common::spawn_swarm_at(&mut app, Vec2::new(900.0, 900.0));
                 let obstacle = match blocker_kind {
                     "stockpile" => common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 100),
-                    "charger" => common::spawn_charger(
-                        &mut app,
-                        common::ChargerFixture {
-                            cell: IVec2::ZERO,
-                            ticks_since_maintained: 0,
-                        },
-                    ),
                     "deposit" => common::spawn_deposit(
                         &mut app,
                         common::DepositFixture {

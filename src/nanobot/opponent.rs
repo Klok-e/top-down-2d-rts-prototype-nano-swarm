@@ -1,8 +1,8 @@
 //! Prepainted opponent swarm initialisation.
 //!
 //! An "Opponent Swarm" is a non-player swarm that uses the
-//! same intent, production, logistics, maintenance, and
-//! charge systems as the player swarm. Generic opponents use
+//! same intent, production, logistics, and maintenance systems
+//! as the player swarm. Generic opponents use
 //! prepainted bases; authored scenarios may attach a deterministic intent
 //! controller.
 //!

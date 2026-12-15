@@ -12,8 +12,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ChargePlugin, CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell,
-        HeldGround, MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
+        CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
+        MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc, PlannedStructurePlugin,
         PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, SwarmId,
         configure_structure_paint, world_to_cell,
     },
@@ -70,7 +70,6 @@ fn sandbox(wither_ticks: u32) -> App {
             PlannedStructurePlugin,
             MaintenancePlugin,
             ProductionPlugin,
-            ChargePlugin,
             PowerPlugin,
             CombatPlugin,
             RegionalAllocationPlugin,

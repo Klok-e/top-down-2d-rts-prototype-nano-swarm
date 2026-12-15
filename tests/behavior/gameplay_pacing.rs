@@ -5,9 +5,9 @@ use approx::assert_abs_diff_eq;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
-        Charge, CombatPlugin, Health, NanobotSimulationSet, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureProgress, ResolvedCombatFact, Structure, StructureKind,
-        Swarm, SwarmId, SwarmMember,
+        CombatPlugin, Health, NanobotSimulationSet, OwnerSwarm, PlannedKind, PlannedStructure,
+        PlannedStructureProgress, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
+        SwarmMember,
     },
     tuning::Tuning,
 };
@@ -174,7 +174,7 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
 }
 
 #[test]
-fn charged_defender_duel_reaches_first_death_about_four_seconds_after_first_hit() {
+fn defender_duel_reaches_first_death_about_four_seconds_after_first_hit() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -186,13 +186,13 @@ fn charged_defender_duel_reaches_first_death_about_four_seconds_after_first_hit(
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 400)
         .expect("in-range Defenders must fight until one is killed");
     assert!(
-        (200..=280).contains(&elapsed),
+        (240..=330).contains(&elapsed),
         "duel lasted {elapsed} ticks"
     );
 }
 
 #[test]
-fn single_charged_defender_takes_about_six_seconds_to_destroy_a_structure() {
+fn single_defender_takes_about_six_seconds_to_destroy_a_structure() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -209,35 +209,9 @@ fn single_charged_defender_takes_about_six_seconds_to_destroy_a_structure() {
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 700)
         .expect("a Defender must eventually destroy an undefended structure");
     assert!(
-        (300..=400).contains(&elapsed),
+        (480..=660).contains(&elapsed),
         "structure lasted {elapsed} ticks"
     );
-}
-
-#[test]
-fn shipped_charge_drain_is_shared_by_both_swarms() {
-    let mut app = common::sim_app_with_charge();
-    let pacing = Tuning::default();
-    app.update();
-    app.insert_resource(pacing.clone());
-    let player = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    let opponent = common::spawn_defender_at(&mut app, Vec2::X * 300.0);
-    app.world_mut()
-        .entity_mut(opponent)
-        .insert(SwarmMember::new(SwarmId(11)));
-
-    app.update();
-
-    let expected = 0.999875;
-    for defender in [player, opponent] {
-        let actual = app
-            .world()
-            .entity(defender)
-            .get::<Charge>()
-            .unwrap()
-            .current;
-        assert_abs_diff_eq!(actual, expected, epsilon = 1e-6);
-    }
 }
 
 #[test]
@@ -251,10 +225,14 @@ fn gameplay_plugins_install_the_shipped_pacing() {
             .attack_interval_ticks,
         40,
     );
-    let charge = common::sim_app_with_charge();
+    let ground = common::sim_app_with_logistics();
     assert_abs_diff_eq!(
-        charge.world().resource::<Tuning>().charge.drain_per_tick,
-        0.000125,
+        ground
+            .world()
+            .resource::<Tuning>()
+            .held_ground
+            .held_attack_bonus,
+        0.5,
     );
     let planned = common::sim_app_with_planned();
     assert_eq!(

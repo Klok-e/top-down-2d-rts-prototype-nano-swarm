@@ -192,9 +192,6 @@ impl Tuning {
             return Err("Maintenance threshold must not exceed its buffer".into());
         }
         let station_capacity = self.power.power_station_capacity as f32;
-        if self.charge.minerals_per_full_charge > station_capacity {
-            return Err("Power Station capacity must cover one full Charge".into());
-        }
         if self.power.power_per_bot > station_capacity {
             return Err("Power Station capacity must cover one produced nanobot".into());
         }
@@ -250,15 +247,17 @@ mod tests {
             .unwrap();
         assert_eq!(changed.combat.attack_interval_ticks, 45);
         assert_eq!(changed.get("combat.attack_interval_ticks"), Some(0.75));
-        let changed = tuning.with_value("charge.drain_per_tick", 0.009).unwrap();
-        assert!((changed.charge.drain_per_tick - 0.00015).abs() < 0.00000001);
+        let changed = tuning
+            .with_value("held_ground.held_attack_bonus", 75.0)
+            .unwrap();
+        assert!((changed.held_ground.held_attack_bonus - 0.75).abs() < 0.00000001);
         for (key, value) in [
             ("combat.attack_interval_ticks", 0.001),
             ("combat.attack_interval_ticks", 0.0),
             ("combat.attack_interval_ticks", 2_000.0),
             ("production.cost_per_bot", 81.0),
-            ("charge.minerals_per_full_charge", 121.0),
-            ("charge.drain_per_tick", 61.0),
+            ("held_ground.held_attack_bonus", 1_100.0),
+            ("held_ground.held_defense_bonus", -1.0),
             ("logistics.bot_speed", f64::NAN),
             ("logistics.bot_speed", f64::INFINITY),
             ("missing.field", 5.0),
@@ -306,51 +305,12 @@ mod tests {
     }
 
     #[test]
-    fn balance_files_with_retired_charge_keys_load_new_charge_keys_from_defaults() {
+    fn balance_files_from_before_later_power_fields_load_their_defaults() {
         let directory = TestDirectory::new();
         let store = directory.store();
         let current = Tuning::default();
         store.save(&current).unwrap();
         let new_tuning = fs::read_to_string(store.path()).unwrap();
-        let charge = &current.charge;
-        let old_charge = format!(
-            "charge: (max_charge: {:?}, drain_per_tick: {:?}, pulse_interval_ticks: {}, \
-             per_pulse: 0.03, material_per_pulse: 2, weakened_threshold: 0.3, \
-             weakened_strength_floor: 0.4, low_threshold: 0.5, empty_damage_interval_ticks: 6, \
-             empty_health_damage: 1, charger_capacity: 20, max_defenders_per_charger: 3, \
-             delivery_allowance_ticks: 780),",
-            charge.max_charge, charge.drain_per_tick, charge.pulse_interval_ticks,
-        );
-        let start = new_tuning.find("charge: (").unwrap();
-        let end = start + new_tuning[start..].find("),").unwrap() + 2;
-        let mut old_tuning = new_tuning.clone();
-        old_tuning.replace_range(start..end, &old_charge);
-        // Files from before the power network have no power section.
-        let start = old_tuning.find("power: (").unwrap();
-        let end = start + old_tuning[start..].find("),").unwrap() + 2;
-        old_tuning.replace_range(start..end, "");
-        // Nor build costs.
-        let build_costs = [
-            "source_stockpile_cost:",
-            "sink_stockpile_cost:",
-            "production_facility_cost:",
-            "charger_cost:",
-            "power_station_cost:",
-            "filament_cost:",
-        ];
-        let old_tuning = old_tuning
-            .lines()
-            .filter(|line| {
-                !build_costs
-                    .iter()
-                    .any(|key| line.trim_start().starts_with(key))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        fs::write(store.path(), old_tuning).unwrap();
-        let (_, loaded) = TuningStore::load(store.path()).unwrap();
-        assert_eq!(current, loaded);
-
         let previous_power = new_tuning
             .lines()
             .filter(|line| {
@@ -373,18 +333,6 @@ mod tests {
             TuningStore::load(store.path())
                 .unwrap_err()
                 .contains("filament_work_ticks")
-        );
-
-        let missing_kept_key = new_tuning
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("max_charge:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        fs::write(store.path(), missing_kept_key).unwrap();
-        assert!(
-            TuningStore::load(store.path())
-                .unwrap_err()
-                .contains("max_charge")
         );
     }
 

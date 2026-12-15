@@ -24,8 +24,8 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActiveFilaments,
-    ActiveSkirmishRings, CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
+    ActiveCombatBolts, ActiveCombatIndicators, ActiveFilaments, ActiveSkirmishRings,
+    CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
 };
@@ -33,7 +33,6 @@ use crate::nanobot::combat_presentation::{
 const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
-const CHARGER_RING_THICKNESS: f32 = 4.0;
 const PLANNED_FILAMENT_THICKNESS: f32 = 6.0;
 const TILE_COLUMNS: u32 = 8;
 
@@ -79,7 +78,6 @@ struct EffectExtraction<'w, 's> {
     effects: Extract<'w, 's, Res<'static, ActiveCombatEffects>>,
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
-    charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
     filaments: Extract<'w, 's, Res<'static, ActiveFilaments>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
@@ -99,7 +97,6 @@ fn extract_effect_sprites(
         effects,
         indicators,
         rings,
-        charger_radii,
         filaments,
         view,
         tuning,
@@ -117,7 +114,6 @@ fn extract_effect_sprites(
         && !draw_casualties
         && !draw_arcs
         && rings.iter().next().is_none()
-        && charger_radii.iter().len() == 0
         && filaments.iter().len() == 0
         && filaments.unpowered_consumers().is_empty()
     {
@@ -178,17 +174,6 @@ fn extract_effect_sprites(
             render_entity: None,
             commands: &mut commands,
         };
-
-        for ring in charger_radii.iter() {
-            batch.ring(
-                ring.center,
-                ring.radius,
-                CHARGER_RING_THICKNESS,
-                ring.color,
-                None,
-                Art::SoftRingSegment,
-            );
-        }
 
         for segment in filaments.iter() {
             let along = segment.to - segment.from;

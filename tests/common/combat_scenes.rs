@@ -7,7 +7,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     intent::IntentGrid,
     nanobot::{
-        Charge, CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
+        CombatPlugin, Commitment, DefenderRout, Filament, Health, Nanobot, NanobotBundle,
         NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind, PowerPlugin,
         PowerStation, RegionalAllocationPlugin, ResolvedCombatFact, Root, Structure, StructureKind,
         Swarm, SwarmBundle, SwarmId, SwarmMember, nav_cell_center, world_to_cell,
@@ -199,10 +199,6 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
                     health,
                     swarm_member: SwarmMember::new(swarm),
                     ..Default::default()
-                },
-                Charge {
-                    current: 1.0,
-                    max: 1.0,
                 },
                 Commitment::Idle,
                 Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),

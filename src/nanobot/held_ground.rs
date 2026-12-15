@@ -38,7 +38,7 @@ pub struct HeldCell {
 }
 
 /// Every swarm's Held Cells and live Filaments on the current fixed tick.
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct HeldGround {
     cells: HashMap<IVec2, HeldCell>,
     live: HashSet<Entity>,

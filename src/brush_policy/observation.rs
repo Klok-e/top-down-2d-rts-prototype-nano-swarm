@@ -39,7 +39,8 @@ pub struct BotState {
     pub position: Vec2,
     pub health: u32,
     pub max_health: u32,
-    pub charge: f32,
+    /// Whether the Defender stands on its swarm's live ground.
+    pub buffed: bool,
     /// False while routing.
     pub available: bool,
 }
@@ -49,21 +50,18 @@ pub enum StructureKind {
     Facility,
     Source,
     Sink,
-    Charger,
     PowerStation,
     Filament,
 }
 
 impl StructureKind {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 5;
 
     /// The owned intent that must cover the whole Building Footprint.
     pub fn placement_intent(self) -> IntentKind {
         match self {
             Self::Source => IntentKind::Gather,
-            Self::Facility | Self::Sink | Self::Charger | Self::PowerStation | Self::Filament => {
-                IntentKind::Build
-            }
+            Self::Facility | Self::Sink | Self::PowerStation | Self::Filament => IntentKind::Build,
         }
     }
 }
@@ -78,7 +76,7 @@ pub struct StructureState {
     pub center: Vec2,
     pub half: Vec2,
     pub operational: bool,
-    /// False for a built Charger or Production Facility without power.
+    /// False for a built Production Facility without power.
     pub powered: bool,
     /// Remaining share of full health.
     pub condition: f32,

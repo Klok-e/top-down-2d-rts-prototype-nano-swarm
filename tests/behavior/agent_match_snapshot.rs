@@ -4,11 +4,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
         parse_request_line,
     },
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
-        DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
-        GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
-        MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm,
-        PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
+        BuildAssignment, BuildProgress, BuildSite, Cargo, Commitment, DefenderAttackCooldown,
+        DefenderResponse, DirectMovementComponent, ExtractProgress, GatherAssignment,
+        HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
+        MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerStation,
         ProductionFacility, ReturningToStockpile, Structure, StructureKind, Swarm,
         SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
@@ -57,10 +57,6 @@ fn detailed_state_get_reports_a_nanobots_observable_execution_facts() {
                 current: 73,
                 max: 120,
             },
-            Charge {
-                current: 19.5,
-                max: 80.0,
-            },
             Commitment::Working,
         ))
         .id();
@@ -90,18 +86,13 @@ fn detailed_state_get_reports_a_nanobots_observable_execution_facts() {
         bot_state["health"],
         serde_json::json!({"current": 73, "max": 120})
     );
-    assert_eq!(
-        bot_state["charge"],
-        serde_json::json!({"current": 19.5, "max": 80.0})
-    );
     assert_eq!(bot_state["commitment"], "working");
     assert!(bot_state["movement"].is_null());
 }
 
 #[test]
-fn detailed_state_get_reports_defender_attack_and_charger_radius() {
+fn detailed_state_get_reports_defender_attack_cooldown() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::WithinChargerRadius;
 
     let mut app = App::new();
     let defender = app
@@ -110,11 +101,6 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
             Nanobot::default(),
             NanobotType::Defender,
             SwarmMember::new(SwarmId(4)),
-            Charge {
-                current: 14.0,
-                max: 100.0,
-            },
-            WithinChargerRadius,
             DefenderAttackCooldown::new(9),
         ))
         .id();
@@ -130,7 +116,6 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
         .unwrap();
 
     assert_eq!(defender_state["type"], "defender");
-    assert_eq!(defender_state["within_charger_radius"], true);
     assert_eq!(
         defender_state["defender_attack_cooldown"],
         serde_json::json!({"ticks_remaining": 9})
@@ -166,10 +151,10 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         .spawn((Swarm::default(), SwarmId::PLAYER))
         .id();
     let opponent_swarm = app.world_mut().spawn((Swarm::default(), SwarmId(9))).id();
-    let charger = app
+    let station = app
         .world_mut()
         .spawn((
-            Charger::new(IVec2::new(3, 4)),
+            PowerStation::with_tuning(&tuning),
             Structure {
                 kind: StructureKind::Basic,
                 health: 64,
@@ -224,15 +209,16 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             Transform::from_xyz(-20.0, 50.0, 0.0),
         ))
         .id();
-    let mut charger_plan = PlannedStructure::new(PlannedKind::Charger, IVec2::new(6, -3))
-        .with_work_budget(40)
-        .with_work_remaining(11)
-        .with_mineral_cost(10);
-    charger_plan.receive_minerals(10);
+    let mut facility_plan =
+        PlannedStructure::new(PlannedKind::ProductionFacility, IVec2::new(6, -3))
+            .with_work_budget(40)
+            .with_work_remaining(11)
+            .with_mineral_cost(10);
+    facility_plan.receive_minerals(10);
     let planned = app
         .world_mut()
         .spawn((
-            charger_plan,
+            facility_plan,
             OwnerSwarm(opponent_swarm),
             Transform::from_xyz(60.0, -30.0, 0.0),
         ))
@@ -294,11 +280,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             },
             MaintenanceAssignment {
                 cell: IVec2::new(3, 4),
-                target: charger,
+                target: station,
             },
             MaintenanceProgress {
                 cell: IVec2::new(3, 4),
-                target: charger,
+                target: station,
                 ticks_worked: 8,
             },
             HaulerAssignment {
@@ -354,7 +340,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         worker_state["defender_response"]["target_id"],
         dead_target.to_bits()
     );
-    assert_eq!(worker_state["within_charger_radius"], false);
     assert_eq!(
         worker_state["gather_assignment"]["deposit_id"],
         deposit.to_bits()
@@ -387,20 +372,16 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             .find(|item| item["id"] == id.to_bits())
             .unwrap()
     };
-    assert_eq!(by_id(charger)["owner"], 0);
-    assert_eq!(by_id(charger)["owner_entity_id"], player_swarm.to_bits());
+    assert_eq!(by_id(station)["owner"], 0);
+    assert_eq!(by_id(station)["owner_entity_id"], player_swarm.to_bits());
     assert_eq!(
-        by_id(charger)["health"],
+        by_id(station)["health"],
         serde_json::json!({"current": 64, "max": 100})
     );
-    assert_eq!(by_id(charger)["maintenance_age_ticks"], 123);
+    assert_eq!(by_id(station)["maintenance_age_ticks"], 123);
+    assert_eq!(by_id(station)["kind"], "power_station");
     assert_eq!(
-        by_id(charger)["charger"],
-        serde_json::json!({"cell": {"x": 3, "y": 4}, "defender_in_radius": false})
-    );
-    assert_eq!(by_id(charger)["kind"], "charger");
-    assert_eq!(
-        by_id(charger)["powered"],
+        by_id(station)["powered"],
         true,
         "without power simulation every member is powered"
     );
@@ -647,7 +628,6 @@ fn state_get_reports_each_swarms_economy() {
         economy["spending_capacity"],
         json!(gather.spending_capacity)
     );
-    assert_eq!(economy["charge_demand"], json!(gather.charge_demand));
     assert_eq!(economy["reserve_target"], json!(gather.reserve_target));
     assert_eq!(economy["reserve_stock"], json!(gather.reserve_stock));
     assert_eq!(economy["gather_rate"], json!(gather.gather_rate));
@@ -695,7 +675,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         nanobot::{MaintenancePlugin, PowerPlugin, configure_structure_paint, nav_cell_center},
     };
 
-    let mut app = common::sim_app_with_charge_planned();
+    let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins((PowerPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);

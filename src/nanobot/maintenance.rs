@@ -55,7 +55,7 @@ use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
 use crate::nanobot::gather::world_to_cell;
 use crate::nanobot::{
-    Charger, Filament, HeldGroundRules, OwnerSwarm, PowerStation, ProductionFacility, Root, SwarmId,
+    Filament, HeldGroundRules, OwnerSwarm, PowerStation, ProductionFacility, Root, SwarmId,
 };
 use crate::resources::{Stockpile, forget_held_minerals};
 
@@ -91,15 +91,6 @@ fn initialize_stockpile_condition(
 
 fn initialize_facility_condition(
     added: On<Add, ProductionFacility>,
-    mut commands: Commands,
-    conditions: Query<(), With<Structure>>,
-    tuning: Res<Tuning>,
-) {
-    attach_support_condition(added.entity, &mut commands, &conditions, &tuning);
-}
-
-fn initialize_charger_condition(
-    added: On<Add, Charger>,
     mut commands: Commands,
     conditions: Query<(), With<Structure>>,
     tuning: Res<Tuning>,
@@ -625,7 +616,6 @@ impl Plugin for MaintenancePlugin {
         app.init_resource::<Tuning>()
             .add_observer(initialize_stockpile_condition)
             .add_observer(initialize_facility_condition)
-            .add_observer(initialize_charger_condition)
             .add_observer(initialize_power_station_condition)
             .add_observer(initialize_filament_condition)
             .add_observer(initialize_root_condition)

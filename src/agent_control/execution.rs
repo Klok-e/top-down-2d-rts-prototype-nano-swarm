@@ -4,12 +4,12 @@ use bevy::prelude::*;
 
 use crate::{
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
-        DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
-        Filament, GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
-        MaintenanceAssignment, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, PowerStation,
-        ProductionFacility, Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
+        BuildAssignment, BuildProgress, BuildSite, Cargo, Commitment, DefenderAttackCooldown,
+        DefenderResponse, DirectMovementComponent, ExtractProgress, Filament, GatherAssignment,
+        HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
+        MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
+        Structure, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -97,7 +97,6 @@ fn planned_kind(kind: PlannedKind) -> &'static str {
         PlannedKind::SourceStockpile => "source_stockpile",
         PlannedKind::SinkStockpile => "sink_stockpile",
         PlannedKind::ProductionFacility => "production_facility",
-        PlannedKind::Charger => "charger",
         PlannedKind::PowerStation => "power_station",
         PlannedKind::Filament => "filament",
     }
@@ -124,7 +123,6 @@ fn collect_nanobots(world: &mut World) -> serde_json::Value {
                 .expect("selected Nanobot has SwarmMember");
             let kind = entity_ref.get::<NanobotType>();
             let health = entity_ref.get::<Health>();
-            let charge = entity_ref.get::<Charge>();
             let movement = entity_ref.get::<DirectMovementComponent>();
             let velocity = entity_ref.get::<VelocityComponent>();
             let commitment = entity_ref.get::<Commitment>();
@@ -152,10 +150,6 @@ fn collect_nanobots(world: &mut World) -> serde_json::Value {
                     "current": health.current,
                     "max": health.max,
                 })),
-                "charge": charge.map(|charge| serde_json::json!({
-                    "current": charge.current,
-                    "max": charge.max,
-                })),
                 "movement": movement.map(|movement| serde_json::json!({
                     "target": {"x": movement.xy.x, "y": movement.xy.y},
                     "stop_radius": movement.stop_radius,
@@ -171,7 +165,6 @@ fn collect_nanobots(world: &mut World) -> serde_json::Value {
                 "defender_response": response.map(|response| serde_json::json!({
                     "target_id": entity_id(response.target),
                 })),
-                "within_charger_radius": entity_ref.contains::<crate::nanobot::WithinChargerRadius>(),
                 "defender_attack_cooldown": defender_attack_cooldown.map(|cooldown| serde_json::json!({
                     "ticks_remaining": cooldown.ticks_remaining,
                 })),
@@ -237,7 +230,6 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
     let (total, entities) = {
         let mut query = world.query_filtered::<Entity, Or<(
             With<Structure>,
-            With<Charger>,
             With<PowerStation>,
             With<Filament>,
             With<Stockpile>,
@@ -252,7 +244,6 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
         .map(|entity| {
             let entity_ref = world.entity(entity);
             let structure = entity_ref.get::<Structure>();
-            let charger = entity_ref.get::<Charger>();
             let station = entity_ref.get::<PowerStation>();
             let line = entity_ref.contains::<Filament>();
             let stockpile = entity_ref.get::<Stockpile>();
@@ -260,9 +251,7 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
             let build_site = entity_ref.get::<BuildSite>();
             let planned = entity_ref.get::<PlannedStructure>();
             let owner = entity_ref.get::<OwnerSwarm>();
-            let kind = if charger.is_some() {
-                "charger"
-            } else if station.is_some() {
+            let kind = if station.is_some() {
                 "power_station"
             } else if line {
                 "filament"
@@ -289,18 +278,13 @@ fn collect_structures(world: &mut World) -> serde_json::Value {
                     "max": structure.kind.max_health(world.resource::<crate::tuning::Tuning>()),
                 })),
                 "maintenance_age_ticks": structure.map(|structure| structure.ticks_since_maintained),
-                "charger": charger.map(|charger| serde_json::json!({
-                    "cell": cell(charger.cell),
-                    "defender_in_radius": charger.defender_in_radius,
-                })),
                 "power_station": station.map(|station| serde_json::json!({
                     "kind": resource_kind(station.kind),
                     "amount": station.amount,
                     "capacity": station.capacity,
                     "mineral_credit": station.mineral_credit,
                 })),
-                "powered": (charger.is_some()
-                    || station.is_some()
+                "powered": (station.is_some()
                     || line
                     || facility.is_some())
                 .then(|| {

@@ -11,10 +11,9 @@ use bevy::prelude::*;
 use crate::GAMEPLAY_SPRITE_Z;
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    BOT_RADIUS, Cargo, Charger, ExtractProgress, HaulerLoading, LogisticsReservation,
-    MaintenanceProgress, Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedKind,
-    PlannedStructure, PowerStation, PresentedNanobot, ProductionFacility, Structure, StructureKind,
-    UpdateNanobotPresentation,
+    BOT_RADIUS, Cargo, ExtractProgress, HaulerLoading, LogisticsReservation, MaintenanceProgress,
+    Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedKind, PlannedStructure, PowerStation,
+    PresentedNanobot, ProductionFacility, Structure, StructureKind, UpdateNanobotPresentation,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::tuning::{PresentationTuning, Tuning};
@@ -495,7 +494,6 @@ pub fn condition_overlay_spawn_system(
         Or<(
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
             With<PowerStation>,
             With<crate::nanobot::Filament>,
         )>,
@@ -955,7 +953,6 @@ pub fn condition_overlay_cleanup_system(
         Or<(
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
             With<PowerStation>,
             With<crate::nanobot::Filament>,
         )>,

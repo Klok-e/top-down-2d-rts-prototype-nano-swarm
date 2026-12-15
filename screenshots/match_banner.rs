@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
+        Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
         OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, world_to_cell,
     },
     ui::match_banner::{MatchBannerRoot, MatchBannerText},
@@ -93,7 +93,6 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
                 NanobotType::Defender,
                 Commitment::Idle,
                 Health::default(),
-                Charge::default(),
                 SwarmMember::new(opponent),
                 Transform::from_translation(position + Vec3::X * 65.0),
                 DefenderAttackCooldown::new(0),

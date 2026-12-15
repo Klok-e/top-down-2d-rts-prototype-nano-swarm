@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, DefenderResponse, DefenderRout, DirectMovementComponent, Health, SwarmId,
+        DefenderResponse, DefenderRout, DirectMovementComponent, Health, HeldGroundBuff, SwarmId,
         SwarmMember, VelocityComponent, world_to_cell,
     },
     navigation::Obstacle,
@@ -42,14 +42,26 @@ fn held_app(cells: &[IVec2]) -> App {
     app
 }
 
+/// An app in which the player holds `cells`, published once, with no
+/// systems that recompute held ground or the Held Ground buff, so a test sets
+/// each buff itself.
+fn fixed_ground_app(cells: &[IVec2]) -> App {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround;
+    let ground = held_app(cells).world().resource::<HeldGround>().clone();
+    let mut app = common::sim_app();
+    app.insert_resource(ground);
+    app
+}
+
 #[test]
 fn rout_confirmation_restarts_when_local_strength_recovers() {
     let cell = IVec2::ONE;
     let retreat_cell = cell - IVec2::X;
-    let mut app = held_app(&[retreat_cell, cell]);
+    let mut app = fixed_ground_app(&[retreat_cell, cell]);
     let center = common::cell_world_center(cell);
     let hostile =
         common::spawn_stationary_defender_at(&mut app, center + Vec2::X * 160.0, OPPONENT);
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut()
         .entity_mut(defender)
@@ -58,6 +70,7 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
                 current: 40,
                 max: 100,
             },
+            HeldGroundBuff,
             DefenderResponse { target: hostile },
         ))
         .remove::<VelocityComponent>();
@@ -77,10 +90,12 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
     }
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 0.0;
+    app.world_mut()
+        .entity_mut(hostile)
+        .remove::<HeldGroundBuff>();
     app.update();
     assert!(app.world().get::<DefenderRout>(defender).is_none());
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 1.0;
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     for _ in 0..confirm - 1 {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());

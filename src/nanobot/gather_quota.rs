@@ -7,10 +7,10 @@ use bevy::prelude::*;
 
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
-    ActionableProjection, Cargo, Charger, DirectMovementComponent, ExtractProgress,
-    GatherAssignment, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure,
-    PowerNetworks, PowerStation, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm,
-    SwarmId, SwarmMember, TerritorySnapshot, is_powered,
+    ActionableProjection, Cargo, DirectMovementComponent, ExtractProgress, GatherAssignment,
+    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure, PowerStation,
+    ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember,
+    TerritorySnapshot,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -24,10 +24,8 @@ const RATE_WINDOW_TICKS: u64 = 20 * TICKS_PER_SECOND;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SwarmEconomy {
     /// Minerals per second the swarm would spend at the full rate of its
-    /// operational facilities serving demand, plus Charge demand.
+    /// operational facilities serving demand.
     pub spending_capacity: f32,
-    /// Minerals per second recharging Defenders needs: see [`ChargeHistory::demand`].
-    pub charge_demand: f32,
     pub reserve_target: u32,
     /// Minerals in the swarm's operational Source and Sink Stockpiles, each
     /// counted by how soon it could reach a consumer: see
@@ -53,9 +51,6 @@ pub struct GatherQuotas {
     tick: u64,
     swarms: BTreeMap<SwarmId, SwarmEconomy>,
     rates: BTreeMap<SwarmId, GatherRateHistory>,
-    charge: BTreeMap<SwarmId, ChargeHistory>,
-    /// Chargers that have been powered; the rest still await their first power.
-    powered_chargers: BTreeSet<Entity>,
     /// The part of [`SwarmEconomy::income_headroom`] each Source Stockpile's
     /// room takes.
     income_headroom: BTreeMap<Entity, f32>,
@@ -139,102 +134,21 @@ impl GatherRateHistory {
     }
 }
 
-/// Minerals a swarm's Power Stations spent on Charge over a trailing Charge cycle.
-#[derive(Debug, Default)]
-struct ChargeHistory {
-    /// `(tick, cumulative pulse minerals)`, from the first pulse on.
-    samples: VecDeque<(u64, u64)>,
-    last_limited: Option<u64>,
-}
-
-impl ChargeHistory {
-    /// Minerals per second to plan for recharging Defenders: what pulses
-    /// consumed over the window, or `upkeep` while that is unknown or power
-    /// limited it: the swarm had no powered Charger, or one that had been
-    /// powered was not.
-    fn demand(
-        &mut self,
-        tick: u64,
-        consumed: u64,
-        supply_limited: bool,
-        window_ticks: u64,
-        upkeep: f32,
-    ) -> f32 {
-        if self
-            .samples
-            .back()
-            .is_some_and(|&(_, then)| consumed < then)
-        {
-            *self = Self::default();
-        }
-        if supply_limited {
-            self.last_limited = Some(tick);
-        }
-        if consumed > 0
-            && self
-                .samples
-                .back()
-                .is_none_or(|(then, _)| tick - then >= TICKS_PER_SECOND)
-        {
-            self.samples.push_back((tick, consumed));
-        }
-        while self.samples.len() > 1 && tick - self.samples[1].0 >= window_ticks {
-            self.samples.pop_front();
-        }
-        let Some(&(start, consumed_at_start)) = self.samples.front() else {
-            return upkeep;
-        };
-        let elapsed = tick - start;
-        let limited = self
-            .last_limited
-            .is_some_and(|last| tick - last < window_ticks);
-        if elapsed < window_ticks || limited {
-            return upkeep;
-        }
-        (consumed - consumed_at_start) as f32 * TICKS_PER_SECOND as f32 / elapsed as f32
-    }
-}
-
-/// Ticks a full Charge lasts, so a window this long sees each Defender
-/// recharged about once.
-fn charge_cycle_ticks(tuning: &Tuning) -> u64 {
-    let charge = &tuning.charge;
-    if charge.drain_per_tick > 0.0 {
-        ((charge.max_charge / charge.drain_per_tick).ceil() as u64).max(1)
-    } else {
-        // A Charge that never drains never completes a cycle.
-        u64::MAX
-    }
-}
-
-/// Minerals per second that keep `defenders` charged.
-pub fn charge_upkeep(defenders: u32, tuning: &Tuning) -> f32 {
-    let charge = &tuning.charge;
-    if charge.max_charge > 0.0 {
-        defenders as f32 * charge.drain_per_tick * crate::SIMULATION_HZ as f32 / charge.max_charge
-            * charge.minerals_per_full_charge
-    } else {
-        0.0
-    }
-}
-
 /// Minerals per second a swarm would spend with `producing_facilities` running
-/// continuously and its charge demand met.
+/// continuously.
 pub fn spending_capacity(
     producing_types: impl IntoIterator<Item = NanobotType>,
-    charge_demand: f32,
     tuning: &Tuning,
 ) -> f32 {
     let hz = crate::SIMULATION_HZ as f32;
     let production = &tuning.production;
-    let production_rate = producing_types
+    producing_types
         .into_iter()
         .map(|kind| {
             let per_bot = production.cycle_cost(kind) as f32 + tuning.power.power_per_bot;
             per_bot * hz / production.cycle_ticks(kind).max(1) as f32
         })
-        .sum::<f32>();
-    production_rate + charge_demand
+        .sum::<f32>()
 }
 
 /// Share of a stockpile's minerals that counts toward Reserve stock: all of it
@@ -315,19 +229,17 @@ pub fn gather_quota_system(
             Option<&ProductionFacility>,
             Option<&Stockpile>,
             Option<&StockpileRole>,
-            (Has<Charger>, Option<&PowerStation>),
+            Option<&PowerStation>,
         ),
         (
             Without<PlannedStructure>,
             Or<(
                 With<ProductionFacility>,
                 With<Stockpile>,
-                With<Charger>,
                 With<PowerStation>,
             )>,
         ),
     >,
-    networks: Option<Res<PowerNetworks>>,
 ) {
     quotas.tick += 1;
     let tick = quotas.tick;
@@ -360,7 +272,6 @@ pub fn gather_quota_system(
     // so counting it would read a full Source as slow Workers and raise the
     // quota exactly when more gatherers cannot help.
     let mut productive = BTreeMap::<SwarmId, u32>::new();
-    let mut defenders = BTreeMap::<SwarmId, u32>::new();
     // Workers holding each deposit's Work Positions.
     let mut assigned = BTreeMap::<Entity, u32>::new();
     for (kind, member, gather, returning, loaded, extracting, moving) in &bots {
@@ -378,7 +289,6 @@ pub fn gather_quota_system(
                     *productive.entry(member.0).or_default() += 1;
                 }
             }
-            NanobotType::Defender => *defenders.entry(member.0).or_default() += 1,
             _ => {}
         }
     }
@@ -389,7 +299,7 @@ pub fn gather_quota_system(
             condition.is_none_or(|condition| condition.is_operational())
         })
         .filter_map(
-            |(entity, owner, transform, _, facility, stockpile, role, (charger, station))| {
+            |(entity, owner, transform, _, facility, stockpile, role, station)| {
                 let swarm = swarm_ids.get(owner.0).copied().ok()?;
                 Some((
                     entity,
@@ -398,7 +308,6 @@ pub fn gather_quota_system(
                     facility,
                     stockpile,
                     role,
-                    charger,
                     station,
                 ))
             },
@@ -407,25 +316,12 @@ pub fn gather_quota_system(
     // Where each swarm spends minerals: its facilities and Power Stations.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
-    // Absent for a swarm with no powered Charger.
-    let mut any_charger_dry = BTreeMap::<SwarmId, bool>::new();
-    quotas
-        .powered_chargers
-        .retain(|charger| structures.contains(*charger));
-    for &(entity, swarm, position, facility, _, _, charger, station) in &operational {
+    for &(_, swarm, position, facility, _, _, station) in &operational {
         if facility.is_some() || station.is_some() {
             consumers.entry(swarm).or_default().push(position);
         }
         if let Some(kind) = facility.and_then(ProductionFacility::production_type) {
-            *facility_spending.entry(swarm).or_default() += spending_capacity([kind], 0.0, &tuning);
-        }
-        if charger {
-            if is_powered(networks.as_deref(), entity) {
-                any_charger_dry.entry(swarm).or_default();
-                quotas.powered_chargers.insert(entity);
-            } else if quotas.powered_chargers.contains(&entity) {
-                any_charger_dry.insert(swarm, true);
-            }
+            *facility_spending.entry(swarm).or_default() += spending_capacity([kind], &tuning);
         }
     }
     let carry = tuning.logistics.worker_carry_capacity.max(1);
@@ -486,7 +382,6 @@ pub fn gather_quota_system(
     let GatherQuotas {
         swarms,
         rates,
-        charge,
         income_headroom,
         turned_away,
         ..
@@ -495,8 +390,6 @@ pub fn gather_quota_system(
     income_headroom.clear();
     turned_away.retain(|_, then| tick.saturating_sub(*then) < RATE_WINDOW_TICKS);
     rates.retain(|swarm, _| live_swarms.contains(swarm));
-    charge.retain(|swarm, _| live_swarms.contains(swarm));
-    let charge_window = charge_cycle_ticks(&tuning);
     for swarm in live_swarms {
         let gathering_workers = gathering.get(&swarm).copied().unwrap_or_default();
         let extracted = ledger
@@ -511,16 +404,7 @@ pub fn gather_quota_system(
                 productive.get(&swarm).copied().unwrap_or_default(),
             )
             .unwrap_or(tuning.production.gather_rate_fallback);
-        let charge_demand = charge.entry(swarm).or_default().demand(
-            tick,
-            ledger
-                .as_ref()
-                .map_or(0, |ledger| ledger.charge_minerals_for(swarm)),
-            any_charger_dry.get(&swarm).copied().unwrap_or(true),
-            charge_window,
-            charge_upkeep(defenders.get(&swarm).copied().unwrap_or_default(), &tuning),
-        );
-        let spending = facility_spending.remove(&swarm).unwrap_or_default() + charge_demand;
+        let spending = facility_spending.remove(&swarm).unwrap_or_default();
         let reserve_stock = weighted_stock
             .get(&swarm)
             .copied()
@@ -588,7 +472,6 @@ pub fn gather_quota_system(
             swarm,
             SwarmEconomy {
                 spending_capacity: spending,
-                charge_demand,
                 reserve_target: reserve_target(spending, reserve_seconds),
                 reserve_stock,
                 gather_rate,
@@ -624,60 +507,22 @@ mod tests {
     }
 
     #[test]
-    fn spending_capacity_counts_production_power_and_charge_upkeep() {
+    fn spending_capacity_counts_production_power() {
         let tuning = Tuning::default();
         let hz = crate::SIMULATION_HZ as f32;
-        let facility = (tuning.production.cost_per_bot as f32 + tuning.power.power_per_bot) * hz
+        let worker = (tuning.production.cost_per_bot as f32 + tuning.power.power_per_bot) * hz
             / tuning.production.ticks_per_bot as f32;
-        let defender = tuning.charge.drain_per_tick * hz / tuning.charge.max_charge
-            * tuning.charge.minerals_per_full_charge;
-        let spending =
-            spending_capacity([NanobotType::Worker; 2], charge_upkeep(3, &tuning), &tuning);
-        assert!((spending - (2.0 * facility + 3.0 * defender)).abs() < 1e-4);
-    }
-
-    const WINDOW: u64 = 5_400;
-    const UPKEEP: f32 = 7.0;
-
-    /// Demand after the last tick with two minerals pulsed every ten seconds.
-    fn pulsing_demand(
-        history: &mut ChargeHistory,
-        ticks: std::ops::RangeInclusive<u64>,
-        supply_limited: bool,
-    ) -> f32 {
-        let mut demand = UPKEEP;
-        for tick in ticks {
-            demand = history.demand(tick, tick / 600 * 2, supply_limited, WINDOW, UPKEEP);
-        }
-        demand
-    }
-
-    #[test]
-    fn charge_demand_is_upkeep_until_a_full_cycle_after_the_first_pulse() {
-        let mut history = ChargeHistory::default();
-        assert_eq!(pulsing_demand(&mut history, 1..=599, false), UPKEEP);
-        assert_eq!(pulsing_demand(&mut history, 600..=5_999, false), UPKEEP);
-        let measured = pulsing_demand(&mut history, 6_000..=6_000, false);
-        assert!((measured - 0.2).abs() < 1e-4, "measured {measured}");
-        // Defenders that stop pulsing stop counting.
-        let mut demand = measured;
-        for tick in 6_001..=6_000 + WINDOW + TICKS_PER_SECOND {
-            demand = history.demand(tick, 20, false, WINDOW, UPKEEP);
-        }
-        assert_eq!(demand, 0.0);
-    }
-
-    #[test]
-    fn charge_demand_is_upkeep_for_a_cycle_after_supply_limited_pulses() {
-        let mut history = ChargeHistory::default();
-        pulsing_demand(&mut history, 1..=12_000, false);
-        let limited = pulsing_demand(&mut history, 12_001..=12_001, true);
-        assert_eq!(limited, UPKEEP);
-        let last = 12_001 + WINDOW;
-        let recent = pulsing_demand(&mut history, 12_002..=last - 1, false);
-        assert_eq!(recent, UPKEEP);
-        let after = pulsing_demand(&mut history, last..=last, false);
-        assert!((after - 0.2).abs() < 0.03, "measured {after}");
+        let defender = (tuning.production.defender_cost as f32 + tuning.power.power_per_bot) * hz
+            / tuning.production.defender_ticks as f32;
+        let spending = spending_capacity(
+            [
+                NanobotType::Worker,
+                NanobotType::Worker,
+                NanobotType::Defender,
+            ],
+            &tuning,
+        );
+        assert!((spending - (2.0 * worker + defender)).abs() < 1e-4);
     }
 
     #[test]

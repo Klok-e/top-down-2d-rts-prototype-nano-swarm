@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    Charger, OpponentSwarm, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation,
-    ProductionFacility, Swarm, SwarmId, swarm_presentation_color,
+    OpponentSwarm, OwnerSwarm, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
+    Swarm, SwarmId, swarm_presentation_color,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::scenario::{clamp_to_map, map_bounds};
@@ -58,8 +58,6 @@ pub enum TacticalMarkerKind {
     Stockpile,
     /// A planned structure.
     Planned,
-    /// A charger.
-    Charger,
     PowerStation,
 }
 
@@ -78,11 +76,7 @@ impl TacticalMarkerKind {
 
     fn color(self, owner: SwarmId) -> Color {
         let color = match self {
-            Self::Facility
-            | Self::Stockpile
-            | Self::Planned
-            | Self::Charger
-            | Self::PowerStation
+            Self::Facility | Self::Stockpile | Self::Planned | Self::PowerStation
                 if owner != UNOWNED_SWARM_ID =>
             {
                 swarm_presentation_color(owner)
@@ -402,7 +396,6 @@ pub fn tactical_overlay_update_system(
         (With<Stockpile>, Without<TacticalMarker>),
     >,
     planned: Query<(&Transform, Option<&OwnerSwarm>, &PlannedStructure), Without<TacticalMarker>>,
-    chargers: Query<(&Transform, Option<&OwnerSwarm>), (With<Charger>, Without<TacticalMarker>)>,
     stations: Query<
         (&Transform, Option<&OwnerSwarm>),
         (With<PowerStation>, Without<TacticalMarker>),
@@ -476,13 +469,6 @@ pub fn tactical_overlay_update_system(
         source_cache.push(TacticalSource {
             position: transform.translation.truncate(),
             kind: TacticalMarkerKind::Planned,
-            owner: landmark_owner(owner),
-        });
-    }
-    for (transform, owner) in &chargers {
-        source_cache.push(TacticalSource {
-            position: transform.translation.truncate(),
-            kind: TacticalMarkerKind::Charger,
             owner: landmark_owner(owner),
         });
     }
