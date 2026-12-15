@@ -74,6 +74,11 @@ impl HeldGround {
         self.holder(cell) == Some(swarm)
     }
 
+    /// Whether `swarm` holds any cell.
+    pub fn holds_any(&self, swarm: SwarmId) -> bool {
+        self.cells.values().any(|held| held.holder == swarm)
+    }
+
     /// Whether `cell` is `swarm`'s live ground: held by it and not cut off.
     pub fn is_live_ground(&self, cell: IVec2, swarm: SwarmId) -> bool {
         self.cell(cell)

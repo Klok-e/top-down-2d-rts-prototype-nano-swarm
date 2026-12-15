@@ -82,6 +82,26 @@ fn default_headless_app() -> App {
 }
 
 #[test]
+fn nobody_is_eliminated_in_the_first_second_of_the_authored_match() {
+    let mut app = default_headless_app();
+    for tick in 0..90 {
+        app.update();
+        assert!(
+            app.world()
+                .resource::<SwarmEliminationState>()
+                .eliminated
+                .is_empty(),
+            "tick {tick}"
+        );
+        assert_eq!(
+            *app.world().resource::<MatchOutcome>(),
+            MatchOutcome::InProgress,
+            "tick {tick}"
+        );
+    }
+}
+
+#[test]
 fn authored_default_scenario_keeps_separated_economies_operational() {
     use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
     use top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility;
@@ -621,6 +641,8 @@ fn spawn_runtime_front() -> (App, IVec2) {
     let held = [PLAYER_CELL, PLAYER_DEFEND_CELL, front];
     common::hold_cells(&mut app, player_swarm, &held);
     common::claim_cells(&mut app, SwarmId::PLAYER, held);
+    // The opponent holds its home cell, which keeps it in the match.
+    common::hold_cell(&mut app, opponent_swarm, OPPONENT_CELL);
     app.world_mut()
         .resource_mut::<IntentGrid>()
         .paint(front, IntentKind::Defend, opponent_id);

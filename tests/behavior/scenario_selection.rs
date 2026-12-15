@@ -23,7 +23,7 @@ fn sandbox_remains_open_ended_when_player_is_eliminated() {
             Vec2::new(500.0, 0.0),
             &[(NanobotType::Defender, 1)],
         );
-        common::spawn_home_facility(&mut app, opponent);
+        common::spawn_home(&mut app, opponent);
         for x in -4..4 {
             app.world_mut().resource_mut::<IntentGrid>().paint(
                 IVec2::new(x, 0),

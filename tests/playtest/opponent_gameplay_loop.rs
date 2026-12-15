@@ -5,10 +5,9 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        CombatPlugin, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, ProductionFacility,
+        CombatPlugin, MatchOutcome, NanobotType, OwnerSwarm, ProductionFacility,
         SwarmEliminationPlugin, SwarmId, SwarmMember, nanobot_death_cleanup_system,
     },
-    reachability::SwarmReachabilityMap,
     tuning::Tuning,
     ui::{
         FontsResource, FpsText, NanoswarmUiSetupPlugin,
@@ -19,149 +18,28 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
 };
 
-fn install_empty_reachability(app: &mut App) {
-    let reachability = {
-        let grid = app.world().resource::<IntentGrid>();
-        SwarmReachabilityMap::new(grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
-            .expect("the empty strategic playtest map has a reachable player home")
-    };
-    app.insert_resource(reachability);
-}
-
-fn enemy_nanobots_remain(app: &mut App, enemy: SwarmId) -> bool {
-    app.world_mut()
-        .query::<&SwarmMember>()
-        .iter(app.world())
-        .any(|member| member.0 == enemy)
-}
-
 #[test]
-fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() {
-    use std::time::Duration;
-
-    use bevy::time::TimeUpdateStrategy;
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Structure, StructureKind},
-        resources::{ResourceKind, ResourceLedger},
-    };
-
+fn losing_both_last_cells_in_one_tick_shows_a_dismissible_draw() {
     let mut app = common::sim_app();
-    let cadence = Duration::from_secs_f64(1.0 / 60.0);
-    app.insert_resource(IntentGrid::new(64, 64))
-        .insert_resource(Time::<Fixed>::from_duration(cadence))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(cadence))
-        .add_plugins((CombatPlugin, SwarmEliminationPlugin))
-        .add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin)
-        .add_systems(FixedLast, nanobot_death_cleanup_system);
-    app.update();
-
-    let home = common::cell_world_center(IVec2::ZERO);
-    let player = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Defender, 8)]);
-    common::spawn_home_facility(&mut app, player);
-    app.world_mut().resource_mut::<ResourceLedger>().add_for(
-        SwarmId::PLAYER,
-        ResourceKind::Minerals,
-        2_000,
-    );
-    install_empty_reachability(&mut app);
-
-    let worker_start = common::cell_world_center(IVec2::new(0, 12));
-    let enemy = common::spawn_opponent_swarm_with_nanobots(
-        &mut app,
-        worker_start,
-        &[(NanobotType::Worker, 1)],
-    );
-    let enemy_id = *app.world().get::<SwarmId>(enemy).unwrap();
-    let target_cell = IVec2::new(6, 0);
-    let target = common::cell_world_center(target_cell);
-    // The enemy facility stands in a cell the player holds.
-    common::hold_cells(&mut app, player, &[target_cell]);
-    let facility = app
-        .world_mut()
-        .spawn((
-            ProductionFacility::new(),
-            Structure {
-                paint_suspended: true,
-                ..Structure::new(StructureKind::Basic)
-            },
-            OwnerSwarm(enemy),
-            Transform::from_translation(target.extend(0.0)),
-        ))
-        .id();
-
+    app.add_plugins((
+        SwarmEliminationPlugin,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin,
+    ))
+    .add_systems(FixedLast, nanobot_death_cleanup_system)
+    .insert_resource(FontsResource { font: default() })
+    .add_systems(Startup, setup_match_banner)
+    .add_systems(Update, update_match_banner_system);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_home(&mut app, player);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500.0, &[]);
+    common::spawn_home(&mut app, opponent);
     app.update();
     assert_eq!(
         *app.world().resource::<MatchOutcome>(),
         MatchOutcome::InProgress
     );
-    for _ in 0..2_400 {
-        app.update();
-        if *app.world().resource::<MatchOutcome>() != MatchOutcome::InProgress {
-            break;
-        }
-    }
-    assert_eq!(
-        *app.world().resource::<MatchOutcome>(),
-        MatchOutcome::Winner(SwarmId::PLAYER),
-        "Defenders must finish through shared movement and combat within forty simulated seconds; facility health: {:?}",
-        app.world()
-            .get::<Structure>(facility)
-            .map(|structure| structure.health)
-    );
-    assert!(app.world().get_entity(facility).is_err());
-    assert!(
-        enemy_nanobots_remain(&mut app, enemy_id),
-        "destroying the last completed facility must resolve the match while the Worker survives"
-    );
-}
-
-#[test]
-fn mutual_final_combat_deaths_show_a_dismissible_draw_in_the_same_tick() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::Health;
-    let mut app = common::sim_app();
-    app.add_plugins((CombatPlugin, SwarmEliminationPlugin))
-        .add_systems(FixedLast, nanobot_death_cleanup_system)
-        .insert_resource(FontsResource { font: default() })
-        .add_systems(Startup, setup_match_banner)
-        .add_systems(Update, update_match_banner_system);
-    // Keep both first shots on the same tick so the test exercises mutual elimination.
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .combat
-        .attack_interval_ticks = 1;
-    let center = common::cell_world_center(IVec2::ZERO);
-    common::spawn_swarm_with_nanobots(
-        &mut app,
-        center - Vec2::X * 36.0,
-        &[(NanobotType::Defender, 1)],
-    );
-    let opponent = common::spawn_opponent_swarm_with_nanobots(
-        &mut app,
-        center + Vec2::X * 36.0,
-        &[(NanobotType::Defender, 1)],
-    );
-    let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
-    for mut health in app
-        .world_mut()
-        .query::<&mut Health>()
-        .iter_mut(app.world_mut())
-    {
-        health.current = 1;
-    }
-    for owner in [SwarmId::PLAYER, opponent_id] {
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(IVec2::ZERO, IntentKind::Defend, owner);
-    }
+    common::destroy_homes(&mut app, |_| true);
     app.update();
-    assert_eq!(
-        app.world_mut()
-            .query_filtered::<Entity, With<Nanobot>>()
-            .iter(app.world())
-            .count(),
-        0,
-        "both final Defenders must die through the real combat and cleanup systems"
-    );
     assert_eq!(*app.world().resource::<MatchOutcome>(), MatchOutcome::Draw);
     assert_eq!(
         app.world_mut()
@@ -326,7 +204,7 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     let player = common::spawn_swarm_with_nanobots(&mut app, home, &[]);
     let worker = common::spawn_worker_at(&mut app, home);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, home, &[]);
-    common::spawn_home_facility(&mut app, opponent);
+    common::spawn_home(&mut app, opponent);
     let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
     let intruder = common::spawn_defender_at(&mut app, home + Vec2::X * 160.0);
     // Out in a Wave, the intruder acts on the Worker on ground it does not hold.

@@ -13,8 +13,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
         Cargo, FundedProduction, HaulerAssignment, LogisticsReservation, MaintenancePlugin,
         Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
         PopulationDemandPlugin, PowerNetworks, PowerPlugin, PowerStation, ProductionFacility,
-        ProductionPlugin, Structure, StructureClearing, StructureKind, SwarmEliminationState,
-        SwarmId, SwarmMember, configure_structure_paint, nav_cell_center,
+        ProductionPlugin, Structure, StructureClearing, StructureKind, SwarmId, SwarmMember,
+        configure_structure_paint, nav_cell_center,
     },
     physical_world::PhysicalWorld,
     resources::{ResourceKind, ResourceLedger, StockpileRole},
@@ -726,30 +726,6 @@ fn a_live_line_uses_its_own_health_limit_and_workers_repair_it_without_upkeep() 
         "Maintenance repairs the line, capped at its own health"
     );
     assert_eq!(state.ticks_since_maintained, 0);
-}
-
-#[test]
-fn power_stations_keep_a_swarm_alive_and_filaments_do_not() {
-    for (keeps, survives) in [(true, true), (false, false)] {
-        let mut app = common::sim_app_with_elimination();
-        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        app.world_mut().spawn((
-            top_down_2d_rts_prototype_nano_swarm::nanobot::Swarm {},
-            SwarmId(1),
-        ));
-        if keeps {
-            station(&mut app, swarm, IVec2::ONE, 0);
-        } else {
-            line(&mut app, swarm, IVec2::ONE);
-        }
-        app.update();
-        assert_eq!(
-            !app.world()
-                .resource::<SwarmEliminationState>()
-                .is_eliminated(SwarmId::PLAYER),
-            survives
-        );
-    }
 }
 
 #[test]

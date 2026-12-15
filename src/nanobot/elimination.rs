@@ -1,14 +1,10 @@
-//! End-of-tick Swarm Elimination and permanent match outcomes.
+//! End-of-tick Swarm Elimination and permanent match outcomes. A swarm that
+//! holds no cell is eliminated; its structures and Nanobots do not save it.
 
 use bevy::prelude::*;
 use std::collections::BTreeSet;
 
-use crate::resources::Stockpile;
-
-use super::{
-    OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Swarm, SwarmId,
-    nanobot_death_cleanup_system,
-};
+use super::{HeldGround, Swarm, SwarmId, nanobot_death_cleanup_system};
 
 /// Current elimination set for all participating swarms.
 #[derive(Debug, Default, Resource, Clone, PartialEq, Eq)]
@@ -31,20 +27,9 @@ pub enum MatchOutcome {
     Draw,
 }
 
-#[allow(clippy::type_complexity)]
 fn detect_swarm_elimination(
-    swarms: Query<(Entity, &SwarmId), With<Swarm>>,
-    structures: Query<
-        &OwnerSwarm,
-        (
-            Or<(
-                With<ProductionFacility>,
-                With<Stockpile>,
-                With<PowerStation>,
-            )>,
-            Without<PlannedStructure>,
-        ),
-    >,
+    swarms: Query<&SwarmId, With<Swarm>>,
+    ground: Res<HeldGround>,
     mut state: ResMut<SwarmEliminationState>,
     mut outcome: ResMut<MatchOutcome>,
 ) {
@@ -52,15 +37,13 @@ fn detect_swarm_elimination(
     let mut living = 0;
     let mut participating = 0;
     let mut winner = None;
-    for (entity, id) in &swarms {
+    for id in &swarms {
         participating += 1;
-        // Nanobots never keep a swarm alive; only completed structures do.
-        let eliminated = !structures.iter().any(|owner| owner.0 == entity);
-        if eliminated {
-            state.eliminated.insert(*id);
-        } else {
+        if ground.holds_any(*id) {
             living += 1;
             winner = Some(*id);
+        } else {
+            state.eliminated.insert(*id);
         }
     }
     if *outcome == MatchOutcome::InProgress {
@@ -81,7 +64,8 @@ pub struct SwarmEliminationPlugin;
 
 impl Plugin for SwarmEliminationPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SwarmEliminationState>()
+        app.init_resource::<HeldGround>()
+            .init_resource::<SwarmEliminationState>()
             .init_resource::<MatchOutcome>()
             .init_resource::<crate::session::SessionRules>()
             .add_systems(

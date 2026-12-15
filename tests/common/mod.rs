@@ -307,7 +307,11 @@ pub fn sim_app_with_logistics_planned() -> App {
 /// Minimal simulation with real Nanobot cleanup and end-of-tick match outcomes.
 pub fn sim_app_with_elimination() -> App {
     let mut app = minimal_app();
-    app.add_plugins(SwarmEliminationPlugin).add_systems(
+    app.add_plugins((
+        SwarmEliminationPlugin,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::PowerPlugin,
+    ))
+    .add_systems(
         FixedLast,
         top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
     );
@@ -912,8 +916,11 @@ pub fn press_button(app: &mut App, button: Entity) {
     app.update();
 }
 
-/// Spawn an empty completed Production Facility, the structure that keeps `owner` in the match.
-pub fn spawn_home_facility(app: &mut App, owner: Entity) -> Entity {
+/// Give `owner` a home: an empty completed Production Facility and a cell held
+/// by a Filament, which keeps it in the match. Each swarm's cell is its own.
+pub fn spawn_home(app: &mut App, owner: Entity) -> Entity {
+    let id = *app.world().get::<SwarmId>(owner).expect("a swarm id");
+    hold_cell(app, owner, IVec2::new(id.0 as i32 * 4, 0));
     spawn_empty_completed_structure(
         app,
         owner,
@@ -921,11 +928,16 @@ pub fn spawn_home_facility(app: &mut App, owner: Entity) -> Entity {
     )
 }
 
-/// Despawn the completed structures of the swarms that `doomed` selects, eliminating them.
-pub fn destroy_structures(app: &mut App, doomed: impl Fn(SwarmId) -> bool) {
+/// Despawn the Filaments and completed structures of the swarms that `doomed`
+/// selects, eliminating them.
+pub fn destroy_homes(app: &mut App, doomed: impl Fn(SwarmId) -> bool) {
     let world = app.world_mut();
     let owned: Vec<(Entity, Entity)> = world
-        .query_filtered::<(Entity, &OwnerSwarm), Or<(With<ProductionFacility>, With<Stockpile>)>>()
+        .query_filtered::<(Entity, &OwnerSwarm), Or<(
+            With<ProductionFacility>,
+            With<Stockpile>,
+            With<Filament>,
+        )>>()
         .iter(world)
         .map(|(entity, owner)| (entity, owner.0))
         .collect();

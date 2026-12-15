@@ -17,13 +17,13 @@ fn battle() -> App {
     record_battle(&mut app);
     let player =
         common::spawn_swarm_with_nanobots(&mut app, Vec2::ZERO, &[(NanobotType::Worker, 1)]);
-    common::spawn_home_facility(&mut app, player);
+    common::spawn_home(&mut app, player);
     let opponent = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         Vec2::X * 500.,
         &[(NanobotType::Defender, 1)],
     );
-    common::spawn_home_facility(&mut app, opponent);
+    common::spawn_home(&mut app, opponent);
     app
 }
 
@@ -268,7 +268,7 @@ fn samples_preserve_gross_events_and_stop_counters_after_draw() {
         "non-combat structure loss must not count as hostile combat damage",
     );
     assert_eq!(latest_row(&mut app, 1)["births"], 0);
-    common::destroy_structures(&mut app, |_| true);
+    common::destroy_homes(&mut app, |_| true);
     app.update();
     let completed = stats(&mut app);
     assert_eq!(completed["summary"]["outcome"], "draw");
@@ -319,7 +319,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
         app.update();
     }
 
-    common::destroy_structures(&mut app, |_| true);
+    common::destroy_homes(&mut app, |_| true);
     app.update();
 
     let payload = stats(&mut app);
@@ -436,7 +436,7 @@ fn recorded_outcomes_use_actual_swarm_ids_and_session_perspective() {
                 SwarmId(42)
             };
         }
-        common::destroy_structures(&mut app, |id| id == SwarmId(7));
+        common::destroy_homes(&mut app, |id| id == SwarmId(7));
         app.update();
         let payload = stats(&mut app);
         assert_eq!(payload["summary"]["outcome"], expected);
@@ -1130,7 +1130,7 @@ fn battle_stats_report_status_at_elimination_and_freeze_while_the_world_advances
             health.current = 0;
         }
     }
-    common::destroy_structures(&mut app, |id| !id.is_player());
+    common::destroy_homes(&mut app, |id| !id.is_player());
     app.update();
     let terminal = stats(&mut app);
     assert_eq!(terminal["summary"]["status"], "completed");
@@ -1170,13 +1170,13 @@ fn battle_stats_report_interruption_at_the_tick_limit_and_freeze() {
     );
     let player =
         common::spawn_swarm_with_nanobots(&mut app, Vec2::ZERO, &[(NanobotType::Worker, 1)]);
-    common::spawn_home_facility(&mut app, player);
+    common::spawn_home(&mut app, player);
     let opponent = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         Vec2::X * 500.,
         &[(NanobotType::Defender, 1)],
     );
-    common::spawn_home_facility(&mut app, opponent);
+    common::spawn_home(&mut app, opponent);
     advance(&mut app, 89);
     assert_eq!(stats(&mut app)["summary"]["status"], "in_progress");
     advance(&mut app, 1);
@@ -1213,16 +1213,16 @@ fn non_windowed_battle_freezes_its_simulation_at_the_end_without_exiting() {
         );
         let player =
             common::spawn_swarm_with_nanobots(&mut app, Vec2::ZERO, &[(NanobotType::Worker, 1)]);
-        common::spawn_home_facility(&mut app, player);
+        common::spawn_home(&mut app, player);
         let opponent = common::spawn_opponent_swarm_with_nanobots(
             &mut app,
             Vec2::X * 500.,
             &[(NanobotType::Defender, 1)],
         );
-        common::spawn_home_facility(&mut app, opponent);
+        common::spawn_home(&mut app, opponent);
         advance(&mut app, 30);
         if max_ticks.is_none() {
-            common::destroy_structures(&mut app, |_| true);
+            common::destroy_homes(&mut app, |_| true);
         }
         advance(&mut app, 70);
         let terminal = stats(&mut app);
@@ -1453,7 +1453,7 @@ fn power_samples_share_the_no_plugin_power_fallback() {
     let mut app = common::minimal_app();
     record_battle(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::spawn_home_facility(&mut app, swarm);
+    common::spawn_home(&mut app, swarm);
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["powered_production_facilities"], 1);
