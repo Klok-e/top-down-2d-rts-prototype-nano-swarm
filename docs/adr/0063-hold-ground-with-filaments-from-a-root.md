@@ -39,7 +39,7 @@ Held ground is published at the end of each fixed tick, after the tick's constru
 
 Every 100 milliseconds the swarm plans Filaments by two rules, both with the existing path search: the cheapest four-connected path over free navigation cells, own built and planned Filaments free to reuse, built and planned members counting as connected, and all new Filaments of a path planned at once.
 
-- **Rejoin.** Every connected group of the swarm's Filaments, Power Stations, Production Facilities and Chargers outside the Root's Power Network is joined to it. New Filaments of the path stand only in cells the swarm claims and holds, cut off or not. A Production Facility or Charger on live ground that no path can join, in a group without a Power Station, gets a Power Station beside it.
+- **Rejoin.** Every connected group of the swarm's Filaments, Power Stations and Production Facilities outside the Root's Power Network is joined to it. New Filaments of the path stand only in cells the swarm claims and holds, cut off or not. A Production Facility on live ground that no path can join, in a group without a Power Station, gets a Power Station beside it.
 - **Grow.** While no other swarm holds the Objective, the swarm plans the path from its live Filaments or its Root to the navigation cell standing in the Objective that is nearest the Objective's centre among those a path reaches. New Filaments stand only in claimed cells the swarm holds or the Objective. A cell the swarm's own Filament already occupies counts as free, so a path already planned is not extended.
 - A planned Filament is cancelled when its swarm's Defend paint leaves its cell, not when a hostile Defender enters the Objective or another cell becomes the Objective.
 - A further Power Station follows a network that was full and then short within `power_shortfall_ticks` (5400), which replaces the Charge cycle as that window.
@@ -66,13 +66,12 @@ Considered options:
 
 Building and gathering follow held ground (#166).
 
-- A Planned Structure other than a Filament is created only where every Intent Grid cell under its Building Footprint is live ground of its swarm. This is added to the paint, demand and construction access conditions of Production Facilities, Source and Sink Stockpiles, Chargers and Power Stations, each planner applying it to the cells it chooses sites from.
+- A Planned Structure other than a Filament is created only where every Intent Grid cell under its Building Footprint is live ground of its swarm. This is added to the paint, demand and construction access conditions of Production Facilities, Source and Sink Stockpiles and Power Stations, each planner applying it to the cells it chooses sites from.
 - Such a plan is cancelled when a cell under its footprint stops being held by its swarm, and its delivered Build Cost is lost, as on paint loss. A cut-off cell is still held, so a cut cancels nothing; a plan stands on live ground when it is planned and on held ground after.
 - A completed structure other than a Filament receives Maintenance only while every cell under its footprint is held by its swarm, cut off or not. A visit under way ends when the ground is lost. The structure keeps operating until it collapses, about seventy seconds after its last Maintenance with the shipped values. The Root keeps its Maintenance whatever its footprint touches.
 - A swarm's Workers extract from a Resource Deposit, and its Gather paint counts the deposit's Work Positions, only while the swarm holds the cell the deposit stands in. A Worker on its way or extracting when the cell is lost stops and delivers what it carries.
 - A swarm's existing Sinks keep being judged against its Build paint in held cells, cut off or not; only a new Sink needs live ground.
 - Where held ground is not simulated, which is an app without the Power Plugin, these rules admit everything, as power rules do without Power Networks.
-- Until slice 3 removes Chargers, a Charger follows the same rules as the other structures.
 
 Considered options:
 
