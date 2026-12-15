@@ -40,15 +40,29 @@ pub struct DefenderStanding {
     pub position: Vec2,
 }
 
+/// How far beyond the Muster Cell's edge, outside the Objective, a Reserve
+/// Defender still counts as gathered: rock and a crowd can keep it from
+/// standing in a cramped Muster Cell.
+pub const GATHER_MARGIN: f32 = crate::ZONE_BLOCK_SIZE / 4.0;
+
 impl DefenderStanding {
     /// Whether it is gathered: a Defender of the Reserve, neither posted, out
     /// in a Wave nor in a Rout, standing in the Muster Cell of its swarm's
-    /// `objective`, so that it counts toward setting a Wave out.
+    /// `objective` or within [`GATHER_MARGIN`] of it outside the Objective,
+    /// so that it counts toward setting a Wave out.
     pub fn is_gathered(self, objective: Option<Objective>) -> bool {
         !self.posted
             && !self.out
             && !self.routing
-            && objective.is_some_and(|objective| world_to_cell(self.position) == objective.muster)
+            && objective.is_some_and(|objective| {
+                let cell = world_to_cell(self.position);
+                let lower = objective.muster.as_vec2() * crate::ZONE_BLOCK_SIZE;
+                let upper = lower + Vec2::splat(crate::ZONE_BLOCK_SIZE);
+                cell == objective.muster
+                    || cell != objective.cell
+                        && self.position.distance(self.position.clamp(lower, upper))
+                            <= GATHER_MARGIN
+            })
     }
 }
 

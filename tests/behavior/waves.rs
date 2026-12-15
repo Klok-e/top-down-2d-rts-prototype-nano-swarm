@@ -1527,3 +1527,79 @@ fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive()
     );
     assert!(out(&mut app).is_empty(), "six, the odds against four, wait");
 }
+
+/// Rock over all of MUSTER but a strip 100 units tall along its south edge,
+/// a fifth of its ground, which the Filament from MIDDLE still crosses.
+fn rocky_muster(app: &mut App) {
+    let strip = 100.0;
+    common::spawn_rock_rectangle(
+        app,
+        common::cell_world_center(MUSTER) + Vec2::Y * (strip / 2.0),
+        Vec2::new(256.0, (512.0 - strip) / 2.0),
+    );
+    advance(app, 12);
+}
+
+fn muster(app: &App) -> Option<IVec2> {
+    app.world()
+        .resource::<Objectives>()
+        .get(SwarmId::PLAYER)
+        .map(|objective| objective.muster)
+}
+
+#[test]
+fn of_two_cells_beside_the_objective_the_one_with_room_is_the_muster_cell() {
+    let Scene {
+        mut app,
+        mut player,
+        ..
+    } = one_enemy_cell();
+    // The player also holds (3, 2), beside OBJECTIVE but farther from the
+    // Root than MUSTER.
+    let open = OBJECTIVE + IVec2::Y;
+    player.extend(&mut app, MUSTER, MUSTER + IVec2::Y);
+    player.extend(&mut app, MUSTER + IVec2::Y, open);
+    advance(&mut app, 12);
+    assert_eq!(muster(&app), Some(MUSTER), "the nearer, with both open");
+    rocky_muster(&mut app);
+    assert_eq!(objective(&app), Some(OBJECTIVE));
+    assert_eq!(muster(&app), Some(open), "the one with room");
+}
+
+#[test]
+fn a_reserve_crowded_out_of_a_rocky_muster_cell_still_gathers_and_sets_out() {
+    let Scene { mut app, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    rocky_muster(&mut app);
+    assert_eq!(muster(&app), Some(MUSTER), "the only cell beside OBJECTIVE");
+    let edge = common::cell_world_center(MUSTER) - Vec2::new(256.0, 200.0);
+    let beside = |app: &mut App, dy: f32| {
+        common::spawn_stationary_defender_at(app, edge + Vec2::new(-60.0, dy), SwarmId::PLAYER)
+    };
+    // Three stand in MIDDLE just west of MUSTER's edge, and one just inside
+    // OBJECTIVE, east of it, which is no gathering ground.
+    for dy in [0.0, 30.0, 60.0] {
+        beside(&mut app, dy);
+    }
+    common::spawn_stationary_defender_at(
+        &mut app,
+        edge + Vec2::new(512.0 + 40.0, 0.0),
+        SwarmId::PLAYER,
+    );
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "three gathered of the four the Wave needs"
+    );
+    beside(&mut app, 90.0);
+    app.update();
+    assert_eq!(
+        out(&mut app).len(),
+        4,
+        "four gathered beside MUSTER set out"
+    );
+}

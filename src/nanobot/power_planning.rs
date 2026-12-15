@@ -34,7 +34,7 @@ use std::time::Duration;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    GAMEPLAY_SPRITE_Z,
+    GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
     intent::{IntentGrid, IntentKind},
     navigation::{AccessStatus, CELL_WIDTH, Obstacle},
@@ -163,13 +163,36 @@ impl CellMap<'_> {
         !self.occupied.contains(&cell)
             && !self.planned.contains(&cell)
             && !self.own_lines.contains(&cell)
-            && self.terrain.iter().all(|obstacle| {
-                !obstacle.overlaps_rectangle(
-                    nav_cell_center(cell),
-                    Vec2::splat(CELL_WIDTH / 2.0),
-                    0.0,
-                )
-            })
+            && self.clear_of_terrain(cell)
+    }
+
+    /// Whether no terrain overlaps navigation cell `cell`.
+    fn clear_of_terrain(&self, cell: IVec2) -> bool {
+        self.terrain.iter().all(|obstacle| {
+            !obstacle.overlaps_rectangle(nav_cell_center(cell), Vec2::splat(CELL_WIDTH / 2.0), 0.0)
+        })
+    }
+
+    /// The share of Intent Grid cell `cell`'s navigation cells clear of
+    /// terrain: the room a Reserve has to gather in it.
+    fn room(&self, cell: IVec2) -> f32 {
+        let lower = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+            .floor()
+            .as_ivec2();
+        let upper = ((cell + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+            .ceil()
+            .as_ivec2();
+        let (mut clear, mut all) = (0_u32, 0_u32);
+        for y in lower.y..upper.y {
+            for x in lower.x..upper.x {
+                let nav = IVec2::new(x, y);
+                if stands_in(nav) == cell {
+                    all += 1;
+                    clear += u32::from(self.clear_of_terrain(nav));
+                }
+            }
+        }
+        clear as f32 / all.max(1) as f32
     }
 
     /// Record a Filament plan in `cell` for this swarm. Returns whether the
@@ -640,9 +663,10 @@ pub fn power_auto_creation_system(
                     committed.is_some(),
                 )?,
             };
-            let muster = muster_cell(cell, live_ground, root.center).or(committed
-                .filter(|current| current.cell == cell)
-                .map(|current| current.muster))?;
+            let muster =
+                muster_cell(cell, live_ground, |cell| map.room(cell), root.center).or(committed
+                    .filter(|current| current.cell == cell)
+                    .map(|current| current.muster))?;
             Some((cell, muster))
         });
         if let Some(objectives) = objectives.as_deref_mut() {
