@@ -17,8 +17,8 @@ use crate::intent::{IntentGrid, IntentKind};
 
 /// The cell a swarm is growing into, whether it is contested (a living
 /// hostile Defender stands in it or another swarm holds it), the living
-/// hostile Defenders in it and in the one-cell band around it, who will
-/// fight its Wave, and the Muster Cell in which the swarm's
+/// hostile Defenders its Wave weighs, within [`WEIGHED_REACH`] cells of it,
+/// and the Muster Cell in which the swarm's
 /// Reserve gathers for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Objective {
@@ -31,10 +31,14 @@ pub struct Objective {
 /// Living Defenders by the cell they stand in and their swarm.
 pub(crate) type DefendersByCell = HashMap<(IVec2, SwarmId), u32>;
 
+/// How many cells around its Objective, diagonals included, a Wave weighs
+/// the hostile Defenders of: those within engagement reach of it, and the
+/// Garrisons of a home around it, which answer it as a Threat and arrive
+/// within seconds.
+pub(crate) const WEIGHED_REACH: i32 = 2;
+
 /// The hostile Defenders a Wave of `swarm` for `objective` weighs: those of
-/// every other swarm standing in the Objective or in the one-cell band around
-/// it, diagonals included, all within engagement reach of a Wave fighting in
-/// it.
+/// every other swarm standing within [`WEIGHED_REACH`] cells of it.
 pub(crate) fn weighed_defenders(
     standing: &DefendersByCell,
     swarm: SwarmId,
@@ -43,7 +47,7 @@ pub(crate) fn weighed_defenders(
     standing
         .iter()
         .filter(|&(&(cell, other), _)| {
-            other != swarm && (cell - objective).abs().max_element() <= 1
+            other != swarm && (cell - objective).abs().max_element() <= WEIGHED_REACH
         })
         .map(|(_, &count)| count)
         .sum()
@@ -175,19 +179,38 @@ pub(crate) fn choose_objective(
     }
 }
 
-/// The Muster Cell for `objective`: the cell of live ground sharing an edge
-/// with it whose centre is nearest `root`, ties by lower row and then lower
-/// column.
+/// The share of a cell's ground, clear of rock, at which a Reserve has room
+/// to gather in it.
+pub(crate) const MUSTER_ROOM: f32 = 0.5;
+
+/// The Muster Cell for `objective`: among the cells of live ground sharing an
+/// edge with it that have room, the share of their ground `room` reports at
+/// least [`MUSTER_ROOM`], the one whose centre is nearest `root`; with none
+/// that has room, the roomiest. Ties by lower row and then lower column.
 pub(crate) fn muster_cell(
     objective: IVec2,
     live_ground: impl Fn(IVec2) -> bool,
+    room: impl Fn(IVec2) -> f32,
     root: Vec2,
 ) -> Option<IVec2> {
-    EDGE_NEIGHBOURS
+    let nearest = nearest_root(root);
+    let candidates = EDGE_NEIGHBOURS
         .iter()
         .map(|step| objective + *step)
         .filter(|&cell| live_ground(cell))
-        .min_by(nearest_root(root))
+        .map(|cell| (cell, room(cell)))
+        .collect::<Vec<_>>();
+    candidates
+        .iter()
+        .filter(|(_, room)| *room >= MUSTER_ROOM)
+        .map(|&(cell, _)| cell)
+        .min_by(&nearest)
+        .or_else(|| {
+            candidates
+                .iter()
+                .min_by(|a, b| b.1.total_cmp(&a.1).then(nearest(&a.0, &b.0)))
+                .map(|&(cell, _)| cell)
+        })
 }
 
 /// Orders cells by the distance of their centres from `root`, ties by lower
@@ -245,17 +268,41 @@ mod tests {
     }
 
     #[test]
+    fn the_muster_cell_is_the_nearest_with_room_or_else_the_roomiest() {
+        let objective = IVec2::new(2, 2);
+        let live = [IVec2::new(1, 2), IVec2::new(2, 1), IVec2::new(3, 2)];
+        let live_ground = |cell| live.contains(&cell);
+        let cramped = IVec2::new(2, 1);
+        let rocky = |cell: IVec2| if cell == cramped { 0.2 } else { 0.6 };
+        assert_eq!(
+            muster_cell(objective, live_ground, rocky, ROOT),
+            Some(IVec2::new(1, 2)),
+            "the nearest with room"
+        );
+        let shares = |cell: IVec2| match cell.x {
+            1 => 0.3,
+            2 => 0.1,
+            _ => 0.3,
+        };
+        assert_eq!(
+            muster_cell(objective, live_ground, shares, ROOT),
+            Some(IVec2::new(1, 2)),
+            "with none that has room, the roomiest, ties nearest the Root"
+        );
+    }
+
+    #[test]
     fn the_muster_cell_is_the_live_ground_beside_the_objective_nearest_the_root() {
         let objective = IVec2::new(2, 2);
         let live = [IVec2::new(1, 2), IVec2::new(2, 1), IVec2::new(3, 2)];
         let live_ground = |cell| live.contains(&cell);
         assert_eq!(
-            muster_cell(objective, live_ground, ROOT),
+            muster_cell(objective, live_ground, |_| 1.0, ROOT),
             Some(IVec2::new(2, 1)),
             "(1, 2) and (2, 1) are equally near the Root; the lower row wins"
         );
         assert_eq!(
-            muster_cell(objective, |cell| cell == IVec2::new(1, 1), ROOT),
+            muster_cell(objective, |cell| cell == IVec2::new(1, 1), |_| 1.0, ROOT),
             None,
             "a corner is not an edge"
         );

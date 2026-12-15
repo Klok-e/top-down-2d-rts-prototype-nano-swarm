@@ -74,21 +74,23 @@ impl DefenderEngagements {
         self.contacts.remove(&entity);
     }
 
-    /// Whether a hostile Defender that a Defender of `swarm` posted at
-    /// `position` would act on is within `radius` of it.
-    pub(super) fn hostile_near(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
-        let posted = Actor {
-            swarm,
-            wave: false,
-            objective: None,
-            answering: None,
-            mustering: false,
-        };
+    /// `defender` as the rule of which hostiles a Defender acts on sees it,
+    /// as of the latest engagement pass; `None` without held ground or for
+    /// a Defender not indexed.
+    pub(super) fn actor(&self, defender: Entity) -> Option<Actor> {
+        let index = self.defenders.as_ref()?;
+        let &place = self.places.get(&defender)?;
+        index.defenders()[place].actor
+    }
+
+    /// Whether a hostile Defender that `actor` would act on is within
+    /// `radius` of `position`; without held ground, any hostile Defender.
+    pub(super) fn hostile_near(&self, position: Vec2, actor: Actor, radius: f32) -> bool {
         self.defenders.as_ref().is_some_and(|defenders| {
-            defenders.any_hostile_where(position, swarm, radius, &|hostile| {
+            defenders.any_hostile_where(position, actor.swarm, radius, &|hostile| {
                 hostile
                     .hostile
-                    .is_none_or(|hostile| acts_on(posted, hostile))
+                    .is_none_or(|hostile| acts_on(actor, hostile))
             })
         })
     }
