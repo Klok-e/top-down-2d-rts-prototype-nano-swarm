@@ -35,6 +35,7 @@ use crate::{
             DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
         },
         power::PowerStation,
+        work_access::WorkReachability,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
@@ -715,6 +716,14 @@ pub fn regional_allocation_acquisition_system(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    let upkeep_waiting = candidate_swarms
+        .iter()
+        .copied()
+        .filter(|&swarm| {
+            gather_takeable(terminal.gather_quotas.as_deref(), &gather_open, swarm)
+                || maintenance_unattended(&projection, &claim_counts, &terminal.gathering, swarm)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let mut work_by_swarm_kind = BTreeMap::new();
     for swarm in candidate_swarms.iter().copied() {
         for (kind, regional_work) in work_by_kind.iter().enumerate() {
@@ -726,6 +735,10 @@ pub fn regional_allocation_acquisition_system(
                         .copied()
                         .filter(|work| work.owner.is_none_or(|owner| owner == swarm))
                         .filter(|work| !gather_closed(&gather_open, swarm, *work))
+                        .filter(|work| {
+                            work.category != OpportunityCategory::PlannedBuild
+                                || !upkeep_waiting.contains(&swarm)
+                        })
                         .collect::<Vec<_>>();
                     (!compatible.is_empty()).then_some((*region, compatible))
                 })
@@ -1448,6 +1461,40 @@ fn gather_closed(
     work.category == OpportunityCategory::Gather && gather_open.get(&swarm) == Some(&0)
 }
 
+/// Upkeep before growth: gathering `swarm` could take below its Gather Quota,
+/// at a free Work Position beside a Source Stockpile with room, holds its
+/// Workers back from Planned Structures.
+fn gather_takeable(
+    quotas: Option<&GatherQuotas>,
+    gather_open: &BTreeMap<SwarmId, u32>,
+    swarm: SwarmId,
+) -> bool {
+    gather_open.get(&swarm).is_some_and(|open| *open > 0)
+        && quotas
+            .and_then(|quotas| quotas.economy(swarm))
+            .is_some_and(|economy| economy.income_headroom > 0.0)
+}
+
+/// Upkeep before growth: a structure of `swarm` due for Maintenance that no
+/// Worker holds, and that its Workers can reach, holds them back from Planned
+/// Structures.
+fn maintenance_unattended(
+    projection: &ActionableProjection,
+    claim_counts: &ClaimCounts,
+    gathering: &GatheringInputs,
+    swarm: SwarmId,
+) -> bool {
+    projection
+        .iter_regions()
+        .flat_map(|(_, opportunities)| opportunities)
+        .any(|work| {
+            work.category == OpportunityCategory::Maintenance
+                && work.owner.is_none_or(|owner| owner == swarm)
+                && claims_for(claim_counts, *work) == 0
+                && gathering.access.opportunity(swarm, work.target) != WorkReachability::Unreachable
+        })
+}
+
 /// Gather pressure limited to the loads the open quota slots can carry. Raw
 /// deposit minerals would hand Gather nearly every pull slot, and Workers
 /// refused at the quota would then find no budget left for other work.
@@ -1501,7 +1548,8 @@ fn opportunity_capacity(work: ActionableOpportunity, tuning: &crate::tuning::Tun
 }
 
 /// Work still open to another claimant. Fully claimed opportunities exert no
-/// pull, so they cannot reserve an idle bot's only category slot.
+/// pull, so they cannot reserve an idle bot's only category slot. Work a
+/// single claimant takes asks for that one Worker however long it lasts.
 fn unclaimed_work(
     work: ActionableOpportunity,
     claims: usize,
@@ -1511,7 +1559,7 @@ fn unclaimed_work(
         return 0;
     }
     let Some(unit) = claim_unit(work.category, tuning) else {
-        return work.available_work;
+        return work.available_work.min(1);
     };
     let claimed = u32::try_from(claims)
         .unwrap_or(u32::MAX)
@@ -1689,6 +1737,22 @@ mod tests {
         assert_eq!(unclaimed_work(gather, 3, &tuning), 0);
         assert_eq!(unclaimed_work(maintenance, 0, &tuning), 1);
         assert_eq!(unclaimed_work(maintenance, 1, &tuning), 0);
+
+        let plan = ActionableOpportunity {
+            category: OpportunityCategory::PlannedBuild,
+            target: OpportunityTarget::PlannedBuild {
+                structure: Entity::PLACEHOLDER,
+                kind: crate::nanobot::PlannedKind::Filament,
+            },
+            available_work: 120,
+            ..gather
+        };
+        assert_eq!(
+            unclaimed_work(plan, 0, &tuning),
+            1,
+            "a plan asks for the one Worker it can use, not its work ticks"
+        );
+        assert_eq!(unclaimed_work(plan, 1, &tuning), 0);
 
         tuning.logistics.hauler_carry_capacity = 10;
         let haul = ActionableOpportunity {

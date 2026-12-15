@@ -28,7 +28,7 @@ use crate::{
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(super) struct GatheringInputs<'w, 's> {
-    access: WorkAccess<'w, 's>,
+    pub(super) access: WorkAccess<'w, 's>,
     stockpiles: GatherStockpiles<'w, 's>,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
     identities: Query<'w, 's, &'static CombatIdentity>,

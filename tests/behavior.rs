@@ -102,6 +102,8 @@ mod tactical_overlay;
 mod terminal_logistics_priority;
 #[path = "behavior/territory_projection.rs"]
 mod territory_projection;
+#[path = "behavior/upkeep_before_growth.rs"]
+mod upkeep_before_growth;
 #[path = "behavior/world_space_nanobots.rs"]
 mod world_space_nanobots;
 #[path = "behavior/zone_brush_ui_capture.rs"]
