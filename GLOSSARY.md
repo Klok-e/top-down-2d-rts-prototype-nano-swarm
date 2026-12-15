@@ -29,7 +29,7 @@ A swarm-owned spatial region inside its Swarm-Reachable Map that expresses what 
 _Avoid_: Group zone, activity zone, command area
 
 **Threat**:
-A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. Paint alone makes no Threat. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority.
+A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. Paint alone makes no Threat. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in a contested Objective are Threats to the swarm's Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only
 
 **Pursuit Halo**:
@@ -129,15 +129,19 @@ The Defenders posted to a cell that is both claimed and held; every such cell is
 _Avoid_: Squad, guard post, defend group
 
 **Reserve**:
-A swarm's Defenders not posted to a Garrison. While the swarm has an Objective the Reserve travels to the Muster Cell and waits there; otherwise it stages evenly over the swarm's Held Cells, and with no Held Cell each Reserve Defender stays in its current cell.
+A swarm's Defenders neither posted to a Garrison nor out in a Wave. While the swarm has an Objective the Reserve travels to the Muster Cell and waits there; otherwise it stages evenly over the swarm's Held Cells, and with no Held Cell each Reserve Defender stays in its current cell.
 _Avoid_: Reserve Target, spare Defenders, idle army
 
 **Muster Cell**:
 The cell of a swarm's live ground that shares an edge with its Objective and whose centre is nearest the Root, ties by lower row and then lower column. A Reserve Defender standing in it counts as gathered.
 _Avoid_: Rally point, staging cell
 
+**Wave**:
+The Defenders that have set out together for a contested Objective. While the Objective is contested, the Reserve gathered in the Muster Cell sets out once it reaches `wave_ready_fraction` of the Wave target: `garrison_size` for each of the swarm's pending cells that another swarm holds, at least `wave_min` and at most `wave_cap`. Later groups of the same size join it while it has fewer than `wave_cap` living members. A Wave is committed: it stays in the Objective until the Objective ends, and it is broken once fewer than half of the Defenders that set out in it are alive and not in a Rout. When the swarm comes to hold the Objective, the `garrison_size` members nearest the cell's centre become its Garrison. The other members return to the Muster Cell they set out from, or to the nearest cell of live ground, and stay out in the Wave, for every rule, until they arrive.
+_Avoid_: Attack group, assault, push
+
 **Objective**:
-The one pending cell a swarm is growing into, chosen among its candidates: pending cells that share an edge with its live ground and that its Filaments could reach. A cell the swarm held and lost comes first, then the cell whose centre is nearest the Root, ties by lower row and then lower column. A later candidate replaces it only if the later one is a cell the swarm lost and the Objective is not. It ends when the swarm holds it or it stops being a candidate. It is contested while a living hostile Defender stands in it or another swarm holds it; the swarm lays no Filament in a cell another swarm holds.
+The one pending cell a swarm is growing into, chosen among its candidates: pending cells that share an edge with its live ground and that its Filaments could reach. A cell the swarm held and lost comes first, then the cell whose centre is nearest the Root, ties by lower row and then lower column. A later candidate replaces it only if the later one is a cell the swarm lost, the Objective is not, and no Wave has set out for it. It ends when the swarm holds it, when it stops being a candidate, or when its Wave is broken; erasing the claim under a Wave that has set out keeps the cell the Objective until it is clear. A cell that stopped being the Objective while a Wave was out, and that the swarm does not hold, is no candidate for `objective_retry_ticks`. It is contested while a living hostile Defender stands in it or another swarm holds it, and clear otherwise; the swarm lays no Filament in a cell another swarm holds, and takes a contested Objective with a Wave.
 _Avoid_: Target, attack order
 
 **Growth**:
@@ -246,7 +250,7 @@ Shared space between Nanobots of the same swarm during ordinary travel or depart
 A soft route cost based on paths other Nanobots in the same swarm are currently following. A busy route remains usable.
 
 **Defender**:
-A nanobot that protects its swarm by firing on nearby hostiles and pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It holds a fighting distance from nearby hostile Defenders and otherwise, when free, roams in its Garrison's cell or moves with the Reserve. It has the Held Ground buff while it stands on its swarm's live ground.
+A nanobot that protects its swarm by firing on nearby hostiles and pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It holds a fighting distance from nearby hostile Defenders and otherwise, when free, roams in its Garrison's cell or in its Wave's Objective, or moves with the Reserve. It has the Held Ground buff while it stands on its swarm's live ground.
 _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:
@@ -258,7 +262,7 @@ One-off work a swarm has queued: Planned Structures to build, structures to main
 _Avoid_: Temporary demand, transient demand, work queue
 
 **Population Demand**:
-The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the Garrisons owed to the swarm's claimed and held cells plus a Reserve of `garrison_size` for each pending cell, or its active Threat count if that is greater; paint of other kinds asks for no Defenders. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
+The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the Garrisons owed to the swarm's claimed and held cells, plus a Reserve target of `garrison_size` for each pending cell or the Wave target while the Objective is contested, whichever is greater, plus the living members of a Wave that is out; or its active Threat count if that is greater; paint of other kinds asks for no Defenders. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
 _Avoid_: Population cap, unit quota
 
 **Income**:

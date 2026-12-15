@@ -8,10 +8,11 @@ use bevy::prelude::*;
 
 use crate::intent::IntentGrid;
 use crate::nanobot::{
-    ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, OpportunityCategory,
-    OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot, claimed_cells,
-    garrisons::defender_population_demand, gather_quota_system, haul_quota_system,
-    production_facility_pick_target_system,
+    ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, Objectives,
+    OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
+    Waves, claimed_cells,
+    garrisons::{DefenderDemand, defender_population_demand},
+    gather_quota_system, haul_quota_system, production_facility_pick_target_system, wave_target,
 };
 
 /// Desired population by swarm and Nanobot Type, derived from discrete useful
@@ -154,13 +155,17 @@ impl Backlog {
 /// Haulers from its Haul Quota. The Work Backlog adds the Workers and Haulers
 /// that clear it within the backlog horizon, Haulers only beyond the quota.
 /// Defenders come from the swarm's claims and its active Threats.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
     projection: Res<ActionableProjection>,
     territory: Res<TerritorySnapshot>,
     grid: Res<IntentGrid>,
-    ground: Option<Res<HeldGround>>,
+    (ground, objectives, waves): (
+        Option<Res<HeldGround>>,
+        Option<Res<Objectives>>,
+        Option<Res<Waves>>,
+    ),
     mut demand: ResMut<PopulationDemand>,
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
@@ -267,13 +272,27 @@ pub fn population_demand_system(
                 .filter(|&&cell| ground.is_held_by(cell, swarm))
                 .count()
         });
+        let contested = objectives
+            .as_deref()
+            .and_then(|objectives| objectives.get(swarm))
+            .is_some_and(|objective| objective.contested);
+        let wave_target = ground
+            .as_deref()
+            .filter(|_| contested)
+            .map_or(0, |ground| wave_target(&grid, ground, swarm, &tuning));
         demand.add(
             swarm,
             NanobotType::Defender,
             defender_population_demand(
-                held as u32,
-                (claimed.len() - held) as u32,
-                territory.threat_count(swarm),
+                DefenderDemand {
+                    garrisons_owed: held as u32,
+                    pending: (claimed.len() - held) as u32,
+                    wave_target,
+                    wave_members: waves
+                        .as_deref()
+                        .map_or(0, |waves| waves.living_members(swarm)),
+                    threats: territory.threat_count(swarm),
+                },
                 tuning.combat.garrison_size,
             ),
         );

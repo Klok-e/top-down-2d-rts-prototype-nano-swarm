@@ -435,6 +435,6 @@ fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
             EAST,
             "the Reserve waits in the Muster Cell"
         );
-        assert!(is_gathered(Some(found), None, position));
+        assert!(is_gathered(Some(found), None, false, position));
     }
 }

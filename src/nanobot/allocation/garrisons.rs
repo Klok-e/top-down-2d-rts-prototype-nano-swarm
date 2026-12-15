@@ -27,28 +27,45 @@ pub struct GarrisonPost {
     pub cell: IVec2,
 }
 
-/// Whether a Defender of the Reserve, not posted to a Garrison, stands in the
-/// Muster Cell of its swarm's `objective` and so counts as gathered.
+/// Whether a Defender of the Reserve, neither posted to a Garrison nor out in
+/// a Wave, stands in the Muster Cell of its swarm's `objective` and so counts
+/// as gathered.
 pub fn is_gathered(
     objective: Option<Objective>,
     post: Option<&GarrisonPost>,
+    out: bool,
     position: Vec2,
 ) -> bool {
-    post.is_none() && objective.is_some_and(|objective| world_to_cell(position) == objective.muster)
+    post.is_none()
+        && !out
+        && objective.is_some_and(|objective| world_to_cell(position) == objective.muster)
 }
 
-/// Defender Population Demand: the Garrisons owed to the `garrisons_owed`
-/// claimed and held cells plus a Reserve of `garrison_size` for each of the
-/// `pending` cells, or the active Threats if they are more.
-pub(crate) fn defender_population_demand(
-    garrisons_owed: u32,
-    pending: u32,
-    threat_count: u32,
-    garrison_size: u32,
-) -> u32 {
-    let garrisons = garrison_size.saturating_mul(garrisons_owed);
-    let reserve_target = garrison_size.saturating_mul(pending);
-    garrisons.saturating_add(reserve_target).max(threat_count)
+/// What a swarm's Defender Population Demand is made of.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct DefenderDemand {
+    /// Claimed and held cells, each owed a Garrison.
+    pub garrisons_owed: u32,
+    pub pending: u32,
+    /// The Wave target while the Objective is contested, otherwise zero.
+    pub wave_target: u32,
+    /// Living Defenders out in a Wave, returning ones included.
+    pub wave_members: u32,
+    pub threats: u32,
+}
+
+/// Defender Population Demand: the Garrisons owed, plus the Reserve target
+/// (`garrison_size` for each pending cell, or the Wave target if greater),
+/// plus the living Wave members; or the active Threats if they are more.
+pub(crate) fn defender_population_demand(demand: DefenderDemand, garrison_size: u32) -> u32 {
+    let garrisons = garrison_size.saturating_mul(demand.garrisons_owed);
+    let reserve_target = garrison_size
+        .saturating_mul(demand.pending)
+        .max(demand.wave_target);
+    garrisons
+        .saturating_add(reserve_target)
+        .saturating_add(demand.wave_members)
+        .max(demand.threats)
 }
 
 /// `swarm`'s claimed cells that it holds and so owes a Garrison, by row then
@@ -184,6 +201,7 @@ pub(super) fn review_garrison_posts_system(
             Option<&Health>,
             Option<&GarrisonPost>,
             Option<&CombatIdentity>,
+            Has<super::WaveMember>,
         ),
         With<Nanobot>,
     >,
@@ -199,8 +217,10 @@ pub(super) fn review_garrison_posts_system(
     review.last_tick = Some(tick);
 
     let mut by_swarm = BTreeMap::<SwarmId, Vec<PostCandidate>>::new();
-    for (entity, transform, kind, member, health, post, identity) in &defenders {
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
+    for (entity, transform, kind, member, health, post, identity, out) in &defenders {
+        // A Defender out in a Wave is neither posted nor in the Reserve.
+        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) || out
+        {
             continue;
         }
         by_swarm.entry(member.0).or_default().push(PostCandidate {
@@ -255,9 +275,20 @@ mod tests {
 
     #[test]
     fn demand_is_a_garrison_per_claimed_cell_or_the_threats_if_more() {
-        assert_eq!(defender_population_demand(3, 1, 0, 4), 16);
-        assert_eq!(defender_population_demand(0, 0, 0, 4), 0);
-        assert_eq!(defender_population_demand(1, 0, 9, 4), 9);
+        let demand = |garrisons_owed, pending, threats| {
+            defender_population_demand(
+                DefenderDemand {
+                    garrisons_owed,
+                    pending,
+                    threats,
+                    ..default()
+                },
+                4,
+            )
+        };
+        assert_eq!(demand(3, 1, 0), 16);
+        assert_eq!(demand(0, 0, 0), 0);
+        assert_eq!(demand(1, 0, 9), 9);
     }
 
     #[test]
