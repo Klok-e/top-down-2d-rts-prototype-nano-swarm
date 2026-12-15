@@ -38,6 +38,7 @@ mod deposit_presentation;
 mod exterior_work;
 mod fill_indicators;
 mod growth;
+mod growth_at_once;
 mod harness;
 mod held_ground_buff;
 mod local_avoidance;
@@ -252,6 +253,8 @@ fn main() -> std::process::ExitCode {
             run_with_validation(growth::growth, growth::compose_strip)
         })
         .with_ignored_flag(true),
+        Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
+            .with_ignored_flag(true),
         Trial::test("smoke", || run(smoke::smoke)).with_ignored_flag(true),
         Trial::test("physical_logistics", || {
             run(physical_logistics::physical_logistics)
