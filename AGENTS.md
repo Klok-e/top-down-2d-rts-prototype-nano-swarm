@@ -10,9 +10,9 @@ On every implementation task, look for ways to improve the code you change and t
 
 ## Papercuts and Maintenance
 
-During any repository task, record papercuts you encounter that are likely to recur or straightforward to fix, along with actionable maintenance opportunities you notice, in [the maintenance log](docs/agents/maintenance.md). Include significant refactors deferred during implementation. Give one bullet per distinct item with the affected area, concrete evidence, and a proposed improvement with its expected benefit. Update an existing entry when you have new information about the same item.
+During any repository task, record papercuts in the code, tests, build, and tooling that are likely to recur or straightforward to fix, along with actionable maintenance opportunities you notice, in [the maintenance log](docs/agents/maintenance.md). Include significant refactors deferred during implementation. Record findings about how the game or its AI plays, such as weak decisions, stalls, or policy strength seen in AI Battles or training, in [the gameplay observations](docs/agents/gameplay-observations.md) instead. When such a finding also exposes a code or tooling gap, such as a missing battle statistic, record that gap as its own maintenance entry. Give one bullet per distinct item with the affected area, concrete evidence, and a proposed improvement with its expected benefit. Update an existing entry when you have new information about the same item.
 
-The maintenance log may be edited during a review, investigation, or any other read-only task.
+Both logs may be edited during a review, investigation, or any other read-only task.
 
 ## Change Verification
 
