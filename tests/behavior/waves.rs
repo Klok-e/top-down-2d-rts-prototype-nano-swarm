@@ -1346,3 +1346,24 @@ fn returning_members_count_toward_wave_cap() {
     advance(&mut app, 5);
     assert_eq!(out(&mut app).len(), 4, "no group joins at wave_cap");
 }
+
+#[test]
+fn the_wave_target_stops_at_wave_cap() {
+    // Three claimed cells the opponent holds would ask for twelve; wave_cap
+    // is eight, so eight gathered set the Wave out.
+    let far = [OBJECTIVE, OBJECTIVE + IVec2::X, OBJECTIVE + IVec2::X * 2];
+    let Scene { mut app, .. } = scene(&far, &far);
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_cap = 8;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    stationary_in(&mut app, MUSTER, 7);
+    advance(&mut app, 5);
+    assert!(out(&mut app).is_empty());
+    stationary_in(&mut app, MUSTER, 1);
+    app.update();
+    assert_eq!(out(&mut app).len(), 8);
+    assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 8);
+}
