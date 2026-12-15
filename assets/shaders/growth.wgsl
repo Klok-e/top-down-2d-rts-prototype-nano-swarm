@@ -225,7 +225,8 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
         }
         // A corner turns on a quarter arc.
         let bend = corner_dirs(v);
-        if any(bend != vec4<f32>(0.0)) {
+        let corner = any(bend != vec4<f32>(0.0));
+        if corner {
             let d1 = bend.xy;
             let d2 = bend.zw;
             let centre = a + (d1 + d2) * BEND;
@@ -264,8 +265,8 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
                 db = depth_of(w);
                 live = live_a * f32((w & LIVE) != 0u);
                 let cut = BEND / NAV;
-                ta = select(a, mix(a, b, cut), is_corner(v));
-                tda = select(da, mix(da, db, cut), is_corner(v));
+                ta = select(a, mix(a, b, cut), corner);
+                tda = select(da, mix(da, db, cut), corner);
                 tb = select(b, mix(b, a, cut), is_corner(w));
                 tdb = select(db, mix(db, da, cut), is_corner(w));
             } else {
@@ -533,6 +534,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let now = params.clock.x;
     // Detail finer than about two pixels fades out, so the far view is steady.
     let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
+    // Detail drawn close up: full close up, about half at middle zoom, none
+    // far out.
+    let close = clamp((16.0 / px - 1.0) / 3.0, 0.0, 1.0);
 
     // Held ground, looked up through a warp so that cell edges are not straight.
     let warp = (vec2<f32>(fbm2(p / 330.0), fbm2(p / 330.0 + vec2<f32>(31.7, 11.3))) - 0.5) * 90.0;
@@ -659,10 +663,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let near_trunk = exp(-d1 / 170.0);
             // Close up, the wash ends in bays and tongues inside the cell
             // while the thread tips run on to its edge.
-            // Full close up, about half at middle zoom, none far out.
-            let close = clamp((16.0 / px - 1.0) / 3.0, 0.0, 1.0);
-            let meander = (vnoise(p / 120.0) * 0.7 + vnoise(p / 45.0 + vec2<f32>(7.0, 3.0)) * 0.3)
-                * 70.0 * close;
+            var meander = 0.0;
+            if close > 0.0 {
+                meander = (vnoise(p / 120.0) * 0.7 + vnoise(p / 45.0 + vec2<f32>(7.0, 3.0)) * 0.3)
+                    * 70.0 * close;
+            }
             let inner = smoothstep(-10.0, 90.0, edge - meander);
             out = over(out, vec3<f32>(0.0), 0.2 * inner * inside);
             let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
@@ -673,7 +678,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             out = over(out, base * 0.75, body * decay * inside);
             // Felt: short hairs standing out from the trunk, dense beside it;
             // where they are finer than the pixels, their mean density.
-            if has_trunk && d1 < 80.0 {
+            if has_trunk && d1 < 80.0 && close > 0.0 {
                 let felt = felt_at(trunks.own[first], px) * exp(-d1 / 40.0)
                     * mix(1.0, smoothstep(30.0, 110.0, front), growing);
                 out = over(out, base * 0.9, felt * decay * inside);
@@ -713,7 +718,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         out = over(out, vec3<f32>(0.0), halo * 0.35);
         let trunk = line_cover(trunks.trunk_d, width, px);
         let core = line_cover(trunks.trunk_d, width * 0.35, px);
-        let sheen = 0.8 + 0.2 * vnoise(p / 60.0);
+        var sheen = 1.0;
+        if close > 0.0 {
+            sheen = 0.8 + 0.2 * vnoise(p / 60.0);
+        }
         out = over(out, mix(tcol, vec3<f32>(1.0), 0.15 * live) * sheen, trunk * (0.55 + 0.4 * live));
         out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), core * 0.3 * live * swell);
         let packet = light(trunks.trunk_s) * live;
