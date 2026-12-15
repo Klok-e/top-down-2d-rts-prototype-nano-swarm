@@ -2,8 +2,9 @@
 
 Starts a headless Standard match with `--outside-opponent`, reads the Opponent Swarm's observation through
 agent control, and plays the same match, Standard layout and seed, in a match worker without edits up to the
-same decision. Both observations must give every plan the same `View` and the same edits, and the board the
-game serves must place the swarm's ground on the cells agent control reports it holds.
+same decision. Both observations must give every plan the same `View` and the same edits. At the first
+decision, before any Filament can be finished, the board the game serves must place the swarm's ground on the
+cells agent control reports it holds.
 """
 
 import os
@@ -33,7 +34,8 @@ def request(control, method, params=None, timeout=TIMEOUT):
 
 
 def from_the_game(directory):
-    """The Opponent Swarm's first served observation, and its Held Cells as agent control reports them."""
+    """The Opponent Swarm's first served observation, its Held Cells as agent control reports them then, and its
+    observation `LATER_TICKS` later."""
     env = dict(os.environ, XDG_RUNTIME_DIR=str(directory), XDG_CONFIG_HOME=str(directory / "config"))
     log = (directory / "game.log").open("w")
     game = subprocess.Popen(["cargo", "run", "--", "--headless", "--unbounded", "--scenario", "standard", "--seed", str(SEED),
@@ -51,17 +53,18 @@ def from_the_game(directory):
                 except (OSError, RuntimeError, TimeoutError):
                     pass
             time.sleep(0.2)
-        # Later decisions show ground the swarm has grown, which both matches must still agree on.
-        request(control, "frame.wait", {"fixed_ticks": LATER_TICKS}, timeout=320)
-        response = nano_swarm_control.request(control, TIMEOUT, "observation.get", {"swarm": OPPONENT})
-        assert response["ok"], response
+        first = response["result"]
+        # Ground changes only when a Filament is finished, which takes a Worker far longer than the game runs
+        # between the first decision and this request, so the two show the same ground.
         state = request(control, "state.get")
         swarm = next(swarm for swarm in state["swarms"] if swarm["id"] == OPPONENT)
-        # Held ground changes only as Filaments grow; the observation must still show it as served.
         held = {tuple(cell) for cell in swarm["ground"]["held_cells"]}
+        # Later decisions show ground the swarm has grown, which both matches must still agree on.
+        request(control, "frame.wait", {"fixed_ticks": LATER_TICKS}, timeout=320)
+        later = request(control, "observation.get", {"swarm": OPPONENT})
         request(control, "process.shutdown")
         game.wait(60)
-        return response["result"], held
+        return first, held, later
     finally:
         if game.poll() is None:
             game.kill()
@@ -93,26 +96,32 @@ def same_view(a, b):
         assert same, f"the views differ in {field}"
 
 
+def ground_cells(result):
+    """The Intent Grid cells of the swarm's ground as the observation in `result` shows them."""
+    raw, planes, board = served(result)
+    ground = decode(raw, planes).own_ground
+    return {board.cell(int(row) * ground.shape[1] + int(column)) for row, column in zip(*np.nonzero(ground))}
+
+
 def main():
     (ROOT / ".tmp").mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="opponent-driver-check.", dir=ROOT / ".tmp"))
     try:
-        result, held = from_the_game(directory)
+        first, held, later = from_the_game(directory)
     except BaseException:
         print(f"game log: {directory / 'game.log'}")
         raise
     shutil.rmtree(directory)
-    raw, planes, board = served(result)
-    worker_raw, worker_planes = from_the_worker(result["tick"])
-    view = decode(raw, planes)
-    same_view(view, decode(worker_raw, worker_planes))
-    ground = {board.cell(int(row) * view.own_ground.shape[1] + int(column))
-              for row, column in zip(*np.nonzero(view.own_ground))}
-    assert ground == held, (ground, held)
+    assert ground_cells(first) == held, (ground_cells(first), held)
+    raw, planes, board = served(later)
+    worker_raw, worker_planes = from_the_worker(later["tick"])
+    same_view(decode(raw, planes), decode(worker_raw, worker_planes))
     for name, plan in PLANS.items():
         game_edits = edits_for(plan(planes), raw, planes, board)
         assert game_edits == edits_for(plan(worker_planes), worker_raw, worker_planes, board), name
-    print(f"opponent driver check passed at tick {result['tick']} with {len(held)} Held Cells: {sorted(held)}")
+    print(f"opponent driver check passed: {len(held)} Held Cells at tick {first['tick']} where agent control "
+          f"reports them, and the same view and edits as the worker at tick {later['tick']} with "
+          f"{len(ground_cells(later))} Held Cells")
 
 
 if __name__ == "__main__":

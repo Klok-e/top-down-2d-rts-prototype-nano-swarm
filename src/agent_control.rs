@@ -31,10 +31,10 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot,
-        NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
-        Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves,
-        claimed_cells, is_gathered, pending_cells,
+        DefenderRoles, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand,
+        ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
+        WaveMember, Waves, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1269,18 +1269,10 @@ fn collect_agent_state(
             .zip(held_ground)
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
         let objective = objectives.and_then(|objectives| objectives.get(id));
-        let own = defenders.iter().filter(|(swarm, ..)| *swarm == id);
-        let garrison = own.clone().filter(|(_, _, post, _)| post.is_some()).count();
-        let wave = own
-            .clone()
-            .filter(|(_, _, post, out)| post.is_none() && *out)
-            .count();
-        let gathered = own
-            .clone()
-            .filter(|(_, position, post, out)| {
-                is_gathered(objective, post.as_ref(), *out, *position)
-            })
-            .count();
+        let mut roles = DefenderRoles::default();
+        for (_, position, post, out) in defenders.iter().filter(|(swarm, ..)| *swarm == id) {
+            roles.count(objective, post.as_ref(), *out, *position);
+        }
         let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
         serde_json::json!({
             "held_cells": held(false),
@@ -1295,10 +1287,10 @@ fn collect_agent_state(
             }),
             "muster_cell": objective.map(|objective| [objective.muster.x, objective.muster.y]),
             "defenders": {
-                "garrison": garrison,
-                "reserve": own.count() - garrison - wave,
-                "gathered": gathered,
-                "wave": wave,
+                "garrison": roles.garrison,
+                "reserve": roles.reserve,
+                "gathered": roles.gathered,
+                "wave": roles.wave,
             },
             "waves": {
                 "set_out": counts.set_out,

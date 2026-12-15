@@ -173,7 +173,7 @@ The swarm creates needed structures in matching intent paint. Production Facilit
 _Avoid_: Manual building placement, blueprint palette
 
 **Minimum Category Activation**:
-When an intent category has valid work and available eligible nanobots, the swarm should keep at least some work active in that category before letting normal scoring optimize the rest. This makes newly drawn valid intent visibly receive workers quickly without requiring direct unit control.
+When an intent category has valid work and available eligible nanobots, the swarm should keep at least some work active in that category before letting normal scoring optimize the rest. This makes newly drawn valid intent visibly receive workers quickly without requiring direct unit control. Planned Structures are the exception: they wait while their swarm has upkeep a Worker could take, as the Worker entry describes.
 _Avoid_: Manual assignment, hard quota, perfect allocation
 
 **Planned Structure**:
@@ -228,7 +228,7 @@ A specialization of nanobot with different capabilities or efficiency. The playe
 _Avoid_: Class, role, group role
 
 **Worker**:
-A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed.
+A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed. Upkeep comes before growth: a Worker goes to a Planned Structure only while its swarm has no structure due for Maintenance that lacks a Worker and no gathering it could take up to its Gather Quota. Work no Worker can take holds none back, so a swarm with no Source Stockpile yet, or with every Work Position taken, builds. Each Planned Structure a Worker can work on now asks for one Worker, however much work it has left.
 _Avoid_: Harvester, builder, gatherer
 
 **Hauler**:

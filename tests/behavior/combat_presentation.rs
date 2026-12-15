@@ -940,6 +940,47 @@ fn held_ground_core_shows_swarm_colour_while_buffed_and_dims_otherwise() {
 }
 
 #[test]
+fn from_middle_zoom_a_buffed_core_is_near_white_and_an_unbuffed_one_near_black() {
+    let mut app = presentation_app();
+    app.world_mut().spawn((
+        MainCamera,
+        Transform::default(),
+        Projection::Orthographic(OrthographicProjection {
+            scale: 4.0,
+            area: Rect::from_center_size(Vec2::ZERO, Vec2::splat(1000.0)),
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
+    let defender = common::spawn_defender_at(&mut app, Vec2::ZERO);
+    app.world_mut()
+        .entity_mut(defender)
+        .insert((SwarmMember::new(OPPONENT), HeldGroundBuff));
+    advance(&mut app, 10);
+
+    let luminance = |app: &App| {
+        let core = app
+            .world()
+            .resource::<ActiveCombatIndicators>()
+            .iter()
+            .find(|indicator| {
+                indicator.owner == defender && indicator.kind == CombatIndicatorKind::HeldGroundCore
+            })
+            .expect("a Defender has a held ground core at middle zoom")
+            .color
+            .to_linear();
+        0.2126 * core.red + 0.7152 * core.green + 0.0722 * core.blue
+    };
+    let buffed = luminance(&app);
+    app.world_mut()
+        .entity_mut(defender)
+        .remove::<HeldGroundBuff>();
+    advance(&mut app, 10);
+    let unbuffed = luminance(&app);
+    assert!(buffed > 0.6, "buffed core luminance {buffed}");
+    assert!(unbuffed < 0.05, "unbuffed core luminance {unbuffed}");
+}
+
+#[test]
 fn reduced_effects_keep_sparks_and_smoke_for_structures_below_half_health() {
     let mut app = presentation_app();
     let half_health = app

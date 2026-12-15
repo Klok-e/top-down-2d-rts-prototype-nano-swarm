@@ -10,9 +10,8 @@ use crate::intent::IntentGrid;
 use crate::nanobot::{
     ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, Objectives,
     OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
-    Waves, claimed_cells,
-    garrisons::{DefenderDemand, defender_population_demand},
-    gather_quota_system, haul_quota_system, production_facility_pick_target_system, wave_target,
+    Waves, garrisons::DefenderTargets, gather_quota_system, haul_quota_system,
+    production_facility_pick_target_system,
 };
 
 /// Desired population by swarm and Nanobot Type, derived from discrete useful
@@ -265,36 +264,21 @@ pub fn population_demand_system(
             NanobotType::Worker,
             gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
         );
-        let claimed = claimed_cells(&grid, swarm);
-        let held = ground.as_deref().map_or(0, |ground| {
-            claimed
-                .iter()
-                .filter(|&&cell| ground.is_held_by(cell, swarm))
-                .count()
-        });
-        let contested = objectives
+        let objective = objectives
             .as_deref()
-            .and_then(|objectives| objectives.get(swarm))
-            .is_some_and(|objective| objective.contested);
-        let wave_target = ground
-            .as_deref()
-            .filter(|_| contested)
-            .map_or(0, |ground| wave_target(&grid, ground, swarm, &tuning));
+            .and_then(|objectives| objectives.get(swarm));
         demand.add(
             swarm,
             NanobotType::Defender,
-            defender_population_demand(
-                DefenderDemand {
-                    garrisons_owed: held as u32,
-                    pending: (claimed.len() - held) as u32,
-                    wave_target,
-                    wave_members: waves
-                        .as_deref()
-                        .map_or(0, |waves| waves.living_members(swarm)),
-                    threats: territory.threat_count(swarm),
-                },
-                tuning.combat.garrison_size,
-            ),
+            DefenderTargets::of(
+                &grid,
+                ground.as_deref(),
+                objective,
+                waves.as_deref(),
+                swarm,
+                &tuning,
+            )
+            .demand(territory.threat_count(swarm)),
         );
     }
     // Work owned by a swarm missing from the territory snapshot.

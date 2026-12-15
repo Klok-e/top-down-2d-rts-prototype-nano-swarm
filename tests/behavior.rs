@@ -68,6 +68,8 @@ mod nanobot_death_cleanup;
 mod nanobot_presentation;
 #[path = "behavior/no_instant_spawning.rs"]
 mod no_instant_spawning;
+#[path = "behavior/objective_markers.rs"]
+mod objective_markers;
 #[path = "behavior/opponent_swarm.rs"]
 mod opponent_swarm;
 #[path = "behavior/outside_opponent.rs"]
@@ -106,6 +108,8 @@ mod tactical_overlay;
 mod terminal_logistics_priority;
 #[path = "behavior/territory_projection.rs"]
 mod territory_projection;
+#[path = "behavior/upkeep_before_growth.rs"]
+mod upkeep_before_growth;
 #[path = "behavior/world_space_nanobots.rs"]
 mod world_space_nanobots;
 #[path = "behavior/zone_brush_ui_capture.rs"]

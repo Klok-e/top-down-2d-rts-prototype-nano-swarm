@@ -192,8 +192,8 @@ fn assert_scene(world: &mut World) {
         2
     );
     for (label, warning) in [
-        ("Unpowered: 2 Facility", true),
-        ("Unpowered: 0 Facility", false),
+        ("Facilities without power: 2", true),
+        ("Facilities without power: 0", false),
     ] {
         let (_, color) = entries
             .iter()

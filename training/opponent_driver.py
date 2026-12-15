@@ -9,6 +9,7 @@ the game starts, and ends when the game closes.
 
 import argparse
 from dataclasses import dataclass
+import errno
 from pathlib import Path
 import sys
 import time
@@ -27,7 +28,11 @@ REQUEST_TIMEOUT = 60.0
 
 
 class GameClosed(Exception):
-    """The game stopped serving agent control."""
+    """No game reads the control FIFO: it is missing, or nobody holds it open."""
+
+
+class GameBusy(Exception):
+    """The game did not answer in time, as while it serves another client in its single slot."""
 
 
 @dataclass(frozen=True)
@@ -69,16 +74,24 @@ def served(result):
 
 
 class Driver:
-    def __init__(self, control, plan_name, swarm, log=print):
+    def __init__(self, control, plan_name, swarm, log=print, timeout=REQUEST_TIMEOUT):
         self.control, self.plan_name, self.swarm, self.log = control, plan_name, swarm, log
+        self.timeout = timeout
         self.plan = None
         self.session = self.tick = None
 
     def request(self, method, params=None):
         try:
-            return nano_swarm_control.request(self.control, REQUEST_TIMEOUT, method, params)
-        except (OSError, RuntimeError, TimeoutError) as error:
+            return nano_swarm_control.request(self.control, self.timeout, method, params)
+        except TimeoutError as error:
+            raise GameBusy(str(error)) from error
+        except OSError as error:
             raise GameClosed(str(error)) from error
+        except RuntimeError as error:
+            if isinstance(error.__cause__, OSError) and error.__cause__.errno == errno.ENXIO:
+                raise GameClosed(str(error)) from error
+            # The game closed this connection, perhaps as it exited; the next request tells.
+            raise GameBusy(str(error)) from error
 
     def wait(self, ticks):
         self.request("frame.wait", {"frames": 1, "fixed_ticks": ticks})
@@ -108,18 +121,15 @@ class Driver:
                 self.log(f"tick {self.tick}: {edit} refused: {response['error']['code']}")
         self.wait(AFTER_DECISION_TICKS)
 
-    def run(self, alive=lambda: True):
-        """Play until the game closes or `alive` turns false. A game that has not started yet is waited for."""
-        connected = False
-        while alive():
+    def run(self):
+        """Play until no game reads the control FIFO, waiting while the game serves another client."""
+        while True:
             try:
                 self.step()
-                connected = True
             except GameClosed:
-                if connected and not self.control.exists():
-                    return
-                # The game is starting, or serving another client.
-                time.sleep(0.5)
+                return
+            except GameBusy:
+                time.sleep(0.2)
 
 
 def main():

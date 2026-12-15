@@ -26,12 +26,19 @@ const HEALTH_DURATION: Duration = Duration::from_secs(2);
 pub(super) const ARC_RADIUS: f32 = 20.0;
 pub(super) const ARC_THICKNESS: f32 = 2.5;
 const CORE_RADIUS: f32 = 5.0;
+/// Radius of the core from middle zoom, where it fills the Defender's centre
+/// so that a crowd shows at a glance which Defenders are buffed.
+const MID_CORE_RADIUS: f32 = 9.0;
 const TILE_SIZE: usize = 44;
 const ATLAS_COLUMNS: usize = 16;
 const ATLAS_ROWS: usize = 8;
 const FULL_ARC_TILE: usize = ATLAS_COLUMNS * ATLAS_ROWS - 1;
 /// Swarm-colour brightness of the core of a Defender without the Held Ground buff.
 pub const DIM_CORE_BRIGHTNESS: f32 = 0.3;
+/// From middle zoom: how far a buffed core is lightened toward white, and
+/// the swarm-colour brightness of a core without the buff.
+pub const MID_BUFFED_CORE_WHITENESS: f32 = 0.6;
+pub const MID_DIM_CORE_BRIGHTNESS: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CombatIndicatorKind {
@@ -191,17 +198,25 @@ fn collect_indicators(
         }
 
         if *kind == NanobotType::Defender {
-            let strength = if buffed { 1.0 } else { DIM_CORE_BRIGHTNESS };
             let base = swarm_presentation_color(member.0).to_linear();
+            let scaled = |strength: f32| {
+                Color::linear_rgb(
+                    base.red * strength,
+                    base.green * strength,
+                    base.blue * strength,
+                )
+            };
+            let color = match (view.tier, buffed) {
+                (CombatZoomTier::Close, true) => scaled(1.0),
+                (CombatZoomTier::Close, false) => scaled(DIM_CORE_BRIGHTNESS),
+                (_, true) => Color::from(base.mix(&LinearRgba::WHITE, MID_BUFFED_CORE_WHITENESS)),
+                (_, false) => scaled(MID_DIM_CORE_BRIGHTNESS),
+            };
             indicators.0.push(CombatIndicator {
                 owner,
                 kind: CombatIndicatorKind::HeldGroundCore,
                 position,
-                color: Color::linear_rgb(
-                    base.red * strength,
-                    base.green * strength,
-                    base.blue * strength,
-                ),
+                color,
                 z,
             });
         }
@@ -272,7 +287,12 @@ fn extract_indicators(
         return;
     }
     let scaled_arcs = draw_scaled_health_arc(&view);
-    let core_scale = view.effect_size(Vec2::splat(2.0 * CORE_RADIUS)).x / (2.0 * CORE_RADIUS);
+    let core_radius = if view.tier == CombatZoomTier::Close {
+        CORE_RADIUS
+    } else {
+        MID_CORE_RADIUS
+    };
+    let core_scale = view.effect_size(Vec2::splat(2.0 * core_radius)).x / (2.0 * CORE_RADIUS);
     for (camera, render) in &cameras {
         queue_camera_sprite_anchor(&mut commands, camera, render);
         for indicator in indicators.iter() {
