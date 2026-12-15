@@ -232,7 +232,7 @@ pub fn defender_retreat_system(
         }
 
         if engaged {
-            if engagements.outnumbered(position, swarm, radius, tuning.combat.rout_ratio) {
+            if engagements.outnumbered(entity, radius, tuning.combat.rout_ratio) {
                 let ticks = understrength_ticks.entry(entity).or_default();
                 *ticks = ticks.saturating_add(1);
                 if *ticks >= tuning.combat.rout_confirm_ticks {

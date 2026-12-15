@@ -1,8 +1,8 @@
 use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
-        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, Root, SwarmId,
-        swarm_presentation_color,
+        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, Root, SwarmId, WaveMember,
+        swarm_presentation_color, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -26,6 +26,19 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
     }
     let scene = Scene::Skirmish;
     spawn_scene(app.world_mut(), scene, Variant::Standard);
+    // Both armies are out in Waves, so each acts on every hostile Nanobot in
+    // range and they fight to the end; their Muster Cell is the arena's.
+    let defenders = app
+        .world_mut()
+        .query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::nanobot::Nanobot>>()
+        .iter(app.world())
+        .collect::<Vec<_>>();
+    for defender in defenders {
+        app.world_mut().entity_mut(defender).insert(WaveMember {
+            muster: world_to_cell(scene.center()),
+            returning_to: None,
+        });
+    }
     let mut metrics = CombatMetrics::new(app.world_mut(), scene);
     app.update();
 

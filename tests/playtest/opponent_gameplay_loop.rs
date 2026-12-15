@@ -329,9 +329,14 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     common::spawn_home_facility(&mut app, opponent);
     let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
     let intruder = common::spawn_defender_at(&mut app, home + Vec2::X * 160.0);
-    app.world_mut()
-        .entity_mut(intruder)
-        .insert(SwarmMember::new(opponent_id));
+    // Out in a Wave, the intruder acts on the Worker on ground it does not hold.
+    app.world_mut().entity_mut(intruder).insert((
+        SwarmMember::new(opponent_id),
+        top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
+            muster: IVec2::ZERO,
+            returning_to: None,
+        },
+    ));
     let mut producing = ProductionFacility::new();
     producing.current_target = Some(NanobotType::Hauler);
     let facility = app

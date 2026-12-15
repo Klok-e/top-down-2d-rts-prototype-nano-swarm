@@ -91,6 +91,16 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
     worker
 }
 
+/// Send `defender` out in a Wave, so it acts on every hostile Nanobot in range.
+fn out_in_a_wave(app: &mut App, defender: Entity) {
+    app.world_mut().entity_mut(defender).insert(
+        top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
+            muster: IVec2::new(-5, -5),
+            returning_to: None,
+        },
+    );
+}
+
 fn first_hit(app: &mut App, defender: Entity, target: Entity, target_attack: bool) -> u32 {
     let before = app.world().get::<Health>(target).unwrap().current;
     if target_attack {
@@ -106,6 +116,7 @@ fn defender_attack_on_worker(app: &mut App, cell: IVec2) -> u32 {
     let center = common::cell_world_center(cell);
     let defender = spawn_defender(app, center, SwarmId::PLAYER);
     let worker = hostile_worker(app, center + Vec2::X * 80.0);
+    out_in_a_wave(app, defender);
     first_hit(app, defender, worker, true)
 }
 
@@ -113,6 +124,7 @@ fn hostile_defender_attack(app: &mut App, cell: IVec2) -> u32 {
     let center = common::cell_world_center(cell);
     let target = spawn_defender(app, center, SwarmId::PLAYER);
     let attacker = spawn_defender(app, center + Vec2::X * 80.0, OPPONENT);
+    out_in_a_wave(app, attacker);
     first_hit(app, attacker, target, true)
 }
 
@@ -138,6 +150,7 @@ fn the_opponents_defender_gets_the_buff_on_its_own_live_ground() {
     let center = common::cell_world_center(LIVE);
     let defender = spawn_defender(&mut ground.app, center, OPPONENT);
     let worker = common::spawn_worker_at(&mut ground.app, center + Vec2::X * 80.0);
+    out_in_a_wave(&mut ground.app, defender);
     assert_eq!(first_hit(&mut ground.app, defender, worker, true), 26);
     assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_none());
 }
@@ -178,6 +191,7 @@ fn the_buff_ends_when_a_defender_leaves_live_ground() {
         &mut ground.app,
         Vec2::new(boundary + 144.0, common::cell_world_center(HOME).y),
     );
+    out_in_a_wave(&mut ground.app, defender);
     assert_eq!(first_hit(&mut ground.app, defender, worker, true), 26);
     assert!(ground.app.world().get::<HeldGroundBuff>(defender).is_none());
 }
