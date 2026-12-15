@@ -137,10 +137,10 @@ layout!(
     }
 );
 
-/// Planes the game no longer encodes that a model may still read, as zeros:
-/// the Charger and Charge inputs of Chargers, which held ground replaced.
+/// Planes a model may read that the game does not encode, fed as zeros: the
+/// Charger and Charge inputs, which no game structure has.
 pub const RETIRED_PLANES: &[&str] = &["OwnCharger", "OwnCharge", "HostileCharger", "HostileCharge"];
-/// Scalars the game no longer encodes that a model may still read, as zeros.
+/// Scalars a model may read that the game does not encode, fed as zeros.
 pub const RETIRED_SCALARS: &[&str] = &[
     "OwnCharge",
     "OwnChargers",

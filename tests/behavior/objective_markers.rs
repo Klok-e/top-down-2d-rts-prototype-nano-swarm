@@ -151,3 +151,19 @@ fn marker_entities(app: &mut App) -> Vec<Entity> {
     entities.sort_unstable();
     entities
 }
+
+#[test]
+fn markers_beyond_the_startup_slots_spawn_no_entities() {
+    let mut app = marker_app(None);
+    let entities = app.world().entities().len();
+    app.world_mut()
+        .resource_mut::<Objectives>()
+        .set(SwarmId(2), Some(objective(IVec2::new(14, 3), false)));
+    app.update();
+    assert_eq!(
+        app.world().entities().len(),
+        entities,
+        "a third swarm's markers must not spawn entities during a match"
+    );
+    assert_eq!(markers(&mut app).len(), 4, "the startup slots stay in use");
+}

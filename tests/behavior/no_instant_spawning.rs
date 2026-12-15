@@ -5,7 +5,7 @@
 //! Structure lifecycle. Scenario seed structures may still spawn
 //! completed at startup, but paint and demand alone must never
 //! produce a completed structure (Stockpile, ProductionFacility,
-//! or the legacy `BuildSite`).
+//! or a `BuildSite`).
 //!
 //! Each test isolates one demand source -- Gather paint, Build
 //! paint, and production demand -- and asserts that no completed

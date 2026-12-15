@@ -156,18 +156,10 @@ impl TerritorySnapshot {
 
     /// Whether an existing claim may continue pursuing a target in `cell`.
     pub fn pursuit_claim_is_spatially_valid(&self, swarm: SwarmId, cell: IVec2) -> bool {
-        let Some(territory) = self.by_swarm.get(&swarm) else {
-            return false;
-        };
         (-1..=1).any(|dy| {
             (-1..=1).any(|dx| {
-                let nearby = cell + IVec2::new(dx, dy);
-                territory
-                    .regions
-                    .get(&AllocationRegion::for_cell(nearby))
-                    .is_some_and(|region| {
-                        pursuit_claim_is_spatially_valid(cell, region.held_cells.as_slice())
-                    })
+                let region = AllocationRegion::for_cell(cell + IVec2::new(dx, dy));
+                pursuit_claim_is_spatially_valid(cell, self.held_cells_in_region(swarm, region))
             })
         })
     }

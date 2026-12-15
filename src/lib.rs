@@ -245,21 +245,14 @@ fn build_app_with_logging(
         // hauler systems wait for is the same one the gather chain
         // uses, so they only need to run after the movement step.
         .add_plugins(nanobot::HaulPlugin)
-        // The legacy `BuildPlugin` (issue #10's `BuildSite` /
-        // `Structure` auto-creation) is intentionally NOT
-        // registered. Every demand-driven support structure
-        // lives on the `PlannedStructurePlugin` lifecycle. Issue #29
-        // removed the remaining "spontaneous Build-paint
-        // spawn" path -- a Build cell now plans a Sink
-        // Stockpile through the planned-structure chain,
-        // and never spawns a legacy `BuildSite`. The
-        // `BuildSite` and `BuildPlugin` types still exist
-        // in the codebase for the unit tests in
-        // `src/nanobot/build.rs`; the `Structure` type
-        // also stays because the maintenance test fixtures
-        // spawn `Structure` entities directly to drive the
-        // maintenance chain. No production system
-        // auto-spawns any of them.
+        // `BuildPlugin` (`BuildSite` / `Structure` auto-creation) is
+        // not registered: every demand-driven support structure lives
+        // on the `PlannedStructurePlugin` lifecycle, and a Build cell
+        // plans a Sink Stockpile through it rather than spawning a
+        // `BuildSite`. `BuildSite` and `BuildPlugin` serve the unit
+        // tests in `src/nanobot/build.rs`, and the maintenance test
+        // fixtures spawn `Structure` entities directly. No production
+        // system auto-spawns any of them.
         .add_plugins(PlannedStructurePlugin)
         // MaintenancePlugin chains after planned-structure work so maintenance
         // can reset condition before degradation. Completed Stockpiles,

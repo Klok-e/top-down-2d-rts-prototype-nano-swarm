@@ -83,10 +83,11 @@ fn default_headless_app() -> App {
 
 #[test]
 fn authored_default_scenario_keeps_separated_economies_operational() {
+    use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
     use top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility;
     use top_down_2d_rts_prototype_nano_swarm::scenario::{
-        OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL, PLAYER_BUILD_FLANK_CELL, PLAYER_DEPOSIT_CELL,
-        PLAYER_LINK_CELL, STARTING_DEPOSIT_AMOUNT,
+        OPPONENT_DEPOSIT_CELL, PLAYER_BUILD_FLANK_CELL, PLAYER_DEPOSIT_CELL,
+        STARTING_DEPOSIT_AMOUNT,
     };
     let mut app = default_headless_app();
     let (_, tuning) = TuningStore::load(TuningStore::default_path())
@@ -789,11 +790,12 @@ fn each_swarm_starts_with_a_full_root_powering_its_home_facility() {
 
 #[test]
 fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input() {
+    use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{Filament, HeldGround, Objectives},
         scenario::{
-            OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL,
-            PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, PLAYER_LINK_CELL,
+            OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL,
+            PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL,
         },
     };
     let mut app = default_headless_app();

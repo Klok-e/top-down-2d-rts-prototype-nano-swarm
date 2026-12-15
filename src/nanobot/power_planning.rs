@@ -179,10 +179,10 @@ impl CellMap<'_> {
 
     /// Cost of a path through `cell`, or `None` when `rule` forbids it.
     fn step_cost(&self, rule: &PathRule, cell: IVec2) -> Option<u32> {
-        let stands_in = stands_in(cell);
+        let intent_cell = stands_in(cell);
         if self.own_lines.contains(&cell) {
-            (rule.reuse)(stands_in).then_some(0)
-        } else if (rule.new)(stands_in) && self.open(cell) {
+            (rule.reuse)(intent_cell).then_some(0)
+        } else if (rule.new)(intent_cell) && self.open(cell) {
             Some(1)
         } else {
             None
