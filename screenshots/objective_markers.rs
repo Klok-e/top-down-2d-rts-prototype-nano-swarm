@@ -145,12 +145,14 @@ fn claim_east(world: &mut World) {
     }
 }
 
-/// Opponent Defenders stand in the player's Objective, which is published
-/// contested at once rather than at the next planning review.
+/// Five Opponent Defenders stand in the player's Objective, which is
+/// published contested at once rather than at the next planning review. At
+/// `wave_odds` 2.0 they ask for ten, which the eleven gathered meet at once,
+/// before the player's Filaments grow into the cell they stand in.
 fn contest_the_objective(world: &mut World) {
     let mut objective = objective(world).expect("an Objective");
     let centre = get_world_from_zone(objective.cell);
-    for index in 0..6 {
+    for index in 0..5 {
         let offset = Vec2::new((index % 3) as f32 - 1.0, (index / 3) as f32 - 0.5) * 60.0;
         spawn_defender(world, OPPONENT, centre + offset + Vec2::new(90.0, 60.0));
     }

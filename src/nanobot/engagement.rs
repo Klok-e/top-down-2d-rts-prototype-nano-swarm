@@ -1,9 +1,10 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health, HeldGround,
-    HeldGroundBuff, Nanobot, NanobotType, SwarmId, SwarmMember, WaveMember, Waves,
-    acts_on::{Actor, Hostile, acts_on},
+    ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, GarrisonPost, Health,
+    HeldGround, HeldGroundBuff, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, WaveMember,
+    Waves,
+    acts_on::{Actor, Hostile, acts_on, is_mustering},
     combat::combat_hash,
     combat_key, defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
@@ -73,20 +74,23 @@ impl DefenderEngagements {
         self.contacts.remove(&entity);
     }
 
-    /// Whether a hostile Defender that a Defender of `swarm` posted at
-    /// `position` would act on is within `radius` of it.
-    pub(super) fn hostile_near(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
-        let posted = Actor {
-            swarm,
-            wave: false,
-            objective: None,
-            answering: None,
-        };
+    /// `defender` as the rule of which hostiles a Defender acts on sees it,
+    /// as of the latest engagement pass; `None` without held ground or for
+    /// a Defender not indexed.
+    pub(super) fn actor(&self, defender: Entity) -> Option<Actor> {
+        let index = self.defenders.as_ref()?;
+        let &place = self.places.get(&defender)?;
+        index.defenders()[place].actor
+    }
+
+    /// Whether a hostile Defender that `actor` would act on is within
+    /// `radius` of `position`; without held ground, any hostile Defender.
+    pub(super) fn hostile_near(&self, position: Vec2, actor: Actor, radius: f32) -> bool {
         self.defenders.as_ref().is_some_and(|defenders| {
-            defenders.any_hostile_where(position, swarm, radius, &|hostile| {
+            defenders.any_hostile_where(position, actor.swarm, radius, &|hostile| {
                 hostile
                     .hostile
-                    .is_none_or(|hostile| acts_on(posted, hostile))
+                    .is_none_or(|hostile| acts_on(actor, hostile))
             })
         })
     }
@@ -205,11 +209,19 @@ pub fn defender_engagement_system(
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
             Option<&CombatIdentity>,
-            (Option<&WaveMember>, Option<&DefenderResponse>),
+            (
+                Option<&WaveMember>,
+                Option<&DefenderResponse>,
+                Has<GarrisonPost>,
+            ),
         ),
         With<Nanobot>,
     >,
-    (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
+    (ground, waves, objectives): (
+        Option<Res<HeldGround>>,
+        Option<Res<Waves>>,
+        Option<Res<Objectives>>,
+    ),
     mut engagements: ResMut<DefenderEngagements>,
     tuning: Res<Tuning>,
     time: Res<Time<Fixed>>,
@@ -231,10 +243,12 @@ pub fn defender_engagement_system(
                 evacuating,
                 routing,
                 identity,
-                (wave, response),
+                (wave, response, posted),
             )| {
                 let position = transform.translation.truncate();
                 let cell = world_to_cell(position);
+                let mustering =
+                    is_mustering(objectives.as_deref(), member.0, posted, wave.is_some());
                 let (actor, hostile) = ground.as_deref().map_or((None, None), |ground| {
                     let actor = Actor {
                         swarm: member.0,
@@ -244,6 +258,7 @@ pub fn defender_engagement_system(
                             .and_then(|waves| waves.out(member.0))
                             .map(|wave| wave.objective),
                         answering: response.map(|response| response.target),
+                        mustering,
                     };
                     let hostile = Hostile {
                         entity,
@@ -251,6 +266,7 @@ pub fn defender_engagement_system(
                         holder: ground.holder(cell),
                         structure: false,
                         wave_defender: wave.is_some(),
+                        mustering,
                     };
                     (Some(actor), Some(hostile))
                 });

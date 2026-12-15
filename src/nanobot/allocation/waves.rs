@@ -20,8 +20,8 @@ use crate::{
     intent::IntentGrid,
     nanobot::{
         CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
-        NanobotType, Objective, Objectives, SwarmId, SwarmMember, combat_key, pending_cells,
-        world_to_cell,
+        NanobotType, Objective, Objectives, SwarmId, SwarmMember, claims::DefendersByCell,
+        combat_key, pending_cells, world_to_cell,
     },
     tuning::{Tuning, elapsed_fixed_ticks},
 };
@@ -139,8 +139,8 @@ pub struct WaveNeeds {
 }
 
 impl WaveNeeds {
-    /// The needs of a Wave with `wave_target`, against `hostile_defenders`
-    /// standing in its Objective: the odds are `wave_odds` times them,
+    /// The needs of a Wave with `wave_target`, against the
+    /// `hostile_defenders` it weighs: the odds are `wave_odds` times them,
     /// rounded up.
     pub fn of(wave_target: u32, hostile_defenders: u32, tuning: &Tuning) -> Self {
         let combat = &tuning.combat;
@@ -209,6 +209,31 @@ fn return_cell(
                 cell.x,
             )
         })
+}
+
+/// Weigh every Objective as it stands now, whether contested and its hostile
+/// Defenders, before Defender demand, the review of posts and the Wave rule
+/// read it.
+pub(super) fn weigh_objectives_system(
+    objectives: Option<ResMut<Objectives>>,
+    ground: Option<Res<HeldGround>>,
+    defenders: Query<(&Transform, &NanobotType, &SwarmMember, Option<&Health>), With<Nanobot>>,
+) {
+    let Some(mut objectives) = objectives else {
+        return;
+    };
+    let mut standing = DefendersByCell::new();
+    for (transform, kind, member, health) in &defenders {
+        if *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0) {
+            *standing
+                .entry((world_to_cell(transform.translation.truncate()), member.0))
+                .or_default() += 1;
+        }
+    }
+    objectives.weigh(
+        &standing,
+        ground.as_deref().unwrap_or(&HeldGround::default()),
+    );
 }
 
 /// A living Defender out in a Wave.
@@ -447,6 +472,7 @@ mod tests {
     #[test]
     fn the_odds_round_up_from_their_decimal_product() {
         let mut tuning = Tuning::default();
+        tuning.combat.wave_odds = 1.5;
         let ready = |tuning: &Tuning, hostiles| WaveNeeds::of(1, hostiles, tuning).ready;
         assert_eq!(ready(&tuning, 3), 5, "4.5 rounds up");
         tuning.combat.wave_odds = 1.2;

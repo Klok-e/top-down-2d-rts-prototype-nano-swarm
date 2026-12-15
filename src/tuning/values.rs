@@ -189,7 +189,7 @@ tuning_schema! {
         wave_min: u32 = 12 => ("Smallest Wave target", "", 1.0, 1.0, 0.0, 1_000_000.0);
         wave_cap: u32 = 48 => ("Largest Wave", "", 1.0, 1.0, 0.0, 1_000_000.0);
         wave_ready_fraction: f32 = 0.75 => ("Gathered share that sets a Wave out", "%", 100.0, 5.0, 0.0, 1.0);
-        wave_odds: f32 = 1.5 => ("Wave odds over the Objective's hostile Defenders", "×", 1.0, 0.1, 0.0, 100.0);
+        wave_odds: f32 = 2.0 => ("Wave odds over the hostile Defenders a Wave weighs", "×", 1.0, 0.1, 0.0, 100.0);
         objective_retry_ticks: u32 = 3600 => ("Objective retry after a failed Wave", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
     }
     => ignore [] => added [garrison_size, garrison_review_ticks, garrison_floor, wave_min, wave_cap, wave_ready_fraction, wave_odds, objective_retry_ticks]

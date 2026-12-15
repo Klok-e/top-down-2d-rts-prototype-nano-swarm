@@ -50,6 +50,8 @@ fn scene_with(enemy_cells: &[IVec2], claimed: &[IVec2], combat: bool) -> Scene {
         app.add_plugins(CombatPlugin);
     }
     tuning(&mut app).combat.garrison_review_ticks = u32::MAX;
+    // The odds these tests count out; the shipped odds have their own test.
+    tuning(&mut app).combat.wave_odds = 1.5;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent_swarm = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
     let enemy = *app.world().get::<SwarmId>(opponent_swarm).unwrap();
@@ -815,13 +817,18 @@ fn until_contested(app: &mut App, contested: bool, ticks: usize) {
 #[test]
 fn a_contested_objective_that_turns_clear_keeps_the_defenders_drawn_for_it() {
     let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
-    tuning(&mut app).combat.wave_min = 4;
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        // No Wave sets out with the three drawn into the Muster Cell.
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
     let intruder =
         common::spawn_stationary_defender_at(&mut app, common::cell_world_center(OBJECTIVE), enemy);
     until_contested(&mut app, true, 600);
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [3, 3, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 3, 1]);
     assert_eq!(reserve(&mut app).len(), 4);
 
     app.world_mut().despawn(intruder);
@@ -834,7 +841,7 @@ fn a_contested_objective_that_turns_clear_keeps_the_defenders_drawn_for_it() {
     );
     assert_eq!(
         garrison_counts(&mut app),
-        [3, 3, 2],
+        [4, 3, 1],
         "a clear Objective returns nothing to the Garrisons"
     );
     assert_eq!(reserve(&mut app).len(), 4);
@@ -881,7 +888,11 @@ fn a_defender_in_a_rout_is_not_gathered() {
     // in its south-east corner, beyond the rout radius.
     let corner = common::cell_world_center(MUSTER) + Vec2::splat(200.0) * Vec2::new(-1.0, 1.0);
     let routed = common::spawn_stationary_defender_at(&mut app, corner, SwarmId::PLAYER);
-    rout(&mut app, routed, enemy);
+    // The hostiles leave once it routs, so they are no odds against the Wave;
+    // the Rout lasts its minimum time.
+    for hostile in rout(&mut app, routed, enemy) {
+        app.world_mut().despawn(hostile);
+    }
     let far = common::cell_world_center(MUSTER) + Vec2::splat(200.0) * Vec2::new(1.0, -1.0);
     let others = (0..3)
         .map(|index| {
@@ -1193,7 +1204,7 @@ fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_w
     // The Reserve draws its six from the Garrisons.
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 1, 1]);
     assert_eq!(reserve(&mut app).len(), 6);
 
     hostiles_in(&mut app, enemy, OBJECTIVE, 44);
@@ -1306,7 +1317,7 @@ fn a_reserve_the_odds_drew_keeps_its_defenders_while_the_objective_is_clear() {
     let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 4);
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 1, 1]);
     let drawn = posts(&mut app);
     for hostile in hostiles {
         app.world_mut().despawn(hostile);
@@ -1366,4 +1377,311 @@ fn the_wave_target_stops_at_wave_cap() {
     app.update();
     assert_eq!(out(&mut app).len(), 8);
     assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 8);
+}
+
+/// A swarm that out of every pair of its Reserve Defenders holds `count`
+/// mobile ones gathered in `cell`.
+fn mobile_in(app: &mut App, swarm: SwarmId, cell: IVec2, count: usize) -> Vec<Entity> {
+    (0..count)
+        .map(|index| {
+            let offset = Vec2::new((index % 5) as f32 * 30.0 - 60.0, (index / 5) as f32 * 30.0);
+            let defender = common::spawn_defender_at(app, common::cell_world_center(cell) + offset);
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(SwarmMember::new(swarm));
+            defender
+        })
+        .collect()
+}
+
+/// The opponent's Root stands in FAR and its Filaments reach OBJECTIVE; it
+/// claims MUSTER, so each swarm's Objective is the other's Muster Cell.
+fn facing_reserves() -> (Scene, IVec2) {
+    const FAR: IVec2 = IVec2::new(4, 1);
+    let mut scene = scene_with(&[FAR, OBJECTIVE], &[OBJECTIVE], true);
+    {
+        let mut tuning = tuning(&mut scene.app);
+        // A ready count of at least twelve, so no Reserve sets out before
+        // the odds count the other.
+        tuning.combat.wave_min = 12;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    common::claim_cells(&mut scene.app, scene.enemy, [FAR, OBJECTIVE, MUSTER]);
+    advance(&mut scene.app, 12);
+    (scene, FAR)
+}
+
+#[test]
+fn two_facing_reserves_fight_and_the_larger_ones_wave_takes_its_objective() {
+    let (scene, _) = facing_reserves();
+    let Scene { mut app, enemy, .. } = scene;
+    let theirs = mobile_in(&mut app, enemy, OBJECTIVE, 12);
+    let ours = mobile_in(&mut app, SwarmId::PLAYER, MUSTER, 17);
+    advance(&mut app, 12);
+    let objectives = app.world().resource::<Objectives>();
+    assert_eq!(
+        objectives.get(enemy).map(|objective| objective.muster),
+        Some(OBJECTIVE)
+    );
+    assert_eq!(objective(&app), Some(OBJECTIVE));
+    assert!(
+        out(&mut app).is_empty(),
+        "seventeen against twelve wait for eighteen"
+    );
+
+    let mut set_out = None;
+    for tick in 0..10_800 {
+        app.update();
+        if set_out.is_none() && waves(&app).counts(SwarmId::PLAYER).set_out > 0 {
+            set_out = Some(tick);
+        }
+        if !app
+            .world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, enemy)
+        {
+            break;
+        }
+    }
+    let lost = |defenders: &[Entity]| {
+        defenders
+            .iter()
+            .filter(|defender| {
+                app.world()
+                    .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(**defender)
+                    .is_none_or(|health| health.current < health.max)
+            })
+            .count()
+    };
+    assert!(
+        lost(&theirs) > 0 && lost(&ours) > 0,
+        "the two Reserves fought: both took damage"
+    );
+    assert!(set_out.is_some(), "the larger Reserve's Wave set out");
+    assert!(
+        !app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, enemy),
+        "and cleared the opponent from its Objective"
+    );
+}
+
+#[test]
+fn a_wave_weighs_a_hostile_reserve_beside_its_objective() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    // A Garrison of four in the Objective, and six more in the cell beside it.
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::Y, 6);
+    assert_eq!(hostile_defenders(&app), 10);
+    stationary_in(&mut app, MUSTER, 6);
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "six, the odds against the Garrison alone, wait"
+    );
+    stationary_in(&mut app, MUSTER, 9);
+    app.update();
+    assert_eq!(
+        out(&mut app).len(),
+        15,
+        "fifteen, the odds against both, set out"
+    );
+}
+
+#[test]
+fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    app.add_plugins(PopulationDemandPlugin);
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    let demand = |app: &App| {
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
+    };
+    assert_eq!(demand(&app), 12 + 6);
+    // Four more arrive just after a review and well before the next.
+    for index in 0..4 {
+        common::spawn_stationary_defender_at(
+            &mut app,
+            common::cell_world_center(OBJECTIVE + IVec2::Y) + Vec2::X * (index as f32 * 24.0),
+            enemy,
+        );
+    }
+    stationary_in(&mut app, MUSTER, 6);
+    app.update();
+    assert_eq!(hostile_defenders(&app), 8);
+    assert_eq!(
+        demand(&app),
+        12 + 12,
+        "the Reserve target is the odds against eight"
+    );
+    assert!(out(&mut app).is_empty(), "six, the odds against four, wait");
+}
+
+/// Rock over all of MUSTER but a strip 100 units tall along its south edge,
+/// a fifth of its ground, which the Filament from MIDDLE still crosses.
+fn rocky_muster(app: &mut App) {
+    let strip = 100.0;
+    common::spawn_rock_rectangle(
+        app,
+        common::cell_world_center(MUSTER) + Vec2::Y * (strip / 2.0),
+        Vec2::new(256.0, (512.0 - strip) / 2.0),
+    );
+    advance(app, 12);
+}
+
+fn muster(app: &App) -> Option<IVec2> {
+    app.world()
+        .resource::<Objectives>()
+        .get(SwarmId::PLAYER)
+        .map(|objective| objective.muster)
+}
+
+#[test]
+fn of_two_cells_beside_the_objective_the_one_with_room_is_the_muster_cell() {
+    let Scene {
+        mut app,
+        mut player,
+        ..
+    } = one_enemy_cell();
+    // The player also holds (3, 2), beside OBJECTIVE but farther from the
+    // Root than MUSTER.
+    let open = OBJECTIVE + IVec2::Y;
+    player.extend(&mut app, MUSTER, MUSTER + IVec2::Y);
+    player.extend(&mut app, MUSTER + IVec2::Y, open);
+    advance(&mut app, 12);
+    assert_eq!(muster(&app), Some(MUSTER), "the nearer, with both open");
+    rocky_muster(&mut app);
+    assert_eq!(objective(&app), Some(OBJECTIVE));
+    assert_eq!(muster(&app), Some(open), "the one with room");
+}
+
+#[test]
+fn a_reserve_crowded_out_of_a_rocky_muster_cell_still_gathers_and_sets_out() {
+    let Scene { mut app, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    rocky_muster(&mut app);
+    assert_eq!(muster(&app), Some(MUSTER), "the only cell beside OBJECTIVE");
+    let edge = common::cell_world_center(MUSTER) - Vec2::new(256.0, 200.0);
+    let beside = |app: &mut App, dy: f32| {
+        common::spawn_stationary_defender_at(app, edge + Vec2::new(-60.0, dy), SwarmId::PLAYER)
+    };
+    // Three stand in MIDDLE just west of MUSTER's edge, and one just inside
+    // OBJECTIVE, east of it, which is no gathering ground.
+    for dy in [0.0, 30.0, 60.0] {
+        beside(&mut app, dy);
+    }
+    common::spawn_stationary_defender_at(
+        &mut app,
+        edge + Vec2::new(512.0 + 40.0, 0.0),
+        SwarmId::PLAYER,
+    );
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "three gathered of the four the Wave needs"
+    );
+    beside(&mut app, 90.0);
+    app.update();
+    assert_eq!(
+        out(&mut app).len(),
+        4,
+        "four gathered beside MUSTER set out"
+    );
+}
+
+#[test]
+fn a_wave_at_exactly_the_shipped_odds_takes_a_garrisoned_cell_unbroken() {
+    // The opponent's Root stands in FAR, beyond OBJECTIVE.
+    let Scene {
+        mut app,
+        mut player,
+        enemy,
+        ..
+    } = scene_with(&[IVec2::new(4, 1), OBJECTIVE], &[OBJECTIVE], true);
+    let (_, shipped) = top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::load(
+        top_down_2d_rts_prototype_nano_swarm::tuning::TuningStore::default_path(),
+    )
+    .expect("the shipped balance");
+    let odds = shipped.combat.wave_odds;
+    *tuning(&mut app) = shipped;
+    // Posts stay as placed, and the fallen leave the field.
+    tuning(&mut app).combat.garrison_review_ticks = u32::MAX;
+    app.add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    common::claim_cells(&mut app, enemy, [OBJECTIVE]);
+    // A Garrison of eight on its own ground, free to engage and rout.
+    for index in 0..8 {
+        let defender = common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(OBJECTIVE)
+                + Vec2::new((index % 4) as f32 * 30.0 - 45.0, (index / 4) as f32 * 30.0),
+        );
+        app.world_mut()
+            .entity_mut(defender)
+            .insert((SwarmMember(enemy), GarrisonPost { cell: OBJECTIVE }));
+    }
+    advance(&mut app, 12);
+    let ready = (8.0 * odds).ceil() as usize;
+    assert!(ready > 9, "the odds, not wave_min, set the Wave's size");
+    for index in 0..ready {
+        common::spawn_defender_at(
+            &mut app,
+            common::cell_world_center(MUSTER)
+                + Vec2::new((index % 6) as f32 * 30.0 - 75.0, (index / 6) as f32 * 30.0),
+        );
+    }
+    let held_by = |app: &App, swarm| {
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .is_held_by(OBJECTIVE, swarm)
+    };
+    let mut grown = false;
+    for _ in 0..10_800 {
+        app.update();
+        let counts = waves(&app).counts(SwarmId::PLAYER);
+        if counts.broken > 0 || counts.completed > 0 {
+            break;
+        }
+        // Once the Wave has cut the opponent's hold, the player's Workers
+        // would grow a Filament into the cell.
+        if !grown && counts.set_out > 0 && !held_by(&app, enemy) {
+            player.extend(&mut app, MUSTER, OBJECTIVE);
+            grown = true;
+        }
+    }
+    let counts = waves(&app).counts(SwarmId::PLAYER);
+    assert_eq!(
+        (counts.set_out, counts.broken, counts.completed),
+        (1, 0, 1),
+        "a Wave of {ready}, the odds of {odds} against eight, took its cell unbroken"
+    );
+}
+
+#[test]
+fn a_wave_weighs_the_hostile_defenders_two_cells_from_its_objective_and_no_farther() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    // A home's Garrison two cells off answers a Wave in the Objective within
+    // seconds; one three cells off is farther than a fight lasts.
+    hostiles_in(&mut app, enemy, OBJECTIVE, 2);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(-1, 2), 3);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(2, -2), 4);
+    hostiles_in(&mut app, enemy, OBJECTIVE + IVec2::new(3, 0), 5);
+    assert_eq!(hostile_defenders(&app), 2 + 3 + 4);
 }

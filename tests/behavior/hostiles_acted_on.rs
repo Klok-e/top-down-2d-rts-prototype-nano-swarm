@@ -382,7 +382,108 @@ fn a_garrison_beside_a_hostile_reserve_gathered_in_its_muster_cell_does_not_rout
     );
     advance(&mut app, 270);
     assert!(app.world().get::<DefenderRout>(own).is_none());
-    assert_eq!(health(&app, own), 30);
+    assert_eq!(
+        health(&app, own),
+        30,
+        "the mustering Reserve does not fire on it"
+    );
+    for defender in reserve {
+        assert_eq!(
+            health(&app, defender),
+            100,
+            "nor does the Garrison fire on it"
+        );
+    }
+}
+
+/// The player's Objective is ACROSS, contested by the opponent's hold, so
+/// its Reserve musters in BORDER; no Wave sets out below twelve.
+fn player_mustering_for_across(app: &mut App) {
+    common::claim_cells(app, SwarmId::PLAYER, [ACROSS]);
+    advance(app, 12);
+    let objective = app
+        .world()
+        .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::Objectives>()
+        .get(SwarmId::PLAYER)
+        .expect("the player's Objective");
+    assert!(objective.contested);
+    assert_eq!((objective.cell, objective.muster), (ACROSS, BORDER));
+}
+
+#[test]
+fn a_mustering_reserve_leaves_the_garrison_worker_and_structure_in_its_objective_alone() {
+    let Border {
+        mut app,
+        enemy,
+        enemy_root,
+    } = border();
+    player_mustering_for_across(&mut app);
+    let reserve = [-30.0, 0.0, 30.0]
+        .map(|dy| defender(&mut app, at_border(-40.0) + Vec2::Y * dy, SwarmId::PLAYER));
+    let across = garrison(&mut app, at_border(40.0), enemy);
+    let worker = hostile_worker(&mut app, at_border(40.0) + Vec2::Y * 40.0, enemy);
+    let structure = common::spawn_structure_at(&mut app, at_border(60.0) - Vec2::Y * 40.0);
+    let opponent = app
+        .world()
+        .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm>(enemy_root)
+        .unwrap()
+        .0;
+    app.world_mut().entity_mut(structure).insert(
+        top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm(opponent),
+    );
+    let before = structure_health(&app, structure);
+    advance(&mut app, 300);
+    assert_eq!((health(&app, across), health(&app, worker)), (100, 100));
+    assert_eq!(structure_health(&app, structure), before);
+    for defender in reserve {
+        assert_eq!(
+            health(&app, defender),
+            100,
+            "and the Garrison leaves it alone"
+        );
+    }
+}
+
+#[test]
+fn a_reserve_without_a_contested_objective_neither_acts_nor_is_acted_on() {
+    let Border { mut app, enemy, .. } = border();
+    // The opponent musters in ACROSS for BORDER; the player has no Objective.
+    common::claim_cells(&mut app, enemy, [ACROSS, BORDER]);
+    advance(&mut app, 12);
+    let ours = [-30.0, 0.0, 30.0]
+        .map(|dy| defender(&mut app, at_border(-40.0) + Vec2::Y * dy, SwarmId::PLAYER));
+    let theirs =
+        [-30.0, 0.0, 30.0].map(|dy| defender(&mut app, at_border(40.0) + Vec2::Y * dy, enemy));
+    advance(&mut app, 120);
+    // A clear Objective, a free cell beside BORDER, is no contest either.
+    common::claim_cells(&mut app, SwarmId::PLAYER, [BORDER + IVec2::Y]);
+    advance(&mut app, 180);
+    assert!(
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::Objectives>()
+            .get(SwarmId::PLAYER)
+            .is_some_and(|objective| !objective.contested)
+    );
+    for defender in ours.into_iter().chain(theirs) {
+        assert_eq!(health(&app, defender), 100);
+    }
+}
+
+#[test]
+fn two_mustering_reserves_out_of_reach_of_each_other_stay_at_rest() {
+    let Border { mut app, enemy, .. } = border();
+    player_mustering_for_across(&mut app);
+    common::claim_cells(&mut app, enemy, [ACROSS, BORDER]);
+    advance(&mut app, 12);
+    // Each Reserve at the far side of its Muster Cell, 600 units apart.
+    let ours = [-30.0, 0.0, 30.0]
+        .map(|dy| defender(&mut app, at_border(-300.0) + Vec2::Y * dy, SwarmId::PLAYER));
+    let theirs =
+        [-30.0, 0.0, 30.0].map(|dy| defender(&mut app, at_border(300.0) + Vec2::Y * dy, enemy));
+    advance(&mut app, 300);
+    for defender in ours.into_iter().chain(theirs) {
+        assert_eq!(health(&app, defender), 100);
+    }
 }
 
 #[test]
@@ -417,5 +518,87 @@ fn a_rout_ends_beside_a_hostile_garrison_across_the_border() {
     assert!(
         app.world().get::<DefenderRout>(own).is_none(),
         "a hostile it does not act on keeps no Rout going"
+    );
+}
+
+/// Each swarm musters for the other's border cell: the player in BORDER for
+/// ACROSS, the opponent in ACROSS for BORDER.
+fn both_mustering(app: &mut App, enemy: SwarmId) {
+    player_mustering_for_across(app);
+    common::claim_cells(app, enemy, [ACROSS, BORDER]);
+    advance(app, 12);
+}
+
+#[test]
+fn a_hostile_mustering_reserve_routs_a_mustering_defender_to_a_cell_clear_of_it() {
+    let Border { mut app, enemy, .. } = border();
+    app.world_mut().resource_mut::<Tuning>().combat.rout_radius = 400.0;
+    both_mustering(&mut app, enemy);
+    let own = defender(&mut app, at_border(-60.0), SwarmId::PLAYER);
+    app.world_mut().get_mut::<Health>(own).unwrap().current = 30;
+    for dy in [-45.0, -15.0, 15.0, 45.0] {
+        defender(&mut app, at_border(60.0) + Vec2::Y * dy, enemy);
+    }
+    let mut rout = None;
+    for _ in 0..300 {
+        app.update();
+        if let Some(found) = app.world().get::<DefenderRout>(own) {
+            rout = Some(found.cell);
+            break;
+        }
+    }
+    let rout = rout.expect("the hostile mustering Reserve counts toward its Rout");
+    assert_eq!(
+        rout, MIDDLE,
+        "it routs past BORDER, beside the hostile mustering Reserve"
+    );
+}
+
+#[test]
+fn a_fight_between_two_reserves_stops_on_both_sides_once_one_objective_ends() {
+    let Border { mut app, enemy, .. } = border();
+    both_mustering(&mut app, enemy);
+    let ours = [-30.0, 0.0, 30.0]
+        .map(|dy| defender(&mut app, at_border(-60.0) + Vec2::Y * dy, SwarmId::PLAYER));
+    let theirs =
+        [-30.0, 0.0, 30.0].map(|dy| defender(&mut app, at_border(60.0) + Vec2::Y * dy, enemy));
+    let all = ours.into_iter().chain(theirs).collect::<Vec<_>>();
+    let healths = |app: &App| {
+        all.iter()
+            .map(|defender| health(app, *defender))
+            .collect::<Vec<_>>()
+    };
+    advance(&mut app, 60);
+    let hurt =
+        |side: &[Entity], app: &App| side.iter().any(|defender| health(app, *defender) < 100);
+    assert!(
+        hurt(&ours, &app) && hurt(&theirs, &app),
+        "the two Reserves fight"
+    );
+    // The player's Objective ends with its claim.
+    app.world_mut().resource_mut::<IntentGrid>().erase(
+        ACROSS,
+        top_down_2d_rts_prototype_nano_swarm::intent::IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
+    for _ in 0..30 {
+        app.update();
+        if app
+            .world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::Objectives>()
+            .get(SwarmId::PLAYER)
+            .is_none()
+        {
+            break;
+        }
+    }
+    // Shots already in flight land within a few ticks.
+    advance(&mut app, 30);
+    let after = healths(&app);
+    advance(&mut app, 300);
+    assert_eq!(
+        healths(&app),
+        after,
+        "neither side fires once the player's Reserve is not mustering"
     );
 }

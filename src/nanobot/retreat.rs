@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
@@ -6,7 +6,7 @@ use super::{
     ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderResponse,
     DirectMovementComponent, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm,
     PlannedStructure, RegionalLease, STOP_THRESHOLD, Structure, Swarm, SwarmId, SwarmMember,
-    combat_key, world_to_cell,
+    acts_on::Actor, combat_key, world_to_cell,
 };
 use crate::{
     ZONE_BLOCK_SIZE,
@@ -54,15 +54,17 @@ impl DefenderRout {
 }
 
 impl DefenderEngagements {
-    pub(crate) fn safe_rout_cell(&self, swarm: SwarmId, cell: IVec2, radius: f32) -> bool {
-        !self.hostile_near(get_world_from_zone(cell), swarm, radius)
+    /// Whether `cell` is safe for `actor` to rout to: no hostile Defender it
+    /// would act on stands within `radius` of its centre.
+    pub(crate) fn safe_rout_cell(&self, actor: Actor, cell: IVec2, radius: f32) -> bool {
+        !self.hostile_near(get_world_from_zone(cell), actor, radius)
     }
 }
 
-/// The safe cells `swarm`'s Defenders may rout to: its Held Cells, or with
-/// none the cells its completed structures stand in.
+/// The safe cells a Defender of `actor.swarm` may rout to: its swarm's Held
+/// Cells, or with none the cells its completed structures stand in.
 fn retreat_cells(
-    swarm: SwarmId,
+    actor: Actor,
     grid: &IntentGrid,
     ground: Option<&HeldGround>,
     structure_cells: impl FnOnce() -> Vec<IVec2>,
@@ -70,6 +72,7 @@ fn retreat_cells(
     radius: f32,
     reachability: Option<&SwarmReachabilityMap>,
 ) -> Vec<IVec2> {
+    let swarm = actor.swarm;
     let mut cells = ground.map_or_else(Vec::new, |ground| {
         ground
             .held_cells(swarm)
@@ -82,7 +85,7 @@ fn retreat_cells(
     }
     cells.retain(|&cell| {
         reachability.is_none_or(|map| map.contains(swarm, cell, grid))
-            && engagements.safe_rout_cell(swarm, cell, radius)
+            && engagements.safe_rout_cell(actor, cell, radius)
     });
     cells
 }
@@ -189,7 +192,9 @@ pub fn defender_retreat_system(
 ) {
     let tick = elapsed_fixed_ticks(&time);
     let radius = tuning.combat.rout_radius;
-    let mut safe_cells = BTreeMap::new();
+    // By the routing Defender as the rule of which hostiles it acts on sees
+    // it, once it has stopped answering its Threat.
+    let mut safe_cells = HashMap::new();
     understrength_ticks.retain(|entity, _| engagements.is_engaged(*entity));
 
     let mut ordered = Vec::new();
@@ -236,7 +241,14 @@ pub fn defender_retreat_system(
                 let ticks = understrength_ticks.entry(entity).or_default();
                 *ticks = ticks.saturating_add(1);
                 if *ticks >= tuning.combat.rout_confirm_ticks {
-                    let cells = safe_cells.entry(swarm).or_insert_with(|| {
+                    let actor = engagements.actor(entity).map_or_else(
+                        || Actor::posted(swarm),
+                        |actor| Actor {
+                            answering: None,
+                            ..actor
+                        },
+                    );
+                    let cells = safe_cells.entry(actor).or_insert_with(|| {
                         let structure_cells = || {
                             let mut cells = structures
                                 .iter()
@@ -253,7 +265,7 @@ pub fn defender_retreat_system(
                             cells
                         };
                         retreat_cells(
-                            swarm,
+                            actor,
                             &grid,
                             held_ground.as_deref(),
                             structure_cells,
