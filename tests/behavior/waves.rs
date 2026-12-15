@@ -1124,3 +1124,119 @@ fn a_reserve_gathering_in_a_muster_cell_the_swarm_loses_sets_no_wave_out() {
         "four in a lost cell set no Wave out"
     );
 }
+
+/// `count` hostile Defenders standing still in `cell`, and the Objective
+/// chosen again so it counts them.
+fn hostiles_in(app: &mut App, enemy: SwarmId, cell: IVec2, count: usize) -> Vec<Entity> {
+    let hostiles = (0..count)
+        .map(|index| {
+            let offset = Vec2::new((index % 8) as f32 * 24.0 - 84.0, (index / 8) as f32 * 24.0);
+            common::spawn_stationary_defender_at(
+                app,
+                common::cell_world_center(cell) + offset,
+                enemy,
+            )
+        })
+        .collect();
+    advance(app, 12);
+    hostiles
+}
+
+fn hostile_defenders(app: &App) -> u32 {
+    app.world()
+        .resource::<Objectives>()
+        .get(SwarmId::PLAYER)
+        .map_or(0, |objective| objective.hostile_defenders)
+}
+
+#[test]
+fn a_wave_waits_for_its_odds_against_the_hostile_defenders_in_the_objective() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    assert_eq!(hostile_defenders(&app), 4);
+    stationary_in(&mut app, MUSTER, 4);
+    advance(&mut app, 10);
+    assert!(
+        out(&mut app).is_empty(),
+        "four gathered, the old ready count, wait: the odds against four ask for six"
+    );
+    stationary_in(&mut app, MUSTER, 2);
+    app.update();
+    assert_eq!(out(&mut app).len(), 6, "six gathered set out");
+    assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 6);
+}
+
+#[test]
+fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_up_to_wave_cap() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    app.add_plugins(PopulationDemandPlugin);
+    tuning(&mut app).combat.wave_min = 4;
+    let demand = |app: &App| {
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
+    };
+    app.update();
+    assert_eq!(
+        demand(&app),
+        12 + 4,
+        "the Wave target, with no hostile Defender"
+    );
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    assert_eq!(demand(&app), 12 + 6, "one and a half times four");
+
+    // The Reserve draws its six from the Garrisons.
+    garrisons(&mut app, [4, 4, 4], true);
+    advance(&mut app, 2);
+    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    assert_eq!(reserve(&mut app).len(), 6);
+
+    hostiles_in(&mut app, enemy, OBJECTIVE, 36);
+    assert_eq!(demand(&app), 12 + 48, "sixty, at most wave_cap");
+}
+
+#[test]
+fn no_wave_sets_out_while_its_odds_need_more_than_wave_cap() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_cap = 8;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 6);
+    stationary_in(&mut app, MUSTER, 8);
+    advance(&mut app, 30);
+    assert!(
+        out(&mut app).is_empty(),
+        "eight of the nine the odds ask for wait in the Muster Cell"
+    );
+    for hostile in &hostiles[..3] {
+        app.world_mut().despawn(*hostile);
+    }
+    advance(&mut app, 12);
+    assert_eq!(hostile_defenders(&app), 3);
+    assert_eq!(out(&mut app).len(), 8, "against three, all eight set out");
+}
+
+#[test]
+fn an_objective_held_by_structures_or_a_garrison_of_four_keeps_the_old_ready_count() {
+    // The Wave target is wave_min, 12, and its ready count nine; the odds
+    // against four hostile Defenders ask for six.
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    stationary_in(&mut app, MUSTER, 8);
+    advance(&mut app, 10);
+    assert!(out(&mut app).is_empty());
+    stationary_in(&mut app, MUSTER, 1);
+    app.update();
+    assert_eq!(out(&mut app).len(), 9);
+    assert_eq!(waves(&app).out(SwarmId::PLAYER).unwrap().ready, 9);
+    // With only the opponent's structures in it, see
+    // a_wave_for_one_claimed_enemy_cell_sets_out_at_three_quarters_of_wave_min.
+}

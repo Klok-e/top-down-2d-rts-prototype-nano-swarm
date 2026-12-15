@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy::prelude::*;
 
-use super::waves::{Waves, ready_count, wave_target};
+use super::waves::{WaveNeeds, Waves};
 use crate::{
     ai::get_world_from_zone,
     intent::IntentGrid,
@@ -57,8 +57,8 @@ impl DefenderStanding {
 pub struct DefenderTargets {
     /// Defenders owed to the Garrisons of its claimed and held cells.
     pub garrisons: u32,
-    /// The Reserve target: a Garrison's worth for each pending cell, or the
-    /// Wave target if greater while the Objective is contested.
+    /// The Reserve target: a Garrison's worth for each pending cell, or what
+    /// the Wave needs if greater while the Objective is contested.
     pub reserve: u32,
     /// While the Objective is contested, the gathered count that sets the
     /// next group of its Wave out; otherwise zero.
@@ -83,19 +83,19 @@ impl DefenderTargets {
         let garrison_size = tuning.combat.garrison_size;
         let wave = waves.and_then(|waves| waves.out(swarm));
         let contested = objective.filter(|objective| objective.contested);
-        let wave_target = contested
-            .zip(ground)
-            .map_or(0, |(_, ground)| wave_target(grid, ground, swarm, tuning));
-        let wave_ready = match (contested, wave) {
-            (None, _) => 0,
-            (Some(objective), Some(wave)) if wave.objective == objective.cell => wave.ready,
-            (Some(_), _) => ready_count(wave_target, tuning.combat.wave_ready_fraction),
+        let needs = contested.zip(ground).map(|(objective, ground)| {
+            WaveNeeds::for_objective(grid, ground, swarm, objective, tuning)
+        });
+        let wave_ready = match (contested, wave, needs) {
+            (Some(objective), Some(wave), _) if wave.objective == objective.cell => wave.ready,
+            (Some(_), _, Some(needs)) => needs.ready,
+            _ => 0,
         };
         Self {
             garrisons: garrison_size.saturating_mul(held),
             reserve: garrison_size
                 .saturating_mul(claimed - held)
-                .max(wave_target),
+                .max(needs.map_or(0, |needs| needs.reserve)),
             wave_ready,
             wave_members: waves.map_or(0, |waves| waves.living_members(swarm)),
         }
@@ -388,7 +388,8 @@ pub(super) fn review_garrison_posts_system(
         let reserve_first = objective(swarm)
             .filter(|objective| review.drawn_for.get(&swarm) == Some(&objective.cell))
             .map(|objective| ReserveFirst {
-                target: (super::wave_target(&grid, ground, swarm, &tuning) as usize)
+                target: (WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).reserve
+                    as usize)
                     .saturating_sub(away.get(&swarm).copied().unwrap_or_default()),
                 floor: tuning.combat.garrison_floor as usize,
                 muster: objective.muster,
@@ -463,6 +464,7 @@ mod tests {
         let objective = |contested| Objective {
             cell: taken[0],
             contested,
+            hostile_defenders: 0,
             muster: IVec2::new(1, 0),
         };
         let targets = |taken_by_enemy: usize, garrison_size, contested| {
@@ -528,6 +530,7 @@ mod tests {
         let objective = Objective {
             cell: IVec2::new(2, 0),
             contested: true,
+            hostile_defenders: 0,
             muster: IVec2::new(1, 0),
         };
         let mut roles = DefenderRoles::default();

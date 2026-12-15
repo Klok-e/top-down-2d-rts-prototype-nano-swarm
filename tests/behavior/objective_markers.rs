@@ -17,6 +17,7 @@ fn objective(cell: IVec2, contested: bool) -> Objective {
     Objective {
         cell,
         contested,
+        hostile_defenders: 0,
         muster: cell - IVec2::X,
     }
 }

@@ -727,6 +727,7 @@ mod tests {
         let objective = Objective {
             cell: IVec2::new(2, 0),
             contested,
+            hostile_defenders: 0,
             muster: IVec2::new(1, 0),
         };
         let mut grid = IntentGrid::new(8, 8);

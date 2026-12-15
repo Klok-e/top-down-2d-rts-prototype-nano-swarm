@@ -277,6 +277,7 @@ fn an_objective_marker_takes_no_clicks_drags_or_pans_at_close_and_far_zoom() {
     let objective = Objective {
         cell: IVec2::new(2, 1),
         contested: true,
+        hostile_defenders: 0,
         muster: IVec2::new(1, 1),
     };
     for zoom in [1.2, 12.0] {
