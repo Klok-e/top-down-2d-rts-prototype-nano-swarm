@@ -94,11 +94,11 @@ fn nav_centre(cell: IVec2) -> IVec2 {
         .as_ivec2()
 }
 
-/// Hold the block of Intent Grid cells `columns` by `rows` for `owner`: its
-/// Root below the centre of the block's first cell and Filaments, with their
-/// placement paint in `grid`, along a spine up the first column and along
-/// every row, so `owner` holds the whole block as live ground from the next
-/// published held ground.
+/// Claim and hold the block of Intent Grid cells `columns` by `rows` for
+/// `owner`: its Root below the centre of the block's first cell and
+/// Filaments, standing on their Defend paint in `grid`, along a spine up the
+/// first column and along every row, so `owner` holds the whole block as live
+/// ground from the next published held ground.
 fn hold_block(
     world: &mut World,
     grid: &mut IntentGrid,

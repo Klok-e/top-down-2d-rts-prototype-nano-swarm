@@ -1,6 +1,9 @@
 use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    nanobot::{ActiveSkirmishRings, NanobotPresentationPlugin, SwarmId, swarm_presentation_color},
+    nanobot::{
+        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, Root, SwarmId,
+        swarm_presentation_color,
+    },
     tuning::Tuning,
 };
 
@@ -15,7 +18,12 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_asset::<Image>()
         .add_plugins((TransformPlugin, NanobotPresentationPlugin));
-    app.world_mut().resource_mut::<Tuning>().combat.rout_ratio = 0.0;
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.combat.rout_ratio = 0.0;
+        // Posts would send the winners to their Garrisons once it resolves.
+        tuning.combat.garrison_size = 0;
+    }
     let scene = Scene::Skirmish;
     spawn_scene(app.world_mut(), scene, Variant::Standard);
     let mut metrics = CombatMetrics::new(app.world_mut(), scene);
@@ -34,6 +42,17 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
         survivors => panic!("expected one surviving side, found {survivors:?}"),
     };
     let expected_color = swarm_presentation_color(winner).with_alpha(0.4);
+    // The fight ends between the two blocks of held ground. Without held
+    // ground the winners' Reserve stays where it won, as the ring needs;
+    // with it, the Reserve would leave to stage over its Held Cells.
+    let ground = app
+        .world_mut()
+        .query_filtered::<Entity, Or<(With<Root>, With<Filament>)>>()
+        .iter(app.world())
+        .collect::<Vec<_>>();
+    for entity in ground {
+        app.world_mut().despawn(entity);
+    }
 
     let deadline = app.world().resource::<Time>().elapsed() + std::time::Duration::from_secs(3);
     while app.world().resource::<Time>().elapsed() <= deadline {
