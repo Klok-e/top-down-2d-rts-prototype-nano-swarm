@@ -63,8 +63,17 @@ pub struct ObjectiveMarkerLayerPlugin;
 
 impl Plugin for ObjectiveMarkerLayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, update_objective_markers);
+        app.add_systems(Startup, add_marker_mesh)
+            .add_systems(PostUpdate, update_objective_markers);
     }
+}
+
+/// The quad every marker is drawn on.
+#[derive(Resource)]
+struct MarkerMesh(Handle<Mesh>);
+
+fn add_marker_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    commands.insert_resource(MarkerMesh(meshes.add(Rectangle::new(1.0, 1.0))));
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -162,8 +171,7 @@ fn update_objective_markers(
         &MeshMaterial2d<ObjectiveMarkerMaterial>,
     )>,
     mut materials: ResMut<Assets<ObjectiveMarkerMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mesh: Local<Option<Handle<Mesh>>>,
+    mesh: Res<MarkerMesh>,
 ) {
     let viewer = rules.map_or(Some(SwarmId::PLAYER), |rules| rules.player_swarm);
     let wanted =
@@ -207,13 +215,10 @@ fn update_objective_markers(
             }
             continue;
         }
-        let mesh = mesh
-            .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
-            .clone();
         commands.spawn((
             Name::new("Objective marker"),
             marker,
-            Mesh2d(mesh),
+            Mesh2d(mesh.0.clone()),
             MeshMaterial2d(materials.add(ObjectiveMarkerMaterial { params: next })),
             transform,
         ));
