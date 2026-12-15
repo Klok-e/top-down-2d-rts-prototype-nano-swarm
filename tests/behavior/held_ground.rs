@@ -143,6 +143,60 @@ fn a_filament_cut_from_the_root_withers_and_its_cell_is_cut_off_but_still_held()
 }
 
 #[test]
+fn a_power_station_other_than_the_root_holds_nothing_and_makes_no_filament_live() {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let isolated = IVec2::new(2, 0);
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED, isolated]);
+    {
+        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        assert!(grid.paint(isolated, IntentKind::Build, SwarmId::PLAYER));
+    }
+    let root_line = Line {
+        link: filament(&mut app, swarm, PLAYER_LINK),
+        reach: filament(&mut app, swarm, PLAYER_REACH),
+    };
+    common::spawn_root(&mut app, swarm, nav_cell_center(PLAYER_ROOT));
+    let station =
+        common::spawn_power_station(&mut app, swarm, nav_cell_center(IVec2::new(16, 2)), 40);
+    let beside = filament(&mut app, swarm, IVec2::new(17, 2));
+    app.update();
+
+    assert!(operational(&app, station), "the station is completed");
+    assert_eq!(
+        held(&app, isolated),
+        None,
+        "a Power Station other than the Root holds no cell"
+    );
+    assert!(
+        !live(&app, beside),
+        "a Power Station other than the Root makes no Filament live"
+    );
+
+    // Join the station's network to the Root: the cell becomes live ground.
+    let mut bridge = Vec::new();
+    for x in 8..=15 {
+        bridge.push(filament(&mut app, swarm, IVec2::new(x, 1)));
+    }
+    bridge.push(filament(&mut app, swarm, IVec2::new(15, 2)));
+    app.update();
+    assert!(live(&app, beside));
+    assert_eq!(held(&app, isolated), holding(SwarmId::PLAYER, false));
+
+    // Cut the network from the Root. The station still holds minerals and
+    // stays connected to the Filaments east of the cut, but it is not a Root.
+    app.world_mut().despawn(root_line.link);
+    app.update();
+    assert!(operational(&app, station));
+    assert!(!live(&app, beside), "the station keeps no Filament live");
+    assert_eq!(
+        held(&app, isolated),
+        holding(SwarmId::PLAYER, true),
+        "the station does not keep cut-off ground alive"
+    );
+}
+
+#[test]
 fn a_filament_that_has_never_been_live_holds_nothing() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);

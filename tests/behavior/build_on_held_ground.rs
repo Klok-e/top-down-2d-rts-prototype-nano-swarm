@@ -9,10 +9,10 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ExtractProgress, HeldGround, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin, PowerPlugin,
-        ProductionFacility, ProductionPlugin, Structure, StructureKind, SwarmId,
-        configure_structure_paint, footprint_intent_cells, nav_cell_center,
+        Cargo, ExtractProgress, HeldGround, LogisticsReservation, MaintenanceAssignment,
+        MaintenancePlugin, MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure,
+        PopulationDemandPlugin, PowerPlugin, ProductionFacility, ProductionPlugin, Structure,
+        StructureKind, SwarmId, configure_structure_paint, footprint_intent_cells, nav_cell_center,
     },
     navigation::Obstacle,
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, StockpileRole},
@@ -634,12 +634,15 @@ fn a_production_facility_is_not_planned_across_a_held_and_an_unheld_cell() {
     }
 }
 
+/// The centre of a Production Facility footprint straddling `GROUND` and `EAST`.
+const STRADDLING_CENTER: Vec3 = Vec3::new(972.0, 252.0, 0.0);
+
 /// A Production Facility plan whose centre stands in `GROUND` and whose
 /// footprint reaches into `EAST`.
 fn spawn_straddling_plan(fixture: &mut Fixture) -> Entity {
     let kind = PlannedKind::ProductionFacility;
     let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
-    let footprint = kind.footprint_transform(Vec3::new(972.0, 252.0, 0.0));
+    let footprint = kind.footprint_transform(STRADDLING_CENTER);
     let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
         unreachable!("a facility footprint is a rectangle");
     };
@@ -681,6 +684,100 @@ fn a_plan_across_two_cells_is_cancelled_when_the_second_cell_stops_being_held() 
         fixture.app.world().get_entity(plan).is_err(),
         "a cell under the footprint is no longer held"
     );
+}
+
+/// A completed Production Facility whose footprint straddles `GROUND` and `EAST`.
+fn spawn_straddling_facility(fixture: &mut Fixture) -> Entity {
+    let footprint = PlannedKind::ProductionFacility.footprint_transform(STRADDLING_CENTER);
+    let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
+        unreachable!("a facility footprint is a rectangle");
+    };
+    let cells = footprint_intent_cells(center, half).collect::<Vec<_>>();
+    assert!(
+        cells.contains(&GROUND) && cells.contains(&EAST),
+        "the facility footprint straddles two cells: {cells:?}"
+    );
+    let facility = common::spawn_facility_at(
+        &mut fixture.app,
+        fixture.swarm,
+        STRADDLING_CENTER.truncate(),
+    );
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(facility)
+        .insert(footprint);
+    fixture.app.update();
+    facility
+}
+
+#[test]
+fn a_straddling_facility_is_maintained_only_while_every_cell_under_it_is_held() {
+    for east_held in [false, true] {
+        let mut fixture = Fixture::new(Ground::Live);
+        fixture.paint(IntentKind::Build, [GROUND, EAST]);
+        if east_held {
+            fixture.hold_east();
+        }
+        let facility = spawn_straddling_facility(&mut fixture);
+        let maintenance = Tuning::default().maintenance;
+        fixture
+            .app
+            .world_mut()
+            .get_mut::<Structure>(facility)
+            .expect("the facility has a condition")
+            .ticks_since_maintained = maintenance.needs_threshold;
+        let workers = (0..3)
+            .map(|row| {
+                common::spawn_worker_at(
+                    &mut fixture.app,
+                    common::cell_world_center(GROUND) + Vec2::new(-100.0, row as f32 * 60.0),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let mut attended = false;
+        for _ in 0..180 {
+            fixture.app.update();
+            attended |= workers
+                .iter()
+                .any(|&worker| maintained(&fixture.app, worker, facility));
+        }
+
+        assert_eq!(attended, east_held, "east held: {east_held}");
+        if east_held {
+            let condition = fixture.app.world().get::<Structure>(facility).unwrap();
+            assert!(
+                condition.ticks_since_maintained < maintenance.needs_threshold,
+                "a served facility keeps its Maintenance age down"
+            );
+        } else {
+            let condition = fixture.app.world().get::<Structure>(facility).unwrap();
+            assert!(condition.is_operational());
+            assert!(
+                condition.ticks_since_maintained >= maintenance.needs_threshold + 180,
+                "no Worker maintains a structure whose footprint leaves held ground"
+            );
+            {
+                let mut condition = fixture
+                    .app
+                    .world_mut()
+                    .get_mut::<Structure>(facility)
+                    .unwrap();
+                condition.ticks_since_maintained = maintenance.buffer_ticks;
+                condition.health = 3;
+            }
+            fixture.run(maintenance.degradation_interval_ticks);
+            let condition = fixture.app.world().get::<Structure>(facility).unwrap();
+            assert!(condition.is_operational());
+            assert!(condition.health < 3, "the unmaintained facility decays");
+            fixture.run(maintenance.degradation_interval_ticks * 3);
+            assert!(
+                fixture.app.world().get_entity(facility).is_err(),
+                "the unmaintained facility collapses"
+            );
+        }
+    }
 }
 
 /// A Worker on its way to a stale Source Stockpile, or at its work.
@@ -745,6 +842,50 @@ fn a_maintenance_visit_ends_when_the_ground_is_lost_on_the_way_or_at_work() {
         fixture.run(10);
         assert_eq!(age(&fixture), before + 11, "no later visit starts");
     }
+}
+
+#[test]
+fn a_loaded_extracting_worker_stops_when_its_deposit_cell_stops_being_held() {
+    let (mut fixture, deposit) = gathering_fixture(Ground::Live);
+    let loaded = (0..600).find_map(|_| {
+        fixture.app.update();
+        let world = fixture.app.world_mut();
+        let extracting = world
+            .query_filtered::<Entity, With<ExtractProgress>>()
+            .iter(world)
+            .next();
+        extracting.filter(|&worker| {
+            world
+                .get::<Cargo>(worker)
+                .is_some_and(|cargo| cargo.amount > 0)
+        })
+    });
+    let worker = loaded.expect("a Worker extracts a mineral and keeps extracting");
+
+    fixture.drop_ground();
+    fixture.run(1);
+
+    let world = fixture.app.world();
+    assert!(
+        world.get::<ExtractProgress>(worker).is_none(),
+        "the loaded Worker stops extracting"
+    );
+    let cargo = world
+        .get::<Cargo>(worker)
+        .expect("the Worker keeps its cargo");
+    assert!(cargo.amount > 0);
+    let reservation = world
+        .get::<LogisticsReservation>(worker)
+        .expect("the Worker keeps its load claim");
+    assert_eq!(reservation.source_remaining, 0);
+    assert_eq!(reservation.destination_remaining, cargo.amount);
+    let stock = deposit_amount(&fixture, deposit);
+    fixture.run(Tuning::default().logistics.material_work_ticks * 2 + 10);
+    assert_eq!(
+        deposit_amount(&fixture, deposit),
+        stock,
+        "the unheld deposit loses no more minerals"
+    );
 }
 
 #[test]
