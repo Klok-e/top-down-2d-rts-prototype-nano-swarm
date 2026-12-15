@@ -60,6 +60,8 @@ mod maintenance;
 mod match_banner;
 #[path = "behavior/movement.rs"]
 mod movement;
+#[path = "behavior/nanobot_death_cleanup.rs"]
+mod nanobot_death_cleanup;
 #[path = "behavior/nanobot_presentation.rs"]
 mod nanobot_presentation;
 #[path = "behavior/no_instant_spawning.rs"]

@@ -1425,6 +1425,8 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
     assert!(app.world().get_entity(cancelled).is_err());
 
     let row = latest_row(&mut app, 0);
+    assert_eq!(row["power_stations_built"], 0);
+    assert_eq!(row["filaments_built"], 0);
     assert_eq!(row["structures_built"], 0);
     let row = latest_row(&mut app, u64::from(enemy.0));
     assert!(
