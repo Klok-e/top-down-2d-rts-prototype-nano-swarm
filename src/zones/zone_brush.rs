@@ -87,6 +87,15 @@ impl ZoneMaterial {
         Some((word & FIRST_HOLDS != 0, word & SECOND_HOLDS != 0))
     }
 
+    /// The word last uploaded for the shader at intent-grid `point`.
+    pub fn uploaded_at(&self, buffers: &Assets<ShaderStorageBuffer>, point: IVec2) -> Option<u32> {
+        let index = self.index(point)?;
+        let bytes = buffers.get(&self.zone_map)?.data.as_ref()?;
+        Some(u32::from_le_bytes(
+            bytes.get(index * 4..index * 4 + 4)?.try_into().ok()?,
+        ))
+    }
+
     /// Judge paint against `holders`, every Held Cell with its holder.
     /// Returns whether anything changed.
     pub fn show_held(&mut self, holders: impl IntoIterator<Item = (IVec2, SwarmId)>) -> bool {
@@ -394,11 +403,43 @@ mod tests {
 
     /// What the overlay shows at `cell`: the visible paint of each row and
     /// whether each row's swarm holds the cell.
-    fn shown(material: &ZoneMaterial, cell: IVec2) -> (ZonePointData, (bool, bool)) {
-        (
-            material.shown_at(cell).unwrap(),
-            material.rows_held_at(cell).unwrap(),
-        )
+    fn shader_constant(name: &str) -> u32 {
+        let prefix = format!("const {name}: u32 = ");
+        include_str!("../../assets/shaders/zone_shader.wgsl")
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix("u;")?.parse().ok())
+            .unwrap_or_else(|| panic!("the zone shader defines {name}"))
+    }
+
+    /// What the zone shader reads at `cell` once uploaded: the kinds of each
+    /// row and whether each row's swarm holds the cell, decoded with the
+    /// shader's own constants.
+    fn shown(
+        material: &ZoneMaterial,
+        buffers: &Assets<ShaderStorageBuffer>,
+        cell: IVec2,
+    ) -> (ZonePointData, (bool, bool)) {
+        let word = material.uploaded_at(buffers, cell).unwrap();
+        let kinds = shader_constant("KINDS");
+        let shown = (
+            ZonePointData {
+                first: (word & kinds) as u8,
+                second: (word >> shader_constant("SECOND_SHIFT") & kinds) as u8,
+            },
+            (
+                word & shader_constant("FIRST_HOLDS") != 0,
+                word & shader_constant("SECOND_HOLDS") != 0,
+            ),
+        );
+        assert_eq!(
+            shown,
+            (
+                material.shown_at(cell).unwrap(),
+                material.rows_held_at(cell).unwrap()
+            ),
+            "the shader reads what the overlay shows at {cell}"
+        );
+        shown
     }
 
     #[test]
@@ -437,35 +478,37 @@ mod tests {
         let only = |kind: IntentKind| rows(&[kind], &[]);
 
         material.rebuild(&grid, Some(SwarmId::PLAYER));
+        material.upload(&mut buffers);
         assert_eq!(
-            shown(&material, held_claim),
+            shown(&material, &buffers, held_claim),
             (only(IntentKind::Defend), (true, false))
         );
         assert_eq!(
-            shown(&material, pending_claim),
+            shown(&material, &buffers, pending_claim),
             (only(IntentKind::Defend), (false, false))
         );
         assert_eq!(
-            shown(&material, active_gather),
+            shown(&material, &buffers, active_gather),
             (only(IntentKind::Gather), (true, false))
         );
         assert_eq!(
-            shown(&material, inactive_gather),
+            shown(&material, &buffers, inactive_gather),
             (only(IntentKind::Gather), (false, false)),
             "the enemy's claim and its holding of the cell stay out of the player's view"
         );
         assert_eq!(
-            shown(&material, active_build),
+            shown(&material, &buffers, active_build),
             (only(IntentKind::Build), (true, false))
         );
         assert_eq!(
-            shown(&material, inactive_build),
+            shown(&material, &buffers, inactive_build),
             (only(IntentKind::Build), (false, false))
         );
 
         material.rebuild(&grid, None);
+        material.upload(&mut buffers);
         assert_eq!(
-            shown(&material, inactive_gather),
+            shown(&material, &buffers, inactive_gather),
             (
                 rows(&[IntentKind::Gather], &[IntentKind::Defend]),
                 (false, true)
@@ -473,14 +516,14 @@ mod tests {
             "a spectator sees the enemy's held claim over the player's inactive Gather"
         );
         assert_eq!(
-            shown(&material, pending_claim),
+            shown(&material, &buffers, pending_claim),
             (
                 rows(&[IntentKind::Defend], &[IntentKind::Build]),
                 (false, false)
             )
         );
         assert_eq!(
-            shown(&material, held_claim),
+            shown(&material, &buffers, held_claim),
             (only(IntentKind::Defend), (true, false))
         );
     }

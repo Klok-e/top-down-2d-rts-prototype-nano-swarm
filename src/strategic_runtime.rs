@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     brush_policy::{
         Board, BotState, BrushAction, BrushModel, CELLS, DECISION_PERIOD_TICKS, DepositState,
-        Encoder, IntentEditAction, Observation, StructureKind, StructureState, SwarmState,
+        Encoder, IntentEdit, IntentEditAction, Observation, StructureKind, StructureState,
+        SwarmState,
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
@@ -39,6 +40,9 @@ pub enum ControllerKind {
     Policy(Arc<BrushModel>),
     /// Edits come from the [`BrushDriver`].
     Driven,
+    /// Edits come from a driver outside the game, through agent control; the
+    /// controller only keeps the swarm's latest observation for it.
+    Outside,
 }
 
 impl Default for ControllerKind {
@@ -50,6 +54,11 @@ impl Default for ControllerKind {
 /// The controller that the scenario gives its automatic swarms.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct DefaultController(pub ControllerKind);
+
+/// The launch option that leaves a Standard match's Opponent Swarm to a
+/// driver outside the game: its controller is [`ControllerKind::Outside`].
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct OutsideOpponent;
 
 /// One driven swarm's due decision and its encoded observation.
 #[derive(Debug)]
@@ -80,6 +89,11 @@ pub struct StrategicController {
     encoder: Option<Encoder>,
     last_decision: Option<u64>,
     rng: StdRng,
+    /// The latest decision's tick and encoded observation, kept for an
+    /// outside driver.
+    latest: Option<(u64, Vec<u8>)>,
+    /// Edits an outside driver made since the latest decision.
+    outside_edits: Vec<IntentEdit>,
 }
 
 impl StrategicController {
@@ -91,6 +105,8 @@ impl StrategicController {
             encoder: None,
             last_decision: None,
             rng: StdRng::seed_from_u64(seed ^ u64::from(owner.0).rotate_left(32)),
+            latest: None,
+            outside_edits: Vec::new(),
         }
     }
 
@@ -98,8 +114,26 @@ impl StrategicController {
     pub fn policy(&self) -> Option<&Arc<BrushModel>> {
         match &self.kind {
             ControllerKind::Policy(model) => Some(model),
-            ControllerKind::Driven => None,
+            ControllerKind::Driven | ControllerKind::Outside => None,
         }
+    }
+
+    /// Whether a driver outside the game chooses this swarm's edits.
+    pub fn is_outside(&self) -> bool {
+        matches!(self.kind, ControllerKind::Outside)
+    }
+
+    /// The latest decision's tick and encoded observation of an outside
+    /// driver's swarm, and the board it was encoded on.
+    pub fn latest_observation(&self) -> Option<(u64, &[u8], Board)> {
+        let (tick, input) = self.latest.as_ref()?;
+        Some((*tick, input, self.encoder.as_ref()?.board()))
+    }
+
+    /// Record an edit an outside driver made, so that the swarm's next
+    /// observation shows it as its own recent edits do.
+    pub(crate) fn note_outside_edit(&mut self, edit: IntentEdit) {
+        self.outside_edits.push(edit);
     }
 
     pub fn owner(&self) -> SwarmId {
@@ -454,7 +488,13 @@ fn strategic_intent_system(
                 controller.encoder = Encoder::new(owner, &observation);
             }
             let mut edits = Vec::new();
+            let mut outside_edits = 0;
             if let Some(encoder) = &mut controller.encoder {
+                if matches!(controller.kind, ControllerKind::Outside) {
+                    let made = std::mem::take(&mut controller.outside_edits);
+                    outside_edits = made.len() as u64;
+                    encoder.note_edits(&made);
+                }
                 let input = encoder.encode(owner, &observation);
                 match &controller.kind {
                     ControllerKind::Policy(model) => {
@@ -470,10 +510,12 @@ fn strategic_intent_system(
                         seats.push((entity, decisions.len()));
                         requests.push(BrushDecision { owner, input });
                     }
+                    ControllerKind::Outside => controller.latest = Some((tick, input)),
                 }
             }
             let profile = telemetry.profiles.entry(owner.0).or_default();
             profile.planning_micros += started.elapsed().as_micros() as u64;
+            profile.intent_edits += outside_edits;
             decisions.push((owner, edits));
         }
     }

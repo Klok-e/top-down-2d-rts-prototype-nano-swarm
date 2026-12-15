@@ -22,7 +22,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use bevy::{app::App, math::IVec2, prelude::World, time::TimeUpdateStrategy};
+use bevy::{
+    app::App,
+    math::IVec2,
+    prelude::{With, World},
+    time::TimeUpdateStrategy,
+};
 
 use super::{
     BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SIDE, gameplay_balance,
@@ -33,7 +38,9 @@ use crate::{
     battle_statistics::{BattleCounters, BattleRun, BattleTotals},
     build_app_with_tuning,
     intent::IntentKind,
-    nanobot::{HeldGround, MatchOutcome, SwarmId},
+    nanobot::{
+        HeldGround, MatchOutcome, Nanobot, NanobotType, PopulationDemand, SwarmId, SwarmMember,
+    },
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     strategic_runtime::{
@@ -154,7 +161,58 @@ fn build_match(tuning_file: &Path, start: &Start, link: &Arc<Mutex<Link>>) -> Re
 /// Ticks over which a match result measures each swarm's recent gathering.
 const RECENT_TICKS: u64 = 3600;
 /// Ticks between the samples recent gathering is measured from.
-const GATHER_SAMPLE_TICKS: u64 = 600;
+const GATHER_SAMPLE_TICKS: u64 = 60;
+
+/// Minerals each swarm had gathered, sampled from the start of a match, with
+/// the oldest sample the latest one at least [`RECENT_TICKS`] old, or the start.
+struct GatherSamples(VecDeque<(u64, [u64; SWARMS.len()])>);
+
+impl GatherSamples {
+    fn new() -> Self {
+        Self(VecDeque::from([(0, [0; SWARMS.len()])]))
+    }
+
+    fn record(&mut self, tick: u64, gathered: [u64; SWARMS.len()]) {
+        self.0.push_back((tick, gathered));
+        self.forget_before(tick);
+    }
+
+    fn forget_before(&mut self, tick: u64) {
+        while self
+            .0
+            .get(1)
+            .is_some_and(|&(sampled, _)| sampled + RECENT_TICKS <= tick)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    /// What each swarm had gathered [`RECENT_TICKS`] before `tick`, to the
+    /// next sample, or at the start of the match.
+    fn baseline(&mut self, tick: u64) -> [u64; SWARMS.len()] {
+        self.forget_before(tick);
+        self.0[0].1
+    }
+}
+
+/// Whether `swarm` has every Nanobot its Population Demand asks for.
+fn demand_met(world: &mut World, swarm: SwarmId) -> bool {
+    let Some(demand) = world.get_resource::<PopulationDemand>() else {
+        return true;
+    };
+    let desired = NanobotType::ALL.map(|kind| demand.desired_for(swarm, kind));
+    let mut living = [0; NanobotType::COUNT];
+    let mut bots = world.query_filtered::<(&SwarmMember, &NanobotType), With<Nanobot>>();
+    for (member, kind) in bots.iter(world) {
+        if member.0 == swarm {
+            living[*kind as usize] += 1;
+        }
+    }
+    living
+        .iter()
+        .zip(desired)
+        .all(|(&living, desired)| living >= desired)
+}
 
 /// `swarm`'s Held Cells, with whether each is cut off.
 fn held_cells(world: &World, swarm: SwarmId) -> Vec<(IVec2, bool)> {
@@ -169,8 +227,7 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
     let link = Arc::new(Mutex::new(Link::default()));
     let mut app = build_match(tuning_file, start, &link)?;
     let mut starting_ground = None;
-    // Minerals each swarm had gathered, sampled over the last minute or so.
-    let mut gathered = VecDeque::<(u64, [u64; SWARMS.len()])>::new();
+    let mut gathered = GatherSamples::new();
     let (ticks, outcome) = loop {
         app.update();
         // Recording statistics samples costs time and nothing here reads them.
@@ -183,22 +240,18 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
         starting_ground.get_or_insert_with(|| SWARMS.map(|swarm| held_cells(world, swarm)));
         if ticks.is_multiple_of(GATHER_SAMPLE_TICKS) {
             let counters = world.resource::<BattleCounters>();
-            gathered.push_back((
+            gathered.record(
                 ticks,
                 SWARMS.map(|swarm| counters.totals_for(swarm).minerals_gathered),
-            ));
-            while gathered
-                .get(1)
-                .is_some_and(|&(tick, _)| tick + RECENT_TICKS <= ticks)
-            {
-                gathered.pop_front();
-            }
+            );
         }
         match *app.world().resource::<MatchOutcome>() {
             MatchOutcome::InProgress if ticks < u64::from(start.max_ticks) => {}
             outcome => break (ticks, outcome),
         }
     };
+    let demand_met = SWARMS.map(|swarm| demand_met(app.world_mut(), swarm));
+    let recent_baseline = gathered.baseline(ticks);
     let world = app.world();
     let counters = world.resource::<BattleCounters>();
     let profiles = world.resource::<ControllerTelemetry>().profiles();
@@ -224,11 +277,11 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
             entry.insert("held_cells".into(), held.len().into());
             entry.insert("cut_off_cells".into(), cut_off.into());
             entry.insert("starting_cells_lost".into(), starting_lost.into());
-            let since = gathered.front().map_or(0, |(_, totals)| totals[seat]);
             entry.insert(
                 "recent_minerals_gathered".into(),
-                (counters.totals_for(swarm).minerals_gathered - since).into(),
+                (counters.totals_for(swarm).minerals_gathered - recent_baseline[seat]).into(),
             );
+            entry.insert("demand_met".into(), demand_met[seat].into());
             entry
         })
         .collect();
@@ -339,4 +392,28 @@ fn read_frame() -> Result<Option<Vec<u8>>> {
     let mut frame = vec![0; u32::from_le_bytes(length) as usize];
     input.read_exact(&mut frame)?;
     Ok(Some(frame))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_gathering_counts_from_the_latest_sample_a_minute_old_or_the_start() {
+        let mut samples = GatherSamples::new();
+        assert_eq!(
+            samples.baseline(700),
+            [0, 0],
+            "a short match counts from its start"
+        );
+        for tick in (GATHER_SAMPLE_TICKS..=36_540).step_by(GATHER_SAMPLE_TICKS as usize) {
+            samples.record(tick, [tick, 2 * tick]);
+        }
+        let baseline = samples.baseline(36_599);
+        assert_eq!(
+            baseline,
+            [32_940, 65_880],
+            "the latest sample at least 3,600 ticks old"
+        );
+    }
 }
