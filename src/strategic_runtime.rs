@@ -18,7 +18,7 @@ use crate::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, Charger, DefenderRout, Filament, GatherQuotas, Health, HeldGround, MatchOutcome,
+        DefenderRout, Filament, GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome,
         Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure,
         PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, RegionalAllocationSet,
         Root, Structure, Swarm, SwarmId, SwarmMember, is_powered,
@@ -218,7 +218,7 @@ fn strategic_intent_system(
             &NanobotType,
             &Transform,
             &Health,
-            Option<&Charge>,
+            Has<HeldGroundBuff>,
             Has<DefenderRout>,
         ),
         With<Nanobot>,
@@ -231,14 +231,12 @@ fn strategic_intent_system(
             Option<&Structure>,
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
-            Option<&Charger>,
             (Option<&PowerStation>, Has<Filament>, Has<Root>),
             Option<&PlannedStructure>,
         ),
         Or<(
             With<ProductionFacility>,
             With<Stockpile>,
-            With<Charger>,
             With<PowerStation>,
             With<Filament>,
             With<PlannedStructure>,
@@ -283,14 +281,14 @@ fn strategic_intent_system(
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(entity, member, kind, transform, health, charge, routing)| BotState {
+            |(entity, member, kind, transform, health, buffed, routing)| BotState {
                 id: entity.to_bits(),
                 owner: member.0,
                 kind: *kind,
                 position: transform.translation.truncate(),
                 health: health.current,
                 max_health: health.max,
-                charge: charge.map_or(0.0, |charge| charge.current),
+                buffed,
                 available: !routing,
             },
         )
@@ -310,7 +308,6 @@ fn strategic_intent_system(
                 condition,
                 facility,
                 (stockpile, role),
-                charger,
                 (station, line, root),
                 plan,
             )| {
@@ -320,13 +317,11 @@ fn strategic_intent_system(
                     Some(PlannedKind::ProductionFacility) => StructureKind::Facility,
                     Some(PlannedKind::SourceStockpile) => StructureKind::Source,
                     Some(PlannedKind::SinkStockpile) => StructureKind::Sink,
-                    Some(PlannedKind::Charger) => StructureKind::Charger,
                     Some(PlannedKind::PowerStation) => StructureKind::PowerStation,
                     // A planned route's many lines would swamp the plan plane;
                     // lines show once built.
                     Some(PlannedKind::Filament) => return None,
                     None if facility.is_some() => StructureKind::Facility,
-                    None if charger.is_some() => StructureKind::Charger,
                     None if station.is_some() => StructureKind::PowerStation,
                     None if line => StructureKind::Filament,
                     None if role == Some(&StockpileRole::Sink) => StructureKind::Sink,
@@ -334,7 +329,7 @@ fn strategic_intent_system(
                     None => return None,
                 };
                 let operational = plan.is_none() && condition.is_none_or(Structure::is_operational);
-                let consumer = plan.is_none() && (facility.is_some() || charger.is_some());
+                let consumer = plan.is_none() && facility.is_some();
                 let minerals = buffered_minerals(facility, stockpile, station);
                 if operational {
                     if station.is_none() {

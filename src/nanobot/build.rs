@@ -18,7 +18,7 @@
 //! Build sites auto-emerge inside Build-painted cells with no
 //! existing structure. The first implementation has a single
 //! structure kind (`StructureKind::Basic`); later issues can add
-//! production facilities, chargers, and other support structures.
+//! production facilities and other support structures.
 //!
 //! Material flow: the worker at a build site pulls one unit of
 //! `ResourceKind::Minerals` from the nearest local stockpile per

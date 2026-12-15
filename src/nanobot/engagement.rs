@@ -1,8 +1,8 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    Charge, ClearingEvacuation, CombatIdentity, DefenderRout, Health, Nanobot, NanobotType,
-    SwarmId, SwarmMember, WithinChargerRadius,
+    ClearingEvacuation, CombatIdentity, DefenderRout, Health, HeldGroundBuff, Nanobot, NanobotType,
+    SwarmId, SwarmMember,
     combat::combat_hash,
     combat_key, defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
@@ -143,8 +143,7 @@ pub fn defender_engagement_system(
             &NanobotType,
             &SwarmMember,
             &Health,
-            Option<&Charge>,
-            Has<WithinChargerRadius>,
+            Has<HeldGroundBuff>,
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
             Option<&CombatIdentity>,
@@ -161,29 +160,14 @@ pub fn defender_engagement_system(
         .iter()
         .filter(|(_, _, kind, _, health, ..)| **kind == NanobotType::Defender && health.current > 0)
         .map(
-            |(
-                entity,
-                transform,
-                _,
-                member,
-                health,
-                charge,
-                within_charger_radius,
-                evacuating,
-                routing,
-                identity,
-            )| {
+            |(entity, transform, _, member, health, buffed, evacuating, routing, identity)| {
                 EngagementDefender {
                     entity,
                     key: combat_key(entity, identity),
                     position: transform.translation.truncate(),
                     swarm: member.0,
                     strength: f64::from(health.current) / f64::from(health.max.max(1))
-                        * f64::from(defender_strength_multiplier(
-                            charge.is_some_and(Charge::is_charged),
-                            within_charger_radius,
-                            &tuning,
-                        )),
+                        * f64::from(defender_strength_multiplier(buffed, &tuning)),
                     evacuating,
                     routing,
                 }

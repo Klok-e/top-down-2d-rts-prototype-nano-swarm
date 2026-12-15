@@ -1071,7 +1071,6 @@ fn collect_agent_state(
         serde_json::json!({
             "income": haul.map(|haul| haul.income),
             "spending_capacity": gather.map(|gather| gather.spending_capacity),
-            "charge_demand": gather.map(|gather| gather.charge_demand),
             "reserve_target": gather.map(|gather| gather.reserve_target),
             "reserve_stock": gather.map(|gather| gather.reserve_stock),
             "gather_rate": gather.map(|gather| gather.gather_rate),

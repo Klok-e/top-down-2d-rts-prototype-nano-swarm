@@ -197,7 +197,6 @@ struct Totals {
     bots: [u32; NanobotType::COUNT],
     strength: f32,
     available: f32,
-    charge: f32,
     structures: [u32; StructureKind::COUNT],
     /// Minerals in built Power Stations.
     power: u32,
@@ -483,7 +482,6 @@ impl Encoder {
             hostile: vec![0.0; CELLS],
         };
         let mut counts = vec![[0.0f32; CELLS]; COUNTED_PLANES.len()];
-        let mut charge = [vec![(0.0f32, 0.0f32); CELLS], vec![(0.0, 0.0); CELLS]];
         for bot in observation.bots.iter().filter(|bot| bot.health > 0) {
             let side = usize::from(bot.owner != owner);
             let total = &mut totals[side];
@@ -499,18 +497,13 @@ impl Encoder {
                 NanobotType::Hauler => count(&mut counts, [1, 3][side], 1.0),
                 NanobotType::Defender => {
                     let strength = strength(bot, observation);
-                    let filled =
-                        bot.charge / observation.tuning.charge.max_charge.max(f32::EPSILON);
                     total.strength += strength;
-                    total.charge += filled;
                     if bot.available {
                         total.available += strength;
                     }
                     if let Some(index) = index {
                         let side_forces = [&mut forces.own, &mut forces.hostile];
                         side_forces[side][index] += strength;
-                        charge[side][index].0 += filled;
-                        charge[side][index].1 += 1.0;
                         if side == 0 && bot.available {
                             counts[4][index] += strength;
                         }
@@ -530,15 +523,6 @@ impl Encoder {
             ] {
                 input.set(plane, index, root(value, FULL_BOTS));
             }
-            for (plane, (sum, count)) in [
-                (Plane::OwnCharge, charge[0][index]),
-                (Plane::HostileCharge, charge[1][index]),
-            ] {
-                input.set(plane, index, share(sum / count.max(1.0)));
-            }
-        }
-        for total in totals {
-            total.charge /= total.bots[NanobotType::Defender as usize].max(1) as f32;
         }
         forces
     }
@@ -578,7 +562,6 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Facility => Plane::OwnFacility,
             StructureKind::Source => Plane::OwnSource,
             StructureKind::Sink => Plane::OwnSink,
-            StructureKind::Charger => Plane::OwnCharger,
             StructureKind::PowerStation => Plane::OwnStation,
             StructureKind::Filament => Plane::OwnLine,
         };
@@ -594,7 +577,6 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
             StructureKind::Facility => Plane::HostileFacility,
             StructureKind::Source => Plane::HostileSource,
             StructureKind::Sink => Plane::HostileSink,
-            StructureKind::Charger => Plane::HostileCharger,
             StructureKind::PowerStation => Plane::HostileStation,
             StructureKind::Filament => Plane::HostileLine,
         };
@@ -608,14 +590,13 @@ fn structure_planes(structure: &StructureState, own: bool) -> StructurePlanes {
 }
 
 /// Combat strength of one Defender: its health share scaled by its strength
-/// without Charge relative to a charged Defender, so a charged Defender at
-/// full health counts one.
+/// relative to a buffed Defender, so a buffed Defender at full health counts
+/// one.
 fn strength(bot: &BotState, observation: &Observation<'_>) -> f32 {
     let health = bot.health.min(bot.max_health) as f32 / bot.max_health.max(1) as f32;
     let tuning = observation.tuning;
-    let charged = bot.charge > 0.0;
-    health * defender_strength_multiplier(charged, false, tuning)
-        / defender_strength_multiplier(true, false, tuning)
+    health * defender_strength_multiplier(bot.buffed, tuning)
+        / defender_strength_multiplier(true, tuning)
 }
 
 fn open_ground(corner: Vec2, observation: &Observation<'_>) -> f32 {
@@ -668,7 +649,7 @@ fn encode_scalars(
             log(total.bots[NanobotType::Defender as usize] as f32, 200.0),
             log(total.strength, 200.0),
             log(total.available, 200.0),
-            share(total.charge),
+            0,
             log(banked as f32, 2000.0),
             log(income, 50.0),
             log(
@@ -680,10 +661,7 @@ fn encode_scalars(
                 32.0,
             ),
             log(total.structures[StructureKind::Sink as usize] as f32, 32.0),
-            log(
-                total.structures[StructureKind::Charger as usize] as f32,
-                32.0,
-            ),
+            0,
             log(
                 total.structures[StructureKind::PowerStation as usize] as f32,
                 32.0,

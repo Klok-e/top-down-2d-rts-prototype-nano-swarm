@@ -6,11 +6,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::CameraZoom2d,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActiveChargerRadii, ActiveFilaments, Charge, Charger, Commitment, Filament, Health,
-        IDLE_RING_ALPHA, Nanobot, NanobotType, OPERATIONAL_RING_ALPHA, OwnerSwarm,
-        PLANNED_LINE_ALPHA, PlannedKind, PlannedStructure, PowerNetworks, PowerStation,
-        ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
-        SwarmMember, VelocityComponent, nav_cell_center,
+        ActiveFilaments, Filament, OwnerSwarm, PLANNED_LINE_ALPHA, PlannedKind, PlannedStructure,
+        PowerNetworks, PowerStation, ProductionFacility, StrategicController, Structure,
+        StructureKind, Swarm, SwarmId, nav_cell_center,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tactical_overlay::{TacticalClusterKey, TacticalMarkerKind},
@@ -19,8 +17,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{TestContext, TestFlow};
 
-const POWERED_CHARGER: IVec2 = IVec2::new(9, 1);
-const UNPOWERED_CHARGER: IVec2 = IVec2::new(12, 4);
+const POWERED_CONSUMER: IVec2 = IVec2::new(10, 2);
+const UNPOWERED_CONSUMER: IVec2 = IVec2::new(10, 7);
+const LONE_UNPOWERED_CONSUMER: IVec2 = IVec2::new(14, 6);
 
 #[derive(Resource)]
 struct Scene {
@@ -45,7 +44,7 @@ fn focus_camera(world: &mut World, scale: f32) {
 
 fn spawn_line(world: &mut World, owner: Entity, cell: IVec2) {
     let mut condition = Structure::new(StructureKind::Filament);
-    if cell == IVec2::new(11, 4) {
+    if cell == IVec2::new(8, 6) {
         condition.health /= 2;
     }
     world.spawn((
@@ -57,26 +56,32 @@ fn spawn_line(world: &mut World, owner: Entity, cell: IVec2) {
     ));
 }
 
-fn spawn_charger(world: &mut World, owner: Entity, cell: IVec2) -> Entity {
-    let transform =
-        PlannedKind::Charger.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
+fn spawn_consumer(world: &mut World, owner: Entity, cell: IVec2) -> Entity {
+    let kind = PlannedKind::ProductionFacility;
+    let transform = kind.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
     let image = world
         .resource::<StructureSprites>()
-        .handle(PlannedKind::Charger, StructureVisualState::Completed)
+        .handle(kind, StructureVisualState::Completed)
         .unwrap();
+    let mut facility = ProductionFacility::new();
+    facility.input_amount = 4;
+    facility.input_capacity = 20;
     world
         .spawn((
-            Charger::new(IVec2::ZERO),
+            facility,
             OwnerSwarm(owner),
             Structure::new(StructureKind::Basic),
-            StructureVisual::completed(PlannedKind::Charger).components(image, transform),
+            StructureVisual::completed(kind).components(image, transform),
         ))
         .id()
 }
 
 fn setup_scene(world: &mut World) {
     for entity in world
-        .query_filtered::<Entity, Or<(With<MatchBannerRoot>, With<Nanobot>)>>()
+        .query_filtered::<Entity, Or<(
+            With<MatchBannerRoot>,
+            With<top_down_2d_rts_prototype_nano_swarm::nanobot::Nanobot>,
+        )>>()
         .iter(world)
         .collect::<Vec<_>>()
     {
@@ -94,75 +99,40 @@ fn setup_scene(world: &mut World) {
         .iter(world)
         .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
         .expect("the default scenario has a player swarm");
-    for cell in [IVec2::X, IVec2::ONE] {
+    for cell in [IVec2::X, IVec2::ONE, IVec2::new(2, 0), IVec2::new(2, 1)] {
         world
             .resource_mut::<IntentGrid>()
             .paint(cell, IntentKind::Build, SwarmId::PLAYER);
     }
-    // The lines east of home stand in cell (1, 0) and need its claim.
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::X, IntentKind::Defend, SwarmId::PLAYER);
+    for cell in [IVec2::X, IVec2::ONE] {
+        world
+            .resource_mut::<IntentGrid>()
+            .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+    }
 
-    // The starting station sits on cell (5, 1) under the home facility.
+    // Lines east of the starting station connect a powered Production Facility.
     for x in 6..=8 {
         spawn_line(world, owner, IVec2::new(x, 1));
     }
-    let powered = spawn_charger(world, owner, POWERED_CHARGER);
-    for x in 10..=11 {
-        spawn_line(world, owner, IVec2::new(x, 4));
+    let powered = spawn_consumer(world, owner, POWERED_CONSUMER);
+    // A separate line run reaches another consumer with no Power Station.
+    for x in 7..=8 {
+        spawn_line(world, owner, IVec2::new(x, 6));
     }
-    let unpowered = spawn_charger(world, owner, UNPOWERED_CHARGER);
+    let unpowered = spawn_consumer(world, owner, UNPOWERED_CONSUMER);
     world.spawn((
         PlannedStructure::new(PlannedKind::Filament, IVec2::X).with_work_budget(u32::MAX),
         OwnerSwarm(owner),
         PlannedKind::Filament
-            .footprint_transform(nav_cell_center(IVec2::new(12, 5)).extend(GAMEPLAY_SPRITE_Z)),
+            .footprint_transform(nav_cell_center(IVec2::new(8, 0)).extend(GAMEPLAY_SPRITE_Z)),
         Visibility::default(),
     ));
-    for offset in [
-        Vec2::new(-40.0, 110.0),
-        Vec2::new(40.0, 110.0),
-        Vec2::new(0.0, 180.0),
-    ] {
-        let position = nav_cell_center(POWERED_CHARGER) + offset;
-        world.spawn((
-            Nanobot {},
-            NanobotType::Defender,
-            Commitment::Idle,
-            VelocityComponent::default(),
-            Health::default(),
-            SwarmMember::new(SwarmId::PLAYER),
-            Charge {
-                current: 0.0,
-                max: 1.0,
-            },
-            Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
-        ));
-    }
     let facility = world
         .query_filtered::<(Entity, &OwnerSwarm), With<ProductionFacility>>()
         .iter(world)
         .find_map(|(entity, facility_owner)| (facility_owner.0 == owner).then_some(entity))
         .expect("the default scenario has a home facility");
-    let kind = PlannedKind::ProductionFacility;
-    let image = world
-        .resource::<StructureSprites>()
-        .handle(kind, StructureVisualState::Completed)
-        .unwrap();
-    let unpowered_facility = world
-        .spawn((
-            ProductionFacility::new(),
-            OwnerSwarm(owner),
-            Structure::new(StructureKind::Basic),
-            StructureVisual::completed(kind).components(
-                image,
-                kind.footprint_transform(
-                    nav_cell_center(IVec2::new(12, 7)).extend(GAMEPLAY_SPRITE_Z),
-                ),
-            ),
-        ))
-        .id();
+    let unpowered_facility = spawn_consumer(world, owner, LONE_UNPOWERED_CONSUMER);
     world.insert_resource(Scene {
         facility,
         unpowered_facility,
@@ -187,7 +157,7 @@ fn assert_scene(world: &mut World) {
             .network_of(powered)
             .map(|network| network.stations.len()),
         Some(1),
-        "the starting station powers the Charger through the line run"
+        "the starting station powers the facility through the line run"
     );
     assert!(
         world
@@ -203,14 +173,6 @@ fn assert_scene(world: &mut World) {
             .iter(world)
             .any(|station| station.amount > 0)
     );
-    let radii = world.resource::<ActiveChargerRadii>();
-    for (cell, expected) in [
-        (POWERED_CHARGER, OPERATIONAL_RING_ALPHA),
-        (UNPOWERED_CHARGER, IDLE_RING_ALPHA),
-    ] {
-        assert!(radii.iter().any(|ring| ring.center == nav_cell_center(cell)
-            && (ring.color.alpha() - expected).abs() < 1e-4));
-    }
     assert_eq!(
         world
             .resource::<ActiveFilaments>()
@@ -230,8 +192,8 @@ fn assert_scene(world: &mut World) {
         2
     );
     for (label, warning) in [
-        ("1 Charger / 1 Facility", true),
-        ("0 Charger / 0 Facility", false),
+        ("Unpowered: 2 Facility", true),
+        ("Unpowered: 0 Facility", false),
     ] {
         let (_, color) = entries
             .iter()

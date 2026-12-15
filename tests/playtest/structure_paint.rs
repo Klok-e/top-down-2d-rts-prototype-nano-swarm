@@ -106,7 +106,6 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
             IntentKind::Build,
             IVec2::new(2, 1),
         ),
-        (PlannedKind::Charger, IntentKind::Build, IVec2::new(2, 2)),
     ] {
         apply_paint(&mut app, cell, paint, PlayerIntentAction::Paint);
         let transform = kind.footprint_transform(common::cell_world_center(cell).extend(0.));
@@ -221,76 +220,6 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
             .unwrap()
             .has_owned(IntentKind::Build, OPPONENT)
     );
-    let counters = app.world().resource::<BattleCounters>();
-    let player = counters.totals_for(SwarmId::PLAYER);
-    assert_eq!(player.charger_plans_paint_cancelled, 1);
-    assert_eq!(player.charger_plans_access_cancelled, 0);
-    assert_eq!(player.chargers_built, 0);
-    assert_eq!(
-        counters.totals_for(OPPONENT).charger_plans_paint_cancelled,
-        0
-    );
-}
-
-#[test]
-fn charger_builds_beyond_cancelled_sites() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        ZONE_BLOCK_SIZE,
-        nanobot::{Charger, MaintenancePlugin, construction_access::CancelledSites},
-        navigation::CELL_WIDTH,
-    };
-
-    let mut app = common::sim_app_with_charge_planned();
-    app.add_plugins(MaintenancePlugin);
-    let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let cell = IVec2::ZERO;
-    let source = Vec2::new(108.0, 600.0);
-    common::spawn_owned_source(&mut app, owner, source, 40, 40);
-    common::spawn_hauler_at(&mut app, source + 100.0 * Vec2::Y);
-    common::spawn_worker_at(&mut app, Vec2::new(108.0, 350.0));
-    common::spawn_uncovered_defenders(&mut app, Vec2::new(108.0, 252.0));
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.construction.work_ticks = 45;
-        tuning.logistics.material_work_ticks = 4;
-    }
-    let destination = Vec2::new(396.0, 108.0);
-    let layout = app
-        .world_mut()
-        .run_system_once(|access: ConstructionAccess| access.snapshot())
-        .unwrap();
-    let mut cancellations = app.world_mut().resource_mut::<CancelledSites>();
-    let sites_per_side = (ZONE_BLOCK_SIZE / CELL_WIDTH) as i32;
-    for x in 0..sites_per_side {
-        for y in 0..sites_per_side {
-            let position = (Vec2::new(x as f32, y as f32) + Vec2::splat(0.5)) * CELL_WIDTH;
-            if position != destination {
-                cancellations.record(
-                    &layout,
-                    Entity::PLACEHOLDER,
-                    SwarmId::PLAYER,
-                    PlannedKind::Charger,
-                    &PlannedKind::Charger.footprint_transform(position.extend(0.0)),
-                );
-            }
-        }
-    }
-
-    for _ in 0..470 {
-        app.update();
-        let world = app.world_mut();
-        if world
-            .query::<(&Charger, &Transform)>()
-            .iter(world)
-            .any(|(_, transform)| transform.translation.truncate() == destination)
-        {
-            return;
-        }
-    }
-    panic!("the available site beyond the cancellations never got a Charger");
 }
 
 #[test]

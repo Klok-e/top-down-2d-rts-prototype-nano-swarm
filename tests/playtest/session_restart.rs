@@ -463,7 +463,7 @@ fn session_restarts_keep_current_shared_tuning() {
     let mut deliberate = Tuning::default();
     deliberate.construction.work_ticks = 73;
     deliberate.combat.attack_interval_ticks = 11;
-    deliberate.charge.drain_per_tick = 0.0007;
+    deliberate.held_ground.held_attack_bonus = 0.7;
     app.insert_resource(deliberate.clone());
 
     assert_eq!(*app.world().resource::<Tuning>(), deliberate);

@@ -1,8 +1,8 @@
-//! The power network: Power Stations, Filaments, and the Chargers and
-//! Production Facilities they power.
+//! The power network: Power Stations, Filaments, and the Production
+//! Facilities they power.
 //!
 //! A swarm's network members are its completed, operational Power Stations,
-//! Filaments, Chargers and Production Facilities. Two members connect when
+//! Filaments and Production Facilities. Two members connect when
 //! their Building Footprints share a cell edge. A member is powered while its
 //! connected network holds a Power Station with minerals. Payments come from
 //! the network's station holding the most minerals.
@@ -16,10 +16,10 @@ use crate::navigation::{CELL_WIDTH, Obstacle};
 use crate::resources::ResourceKind;
 use crate::tuning::Tuning;
 
+use super::PlannedStructure;
 use super::components::{Swarm, SwarmId};
 use super::maintenance::SupportCondition;
 use super::production::{OwnerSwarm, ProductionFacility};
-use super::{Charger, PlannedStructure};
 
 /// A terminal consumer whose mineral buffer powers its network. Haulers stock
 /// it; fractions of a mineral already taken carry over as `mineral_credit`.
@@ -84,9 +84,9 @@ impl PowerStation {
     }
 }
 
-/// Chargers and power structures: placement obstacles that other planners
-/// neither feed nor build Stockpiles for.
-pub(crate) type ChargerOrPowerStructure = Or<(With<Charger>, With<PowerStation>, With<Filament>)>;
+/// Power structures: placement obstacles that other planners neither feed
+/// nor build Stockpiles for.
+pub(crate) type PowerStructure = Or<(With<PowerStation>, With<Filament>)>;
 
 /// A one-cell structure that connects network members. It never blocks
 /// movement, never ages, and does not count toward Swarm Elimination.
@@ -105,8 +105,8 @@ pub struct PowerNetwork {
     pub powered: bool,
 }
 
-/// The current power networks, recomputed every fixed tick before Chargers
-/// pulse and facilities produce. Every gameplay, presentation, and reporting
+/// The current power networks, recomputed every fixed tick before
+/// facilities produce. Every gameplay, presentation, and reporting
 /// question about power reads this resource.
 #[derive(Resource, Debug, Default)]
 pub struct PowerNetworks {
@@ -220,12 +220,7 @@ pub fn power_network_system(
             Option<&PowerStation>,
         ),
         (
-            Or<(
-                With<PowerStation>,
-                With<Filament>,
-                With<Charger>,
-                With<ProductionFacility>,
-            )>,
+            Or<(With<PowerStation>, With<Filament>, With<ProductionFacility>)>,
             Without<PlannedStructure>,
         ),
     >,
@@ -474,7 +469,7 @@ pub fn reconcile_power_tuning(world: &mut World, old: &Tuning, new: &Tuning) {
     }
 }
 
-/// Ordering point: networks are current for Charger pulses and production.
+/// Ordering point: networks are current for production.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PowerNetworkSet;
 
@@ -498,6 +493,8 @@ impl Plugin for PowerPlugin {
                     power_network_system,
                     super::held_ground::held_ground_system,
                     super::structure_lifecycle::remove_displaced_filaments_system,
+                    super::held_ground_buff::held_ground_buff_system,
+                    ApplyDeferred,
                 )
                     .chain()
                     .in_set(HeldGroundSet)
@@ -511,10 +508,19 @@ impl Plugin for PowerPlugin {
                     .in_set(PowerNetworkSet)
                     .after(super::NanobotSimulationSet::Movement)
                     .after(super::structure_lifecycle::StructurePaintSet)
-                    .before(super::charge::charger_pulse_system)
-                    .before(super::charge::charger_coverage_system)
                     .before(super::production::production_facility_pick_target_system)
                     .before(super::production::production_facility_work_system),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    super::held_ground_buff::held_ground_buff_system,
+                    ApplyDeferred,
+                )
+                    .chain()
+                    .after(super::NanobotSimulationSet::Movement)
+                    .after(super::structure_lifecycle::StructurePaintSet)
+                    .before(super::NanobotSimulationSet::Combat),
             )
             // Maintenance sees which Filaments this tick's networks cut off.
             .add_systems(
@@ -523,12 +529,10 @@ impl Plugin for PowerPlugin {
                     .after(PowerNetworkSet)
                     .before(super::NanobotSimulationSet::Maintenance),
             )
-            // Plans exist before planned-structure work reads them, after the
-            // Charger plans whose lines they lay.
+            // Plans exist before planned-structure work reads them.
             .add_systems(
                 FixedUpdate,
                 super::power_auto_creation_system
-                    .after(super::charger_auto_creation_system)
                     .after(super::RegionalAllocationSet::Acquire)
                     .before(super::structure_lifecycle::worker_planned_structure_work_system),
             );

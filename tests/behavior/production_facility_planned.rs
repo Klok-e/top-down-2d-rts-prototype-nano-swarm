@@ -168,7 +168,6 @@ impl Expansion {
             tuning.logistics.hauler_carry_capacity = 100;
             tuning.logistics.hauler_transfer_per_pulse = 100;
             tuning.logistics.material_work_ticks = 200;
-            tuning.charge.drain_per_tick = 0.0;
             // Four back-to-back starts saturate a facility.
             tuning.production.saturation_seconds = 4.5;
         }
@@ -571,36 +570,6 @@ fn existing_facilities_take_their_full_share_of_replenishment() {
     game.set_funding(second, 80);
     game.advance(3 * CYCLE_TICKS + 20);
     assert_eq!(game.births(), 6);
-    game.assert_no_plan();
-}
-
-#[test]
-fn defender_charge_upkeep_takes_its_share_of_replenishment() {
-    let mut game = Expansion::new(100);
-    game.app
-        .world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .drain_per_tick = 0.03;
-    let cell = IVec2::new(0, -1);
-    let charger = common::spawn_charger(
-        &mut game.app,
-        common::ChargerFixture {
-            cell,
-            ticks_since_maintained: 0,
-        },
-    );
-    game.app
-        .world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(game.owner));
-    let defender = common::spawn_defender_at(&mut game.app, Vec2::new(500.0, -160.0));
-    // Keep the Swarm out of demand until a full window has been observed.
-    game.observe_supply(80);
-    game.demand();
-    game.advance(3 * CYCLE_TICKS + 25);
-    assert_eq!(game.births(), 3);
-    assert!(game.app.world().get_entity(defender).is_ok());
     game.assert_no_plan();
 }
 

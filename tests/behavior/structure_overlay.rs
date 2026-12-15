@@ -8,9 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Cargo, Charger, ExtractProgress, Filament, HaulerLoad, LogisticsReservation,
-        MaintenanceAssignment, MaintenanceProgress, PlannedKind, PlannedStructure, PowerStation,
-        ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
+        Cargo, ExtractProgress, Filament, HaulerLoad, LogisticsReservation, MaintenanceAssignment,
+        MaintenanceProgress, PlannedKind, PlannedStructure, PowerStation, ProductionFacility,
+        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
     structure_overlay::{
@@ -121,7 +121,7 @@ fn an_unpaid_plan_shows_its_build_cost_until_paid_then_its_progress() {
     let planned = common::spawn_planned_structure_of_kind_at_cell(
         &mut app,
         IVec2::ZERO,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
     );
     {
         let mut state = app
@@ -164,23 +164,6 @@ fn power_station_overlay_bar_uses_amount_over_capacity() {
     let overlay = find_overlay_for(&mut app, station);
     assert_eq!(kind_of(&app, overlay), StructureOverlayKind::PowerStation);
     assert_fill_fraction(&app, overlay, StructureOverlayKind::PowerStation, 0.25);
-}
-
-#[test]
-fn a_charger_keeps_its_condition_bars_without_an_amount_bar() {
-    let mut app = build_app();
-    let charger = app
-        .world_mut()
-        .spawn((
-            Charger::new(IVec2::ZERO),
-            Structure::new(StructureKind::Basic),
-            Transform::default(),
-        ))
-        .id();
-    app.update();
-    assert_no_overlay_for(&mut app, charger);
-    find_condition_overlay_for(&mut app, charger, ConditionOverlayKind::Maintenance);
-    find_condition_overlay_for(&mut app, charger, ConditionOverlayKind::Health);
 }
 
 #[test]

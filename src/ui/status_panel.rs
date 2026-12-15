@@ -5,10 +5,10 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Charger, Filament, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation, ProductionFacility,
-        ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-        is_powered, swarm_presentation_color,
+        Filament, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, ResolvedCombatFact,
+        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, is_powered,
+        swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -51,7 +51,6 @@ struct SwarmHudState {
     power_stations: u32,
     station_minerals: u32,
     filaments: u32,
-    unpowered_chargers: u32,
     unpowered_facilities: u32,
     producing_workers: u32,
     producing_haulers: u32,
@@ -127,10 +126,7 @@ fn format_power(state: SwarmHudState) -> String {
 }
 
 fn format_unpowered(state: SwarmHudState) -> String {
-    format!(
-        "Unpowered: {} Charger / {} Facility",
-        state.unpowered_chargers, state.unpowered_facilities,
-    )
+    format!("Unpowered: {} Facility", state.unpowered_facilities)
 }
 
 fn format_production(state: SwarmHudState) -> String {
@@ -266,7 +262,7 @@ pub(super) fn update_status_panel_system(
         )>,
         Query<
             (Entity, &OwnerSwarm, Option<&PowerStation>, Has<Filament>),
-            Or<(With<PowerStation>, With<Filament>, With<Charger>)>,
+            Or<(With<PowerStation>, With<Filament>)>,
         >,
         Option<Res<PowerNetworks>>,
     ),
@@ -338,16 +334,13 @@ pub(super) fn update_status_panel_system(
             }
         }
 
-        for (entity, owner, station, line) in &power_structures {
+        for (_entity, owner, station, line) in &power_structures {
             if owner.0 == swarm {
                 if let Some(station) = station {
                     state.power_stations += 1;
                     state.station_minerals = state.station_minerals.saturating_add(station.amount);
                 }
                 state.filaments += u32::from(line);
-                if station.is_none() && !line && !is_powered(networks.as_deref(), entity) {
-                    state.unpowered_chargers += 1;
-                }
             }
         }
         let mut supported = false;
@@ -460,7 +453,7 @@ pub(super) fn update_status_panel_system(
                             }
                             SpectatorSpan::Unpowered => (
                                 format!("\n{}", format_unpowered(state)),
-                                if state.unpowered_chargers > 0 || state.unpowered_facilities > 0 {
+                                if state.unpowered_facilities > 0 {
                                     WARNING_COLOR
                                 } else {
                                     Color::WHITE

@@ -8,8 +8,8 @@ use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, Opport
 use crate::ZONE_BLOCK_SIZE;
 use crate::intent::{IntentGrid, IntentKind};
 use crate::nanobot::{
-    Charger, HeldGroundRules, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility,
-    Structure, StructureKind, SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
+    HeldGroundRules, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Structure,
+    StructureKind, SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
 use crate::resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole};
@@ -101,12 +101,6 @@ pub fn project_actionable_opportunities_system(
     facilities: Query<(
         Entity,
         Ref<ProductionFacility>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
-    chargers: Query<(
-        Entity,
-        Ref<Charger>,
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
@@ -242,16 +236,6 @@ pub fn project_actionable_opportunities_system(
                 .as_ref()
                 .is_some_and(|condition| condition.is_changed())
     });
-    for (_, charger, owner, condition) in &chargers {
-        if charger.is_changed()
-            || owner.as_ref().is_some_and(|owner| owner.is_changed())
-            || condition
-                .as_ref()
-                .is_some_and(|condition| condition.is_changed())
-        {
-            projection.invalidate_cell(charger.cell);
-        }
-    }
     for (_, station, transform, owner, condition) in &stations {
         if station.is_changed()
             || owner.as_ref().is_some_and(|owner| owner.is_changed())
@@ -377,7 +361,6 @@ pub fn project_actionable_opportunities_system(
             region,
             &structures,
             &facilities,
-            &chargers,
             &stockpiles,
             &swarms,
             &facility_swarms,
@@ -469,12 +452,6 @@ fn project_maintenance_work(
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
-    chargers: &Query<(
-        Entity,
-        Ref<Charger>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
     stockpiles: &Query<(
         Entity,
         Ref<Stockpile>,
@@ -496,16 +473,6 @@ fn project_maintenance_work(
         if stockpiles
             .get(entity)
             .is_ok_and(|(.., upkeep)| !SinkUpkeep::paid(upkeep.as_deref()))
-        {
-            continue;
-        }
-        if let Ok((_, charger, charger_owner, condition)) = chargers.get(entity)
-            && !charger_requests_maintenance(
-                &charger,
-                charger_owner.as_deref(),
-                condition.as_deref(),
-                swarms,
-            )
         {
             continue;
         }
@@ -541,20 +508,6 @@ fn project_maintenance_work(
             available_work: 1,
         });
     }
-}
-
-/// A standing Charger on its owner's Build paint asks for Maintenance while a
-/// friendly Defender stands within its radius, powered or not: power planning
-/// reconnects it.
-fn charger_requests_maintenance(
-    charger: &Charger,
-    owner: Option<&OwnerSwarm>,
-    condition: Option<&SupportCondition>,
-    swarms: &Query<&SwarmId>,
-) -> bool {
-    owner.is_some_and(|owner| swarms.contains(owner.0))
-        && charger.defender_in_radius
-        && condition.is_some_and(SupportCondition::is_operational)
 }
 
 fn project_planned_work(

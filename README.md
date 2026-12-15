@@ -2,7 +2,7 @@
 
 Nano Swarm is a top-down RTS about steering a swarm of autonomous Nanobots. Paint Gather, Build, Defend, and Corridor zones to direct work across the map. Workers extract minerals and build structures, Haulers carry supplies, and Defenders respond to threats. Each Nanobot chooses work from its swarm’s intent. Both swarms can paint the same cell.
 
-Stocked Power Stations power Chargers and Production Facilities through connected Filaments and adjacent structures. A powered Charger restores Charge to friendly Defenders within its radius. In Standard, eliminate the opposing swarm by destroying its Production Facilities, Stockpiles, Chargers, and Power Stations. [Gameplay glossary](GLOSSARY.md)
+Stocked Power Stations power Production Facilities through connected Filaments and adjacent structures. Defenders fight stronger while they stand on their swarm's live ground. In Standard, eliminate the opposing swarm by destroying its Production Facilities, Stockpiles, and Power Stations. [Gameplay glossary](GLOSSARY.md)
 
 ## Running
 
