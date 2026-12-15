@@ -1,9 +1,13 @@
-"""Checks the plan table's arithmetic, its resume logic and the plans' rules without match workers."""
+"""Checks the plan table's arithmetic, its resume logic and the plans' rules without match workers, and how the
+opponent driver and its command behave without a game."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+import time
 
 import numpy as np
 
@@ -377,6 +381,53 @@ def check_plans():
     assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
 
 
+def finishes(call, seconds):
+    """Whether `call` returns within `seconds`; an exception it raises fails the check."""
+    errors = []
+
+    def target():
+        try:
+            call()
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if errors:
+        raise errors[0]
+    return not thread.is_alive()
+
+
+def check_driver_without_a_game():
+    from opponent_driver import Driver
+
+    directory = Path(tempfile.mkdtemp(prefix="driver-check-"))
+    try:
+        control = directory / "control.fifo"
+        play = lambda: Driver(control, "expand", 1, log=lambda _: None, timeout=0.5).run()
+        assert finishes(play, 5), "a driver ends when there is no control FIFO"
+        os.mkfifo(control)
+        assert finishes(play, 5), "a driver ends when nobody reads the control FIFO, as a killed game leaves it"
+        # A game serving another client keeps its control FIFO open but answers no new client yet.
+        game = os.open(control, os.O_RDONLY | os.O_NONBLOCK)
+        assert not finishes(play, 2), "a driver waits while the game serves another client"
+        os.close(game)
+        # The waiting driver of the line above ends here too; a new one must as well.
+        assert finishes(play, 5), "a driver ends once the game is gone"
+    finally:
+        shutil.rmtree(directory)
+
+
+def check_play_arguments():
+    from play_against_plan import DEFAULT_PLAN, arguments
+
+    assert arguments([]) == (DEFAULT_PLAN, [])
+    assert arguments(["--", "--headless"]) == (DEFAULT_PLAN, ["--headless"])
+    assert arguments(["expand", "--", "--headless", "--unbounded"]) == ("expand", ["--headless", "--unbounded"])
+    assert arguments(["lance"]) == ("lance", [])
+
+
 def main():
     check_arithmetic()
     check_selection()
@@ -385,6 +436,8 @@ def main():
     check_claim()
     check_decoding()
     check_plans()
+    check_driver_without_a_game()
+    check_play_arguments()
     print("plan table check passed")
 
 

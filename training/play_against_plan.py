@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from opponent_driver import Driver
 from plans import PLANS
@@ -19,22 +20,29 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PLAN = "front"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(argv):
+    """The plan and the game's arguments from the command line: the game's follow `--`."""
+    own, game = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s [plan] [-- game options]")
     parser.add_argument("plan", nargs="?", default=DEFAULT_PLAN, choices=sorted(PLANS),
                         help=f"the plan the Opponent Swarm plays (default: {DEFAULT_PLAN})")
-    parser.add_argument("game", nargs=argparse.REMAINDER, help="arguments for the game, after --")
-    args = parser.parse_args()
-    game_args = args.game[1:] if args.game[:1] == ["--"] else args.game
+    return parser.parse_args(own).plan, game
+
+
+def main():
+    plan, game_args = arguments(sys.argv[1:])
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
         raise SystemExit("XDG_RUNTIME_DIR is not set")
     control = Path(runtime) / "nano-swarm" / "control.fifo"
     game = subprocess.Popen(["cargo", "run", "--", "--scenario", "standard", "--outside-opponent", *game_args],
                             cwd=ROOT)
-    driver = Driver(control, args.plan, swarm=1, log=lambda line: print(f"[{args.plan}] {line}", flush=True))
+    driver = Driver(control, plan, swarm=1, log=lambda line: print(f"[{plan}] {line}", flush=True))
     try:
-        driver.run(alive=lambda: game.poll() is None)
+        # The driver ends whenever no game reads the control FIFO, as before this game has started.
+        while game.poll() is None:
+            driver.run()
+            time.sleep(0.5)
     except KeyboardInterrupt:
         game.terminate()
     sys.exit(game.wait())
