@@ -1,3 +1,7 @@
+---
+status: superseded in part by ADR-0071 and ADR-0074
+---
+
 # Regional intent allocation
 
 [ADR 0060](0060-rank-worker-jobs-by-distance-before-job-type.md) ranks a Worker's open jobs by distance in intent cells before job type.

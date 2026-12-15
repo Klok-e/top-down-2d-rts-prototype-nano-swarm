@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0071
 ---
 
 # Let the brush policy choose how many edits to make, and observe what a player sees

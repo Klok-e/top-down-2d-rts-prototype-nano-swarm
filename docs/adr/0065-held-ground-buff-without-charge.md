@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0072
 ---
 
 # The Held Ground buff replaces Charge and Chargers

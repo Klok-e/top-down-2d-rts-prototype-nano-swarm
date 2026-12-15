@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0072
 ---
 
 # Power Chargers and Production Facilities through a power network, and charge Defenders within a radius

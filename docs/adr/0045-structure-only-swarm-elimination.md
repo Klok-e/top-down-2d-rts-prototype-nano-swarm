@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0072
 ---
 
 # Swarm Elimination counts only completed structures

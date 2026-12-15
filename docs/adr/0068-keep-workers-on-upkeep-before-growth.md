@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0073
 ---
 
 # Keep Workers on upkeep before growth

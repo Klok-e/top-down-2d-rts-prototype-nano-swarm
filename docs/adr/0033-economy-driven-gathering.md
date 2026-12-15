@@ -1,3 +1,7 @@
+---
+status: superseded in part by ADR-0071
+---
+
 # Economy-driven gathering and throughput-ranked logistics
 
 [ADR 0050](0050-keep-hauler-demand-in-step-with-delivery.md) counts Hauler pickup demand once per terminal and stops the Haul Quota from keeping Haulers that did not raise delivery. [ADR 0055](0055-power-network-and-radius-charging.md) moves Charger mineral delivery and the refill tier to Power Stations, which replace Chargers as terminals for Reserve stock. [ADR 0058](0058-size-the-work-backlog-by-time.md) closes the reserve gap over the backlog horizon instead of `reserve_seconds`, and asks for Haulers beyond the Haul Quota by the minerals owed rather than by pickup trips. [ADR 0059](0059-spend-spare-production-on-defenders-and-expansion.md) counts every operational facility in Spending Capacity at its full rate, keeps a delivery window open while a facility spends Spare Production, and closes it while the facility is unpowered.

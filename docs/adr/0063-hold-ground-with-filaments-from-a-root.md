@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0071 and ADR-0072
 ---
 
 # Hold ground with Filaments that grow from a Root

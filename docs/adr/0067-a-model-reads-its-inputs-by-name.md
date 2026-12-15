@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0071, ADR-0072 and ADR-0074
 ---
 
 # A model reads its inputs by name

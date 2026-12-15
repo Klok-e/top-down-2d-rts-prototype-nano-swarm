@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0072
 ---
 
 # Grow into every clear claim at once
