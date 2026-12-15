@@ -43,6 +43,7 @@ mod local_avoidance;
 mod match_banner;
 mod nanobot_presentation;
 mod navigation_geometry;
+mod objective_markers;
 mod opponent_gameplay_loop;
 mod physical_logistics;
 mod power_network;
@@ -238,6 +239,10 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("fill_indicators", || run(fill_indicators::fill_indicators))
             .with_ignored_flag(true),
+        Trial::test("objective_markers", || {
+            run(objective_markers::objective_markers)
+        })
+        .with_ignored_flag(true),
         Trial::test("growth", || {
             run_with_validation(growth::growth, growth::compose_strip)
         })

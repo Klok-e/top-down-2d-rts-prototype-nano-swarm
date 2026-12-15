@@ -77,6 +77,16 @@ impl Waves {
         self.members.get(&swarm).copied().unwrap_or_default()
     }
 
+    /// `swarm`'s Waves with `wave` out and `members` living members.
+    #[cfg(test)]
+    pub(crate) fn with_out(swarm: SwarmId, wave: Wave, members: u32) -> Self {
+        Self {
+            out: BTreeMap::from([(swarm, wave)]),
+            members: HashMap::from([(swarm, members)]),
+            ..default()
+        }
+    }
+
     /// Whether `cell` may not be `swarm`'s Objective on fixed tick `tick`.
     pub fn is_barred(&self, swarm: SwarmId, cell: IVec2, tick: u64) -> bool {
         self.barred

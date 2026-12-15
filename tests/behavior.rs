@@ -66,6 +66,8 @@ mod nanobot_death_cleanup;
 mod nanobot_presentation;
 #[path = "behavior/no_instant_spawning.rs"]
 mod no_instant_spawning;
+#[path = "behavior/objective_markers.rs"]
+mod objective_markers;
 #[path = "behavior/opponent_swarm.rs"]
 mod opponent_swarm;
 #[path = "behavior/outside_opponent.rs"]

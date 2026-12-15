@@ -50,6 +50,26 @@ pub struct HeldGround {
 }
 
 impl HeldGround {
+    /// Ground in which each listed swarm holds its cell, none of it cut off.
+    #[cfg(test)]
+    pub(crate) fn from_holders(cells: impl IntoIterator<Item = (IVec2, SwarmId)>) -> Self {
+        Self {
+            cells: cells
+                .into_iter()
+                .map(|(cell, holder)| {
+                    (
+                        cell,
+                        HeldCell {
+                            holder,
+                            cut_off: false,
+                        },
+                    )
+                })
+                .collect(),
+            ..default()
+        }
+    }
+
     /// The holder of Intent Grid `cell` and whether it is cut off.
     pub fn cell(&self, cell: IVec2) -> Option<HeldCell> {
         self.cells.get(&cell).copied()

@@ -234,6 +234,60 @@ fn scripted_mouse_paint_writes_visible_zone_overlay_at_cursor() {
 }
 
 #[test]
+fn a_click_on_an_objective_marker_paints_the_cell_under_it() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{Objective, Objectives},
+        objective_markers::{ObjectiveMarker, ObjectiveMarkerLayerPlugin, ObjectiveMarkerMaterial},
+    };
+    let mut app = build_app();
+    app.add_plugins((
+        bevy::asset::AssetPlugin::default(),
+        ObjectiveMarkerLayerPlugin,
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<ObjectiveMarkerMaterial>()
+    .init_resource::<Objectives>();
+    let cursor_cell = IVec2::new(0, 0);
+    app.world_mut().resource_mut::<Objectives>().set(
+        SwarmId::PLAYER,
+        Some(Objective {
+            cell: cursor_cell,
+            contested: true,
+            muster: IVec2::new(-1, 0),
+        }),
+    );
+    let window = spawn_window(&mut app);
+    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+    spawn_camera(&mut app, Vec2::ZERO);
+    let material_entity = spawn_zone_material(&mut app);
+    app.update();
+    let under_cursor = app
+        .world_mut()
+        .query::<&ObjectiveMarker>()
+        .iter(app.world())
+        .any(|marker| marker.cell == cursor_cell);
+    assert!(
+        under_cursor,
+        "the Objective's marker stands under the cursor"
+    );
+
+    press_mouse(&mut app, MouseButton::Left);
+    app.update();
+
+    assert!(
+        app.world()
+            .resource::<IntentGrid>()
+            .cell(cursor_cell)
+            .is_some_and(|cell| cell.has(IntentKind::Gather)),
+        "the click paints the cell under the marker"
+    );
+    assert_eq!(
+        zone_cell(&app, material_entity, cursor_cell),
+        own_orders(&[IntentKind::Gather])
+    );
+}
+
+#[test]
 fn scripted_mouse_paint_off_world_does_not_touch_zone_overlay() {
     // The grid is `MAP_WIDTH x MAP_HEIGHT` cells centred on the
     // origin. Place the camera far past the world edge so the
