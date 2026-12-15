@@ -233,58 +233,152 @@ fn scripted_mouse_paint_writes_visible_zone_overlay_at_cursor() {
     );
 }
 
-#[test]
-fn a_click_on_an_objective_marker_paints_the_cell_under_it() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Objective, Objectives},
-        objective_markers::{ObjectiveMarker, ObjectiveMarkerLayerPlugin, ObjectiveMarkerMaterial},
+/// Point `camera` at `centre` with orthographic `zoom`, keeping the
+/// projection the brush reads in step.
+fn set_view(app: &mut App, camera: Entity, centre: Vec2, zoom: f32) {
+    let mut projection = OrthographicProjection {
+        scale: zoom,
+        ..OrthographicProjection::default_2d()
     };
-    let mut app = build_app();
-    app.add_plugins((
-        bevy::asset::AssetPlugin::default(),
-        ObjectiveMarkerLayerPlugin,
-    ))
-    .init_asset::<Mesh>()
-    .init_asset::<ObjectiveMarkerMaterial>()
-    .init_resource::<Objectives>();
-    let cursor_cell = IVec2::new(0, 0);
-    app.world_mut().resource_mut::<Objectives>().set(
-        SwarmId::PLAYER,
-        Some(Objective {
-            cell: cursor_cell,
-            contested: true,
-            muster: IVec2::new(-1, 0),
-        }),
-    );
-    let window = spawn_window(&mut app);
-    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
-    spawn_camera(&mut app, Vec2::ZERO);
-    let material_entity = spawn_zone_material(&mut app);
-    app.update();
-    let under_cursor = app
-        .world_mut()
-        .query::<&ObjectiveMarker>()
-        .iter(app.world())
-        .any(|marker| marker.cell == cursor_cell);
-    assert!(
-        under_cursor,
-        "the Objective's marker stands under the cursor"
-    );
+    projection.update(1280.0, 720.0);
+    let clip_from_view = projection.get_clip_from_view();
+    let mut entity = app.world_mut().entity_mut(camera);
+    entity.get_mut::<Transform>().unwrap().translation = centre.extend(0.0);
+    *entity.get_mut::<Projection>().unwrap() = Projection::Orthographic(projection);
+    entity.get_mut::<CameraZoom2d>().unwrap().zoom = zoom;
+    entity.get_mut::<Camera>().unwrap().computed.clip_from_view = clip_from_view;
+}
 
-    press_mouse(&mut app, MouseButton::Left);
-    app.update();
+/// The window position of `world` seen through `camera`.
+fn on_screen(app: &App, camera: Entity, world: Vec2) -> Vec2 {
+    let centre = app
+        .world()
+        .get::<Transform>(camera)
+        .unwrap()
+        .translation
+        .truncate();
+    let Projection::Orthographic(projection) = app.world().get::<Projection>(camera).unwrap()
+    else {
+        panic!("the game camera is orthographic");
+    };
+    (world - centre) / projection.scale * Vec2::new(1.0, -1.0) + Vec2::new(640.0, 360.0)
+}
 
-    assert!(
-        app.world()
-            .resource::<IntentGrid>()
-            .cell(cursor_cell)
-            .is_some_and(|cell| cell.has(IntentKind::Gather)),
-        "the click paints the cell under the marker"
-    );
-    assert_eq!(
-        zone_cell(&app, material_entity, cursor_cell),
-        own_orders(&[IntentKind::Gather])
-    );
+#[test]
+fn an_objective_marker_takes_no_clicks_drags_or_pans_at_close_and_far_zoom() {
+    use bevy::window::PrimaryWindow;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        MainCamera,
+        nanobot::{Objective, Objectives},
+        objective_markers::{
+            MarkerKind, ObjectiveMarker, ObjectiveMarkerLayerPlugin, ObjectiveMarkerMaterial,
+        },
+    };
+    let objective = Objective {
+        cell: IVec2::new(2, 1),
+        contested: true,
+        muster: IVec2::new(1, 1),
+    };
+    for zoom in [1.2, 12.0] {
+        let mut app = build_app();
+        app.add_plugins((
+            bevy::asset::AssetPlugin::default(),
+            ObjectiveMarkerLayerPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<ObjectiveMarkerMaterial>()
+        .init_resource::<Objectives>()
+        .add_systems(
+            Update,
+            camera_2d_movement_system.after(check_ui_interaction),
+        );
+        app.world_mut()
+            .resource_mut::<Objectives>()
+            .set(SwarmId::PLAYER, Some(objective));
+        let window = spawn_window(&mut app);
+        app.world_mut().entity_mut(window).insert(PrimaryWindow);
+        let camera = spawn_camera(&mut app, Vec2::ZERO);
+        app.world_mut().entity_mut(camera).insert((
+            MainCamera,
+            FlyCamera2d::default(),
+            CameraZoom2d::default(),
+        ));
+        // Off the marker's centre, so that the click must find it on screen.
+        let view = cell_world_center(objective.cell) - Vec2::new(90.0, -60.0) * zoom;
+        set_view(&mut app, camera, view, zoom);
+        set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+        app.update();
+
+        let (centre, visibility) = app
+            .world_mut()
+            .query::<(&ObjectiveMarker, &Transform, &Visibility)>()
+            .iter(app.world())
+            .find(|(marker, ..)| matches!(marker.kind, MarkerKind::Objective(_)))
+            .map(|(_, transform, visibility)| (transform.translation.truncate(), *visibility))
+            .expect("the Objective has a marker");
+        assert_eq!(world_to_cell(centre), objective.cell, "zoom {zoom}");
+        assert_ne!(visibility, Visibility::Hidden, "zoom {zoom}");
+        let marker_on_screen = on_screen(&app, camera, centre);
+
+        // A click on the marker's drawn centre paints the cell under it.
+        set_cursor(&mut app, window, marker_on_screen);
+        press_mouse(&mut app, MouseButton::Left);
+        app.update();
+        clear_mouse(&mut app);
+        app.update();
+        let painted = |app: &App, cell| {
+            app.world()
+                .resource::<IntentGrid>()
+                .cell(cell)
+                .is_some_and(|cell| cell.has_owned(IntentKind::Gather, SwarmId::PLAYER))
+        };
+        assert!(
+            painted(&app, objective.cell),
+            "zoom {zoom}: the click paints"
+        );
+
+        // A drag from the Muster Cell's marker across the Objective's paints
+        // every cell it crosses.
+        let cell_px = ZONE_BLOCK_SIZE / zoom;
+        let marker = objective.cell;
+        let (west, east) = (marker - IVec2::X, marker + IVec2::X);
+        app.world_mut().resource_mut::<IntentGrid>().erase(
+            marker,
+            IntentKind::Gather,
+            SwarmId::PLAYER,
+        );
+        let centre = cell_world_center(marker);
+        let start = on_screen(&app, camera, centre) - Vec2::X * cell_px;
+        set_cursor(&mut app, window, start);
+        press_mouse(&mut app, MouseButton::Left);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear_just_pressed(MouseButton::Left);
+        let end = on_screen(&app, camera, centre) + Vec2::X * cell_px;
+        set_cursor(&mut app, window, end);
+        app.update();
+        clear_mouse(&mut app);
+        app.update();
+        for cell in [west, marker, east] {
+            assert!(painted(&app, cell), "zoom {zoom}: the drag paints {cell}");
+        }
+
+        // A pan started on the marker drags the view by the cursor.
+        let grabbed = on_screen(&app, camera, centre);
+        set_cursor(&mut app, window, grabbed);
+        press_mouse(&mut app, MouseButton::Middle);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear_just_pressed(MouseButton::Middle);
+        set_cursor(&mut app, window, grabbed + Vec2::new(-60.0, 25.0));
+        app.update();
+        assert!(
+            on_screen(&app, camera, centre).abs_diff_eq(grabbed + Vec2::new(-60.0, 25.0), 0.01),
+            "zoom {zoom}: the grabbed point follows the cursor"
+        );
+    }
 }
 
 #[test]
