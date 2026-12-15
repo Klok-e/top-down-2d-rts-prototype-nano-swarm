@@ -21,6 +21,8 @@ const CELL: f32 = 512.0;
 const NAV: f32 = 72.0;
 const LINK_E: u32 = 4u;
 const LINK_N: u32 = 8u;
+const LINK_W: u32 = 16u;
+const LINK_S: u32 = 32u;
 const LINKS: u32 = 60u;
 const LIVE: u32 = 64u;
 const ROOT: u32 = 128u;
@@ -164,8 +166,33 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32
     );
 }
 
+// How far a trunk wanders from its Filament's centre line: at most 27
+// world units, so that it stays inside the Filament's navigation cells.
 fn wobble(p: vec2<f32>) -> vec2<f32> {
-    return (vec2<f32>(fbm2(p / 150.0), fbm2(p / 150.0 + vec2<f32>(17.3, 5.1))) - 0.5) * 22.0;
+    let slow = vec2<f32>(vnoise(p / 190.0), vnoise(p / 190.0 + vec2<f32>(17.3, 5.1))) - 0.5;
+    let quick = vec2<f32>(vnoise(p / 70.0 + vec2<f32>(4.1, 9.2)), vnoise(p / 70.0 + vec2<f32>(23.7, 1.9))) - 0.5;
+    return slow * 44.0 + quick * 10.0;
+}
+
+// Radius of the arc on which a trunk turns a corner: half a navigation cell,
+// so that the arc stays inside the corner's own cell.
+const BEND: f32 = 36.0;
+
+// The two directions of a node's links if it is a corner: two links at
+// right angles and no Root. Zero otherwise.
+fn corner_dirs(v: u32) -> vec4<f32> {
+    let links = v & LINKS;
+    if (v & ROOT) != 0u || countOneBits(links) != 2u || links == (LINK_E | LINK_W)
+        || links == (LINK_N | LINK_S) {
+        return vec4<f32>(0.0);
+    }
+    let horizontal = select(vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 0.0), (links & LINK_E) != 0u);
+    let vertical = select(vec2<f32>(0.0, -1.0), vec2<f32>(0.0, 1.0), (links & LINK_N) != 0u);
+    return vec4<f32>(horizontal, vertical);
+}
+
+fn is_corner(v: u32) -> bool {
+    return any(corner_dirs(v) != vec4<f32>(0.0));
 }
 
 fn gather(p: vec2<f32>, holder: u32) -> Trunks {
@@ -196,33 +223,60 @@ fn gather(p: vec2<f32>, holder: u32) -> Trunks {
         if countOneBits(v & LINKS) >= 3u || (v & ROOT) != 0u {
             out.knot_d = min(out.knot_d, length(pw - a));
         }
+        // A corner turns on a quarter arc.
+        let bend = corner_dirs(v);
+        let corner = any(bend != vec4<f32>(0.0));
+        if corner {
+            let d1 = bend.xy;
+            let d2 = bend.zw;
+            let centre = a + (d1 + d2) * BEND;
+            let rel = pw - centre;
+            let x1 = dot(rel, -d2);
+            let x2 = dot(rel, -d1);
+            if x1 >= 0.0 && x2 >= 0.0 {
+                let dist = abs(length(rel) - BEND);
+                if dist < out.trunk_d {
+                    let t = atan2(x2, x1) / 1.5707964;
+                    let s1 = mix(da, depth_of(nav_at(n + vec2<i32>(d1))), BEND / NAV) * NAV;
+                    let s2 = mix(da, depth_of(nav_at(n + vec2<i32>(d2))), BEND / NAV) * NAV;
+                    out.trunk_d = dist;
+                    out.trunk_s = mix(s1, s2, t);
+                    out.trunk_live = live_a;
+                    out.trunk_slot = owner;
+                }
+            }
+        }
         for (var k = 0u; k < 3u; k++) {
             var b = a;
             var db = da;
             var live = live_a;
-            if k == 0u {
-                if (v & LINK_E) == 0u {
+            // The stretch of trunk drawn: shortened where an end turns on an arc.
+            var ta = a;
+            var tb = a;
+            var tda = da;
+            var tdb = da;
+            if k < 2u {
+                let ahead = select(vec2<i32>(0, 1), vec2<i32>(1, 0), k == 0u);
+                if (v & select(LINK_N, LINK_E, k == 0u)) == 0u {
                     continue;
                 }
-                let w = nav_at(n + vec2<i32>(1, 0));
-                b = a + vec2<f32>(NAV, 0.0);
+                let w = nav_at(n + ahead);
+                b = a + vec2<f32>(ahead) * NAV;
                 db = depth_of(w);
                 live = live_a * f32((w & LIVE) != 0u);
-            } else if k == 1u {
-                if (v & LINK_N) == 0u {
-                    continue;
-                }
-                let w = nav_at(n + vec2<i32>(0, 1));
-                b = a + vec2<f32>(0.0, NAV);
-                db = depth_of(w);
-                live = live_a * f32((w & LIVE) != 0u);
+                let cut = BEND / NAV;
+                ta = select(a, mix(a, b, cut), corner);
+                tda = select(da, mix(da, db, cut), corner);
+                tb = select(b, mix(b, a, cut), is_corner(w));
+                tdb = select(db, mix(db, da, cut), is_corner(w));
             } else {
                 if (v & LINKS) != 0u {
                     continue;
                 }
                 b = a + vec2<f32>(0.01, 0.0);
+                tb = b;
             }
-            let trunk = segment(pw, a, b, da, db, live);
+            let trunk = segment(pw, ta, tb, tda, tdb, live);
             if trunk.d < out.trunk_d {
                 out.trunk_d = trunk.d;
                 out.trunk_s = trunk.s;
@@ -271,9 +325,11 @@ struct Hypha {
 }
 
 fn hypha_u(h: Hypha, v: f32) -> f32 {
-    let t = v - h.v0;
-    let n = vnoise(vec2<f32>(v / 60.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
-    return h.u0 + h.slope * t + n * 30.0 * smoothstep(0.0, 45.0, t);
+    let t = max(v - h.v0, 0.0);
+    let n = vnoise(vec2<f32>(v / 80.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
+    // A branch leaves along its parent and bends away over its first stretch.
+    let bend = select(t, t * t / (t + 30.0), h.level > 0u);
+    return h.u0 + h.slope * bend + n * 34.0 * smoothstep(0.0, 60.0, t);
 }
 
 // How crowded the hyphae are around (u, v): clumps and bare patches.
@@ -358,7 +414,8 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
                     d = d / sqrt(1.0 + slope * slope);
                 }
                 let age = t / h.len;
-                let w = h.width * (1.0 - 0.7 * age);
+                // Thick where it leaves, hair-fine at its tip.
+                let w = h.width * pow(1.0 - age, 1.3) + 0.35;
                 // Each hypha ends at its own distance from the meeting line and
                 // from the edge of held ground, so neither shows as a crease.
                 let r = hash3(h.seed, 5.0, 13.0);
@@ -366,7 +423,9 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
                 let ends = smoothstep(cut, cut + 14.0, meet)
                     * smoothstep(0.0, 16.0, edge + (hash3(h.seed, 6.0, 17.0) - 0.3) * 70.0);
                 let tip = 1.0 - smoothstep(0.85, 1.0, age);
-                let cover = line_cover(d, w, px) * fade * tip * ends * (1.0 - 0.18 * f32(h.level));
+                // Brightest where it leaves the trunk, dim toward its tip.
+                let strength = mix(1.0, 0.3, age) * (1.0 - 0.15 * f32(h.level));
+                let cover = line_cover(d, w, px) * fade * tip * ends * strength;
                 out.cover = max(out.cover, cover);
             }
             if h.level < LEVELS {
@@ -380,6 +439,7 @@ fn threads(u: f32, v: f32, side: f32, s: f32, live: f32, meet: f32, edge: f32, p
             }
         }
     }
+    out.cover *= mix(0.45, 1.0, exp(-v / 260.0));
     out.glow = light(s + v) * out.cover * exp(-v / 260.0) * live;
     // Mean coverage of the hyphae that have faded out at this zoom.
     let coarse = smoothstep(4.0, 10.0, ROOT_SPACING / px);
@@ -427,6 +487,34 @@ fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
     return th;
 }
 
+// Short hairs out of a trunk at frame position of `seg`, one in each band
+// of `HAIR_SPACING` along it, and their mean cover where they are too fine.
+const HAIR_SPACING: f32 = 7.0;
+
+fn felt_at(seg: Segment, px: f32) -> f32 {
+    let u = frame_u(seg);
+    let v = seg.d;
+    let side = seg.side * 3.0 + 5.0;
+    let visible = smoothstep(1.5, 4.0, HAIR_SPACING / px);
+    var hair = 0.0;
+    if visible > 0.0 {
+        let band = floor(u / HAIR_SPACING);
+        for (var j = -1; j <= 1; j++) {
+            let k = band + f32(j);
+            let len = 16.0 + 46.0 * hash3(k, side, 21.0);
+            let along = v - 3.0 * hash3(k, side, 22.0);
+            if along <= 0.0 || along >= len {
+                continue;
+            }
+            let slant = (hash3(k, side, 23.0) - 0.5) * 0.9;
+            let centre = (k + 0.5 + (hash3(k, side, 24.0) - 0.5) * 0.6) * HAIR_SPACING + slant * along;
+            let age = along / len;
+            hair = max(hair, line_cover(abs(u - centre), 1.2 * (1.0 - age) + 0.3, px) * (1.0 - age));
+        }
+    }
+    return mix(0.1, hair * 0.45, visible);
+}
+
 // ---------------------------------------------------------------- compose
 
 struct Paint {
@@ -446,6 +534,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let now = params.clock.x;
     // Detail finer than about two pixels fades out, so the far view is steady.
     let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
+    // Detail drawn close up: full close up, about half at middle zoom, none
+    // far out.
+    let close = clamp((16.0 / px - 1.0) / 3.0, 0.0, 1.0);
 
     // Held ground, looked up through a warp so that cell edges are not straight.
     let warp = (vec2<f32>(fbm2(p / 330.0), fbm2(p / 330.0 + vec2<f32>(31.7, 11.3))) - 0.5) * 90.0;
@@ -570,13 +661,30 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             // swarm's colour lies under the threads, strongest beside the
             // trunks and patchy where the threads clump.
             let near_trunk = exp(-d1 / 170.0);
-            let inner = smoothstep(-10.0, 90.0, edge);
+            // Close up, the wash ends in bays and tongues inside the cell
+            // while the thread tips run on to its edge.
+            var meander = 0.0;
+            if close > 0.0 {
+                meander = (vnoise(p / 120.0) * 0.7 + vnoise(p / 45.0 + vec2<f32>(7.0, 3.0)) * 0.3)
+                    * 70.0 * close;
+            }
+            let inner = smoothstep(-10.0, 90.0, edge - meander);
             out = over(out, vec3<f32>(0.0), 0.2 * inner * inside);
             let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
-            let body = (0.025 + 0.075 * near_trunk) * patchiness * inner + th.fine;
+            // Close up the threads and felt carry the shape: the wash thins,
+            // most of it kept beside the trunks.
+            let wash = mix(0.025 + 0.075 * near_trunk, 0.008 + 0.07 * exp(-d1 / 110.0), close);
+            let body = wash * patchiness * inner + th.fine * mix(1.0, 0.45 * inner, close);
             out = over(out, base * 0.75, body * decay * inside);
-            out = over(out, base * 1.25, th.cover * 0.92 * decay * inside);
-            glow += base * (th.glow * 3.0 + th.cover * 0.18 * near_trunk) * inside * decay;
+            // Felt: short hairs standing out from the trunk, dense beside it;
+            // where they are finer than the pixels, their mean density.
+            if has_trunk && d1 < 80.0 && close > 0.0 {
+                let felt = felt_at(trunks.own[first], px) * exp(-d1 / 40.0)
+                    * mix(1.0, smoothstep(30.0, 110.0, front), growing);
+                out = over(out, base * 0.9, felt * decay * inside);
+            }
+            out = over(out, base * 0.95, th.cover * 0.85 * decay * inside);
+            glow += base * th.glow * 1.6 * inside * decay;
 
             // The spreading front: a bright rim with a soft membrane behind it.
             let rim = exp(-max(front, 0.0) / 6.0) * growing;
@@ -600,16 +708,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var tcol = colour_of(trunks.trunk_slot);
         let live = trunks.trunk_live;
         tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
-        let thick = 5.0 * (0.55 + 0.9 * fbm2(p / 130.0 + vec2<f32>(3.0, 7.0)))
+        // Uneven along its length, swelling where trunks join.
+        let swell = 0.55 + 0.9 * vnoise(p / 110.0 + vec2<f32>(3.0, 7.0));
+        let joint = exp(-trunks.knot_d * trunks.knot_d / 1600.0);
+        let thick = 5.0 * swell * (1.0 + 1.6 * joint)
             * (1.0 + 1.2 * exp(-trunks.trunk_s / 300.0)) * (0.75 + 0.25 * live);
         let width = max(thick, px * 1.4);
         let halo = line_cover(trunks.trunk_d, width + 6.0, px);
         out = over(out, vec3<f32>(0.0), halo * 0.35);
-        let knot = line_cover(trunks.knot_d, 15.0, px);
-        let trunk = max(line_cover(trunks.trunk_d, width, px), knot);
-        let core = line_cover(trunks.trunk_d, width * 0.4, px);
-        out = over(out, mix(tcol, vec3<f32>(1.0), 0.18 * live), trunk * (0.55 + 0.4 * live));
-        out = over(out, mix(tcol, vec3<f32>(1.0), 0.6), core * 0.5 * live);
+        let trunk = line_cover(trunks.trunk_d, width, px);
+        let core = line_cover(trunks.trunk_d, width * 0.35, px);
+        var sheen = 1.0;
+        if close > 0.0 {
+            sheen = 0.8 + 0.2 * vnoise(p / 60.0);
+        }
+        out = over(out, mix(tcol, vec3<f32>(1.0), 0.15 * live) * sheen, trunk * (0.55 + 0.4 * live));
+        out = over(out, mix(tcol, vec3<f32>(1.0), 0.5), core * 0.3 * live * swell);
         let packet = light(trunks.trunk_s) * live;
         // The light swells the trunk as it passes.
         let bead = line_cover(trunks.trunk_d, width + 10.0 * packet, px);

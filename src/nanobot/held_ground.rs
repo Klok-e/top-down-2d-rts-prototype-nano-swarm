@@ -155,13 +155,6 @@ impl HeldGroundRules<'_> {
     }
 
     /// Whether every Intent Grid cell under the footprint of `transform` is
-    /// `swarm`'s live ground.
-    pub fn footprint_is_live_ground(&self, transform: &Transform, swarm: SwarmId) -> bool {
-        self.footprint_cells(transform)
-            .all(|cell| self.is_live_ground(cell, swarm))
-    }
-
-    /// Whether every Intent Grid cell under the footprint of `transform` is
     /// held by `swarm`, cut off or not.
     pub fn footprint_is_held(&self, transform: &Transform, swarm: SwarmId) -> bool {
         self.footprint_cells(transform).all(|cell| {
@@ -246,15 +239,22 @@ type RootsQuery<'w, 's> = Query<
     (With<Root>, Without<PlannedStructure>),
 >;
 
+type RootEntry<'a> = (Entity, &'a Transform, &'a OwnerSwarm, &'a SupportCondition);
+
+/// The Roots standing now, in stable entity order.
+fn sorted_roots<'a>(roots: impl Iterator<Item = RootEntry<'a>>) -> Vec<RootEntry<'a>> {
+    let mut roots = roots.collect::<Vec<_>>();
+    roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
+    roots
+}
+
 /// The operational Root each swarm's Filaments must reach to be live.
 fn operational_roots(
-    roots: &RootsQuery,
+    roots: &[RootEntry<'_>],
     swarms: &Query<&SwarmId, With<Swarm>>,
 ) -> HashMap<SwarmId, Entity> {
     let mut by_swarm = HashMap::new();
-    let mut roots = roots.iter().collect::<Vec<_>>();
-    roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, _, owner, condition) in roots {
+    for &(entity, _, owner, condition) in roots {
         if let Ok(&swarm) = swarms.get(owner.0)
             && condition.is_operational()
         {
@@ -262,6 +262,19 @@ fn operational_roots(
         }
     }
     by_swarm
+}
+
+/// Whether Filament `filament` of `swarm` shares a Power Network with the
+/// swarm's operational Root.
+fn filament_is_live(
+    root_of: &HashMap<SwarmId, Entity>,
+    networks: &PowerNetworks,
+    swarm: SwarmId,
+    filament: Entity,
+) -> bool {
+    root_of
+        .get(&swarm)
+        .is_some_and(|&root| networks.connected(root, filament))
 }
 
 /// Mark each Filament that does not share a Power Network with its swarm's
@@ -278,14 +291,13 @@ pub fn refresh_withering_system(
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
 ) {
+    let roots = sorted_roots(roots.iter());
     let root_of = operational_roots(&roots, &swarms);
     for (entity, owner, mut condition) in &mut filaments {
         let Ok(swarm) = swarms.get(owner.0) else {
             continue;
         };
-        let withering = !root_of
-            .get(swarm)
-            .is_some_and(|&root| networks.connected(root, entity));
+        let withering = !filament_is_live(&root_of, &networks, *swarm, entity);
         if condition.withering != withering {
             condition.withering = withering;
         }
@@ -310,10 +322,9 @@ pub fn held_ground_system(
     let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
     // Cells where a swarm's operational Root or live Filament stands.
     let mut sustained = HashSet::<(IVec2, SwarmId)>::new();
+    let roots = sorted_roots(roots.iter());
     let root_of = operational_roots(&roots, &swarms);
-    let mut roots = roots.iter().collect::<Vec<_>>();
-    roots.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (_, transform, owner, condition) in roots {
+    for &(_, transform, owner, condition) in &roots {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
         };
@@ -339,9 +350,7 @@ pub fn held_ground_system(
             continue;
         };
         let cell = cell_of(transform);
-        let is_live = root_of
-            .get(&swarm)
-            .is_some_and(|&root| networks.connected(root, entity));
+        let is_live = filament_is_live(&root_of, &networks, swarm, entity);
         if condition.withering == is_live {
             condition.withering = !is_live;
         }

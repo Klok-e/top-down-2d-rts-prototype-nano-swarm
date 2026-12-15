@@ -146,10 +146,9 @@ fn a_wave_out_shows_how_many_of_it_are_alive() {
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Reserve: 0 / 12\n  Wave: out, 9 alive\n"),
-        "{panel}"
+        panel.contains("\n  Reserve: 0 / 12\n  Wave: out, 9 alive, gathering 0 / 9\n"),
+        "the Wave line shows its living members and the next group's gathered Reserve: {panel}"
     );
-    assert!(!panel.contains("gathering"), "{panel}");
 }
 
 #[test]

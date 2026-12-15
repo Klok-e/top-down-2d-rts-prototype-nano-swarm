@@ -551,7 +551,10 @@ fn refresh_near(rect: GridRect, nav: &[u32], near: &mut [u32], reshaped: &[IVec2
                 let ends = [
                     (word & LINK_EAST != 0).then_some(from + Vec2::X),
                     (word & LINK_NORTH != 0).then_some(from + Vec2::Y),
-                    (word & LINKS == 0).then_some(from),
+                    // A cell with no segment of its own east or north is
+                    // measured by its centre: a lone cell, or a corner whose
+                    // trunk turns on an arc there.
+                    (word & (LINK_EAST | LINK_NORTH) == 0).then_some(from),
                 ];
                 let Some(distance) = ends
                     .into_iter()
@@ -723,6 +726,21 @@ mod tests {
         assert!(near.contains(&IVec2::new(0, 0)));
         assert!(near.contains(&IVec2::new(4, 0)), "{near:?}");
         assert!(field.near(IVec2::new(0, 20)).is_empty());
+    }
+
+    #[test]
+    fn a_corner_whose_trunk_turns_west_and_south_is_listed_where_its_arc_runs() {
+        let members = [
+            filament(SwarmId::PLAYER, -1, 0, true),
+            filament(SwarmId::PLAYER, 0, 0, true),
+            filament(SwarmId::PLAYER, 0, -1, true),
+        ];
+        let field = GrowthField::build(map(), &GroundHistory::default(), &members);
+        assert!(
+            field.near(IVec2::ZERO).contains(&IVec2::ZERO),
+            "{:?}",
+            field.near(IVec2::ZERO)
+        );
     }
 
     #[test]
