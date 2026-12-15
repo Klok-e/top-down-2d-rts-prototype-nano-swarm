@@ -1,15 +1,16 @@
 //! Upkeep before growth: a Worker goes to a Planned Structure only while its
 //! swarm has no structure due for Maintenance that lacks a Worker and no
-//! gathering it could take up to its Gather Quota. Work that cannot be taken
-//! holds no Worker back, and planned building asks for one Worker per plan.
+//! gathering it could take, up to the smaller of its Gather Quota and all its
+//! Workers but one. Work that cannot be taken holds no Worker back.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        GatherAssignment, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress,
-        PlannedKind, PlannedStructure, PlannedStructureClaim, PopulationDemandPlugin, PowerPlugin,
-        Structure, SwarmId, configure_structure_paint,
+        Cargo, GatherAssignment, GatherQuotas, HaulPlugin, MaintenanceAssignment,
+        MaintenancePlugin, MaintenanceProgress, PlannedKind, PlannedStructure,
+        PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, PowerPlugin,
+        ProductionFacility, ProductionPlugin, Structure, SwarmId, configure_structure_paint,
     },
     tuning::Tuning,
 };
@@ -19,6 +20,8 @@ mod common;
 
 /// The cell the swarm holds, where its deposit and structures stand.
 const GROUND: IVec2 = IVec2::new(1, 1);
+/// A cell the swarm does not hold.
+const UNHELD: IVec2 = IVec2::new(3, 1);
 
 /// Ticks for the Gather Quota, reachability and a few allocation passes.
 const SETTLE_TICKS: usize = 90;
@@ -30,7 +33,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_app(common::sim_app_with_gather())
+    }
+
+    /// Production, construction and hauling on top of the shared fixture.
+    fn with_production() -> Self {
         let mut app = common::sim_app_with_gather();
+        app.add_plugins((PlannedStructurePlugin, ProductionPlugin, HaulPlugin));
+        Self::with_app(app)
+    }
+
+    fn with_app(mut app: App) -> Self {
         app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
             PowerPlugin,
             MaintenancePlugin,
@@ -48,8 +61,12 @@ impl Fixture {
     }
 
     fn paint(&mut self, kind: IntentKind) {
+        self.paint_cell(GROUND, kind);
+    }
+
+    fn paint_cell(&mut self, cell: IVec2, kind: IntentKind) {
         assert!(self.app.world_mut().resource_mut::<IntentGrid>().paint(
-            GROUND,
+            cell,
             kind,
             SwarmId::PLAYER
         ));
@@ -58,26 +75,68 @@ impl Fixture {
     /// A Gather-painted deposit in `GROUND`, with a Source Stockpile beside
     /// it when `source` is set.
     fn with_deposit(mut self, source: bool) -> Self {
+        self.deposits(1, source.then_some(1_000));
+        self
+    }
+
+    /// Up to three Gather-painted deposits in a row through the centre of
+    /// `GROUND`, and a Source Stockpile with `room` beside the second one.
+    fn deposits(&mut self, count: usize, room: Option<u32>) -> Vec<Entity> {
         self.paint(IntentKind::Gather);
+        let deposits = (0..count)
+            .map(|i| self.deposit(Self::center() + Vec2::new(120.0 * i as f32 - 120.0, 0.0)))
+            .collect();
+        if let Some(room) = room {
+            self.source(Self::center() + Vec2::new(0.0, 180.0), 1_000 - room);
+        }
+        deposits
+    }
+
+    fn deposit(&mut self, position: Vec2) -> Entity {
         common::spawn_deposit(
             &mut self.app,
             common::DepositFixture {
-                world_pos: Self::center(),
+                world_pos: position,
                 amount: 1_000,
                 capacity: 1_000,
                 radius: 32.0,
             },
-        );
-        if source {
-            common::spawn_owned_source(
-                &mut self.app,
-                self.swarm,
-                Self::center() + Vec2::new(0.0, 180.0),
-                0,
-                1_000,
-            );
-        }
-        self
+        )
+    }
+
+    /// A Source Stockpile of the swarm holding `amount` of 1,000 minerals.
+    fn source(&mut self, position: Vec2, amount: u32) -> Entity {
+        common::spawn_owned_source(&mut self.app, self.swarm, position, amount, 1_000)
+    }
+
+    /// A Source Stockpile of the swarm at `position`, due for Maintenance.
+    fn due(&mut self, position: Vec2) -> Entity {
+        let source = self.source(position, 0);
+        self.app.update();
+        self.app
+            .world_mut()
+            .get_mut::<Structure>(source)
+            .expect("the Source Stockpile has a condition")
+            .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
+        source
+    }
+
+    fn quota(&self) -> u32 {
+        self.app
+            .world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .expect("the swarm has an economy")
+            .gather_quota
+    }
+
+    /// Two Filament plans beside two Workers: whether both Workers build.
+    fn both_build(&mut self) -> bool {
+        self.plan(PlannedKind::Filament, BESIDE, 10_000);
+        self.plan(PlannedKind::Filament, BESIDE + Vec2::new(0.0, 80.0), 10_000);
+        let workers = self.workers(2, BESIDE);
+        self.run();
+        workers.iter().all(|worker| self.building(*worker))
     }
 
     /// A paid plan of `kind` at `offset` from the centre of `GROUND`, with
@@ -137,6 +196,19 @@ impl Fixture {
 
     fn gathering(&self, worker: Entity) -> bool {
         self.app.world().get::<GatherAssignment>(worker).is_some()
+            || self
+                .app
+                .world()
+                .get::<Cargo>(worker)
+                .is_some_and(|cargo| cargo.amount > 0)
+    }
+
+    fn staffed(&self, plan: Entity) -> Option<Entity> {
+        self.app
+            .world()
+            .get::<PlannedStructure>(plan)
+            .expect("the plan stands")
+            .active_worker()
     }
 
     fn building(&self, worker: Entity) -> bool {
@@ -164,13 +236,23 @@ enum Job {
 const BESIDE: Vec2 = Vec2::new(-200.0, -150.0);
 
 #[test]
-fn a_free_worker_gathers_below_the_gather_quota_while_a_filament_plan_waits() {
+fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
     let mut fixture = Fixture::new().with_deposit(true);
-    fixture.plan(PlannedKind::Filament, BESIDE, 120);
-    let [worker] = fixture.workers(1, BESIDE).try_into().unwrap();
+    let plan = fixture.plan(PlannedKind::Filament, BESIDE, 10_000);
+    let workers = fixture.workers(2, BESIDE);
 
-    assert_eq!(fixture.first_job(worker), Job::Gather);
-    assert!(!fixture.run(), "the plan waits while the Worker gathers");
+    // The first Worker to take a job gathers; the plan waits until a Worker
+    // beyond the one gathering is free.
+    let first = (0..SETTLE_TICKS)
+        .find_map(|_| {
+            fixture.app.update();
+            let gathering = workers.iter().filter(|w| fixture.gathering(**w)).count();
+            let building = workers.iter().filter(|w| fixture.building(**w)).count();
+            (gathering + building > 0).then_some((gathering, building))
+        })
+        .expect("a Worker takes a job");
+    assert_eq!(first, (1, 0), "a Worker gathers first and none builds");
+    assert!(fixture.staffed(plan).is_none());
 }
 
 #[test]
@@ -295,8 +377,9 @@ fn a_swarm_with_no_source_stockpile_builds_its_first_one() {
     );
 }
 
+/// A plan's claim takes one Worker however much work it has left.
 #[test]
-fn ten_plans_draw_at_most_ten_workers_however_much_work_each_has_left() {
+fn ten_plans_with_much_work_left_each_get_one_worker() {
     let mut fixture = Fixture::new();
     let plans = (0..10)
         .map(|i| {
@@ -321,4 +404,139 @@ fn ten_plans_draw_at_most_ten_workers_however_much_work_each_has_left() {
             .active_worker()
             .is_some()
     }));
+}
+
+#[test]
+fn a_lone_worker_builds_while_its_gather_quota_is_unfilled() {
+    let mut fixture = Fixture::new();
+    fixture.deposits(2, Some(1_000));
+    let plan = fixture.plan(PlannedKind::Filament, BESIDE, 10_000);
+    let [worker] = fixture.workers(1, BESIDE).try_into().unwrap();
+
+    assert_eq!(fixture.first_job(worker), Job::Build);
+    assert_eq!(fixture.quota(), 2);
+    assert_eq!(fixture.staffed(plan), Some(worker));
+}
+
+#[test]
+fn with_a_gather_quota_one_above_its_workers_one_gathers_and_one_builds() {
+    let mut fixture = Fixture::new();
+    fixture.deposits(3, Some(1_000));
+    let plan = fixture.plan(PlannedKind::Filament, BESIDE, 100_000);
+    let workers = fixture.workers(2, BESIDE);
+
+    let mut gathered = false;
+    for _ in 0..600 {
+        fixture.app.update();
+        gathered |= workers.iter().any(|w| fixture.gathering(*w));
+    }
+
+    assert_eq!(fixture.quota(), 3);
+    let builder = fixture.staffed(plan).expect("a Worker builds");
+    assert!(workers.contains(&builder));
+    assert!(gathered, "the other Worker gathers");
+}
+
+#[test]
+fn a_swarm_without_a_production_facility_rebuilds_one_with_the_minerals_for_it() {
+    let mut fixture = Fixture::with_production();
+    fixture.paint(IntentKind::Build);
+    fixture.paint(IntentKind::Gather);
+    // Two deposits ask for a Gather Quota of two, above the one Worker left.
+    for x in [-120.0, 0.0] {
+        fixture.deposit(Fixture::center() + Vec2::new(x, 180.0));
+    }
+    fixture.source(Fixture::center() + Vec2::new(-60.0, 90.0), 100);
+    common::spawn_hauler_at(
+        &mut fixture.app,
+        Fixture::center() + Vec2::new(-200.0, 60.0),
+    );
+    fixture.workers(1, Vec2::new(-200.0, 0.0));
+
+    let built = (0..6_000).any(|_| {
+        fixture.app.update();
+        let world = fixture.app.world_mut();
+        world
+            .query::<&ProductionFacility>()
+            .iter(world)
+            .next()
+            .is_some()
+    });
+
+    assert!(built, "the Production Facility is rebuilt");
+}
+
+#[test]
+fn maintenance_no_worker_can_reach_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    fixture.paint(IntentKind::Gather);
+    let enclosed = Fixture::center() + Vec2::new(150.0, 150.0);
+    common::spawn_rock_rectangle(&mut fixture.app, enclosed, Vec2::splat(120.0));
+    fixture.due(enclosed);
+
+    assert!(fixture.both_build());
+}
+
+#[test]
+fn maintenance_off_held_ground_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    fixture.paint_cell(UNHELD, IntentKind::Gather);
+    fixture.due(common::cell_world_center(UNHELD));
+
+    assert!(fixture.both_build());
+}
+
+#[test]
+fn maintenance_suspended_by_erased_paint_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    fixture.due(Fixture::center() + Vec2::new(150.0, 150.0));
+
+    assert!(fixture.both_build());
+}
+
+#[test]
+fn a_deposit_in_a_cell_the_swarm_does_not_hold_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    fixture.paint_cell(UNHELD, IntentKind::Gather);
+    let center = common::cell_world_center(UNHELD);
+    fixture.deposit(center);
+    fixture.source(center + Vec2::new(0.0, 180.0), 0);
+
+    assert!(fixture.both_build());
+    assert_eq!(fixture.quota(), 0);
+}
+
+/// Gathering no Worker can take holds no Worker back, though it still draws
+/// the one Worker Minimum Category Activation gives it.
+fn builds_beside_untakeable_gathering(fixture: &mut Fixture) {
+    let plans = [BESIDE, BESIDE + Vec2::new(0.0, 80.0)]
+        .map(|offset| fixture.plan(PlannedKind::Filament, offset, 10_000));
+    fixture.workers(2, BESIDE);
+    fixture.run();
+
+    assert_eq!(fixture.quota(), 1);
+    assert!(plans.iter().any(|plan| fixture.staffed(*plan).is_some()));
+}
+
+#[test]
+fn a_deposit_with_every_work_position_taken_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    let [deposit] = fixture.deposits(1, Some(1_000)).try_into().unwrap();
+    fixture.app.update();
+    // A deposit that turned a Worker away has no free Work Position.
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<GatherQuotas>()
+        .record_turned_away(SwarmId::PLAYER, deposit);
+
+    builds_beside_untakeable_gathering(&mut fixture);
+}
+
+#[test]
+fn a_full_source_stockpile_holds_no_worker_back() {
+    let mut fixture = Fixture::new();
+    fixture.deposits(1, Some(0));
+
+    builds_beside_untakeable_gathering(&mut fixture);
 }
