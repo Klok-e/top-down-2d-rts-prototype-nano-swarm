@@ -1,9 +1,10 @@
 //! Offscreen evidence of the Objective and Muster markers and the status
 //! panel, close and far, for a clear Objective, a contested one and one a
 //! Wave is out against, as the player and as a spectator. The scene is a
-//! Standard match: the player's Objective is a cell it claims east of its
-//! home; then Opponent Defenders stand in it, it is published contested, and
-//! the gathered Reserve sets out as a Wave.
+//! Standard match: the player claims a cell east of its home, which a lone
+//! Opponent Defender standing in it makes the Objective; once that Defender
+//! is gone the Objective stays, clear. Then Opponent Defenders stand in it,
+//! it is published contested, and the gathered Reserve sets out as a Wave.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -51,6 +52,8 @@ struct Script {
 fn steps() -> Vec<Step> {
     vec![
         Step::Act(claim_east),
+        Step::WaitUntil("an Objective", |world| objective(world).is_some()),
+        Step::Act(clear_the_objective),
         Step::WaitUntil(
             "a clear Objective, full Garrisons and a gathered Reserve",
             |world| {
@@ -131,12 +134,38 @@ fn settled(world: &mut World) -> bool {
     .garrisons;
     roles.garrison >= owed && roles.gathered >= 4
 }
-/// The player claims a row of cells east of its home, so that it keeps an
-/// Objective while it grows, and has Defenders to spare, as later in a match,
-/// so that a Reserve gathers for it once the Garrisons are full.
+/// The player claims the cell east of its home, and a lone Opponent Defender
+/// standing in it contests it, so that it becomes the Objective.
 fn claim_east(world: &mut World) {
-    let mut grid = world.resource_mut::<IntentGrid>();
-    grid.paint(EAST, IntentKind::Defend, SwarmId::PLAYER);
+    world
+        .resource_mut::<IntentGrid>()
+        .paint(EAST, IntentKind::Defend, SwarmId::PLAYER);
+    spawn_defender(world, OPPONENT, get_world_from_zone(EAST));
+}
+
+/// The lone Opponent Defender leaves, so the Objective stays, clear, and the
+/// player has Defenders to spare, as later in a match, so that a Reserve
+/// gathers for it once the Garrisons are full.
+fn clear_the_objective(world: &mut World) {
+    let intruders = world
+        .query::<(Entity, &SwarmMember, &Transform)>()
+        .iter(world)
+        .filter(|(_, member, transform)| {
+            member.0 == OPPONENT
+                && top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(
+                    transform.translation.truncate(),
+                ) == EAST
+        })
+        .map(|(entity, ..)| entity)
+        .collect::<Vec<_>>();
+    for intruder in intruders {
+        world.despawn(intruder);
+    }
+    let mut objective = objective(world).expect("an Objective");
+    objective.contested = false;
+    world
+        .resource_mut::<Objectives>()
+        .set(SwarmId::PLAYER, Some(objective));
     // In the home cell's south-west corner, clear of the home structures.
     let home = get_world_from_zone(IVec2::ZERO) - Vec2::splat(170.0);
     for index in 0..20 {
