@@ -106,19 +106,34 @@ impl PostCandidate {
     }
 }
 
+/// While its Objective is contested, a swarm's Reserve comes first, up to
+/// `target`, the Wave target: Garrisons above `floor` give Defenders to it,
+/// nearest the Muster Cell `muster` first.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReserveFirst {
+    pub target: usize,
+    pub floor: usize,
+    pub muster: IVec2,
+}
+
 /// The posts after a review: each candidate's Garrison cell, or `None` for the
 /// Reserve, in candidate order.
 ///
 /// A post to a cell no longer `owed` is released, and so are a Garrison's
-/// Defenders beyond `garrison_size`, farthest from its centre first. Then
-/// each vacancy, in the emptiest Garrison first with ties by lower row and
-/// then lower column, takes the nearest Reserve Defender. With no Reserve
-/// left, an empty Garrison takes the nearest Defender of the fullest
-/// Garrisons, as long as those hold at least two.
+/// Defenders beyond `garrison_size`, farthest from its centre first. With
+/// `reserve_first`, while the Reserve is short of its target, the fullest
+/// Garrison above the floor, among equally full ones the cell nearest the
+/// Muster Cell and then the lower row and column, gives its Defender nearest
+/// the Muster Cell to the Reserve. Then each vacancy, in the emptiest
+/// Garrison first with ties by lower row and then lower column, takes the
+/// nearest Reserve Defender the Reserve can spare. With none to spare, an
+/// empty Garrison takes the nearest Defender of the fullest Garrisons, as
+/// long as those hold at least two.
 pub(crate) fn review_posts(
     owed: &[IVec2],
     candidates: &[PostCandidate],
     garrison_size: u32,
+    reserve_first: Option<ReserveFirst>,
 ) -> Vec<Option<IVec2>> {
     let size = garrison_size as usize;
     let mut posts = candidates
@@ -142,6 +157,38 @@ pub(crate) fn review_posts(
             }
         }
     }
+    let mut reserve = posts.iter().filter(|post| post.is_none()).count();
+    if let Some(first) = reserve_first {
+        let muster = get_world_from_zone(first.muster);
+        while reserve < first.target {
+            let Some(cell) = owed
+                .iter()
+                .copied()
+                .filter(|cell| garrisons[cell].len() > first.floor)
+                .min_by_key(|cell| {
+                    (
+                        std::cmp::Reverse(garrisons[cell].len()),
+                        bevy::math::FloatOrd(get_world_from_zone(*cell).distance_squared(muster)),
+                        cell.y,
+                        cell.x,
+                    )
+                })
+            else {
+                break;
+            };
+            let members = garrisons.get_mut(&cell).expect("posts are owed");
+            let (position, &index) = members
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, index)| candidates[**index].vacancy_key(first.muster))
+                .expect("a Garrison above the floor has members");
+            members.remove(position);
+            posts[index] = None;
+            reserve += 1;
+        }
+    }
+    // The Reserve Defenders a vacancy may take.
+    let mut spare = reserve.saturating_sub(reserve_first.map_or(0, |first| first.target));
     let emptiest = |garrisons: &HashMap<IVec2, Vec<usize>>| {
         owed.iter()
             .copied()
@@ -149,9 +196,12 @@ pub(crate) fn review_posts(
             .min_by_key(|cell| (garrisons[cell].len(), cell.y, cell.x))
     };
     while let Some(cell) = emptiest(&garrisons) {
-        let reserve = (0..candidates.len()).filter(|&index| posts[index].is_none());
+        let reserve = (0..candidates.len())
+            .filter(|&index| posts[index].is_none())
+            .filter(|_| spare > 0);
         let nearest =
             if let Some(index) = reserve.min_by_key(|&index| candidates[index].vacancy_key(cell)) {
+                spare -= 1;
                 index
             } else {
                 let fullest = garrisons.values().map(Vec::len).max().unwrap_or_default();
@@ -190,7 +240,10 @@ pub(super) fn review_garrison_posts_system(
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
     grid: Res<IntentGrid>,
-    ground: Option<Res<HeldGround>>,
+    (ground, objectives): (
+        Option<Res<HeldGround>>,
+        Option<Res<super::super::Objectives>>,
+    ),
     mut review: ResMut<GarrisonReview>,
     defenders: Query<
         (
@@ -235,7 +288,21 @@ pub(super) fn review_garrison_posts_system(
     for (swarm, mut candidates) in by_swarm {
         candidates.sort_unstable_by_key(|candidate| candidate.combat_key);
         let owed = garrisoned_cells(&grid, ground, swarm);
-        let posts = review_posts(&owed, &candidates, tuning.combat.garrison_size);
+        let reserve_first = objectives
+            .as_deref()
+            .and_then(|objectives| objectives.get(swarm))
+            .filter(|objective| objective.contested)
+            .map(|objective| ReserveFirst {
+                target: super::wave_target(&grid, ground, swarm, &tuning) as usize,
+                floor: tuning.combat.garrison_floor as usize,
+                muster: objective.muster,
+            });
+        let posts = review_posts(
+            &owed,
+            &candidates,
+            tuning.combat.garrison_size,
+            reserve_first,
+        );
         for (candidate, post) in candidates.iter().zip(posts) {
             if candidate.post == post {
                 continue;
@@ -298,14 +365,14 @@ mod tests {
             .map(|id| defender(id, at(IVec2::ZERO), None))
             .collect::<Vec<_>>();
         assert_eq!(
-            counts(&owed, &review_posts(&owed, &defenders, 4)),
+            counts(&owed, &review_posts(&owed, &defenders, 4, None)),
             [2, 2, 1]
         );
 
         let defenders = (1..=14)
             .map(|id| defender(id, at(IVec2::ZERO), None))
             .collect::<Vec<_>>();
-        let posts = review_posts(&owed, &defenders, 4);
+        let posts = review_posts(&owed, &defenders, 4, None);
         assert_eq!(counts(&owed, &posts), [4, 4, 4]);
         assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 2);
     }
@@ -318,7 +385,7 @@ mod tests {
             defender(2, at(IVec2::new(1, 0)), None),
             defender(3, at(IVec2::new(4, 0)), None),
         ];
-        let posts = review_posts(&owed, &defenders, 1);
+        let posts = review_posts(&owed, &defenders, 1, None);
         assert_eq!(posts, [Some(IVec2::ZERO), None, Some(IVec2::new(3, 0))]);
     }
 
@@ -335,14 +402,14 @@ mod tests {
             defender(4, at(middle), Some(middle)),
             defender(5, at(middle), Some(middle)),
         ];
-        let posts = review_posts(&owed, &defenders, 4);
+        let posts = review_posts(&owed, &defenders, 4, None);
         assert_eq!(counts(&owed, &posts), [2, 2, 1]);
         assert_eq!(posts[2], Some(east), "the westerner nearest the east moves");
 
         defenders[3].post = None;
         defenders[4].post = None;
         defenders.truncate(4);
-        let posts = review_posts(&[west, east], &defenders, 4);
+        let posts = review_posts(&[west, east], &defenders, 4, None);
         assert_eq!(
             counts(&[west, east], &posts),
             [3, 1],
@@ -358,7 +425,7 @@ mod tests {
             defender(2, at(IVec2::X), Some(IVec2::ZERO)),
             defender(3, at(IVec2::ZERO), Some(IVec2::X)),
         ];
-        let posts = review_posts(&owed, &defenders, 4);
+        let posts = review_posts(&owed, &defenders, 4, None);
         assert_eq!(
             posts,
             defenders.map(|defender| defender.post),
@@ -375,7 +442,7 @@ mod tests {
             defender(2, at(kept) + Vec2::X * 200.0, Some(kept)),
             defender(3, at(dropped), Some(dropped)),
         ];
-        let posts = review_posts(&[kept], &defenders, 1);
+        let posts = review_posts(&[kept], &defenders, 1, None);
         assert_eq!(posts, [Some(kept), None, None]);
     }
 
@@ -387,7 +454,7 @@ mod tests {
             defender(4, at(IVec2::new(2, 1)), None),
             defender(3, at(IVec2::new(0, 1)), None),
         ];
-        let posts = review_posts(&[vacancy], &defenders, 1);
+        let posts = review_posts(&[vacancy], &defenders, 1, None);
         assert_eq!(
             posts,
             [None, None, Some(vacancy)],
@@ -398,11 +465,70 @@ mod tests {
             defender(7, at(IVec2::new(0, 1)), None),
             defender(6, at(IVec2::new(0, 1)), None),
         ];
-        let posts = review_posts(&[vacancy], &defenders, 1);
+        let posts = review_posts(&[vacancy], &defenders, 1, None);
         assert_eq!(
             posts,
             [None, Some(vacancy)],
             "then the lower simulation identity"
         );
+    }
+
+    fn posted(owed: &[IVec2], counts: &[usize]) -> Vec<PostCandidate> {
+        let mut id = 0;
+        let mut defenders = Vec::new();
+        for (&cell, &count) in owed.iter().zip(counts) {
+            for _ in 0..count {
+                id += 1;
+                defenders.push(defender(id, at(cell), Some(cell)));
+            }
+        }
+        defenders
+    }
+
+    #[test]
+    fn a_short_reserve_takes_from_the_fullest_garrison_nearest_the_muster_cell_down_to_the_floor() {
+        let owed = [IVec2::new(0, 1), IVec2::new(1, 1), IVec2::new(2, 1)];
+        let muster = IVec2::new(2, 1);
+        let defenders = posted(&owed, &[4, 2, 3]);
+        let first = |floor| ReserveFirst {
+            target: 4,
+            floor,
+            muster,
+        };
+        let posts = review_posts(&owed, &defenders, 4, Some(first(1)));
+        // 4,2,3 -> 3,2,3 -> 3,2,2 (a tie, nearer the Muster Cell) -> 2,2,2
+        // -> 2,2,1 (a three-way tie, nearer the Muster Cell).
+        assert_eq!(counts(&owed, &posts), [2, 2, 1]);
+        assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 4);
+        let posts = review_posts(&owed, &defenders, 4, Some(first(2)));
+        assert_eq!(
+            counts(&owed, &posts),
+            [2, 2, 2],
+            "no Garrison gives a Defender below the floor"
+        );
+        assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 3);
+    }
+
+    #[test]
+    fn a_vacancy_takes_only_the_reserve_beyond_its_target() {
+        let owed = [IVec2::new(0, 1)];
+        let first = ReserveFirst {
+            target: 2,
+            floor: 4,
+            muster: IVec2::new(1, 1),
+        };
+        let mut defenders = posted(&owed, &[3]);
+        defenders.push(defender(10, at(IVec2::new(1, 1)), None));
+        defenders.push(defender(11, at(IVec2::new(1, 1)), None));
+        let posts = review_posts(&owed, &defenders, 4, Some(first));
+        assert_eq!(
+            counts(&owed, &posts),
+            [3],
+            "the Reserve is not above its target"
+        );
+        defenders.push(defender(12, at(IVec2::new(1, 1)), None));
+        let posts = review_posts(&owed, &defenders, 4, Some(first));
+        assert_eq!(counts(&owed, &posts), [4]);
+        assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 2);
     }
 }

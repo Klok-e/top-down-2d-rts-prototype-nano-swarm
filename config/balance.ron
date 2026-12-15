@@ -56,6 +56,7 @@
         base_defense: 10.0,
         garrison_size: 4,
         garrison_review_ticks: 300,
+        garrison_floor: 1,
         wave_min: 12,
         wave_cap: 48,
         wave_ready_fraction: 0.75,
