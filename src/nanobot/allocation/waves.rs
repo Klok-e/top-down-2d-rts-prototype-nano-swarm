@@ -20,8 +20,8 @@ use crate::{
     intent::IntentGrid,
     nanobot::{
         CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
-        NanobotType, Objective, Objectives, SwarmId, SwarmMember, combat_key, pending_cells,
-        world_to_cell,
+        NanobotType, Objective, Objectives, SwarmId, SwarmMember, claims::DefendersByCell,
+        combat_key, pending_cells, world_to_cell,
     },
     tuning::{Tuning, elapsed_fixed_ticks},
 };
@@ -211,6 +211,31 @@ fn return_cell(
         })
 }
 
+/// Weigh every Objective as it stands now, whether contested and its hostile
+/// Defenders, before Defender demand, the review of posts and the Wave rule
+/// read it.
+pub(super) fn weigh_objectives_system(
+    objectives: Option<ResMut<Objectives>>,
+    ground: Option<Res<HeldGround>>,
+    defenders: Query<(&Transform, &NanobotType, &SwarmMember, Option<&Health>), With<Nanobot>>,
+) {
+    let Some(mut objectives) = objectives else {
+        return;
+    };
+    let mut standing = DefendersByCell::new();
+    for (transform, kind, member, health) in &defenders {
+        if *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0) {
+            *standing
+                .entry((world_to_cell(transform.translation.truncate()), member.0))
+                .or_default() += 1;
+        }
+    }
+    objectives.weigh(
+        &standing,
+        ground.as_deref().unwrap_or(&HeldGround::default()),
+    );
+}
+
 /// A living Defender out in a Wave.
 #[derive(Clone, Copy)]
 struct OutDefender {
@@ -261,9 +286,6 @@ pub(super) fn wave_system(
     waves.barred.retain(|_, until| tick < *until);
 
     let mut by_swarm = BTreeMap::<SwarmId, SwarmDefenders>::new();
-    // Living Defenders by the cell they stand in and their swarm, so a new
-    // Wave weighs the hostile Defenders in its Objective as they stand now.
-    let mut standing = HashMap::<(IVec2, SwarmId), u32>::new();
     for (entity, transform, kind, member, health, identity, posted, wave_member, routing) in
         &defenders
     {
@@ -272,9 +294,6 @@ pub(super) fn wave_system(
         }
         let swarm = member.0;
         let position = transform.translation.truncate();
-        *standing
-            .entry((world_to_cell(position), swarm))
-            .or_default() += 1;
         let defenders = by_swarm.entry(swarm).or_default();
         match wave_member {
             Some(&member) => {
@@ -387,22 +406,7 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                // In the Objective and the one-cell band around it.
-                let hostile_defenders = standing
-                    .iter()
-                    .filter(|&(&(cell, other), _)| {
-                        (cell - objective.cell).abs().max_element() <= 1 && other != swarm
-                    })
-                    .map(|(_, &count)| count)
-                    .sum();
-                Some(
-                    WaveNeeds::of(
-                        wave_target(&grid, ground, swarm, &tuning),
-                        hostile_defenders,
-                        &tuning,
-                    )
-                    .ready,
-                )
+                Some(WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).ready)
             }
             None => None,
         });

@@ -26,7 +26,43 @@ pub struct Objective {
     pub muster: IVec2,
 }
 
-/// Each swarm's Objective, as of the latest Filament planning review.
+/// Living Defenders by the cell they stand in and their swarm.
+pub(crate) type DefendersByCell = HashMap<(IVec2, SwarmId), u32>;
+
+/// The hostile Defenders a Wave of `swarm` for `objective` weighs: those of
+/// every other swarm standing in the Objective or in the one-cell band around
+/// it, diagonals included, all within engagement reach of a Wave fighting in
+/// it.
+pub(crate) fn weighed_defenders(
+    standing: &DefendersByCell,
+    swarm: SwarmId,
+    objective: IVec2,
+) -> u32 {
+    standing
+        .iter()
+        .filter(|&(&(cell, other), _)| {
+            other != swarm && (cell - objective).abs().max_element() <= 1
+        })
+        .map(|(_, &count)| count)
+        .sum()
+}
+
+/// Whether `cell` is contested for `swarm`: another swarm holds it or a
+/// living hostile Defender stands in it.
+pub(crate) fn is_contested(
+    standing: &DefendersByCell,
+    ground: &HeldGround,
+    swarm: SwarmId,
+    cell: IVec2,
+) -> bool {
+    ground.holder(cell).is_some_and(|holder| holder != swarm)
+        || standing
+            .iter()
+            .any(|(&(at, other), &count)| at == cell && other != swarm && count > 0)
+}
+
+/// Each swarm's Objective, as of the latest Filament planning review, with
+/// whether it is contested and its hostile Defenders weighed every tick.
 #[derive(Resource, Debug, Default)]
 pub struct Objectives {
     by_swarm: HashMap<SwarmId, Objective>,
@@ -46,6 +82,15 @@ impl Objectives {
             .collect::<Vec<_>>();
         objectives.sort_unstable_by_key(|(swarm, _)| *swarm);
         objectives.into_iter()
+    }
+
+    /// Weigh every Objective as it stands now: whether it is contested and
+    /// its hostile Defenders.
+    pub(crate) fn weigh(&mut self, standing: &DefendersByCell, ground: &HeldGround) {
+        for (&swarm, objective) in &mut self.by_swarm {
+            objective.contested = is_contested(standing, ground, swarm, objective.cell);
+            objective.hostile_defenders = weighed_defenders(standing, swarm, objective.cell);
+        }
     }
 
     /// Publish `swarm`'s Objective, or that it has none.

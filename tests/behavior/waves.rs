@@ -1492,3 +1492,38 @@ fn a_wave_weighs_a_hostile_reserve_beside_its_objective() {
         "fifteen, the odds against both, set out"
     );
 }
+
+#[test]
+fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive() {
+    let Scene { mut app, enemy, .. } = one_enemy_cell();
+    app.add_plugins(PopulationDemandPlugin);
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
+    hostiles_in(&mut app, enemy, OBJECTIVE, 4);
+    let demand = |app: &App| {
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
+    };
+    assert_eq!(demand(&app), 12 + 6);
+    // Four more arrive just after a review and well before the next.
+    for index in 0..4 {
+        common::spawn_stationary_defender_at(
+            &mut app,
+            common::cell_world_center(OBJECTIVE + IVec2::Y) + Vec2::X * (index as f32 * 24.0),
+            enemy,
+        );
+    }
+    stationary_in(&mut app, MUSTER, 6);
+    app.update();
+    assert_eq!(hostile_defenders(&app), 8);
+    assert_eq!(
+        demand(&app),
+        12 + 12,
+        "the Reserve target is the odds against eight"
+    );
+    assert!(out(&mut app).is_empty(), "six, the odds against four, wait");
+}

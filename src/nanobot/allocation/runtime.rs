@@ -160,6 +160,14 @@ impl Plugin for RegionalAllocationPlugin {
                     .chain()
                     .in_set(RegionalAllocationSet::Project),
             )
+            // Before Defender demand, the review of posts and the Wave rule
+            // read the hostile Defenders each Wave weighs.
+            .add_systems(
+                FixedUpdate,
+                super::waves::weigh_objectives_system
+                    .after(RegionalAllocationSet::Project)
+                    .before(RegionalAllocationSet::Invalidate),
+            )
             .add_systems(
                 FixedUpdate,
                 (

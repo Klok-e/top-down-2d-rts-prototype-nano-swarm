@@ -48,7 +48,10 @@ use super::{
     Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
-    claims::{Objective, Objectives, choose_objective, muster_cell},
+    claims::{
+        DefendersByCell, Objective, Objectives, choose_objective, is_contested, muster_cell,
+        weighed_defenders,
+    },
     components::Health,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
@@ -520,7 +523,7 @@ pub fn power_auto_creation_system(
         .map(|(shortfalls, networks)| shortfalls.recent(networks, now, shortfall_window(&tuning)))
         .unwrap_or_default();
     // Living Defenders by the cell they stand in and their swarm.
-    let mut defended = HashMap::<(IVec2, SwarmId), u32>::new();
+    let mut defended = DefendersByCell::new();
     for (transform, member, ..) in inputs
         .defenders
         .iter()
@@ -605,22 +608,7 @@ pub fn power_auto_creation_system(
         };
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
-        let hostile_defenders = |cell| {
-            defended
-                .iter()
-                .filter(|&(&(defended, defender), _)| defended == cell && defender != swarm)
-                .map(|(_, &count)| count)
-                .sum::<u32>()
-        };
-        let contested = |cell| held_by_other(cell) || hostile_defenders(cell) > 0;
-        // Everything that will fight a Wave: the hostile Defenders in the
-        // Objective and in the one-cell band around it.
-        let defenders_in_reach = |cell: IVec2| {
-            (-1..=1)
-                .flat_map(|dy| (-1..=1).map(move |dx| cell + IVec2::new(dx, dy)))
-                .map(hostile_defenders)
-                .sum::<u32>()
-        };
+        let contested = |cell| is_contested(&defended, ground, swarm, cell);
         let objective = root.and_then(|(root, _)| {
             let tick = elapsed_fixed_ticks(&time);
             let mut pending = super::claims::pending_cells(&grid, ground, swarm);
@@ -663,7 +651,7 @@ pub fn power_auto_creation_system(
                 objective.map(|(cell, muster)| Objective {
                     cell,
                     contested: contested(cell),
-                    hostile_defenders: defenders_in_reach(cell),
+                    hostile_defenders: weighed_defenders(&defended, swarm, cell),
                     muster,
                 }),
             );
