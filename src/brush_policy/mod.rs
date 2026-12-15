@@ -15,7 +15,9 @@ pub mod worker;
 
 pub use action::{BrushAction, IntentEdit, IntentEditAction};
 pub use board::{Board, CELLS, SIDE};
-pub use encoding::{Encoder, INPUT_BYTES, PLANES, SCALARS};
+pub use encoding::{
+    Encoder, INPUT_BYTES, InputNames, PLANES, RETIRED_PLANES, RETIRED_SCALARS, SCALARS,
+};
 pub use model::{BrushModel, ModelError, gameplay_balance};
 pub use observation::{
     BotState, DepositState, Observation, StructureKind, StructureState, SwarmState,
@@ -23,6 +25,3 @@ pub use observation::{
 
 /// Fixed ticks between a swarm's decisions.
 pub const DECISION_PERIOD_TICKS: u64 = 30;
-
-/// Identifies the observation and action layout a model was trained on.
-pub const SCHEMA_VERSION: u32 = 2;

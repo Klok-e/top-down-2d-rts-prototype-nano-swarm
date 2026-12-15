@@ -6,7 +6,7 @@ The plan table plays scripted plans against each other in the headless match wor
 
 A plan is a set of plain paint rules in `training/plans.py`. It takes a trained model's place in `worker.play_matches`, reads the observation the model reads, and makes only the paint edits a player can make, at most four per decision. Plans add paint and never erase it.
 
-Every plan but Idle paints Build on its home cell and the next cell toward the enemy, the cells that start with its Build paint, and Gather on each Resource Deposit cell it claims.
+Every plan but Idle claims its home cells, the three cells it holds at the start of a match: its home cell, its home deposit's cell and the link cell between them. It paints Build on them and Gather on each Resource Deposit cell it claims. Since plans never erase, the paint a match starts with stays, the home flank cell's Build and Defend included.
 
 | Plan | Claims |
 | --- | --- |
@@ -15,11 +15,23 @@ Every plan but Idle paints Build on its home cell and the next cell toward the e
 | `expand` | A one-cell-wide line to the nearest neutral Resource Deposit; once it holds that deposit's cell, a line from there to the next nearest; once it holds both, a line to the enemy home from whichever of its home and the two deposits is nearest the enemy home. |
 | `lance` | A one-cell-wide line from its home to the enemy home, from the start. |
 | `front` | The `lance` line three cells wide. |
-| `cutter` | What `expand` claims, and every enemy cell beside its own ground that at most two enemy cells share an edge with. |
+| `cutter` | What `expand` claims, and every enemy Held Cell beside its live ground that at most two enemy Held Cells share an edge with. |
 
 A line is the cheapest four-connected path over cells the swarm may paint, where a cell costs more the more rock it holds.
 
-`decode` reads the observation into what the rules need. Until the observation carries Held Cells, a cell that shows a swarm's built structures counts as that swarm's ground, and a claim is Defend paint.
+A claim is Defend paint. `decode` reads the observation, by input name, into what the rules need:
+
+| Rules read | From the planes |
+| --- | --- |
+| Where the swarm may paint, and how rocky each cell is | `Reachable`, `OpenGround` |
+| The swarm's own paint | `OwnGather`, `OwnBuild`, `OwnDefend`, `OwnCorridor` |
+| The swarm's ground: its Held Cells | `OwnHeld` |
+| Its live ground: its Held Cells that are not cut off | `OwnHeld` without `OwnCutOff` |
+| The enemy's ground: its Held Cells, cut off or not | `HostileHeld` |
+| Both homes | `OwnHome`, `HostileHome` |
+| Resource Deposits with minerals left, the swarm's home deposit and the neutral ones | `Deposit`, `OwnDeposit`, `HostileDeposit` |
+
+The home cells follow from these: the home cell, the home deposit's cell, and of the two cells that share an edge with both, the one the swarm holds. A plan sees only the present, so it takes both when it holds both or neither.
 
 ## Running
 
@@ -49,6 +61,7 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
   - The median decided match between plans other than Idle lasts 20 to 40 simulated minutes.
   A target the run cannot show, such as the first without Idle or the second without a decided match, counts as missed and says why.
 - **Edits:** per plan, the edits it chose, those the game applied, and those the write rules rejected.
+- **Ground at the end:** per plan, the median Held Cells and cut-off cells at the end of its matches, the matches in which it no longer held a cell it started holding, and those in which it gathered nothing over the last simulated minute.
 
 ## Checks
 
