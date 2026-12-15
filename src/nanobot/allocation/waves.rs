@@ -139,8 +139,8 @@ pub struct WaveNeeds {
 }
 
 impl WaveNeeds {
-    /// The needs of a Wave with `wave_target`, against `hostile_defenders`
-    /// standing in its Objective: the odds are `wave_odds` times them,
+    /// The needs of a Wave with `wave_target`, against the
+    /// `hostile_defenders` it weighs: the odds are `wave_odds` times them,
     /// rounded up.
     pub fn of(wave_target: u32, hostile_defenders: u32, tuning: &Tuning) -> Self {
         let combat = &tuning.combat;
