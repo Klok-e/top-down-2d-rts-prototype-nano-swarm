@@ -979,7 +979,9 @@ fn recovery_plan_has_the_starting_facility_footprint() {
     let mut app = default_headless_app();
     let (_, tuning) = TuningStore::load(TuningStore::default_path())
         .expect("the authored economy uses the shipped balance");
-    let recovery_ticks = tuning.production.pressure_ticks + 300;
+    // Long enough for the home flank to be held: the home cell's Filaments
+    // may leave no room for a second facility there.
+    let recovery_ticks = tuning.production.pressure_ticks + 3600;
     app.insert_resource(tuning);
     app.update();
     let world = app.world_mut();

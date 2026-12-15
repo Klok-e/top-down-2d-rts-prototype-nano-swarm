@@ -10,7 +10,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         GrowingCells, HeldGround, MaintenancePlugin, Objective, Objectives, OwnerSwarm,
         PlannedKind, PlannedStructure, PowerPlugin, ProductionFacility, Structure, StructureKind,
-        SwarmId, configure_structure_paint, nav_cell_center, world_to_cell,
+        SwarmId, configure_structure_paint, growth_point, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
 };
@@ -140,7 +140,7 @@ fn build_planned(app: &mut App, owner: Entity) {
 }
 
 #[test]
-fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_claims_centre() {
+fn growth_lays_one_path_from_the_root_to_the_claims_growth_point() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
     settle(&mut app);
@@ -156,11 +156,102 @@ fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_claims_centr
         path.iter()
             .all(|cell| [HOME, EAST].contains(&stands_in(*cell)))
     );
-    assert!(
-        path.contains(&IVec2::new(10, 3)),
-        "the navigation cell nearest the centre of EAST: {path:?}"
+    assert_eq!(
+        path_ends_in(&mut app, EAST),
+        [growth_point(EAST, SwarmId::PLAYER)],
+        "the path ends on EAST's growth point: {path:?}"
     );
-    assert_eq!(path.len(), 7, "one cheapest path, planned once: {path:?}");
+    let ends = path
+        .iter()
+        .filter(|cell| {
+            [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
+                .iter()
+                .filter(|step| path.contains(&(**cell + **step)))
+                .count()
+                <= 1
+        })
+        .count();
+    assert_eq!(ends, 2, "one path, planned once: {path:?}");
+}
+
+/// The player holding HOME shifted east by `shift` intent cells and growing
+/// into the cell east of it. Nine intent cells span exactly 64 navigation
+/// cells, so a shift of nine keeps the open ground's layout.
+fn growing_east_of_home_shifted_by(shift: i32) -> (App, IVec2) {
+    let mut app = planning_app();
+    app.insert_resource(IntentGrid::new(32, 32));
+    let offset = IVec2::new(shift, 0);
+    let nav_offset = IVec2::new(shift * 64 / 9, 0);
+    let swarm = common::spawn_swarm_at(&mut app, get_world_from_zone(HOME + offset));
+    claim(&mut app, [HOME + offset, EAST + offset]);
+    common::spawn_root(&mut app, swarm, nav_cell_center(ROOT + nav_offset));
+    settle(&mut app);
+    (app, nav_offset)
+}
+
+/// The ends of the planned paths in `cell`: planned navigation cells standing
+/// in it beside at most one other planned cell.
+fn path_ends_in(app: &mut App, cell: IVec2) -> Vec<IVec2> {
+    let cells = planned(app);
+    cells
+        .iter()
+        .copied()
+        .filter(|nav| stands_in(*nav) == cell)
+        .filter(|nav| {
+            [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
+                .iter()
+                .filter(|step| cells.contains(&(*nav + **step)))
+                .count()
+                <= 1
+        })
+        .collect()
+}
+
+#[test]
+fn cells_with_the_same_open_ground_get_paths_that_end_in_different_places() {
+    let ends = [0, -9].map(|shift| {
+        let (mut app, nav_offset) = growing_east_of_home_shifted_by(shift);
+        let ends = path_ends_in(&mut app, EAST + IVec2::new(shift, 0));
+        assert_eq!(ends.len(), 1, "one path into the cell: {ends:?}");
+        ends[0] - nav_offset
+    });
+    assert_ne!(
+        ends[0], ends[1],
+        "the same open ground, shifted, puts the path's end elsewhere in the cell"
+    );
+}
+
+#[test]
+fn the_same_scene_built_twice_lays_identical_filaments() {
+    let lay = || {
+        let mut app = planning_app();
+        let block = (0..3).flat_map(|y| (0..3).map(move |x| IVec2::new(x, y)));
+        let swarm = player(&mut app, block);
+        for _ in 0..4 {
+            settle(&mut app);
+            build_planned(&mut app, swarm);
+        }
+        settle(&mut app);
+        let world = app.world_mut();
+        let mut filaments = world
+            .query_filtered::<&Transform, With<top_down_2d_rts_prototype_nano_swarm::nanobot::Filament>>()
+            .iter(world)
+            .map(|transform| (transform.translation.truncate() / CELL_WIDTH).floor().as_ivec2())
+            .collect::<Vec<_>>();
+        filaments.sort_unstable_by_key(|cell| (cell.y, cell.x));
+        let held = (0..3)
+            .flat_map(|y| (0..3).map(move |x| IVec2::new(x, y)))
+            .filter(|cell| {
+                app.world()
+                    .resource::<HeldGround>()
+                    .is_live_ground(*cell, SwarmId::PLAYER)
+            })
+            .count();
+        (filaments, held)
+    };
+    let (first, held) = lay();
+    assert_eq!(held, 9, "the whole block grows");
+    assert_eq!(first, lay().0);
 }
 
 #[test]
@@ -485,10 +576,10 @@ fn rejoin_never_lays_filaments_in_a_cell_the_swarm_does_not_hold() {
 
     build_planned(&mut app, swarm);
     settle(&mut app);
-    assert_eq!(
-        planned(&mut app),
-        [IVec2::new(11, 3), IVec2::new(12, 3), IVec2::new(13, 3)],
-        "once EAST is held, Rejoin reaches the station across it"
+    let rejoin = planned(&mut app);
+    assert!(
+        rejoin.contains(&IVec2::new(13, 3)) && rejoin.iter().all(|cell| stands_in(*cell) == EAST),
+        "once EAST is held, Rejoin reaches the station across it: {rejoin:?}"
     );
 }
 
