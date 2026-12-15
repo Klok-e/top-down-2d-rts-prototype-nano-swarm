@@ -2,13 +2,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        ActionableOpportunity, ActionableProjection, AllocationRegion, Health, OpportunityCategory,
+        ActionableOpportunity, ActionableProjection, AllocationRegion, OpportunityCategory,
         OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
-        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId, SwarmMember,
-        charger_coverage_system, project_actionable_opportunities_system,
+        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId,
     },
     resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole},
-    tuning::Tuning,
 };
 
 #[path = "../common/mod.rs"]
@@ -151,156 +149,6 @@ fn sink_that_stops_paying_its_upkeep_loses_maintenance_work() {
         0,
         "a Sink that repays its Maintenance for no facility is left to decay"
     );
-}
-
-/// Projection with Charger coverage, which records the Defenders within each radius.
-fn charger_maintenance_app() -> App {
-    let mut app = common::minimal_app_with_actionable_projection();
-    app.add_systems(
-        Update,
-        charger_coverage_system.before(project_actionable_opportunities_system),
-    );
-    app
-}
-
-fn spawn_stale_projected_charger(app: &mut App) -> Entity {
-    common::spawn_projected_charger(
-        app,
-        common::ProjectedChargerFixture {
-            cell: IVec2::ZERO,
-            ticks_since_maintained: Tuning::default().maintenance.needs_threshold,
-            owner: SwarmId::PLAYER,
-            build_paint_owner: SwarmId::PLAYER,
-        },
-    )
-}
-
-fn spawn_defender_near(app: &mut App, charger: Entity, offset: Vec2, swarm: SwarmId) -> Entity {
-    let center = app
-        .world()
-        .get::<Transform>(charger)
-        .unwrap()
-        .translation
-        .truncate();
-    let defender = common::spawn_defender_at(app, center + offset);
-    app.world_mut()
-        .entity_mut(defender)
-        .insert(SwarmMember::new(swarm));
-    defender
-}
-
-fn projects_charger_maintenance(app: &App, charger: Entity) -> bool {
-    app.world()
-        .resource::<ActionableProjection>()
-        .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-        .iter()
-        .any(|opportunity| {
-            opportunity.category == OpportunityCategory::Maintenance
-                && opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-        })
-}
-
-#[test]
-fn unattended_valid_charger_does_not_project_maintenance() {
-    let mut app = charger_maintenance_app();
-    let charger = spawn_stale_projected_charger(&mut app);
-
-    app.update();
-
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "unattended Charger capacity must be allowed to degrade",
-    );
-}
-
-#[test]
-fn friendly_defender_within_the_radius_projects_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    for offset in [
-        Vec2::ZERO,
-        Vec2::X * (radius - 1.0),
-        Vec2::NEG_Y * (radius - 1.0),
-        Vec2::splat((radius - 1.0) / 2f32.sqrt()),
-    ] {
-        let mut app = charger_maintenance_app();
-        let charger = spawn_stale_projected_charger(&mut app);
-        spawn_defender_near(&mut app, charger, offset, SwarmId::PLAYER);
-
-        app.update();
-
-        assert!(
-            projects_charger_maintenance(&app, charger),
-            "friendly Defender at {offset:?} must keep the Charger maintained",
-        );
-    }
-}
-
-#[test]
-fn a_defender_leaving_the_radius_removes_cached_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    let mut app = charger_maintenance_app();
-    let charger = spawn_stale_projected_charger(&mut app);
-    let defender = spawn_defender_near(&mut app, charger, Vec2::X * radius / 2.0, SwarmId::PLAYER);
-    app.update();
-    assert!(
-        projects_charger_maintenance(&app, charger),
-        "a Defender within the radius requests Charger Maintenance",
-    );
-
-    app.world_mut()
-        .get_mut::<Transform>(defender)
-        .unwrap()
-        .translation
-        .x += radius;
-    app.update();
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "a Defender that walked out of the radius stops requesting Maintenance",
-    );
-
-    app.world_mut()
-        .get_mut::<Transform>(defender)
-        .unwrap()
-        .translation
-        .x -= radius;
-    app.update();
-    assert!(projects_charger_maintenance(&app, charger));
-    app.world_mut().despawn(defender);
-    app.update();
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "despawned Defender must stop requesting cached Charger Maintenance",
-    );
-}
-
-#[test]
-fn distant_foreign_or_dead_defender_does_not_project_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    let cases = [
-        ("beyond the radius", SwarmId::PLAYER, radius + 1.0, true),
-        ("foreign Defender", SwarmId(11), 10.0, true),
-        ("dead Defender", SwarmId::PLAYER, 10.0, false),
-    ];
-
-    for (label, swarm, distance, alive) in cases {
-        let mut app = charger_maintenance_app();
-        let charger = spawn_stale_projected_charger(&mut app);
-        let defender = spawn_defender_near(&mut app, charger, Vec2::X * distance, swarm);
-        if !alive {
-            app.world_mut()
-                .entity_mut(defender)
-                .get_mut::<Health>()
-                .expect("Defender has Health")
-                .current = 0;
-        }
-
-        app.update();
-
-        assert!(
-            !projects_charger_maintenance(&app, charger),
-            "{label} must not maintain the Charger"
-        );
-    }
 }
 
 #[test]

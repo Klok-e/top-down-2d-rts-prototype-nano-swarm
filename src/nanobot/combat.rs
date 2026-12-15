@@ -6,9 +6,9 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
 
 use crate::nanobot::{
-    Charge, CombatIdentity, CombatIdentityPlugin, Health, Nanobot, NanobotType, OwnerSwarm,
-    Structure, StructureKind, Swarm, SwarmId, SwarmMember, WithinChargerRadius, combat_key,
-    effective_attack, effective_defense,
+    CombatIdentity, CombatIdentityPlugin, Health, HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm,
+    Structure, StructureKind, Swarm, SwarmId, SwarmMember, combat_key, effective_attack,
+    effective_defense,
 };
 use crate::spatial::PackedSpatialBuckets;
 use crate::structure_sprites::StructureVisual;
@@ -85,8 +85,7 @@ struct Combatant {
     position: Vec2,
     swarm: SwarmId,
     kind: NanobotType,
-    charged: bool,
-    within_charger_radius: bool,
+    buffed: bool,
     cooldown: Option<DefenderAttackCooldown>,
 }
 
@@ -251,8 +250,7 @@ pub fn defender_combat_system(
                 &SwarmMember,
                 &NanobotType,
                 &Health,
-                Option<&Charge>,
-                Has<WithinChargerRadius>,
+                Has<HeldGroundBuff>,
                 Option<&mut DefenderAttackCooldown>,
                 Option<&CombatIdentity>,
             ),
@@ -280,27 +278,14 @@ pub fn defender_combat_system(
         .iter()
         .filter(|(_, _, _, _, health, ..)| health.current > 0)
         .map(
-            |(
+            |(entity, transform, member, kind, _, buffed, cooldown, identity)| Combatant {
                 entity,
-                transform,
-                member,
-                kind,
-                _,
-                charge,
-                within_charger_radius,
-                cooldown,
-                identity,
-            )| {
-                Combatant {
-                    entity,
-                    key: combat_key(entity, identity),
-                    position: transform.translation.truncate(),
-                    swarm: member.0,
-                    kind: *kind,
-                    charged: charge.is_some_and(Charge::is_charged),
-                    within_charger_radius,
-                    cooldown: cooldown.copied(),
-                }
+                key: combat_key(entity, identity),
+                position: transform.translation.truncate(),
+                swarm: member.0,
+                kind: *kind,
+                buffed,
+                cooldown: cooldown.copied(),
             },
         )
         .collect::<Vec<_>>();
@@ -376,11 +361,11 @@ pub fn defender_combat_system(
         };
 
         if ready && let Some((_, target)) = target {
-            let attack = effective_attack(attacker.charged, &tuning);
+            let attack = effective_attack(attacker.buffed, &tuning);
             let (damage, target_snapshot, target_damage) = match target {
                 CombatTarget::Nanobot(target) => {
                     let defense = if target.kind == NanobotType::Defender {
-                        effective_defense(target.charged, target.within_charger_radius, &tuning)
+                        effective_defense(target.buffed, &tuning)
                     } else {
                         0.0
                     };
@@ -575,8 +560,7 @@ impl Plugin for CombatPlugin {
                 FixedUpdate,
                 defender_combat_system
                     .in_set(crate::nanobot::NanobotSimulationSet::Combat)
-                    .after(crate::nanobot::RegionalAllocationSet::Acquire)
-                    .after(crate::nanobot::charger_coverage_system),
+                    .after(crate::nanobot::RegionalAllocationSet::Acquire),
             );
     }
 }

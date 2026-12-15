@@ -1,6 +1,5 @@
 //! Render-time presentation of facts already resolved by Defender combat.
 
-mod charger_radius;
 mod effects;
 mod filaments;
 mod heat;
@@ -32,9 +31,6 @@ use super::{
     swarm_presentation_color,
 };
 
-pub use charger_radius::{
-    ActiveChargerRadii, ChargerRadiusRing, IDLE_RING_ALPHA, OPERATIONAL_RING_ALPHA,
-};
 pub use effects::{
     ActiveCombatEffects, CombatCasualtyFlash, CombatDeathPop, CombatEffectSpawns, CombatParticle,
     CombatParticleKind,
@@ -44,7 +40,7 @@ pub use filaments::{ActiveFilaments, FilamentSegment, PLANNED_LINE_ALPHA};
 pub use heat::{BattleMarker, CombatHeat};
 use indicators::CombatIndicatorsPlugin;
 pub use indicators::{
-    ActiveCombatIndicators, CombatIndicator, CombatIndicatorKind, UNCHARGED_CORE_BRIGHTNESS,
+    ActiveCombatIndicators, CombatIndicator, CombatIndicatorKind, DIM_CORE_BRIGHTNESS,
 };
 pub use skirmish_end::{ActiveSkirmishRings, SkirmishRing};
 
@@ -443,7 +439,6 @@ impl Plugin for CombatPresentationPlugin {
                 heat::CombatHeatPlugin,
                 shake::CombatShakePlugin,
                 skirmish_end::SkirmishEndPlugin,
-                charger_radius::ChargerRadiusPlugin,
                 filaments::FilamentsPlugin,
             ))
             .add_observer(capture_despawning_structure)

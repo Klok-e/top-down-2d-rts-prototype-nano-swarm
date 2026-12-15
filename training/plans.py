@@ -15,8 +15,8 @@ SIDE = 29
 CELLS = SIDE * SIDE
 GATHER, BUILD, DEFEND = 0, 1, 2
 EDIT_PLANES = ("OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor")
-OWN_STRUCTURES = ("OwnFacility", "OwnSource", "OwnSink", "OwnCharger", "OwnStation", "OwnLine")
-HOSTILE_STRUCTURES = ("HostileFacility", "HostileSource", "HostileSink", "HostileCharger", "HostileStation", "HostileLine")
+OWN_STRUCTURES = ("OwnFacility", "OwnSource", "OwnSink", "OwnStation", "OwnLine")
+HOSTILE_STRUCTURES = ("HostileFacility", "HostileSource", "HostileSink", "HostileStation", "HostileLine")
 # A player paints at a finite pace; the paced scripted controller made four edits per decision.
 EDITS_PER_DECISION = 4
 EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))

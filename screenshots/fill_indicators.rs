@@ -126,7 +126,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
     insert_fixture_art(
         world,
         planned,
-        StructureVisual::planned(PlannedKind::Charger),
+        StructureVisual::planned(PlannedKind::ProductionFacility),
         opponent,
     );
     insert_fixture_art(
@@ -241,7 +241,8 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
 }
 
 fn spawn_planned(world: &mut World, pos: Vec2) -> Entity {
-    let planned = PlannedStructure::new(PlannedKind::Charger, IVec2::ONE).with_work_remaining(750);
+    let planned =
+        PlannedStructure::new(PlannedKind::ProductionFacility, IVec2::ONE).with_work_remaining(750);
     world.spawn((planned, fixture_transform(pos))).id()
 }
 

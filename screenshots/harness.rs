@@ -80,10 +80,6 @@ pub fn clear_intent(world: &mut World) {
     }
 }
 
-pub fn assert_rendered_zone(world: &mut World, cell: IVec2, expected: ZonePointData) {
-    assert_eq!(rendered_zone(world, cell), expected, "overlay at {cell}");
-}
-
 /// What the camera's intent overlay shows at `cell`.
 pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
     let handle = world

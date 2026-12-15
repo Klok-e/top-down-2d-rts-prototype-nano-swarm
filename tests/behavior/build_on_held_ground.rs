@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, HeldGround, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemandPlugin, PowerPlugin,
+        HeldGround, MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, OwnerSwarm,
+        PlannedKind, PlannedStructure, PopulationDemandPlugin, PowerPlugin, ProductionFacility,
         ProductionPlugin, Structure, StructureKind, SwarmId, configure_structure_paint,
         nav_cell_center,
     },
@@ -49,7 +49,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(ground: Ground) -> Self {
-        let mut app = common::sim_app_with_charge_planned();
+        let mut app = common::sim_app_with_logistics_planned();
         app.insert_resource(IntentGrid::new(16, 16))
             .add_plugins((PowerPlugin, MaintenancePlugin));
         configure_structure_paint(&mut app);
@@ -234,29 +234,9 @@ fn a_source_stockpile_is_planned_only_on_live_ground() {
 }
 
 #[test]
-fn a_charger_is_planned_only_on_live_ground() {
-    let minimum = Tuning::default().charge.charger_min_uncovered_defenders as usize;
-    for ground in GROUNDS {
-        let mut fixture = Fixture::new(ground);
-        fixture.paint(IntentKind::Build, [GROUND]);
-        fixture.spawn_site_worker();
-        common::spawn_defender_group(
-            &mut fixture.app,
-            SwarmId::PLAYER,
-            common::cell_world_center(GROUND),
-            minimum,
-        );
-
-        let planned = fixture.run_until_planned(PlannedKind::Charger, 300);
-
-        assert_eq!(planned, ground == Ground::Live, "{ground:?}");
-    }
-}
-
-#[test]
 fn a_power_station_is_planned_only_beside_a_member_on_live_ground() {
     let mut fixture = Fixture::new(Ground::Live);
-    // The Charger stands on the south edge of `GROUND`. Its first choice of
+    // The consumer stands on the south edge of `GROUND`. Its first choice of
     // station site, the cell south of it, lies in a cell the swarm does not
     // hold. A wall keeps any Filament path from joining it to the Root.
     let south = GROUND - IVec2::Y;
@@ -267,17 +247,18 @@ fn a_power_station_is_planned_only_beside_a_member_on_live_ground() {
         Vec2::new(700.0, 0.0),
         Vec2::new(20.0, 520.0),
     );
-    let charger_cell = IVec2::new(13, 0);
+    let consumer_cell = IVec2::new(13, 0);
     fixture.app.world_mut().spawn((
-        Charger::new(IVec2::ZERO),
+        ProductionFacility::new(),
         OwnerSwarm(fixture.swarm),
         Structure::new(StructureKind::Basic),
-        PlannedKind::Charger.footprint_transform(nav_cell_center(charger_cell).extend(0.0)),
+        PlannedKind::SourceStockpile
+            .footprint_transform(nav_cell_center(consumer_cell).extend(0.0)),
     ));
 
     assert!(
         fixture.run_until_planned(PlannedKind::PowerStation, 120),
-        "the Charger gets a station"
+        "the consumer gets a station"
     );
 
     let stations = fixture.plans(PlannedKind::PowerStation);
@@ -291,8 +272,8 @@ fn a_power_station_is_planned_only_beside_a_member_on_live_ground() {
         .truncate();
     assert_eq!(
         site,
-        nav_cell_center(charger_cell - IVec2::X),
-        "the station takes the nearest site on live ground, west of the Charger"
+        nav_cell_center(consumer_cell - IVec2::X),
+        "the station takes the nearest site on live ground, west of the consumer"
     );
 }
 
@@ -304,11 +285,10 @@ fn paint_for(kind: PlannedKind) -> IntentKind {
     }
 }
 
-const NON_FILAMENT_KINDS: [PlannedKind; 5] = [
+const NON_FILAMENT_KINDS: [PlannedKind; 4] = [
     PlannedKind::SourceStockpile,
     PlannedKind::SinkStockpile,
     PlannedKind::ProductionFacility,
-    PlannedKind::Charger,
     PlannedKind::PowerStation,
 ];
 
@@ -383,18 +363,6 @@ fn spawn_completed(fixture: &mut Fixture, kind: PlannedKind) -> Entity {
             let facility = common::spawn_facility_at(app, swarm, center);
             app.world_mut().entity_mut(facility).insert(footprint);
             facility
-        }
-        PlannedKind::Charger => {
-            // A Defender beside it asks for the Charger's Maintenance.
-            common::spawn_stationary_defender_at(app, center + Vec2::X * 100.0, SwarmId::PLAYER);
-            app.world_mut()
-                .spawn((
-                    Charger::new(IVec2::ZERO),
-                    OwnerSwarm(swarm),
-                    Structure::new(StructureKind::Basic),
-                    footprint,
-                ))
-                .id()
         }
         PlannedKind::PowerStation => common::spawn_power_station(app, swarm, center, 10),
         PlannedKind::Filament => unreachable!("a Filament is no support structure"),

@@ -28,124 +28,6 @@ fn install_empty_reachability(app: &mut App) {
     app.insert_resource(reachability);
 }
 
-#[test]
-fn uncovered_defenders_far_from_power_get_a_charger_and_lines_that_join_it_to_the_root() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        ZONE_BLOCK_SIZE,
-        nanobot::{
-            Charge, Charger, Filament, MaintenancePlugin, PlannedKind, PlannedStructure,
-            PowerNetworks, PowerPlugin, PowerStation, configure_structure_paint, nav_cell_center,
-        },
-    };
-
-    let mut app = common::sim_app_with_charge_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
-        .add_plugins((MaintenancePlugin, PowerPlugin));
-    configure_structure_paint(&mut app);
-    let home = common::cell_world_center(IVec2::new(0, -3));
-    let swarm = common::spawn_swarm_at(&mut app, home);
-    install_empty_reachability(&mut app);
-    for cell in [IVec2::ZERO, IVec2::X] {
-        for kind in [IntentKind::Build, IntentKind::Defend] {
-            app.world_mut()
-                .resource_mut::<IntentGrid>()
-                .paint(cell, kind, SwarmId::PLAYER);
-        }
-    }
-    let station = common::spawn_root(&mut app, swarm, nav_cell_center(IVec2::ONE));
-    let front = Vec2::new(ZONE_BLOCK_SIZE * 1.5, ZONE_BLOCK_SIZE / 2.0);
-    for offset in [Vec2::new(-200.0, -150.0), Vec2::new(-200.0, 150.0)] {
-        common::spawn_worker_at(&mut app, front + offset);
-    }
-    let charge = {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.construction.work_ticks = 300;
-        tuning.logistics.material_work_ticks = 24;
-        tuning.charge.drain_per_tick = 0.1;
-        tuning.charge.pulse_interval_ticks = 120;
-        tuning.charge.max_charge = 360.0;
-        Charge {
-            current: 200.0,
-            ..Charge::with_tuning(&tuning)
-        }
-    };
-    let defenders = common::spawn_uncovered_defenders(&mut app, front);
-    for &defender in &defenders {
-        *app.world_mut().get_mut::<Charge>(defender).unwrap() = charge;
-    }
-    let planned = |app: &mut App, kind: PlannedKind| {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &PlannedStructure)>()
-            .iter(world)
-            .filter(|(_, plan)| plan.kind == kind)
-            .map(|(entity, _)| entity)
-            .collect::<Vec<_>>()
-    };
-
-    let charger = (0..120)
-        .find_map(|_| {
-            app.update();
-            planned(&mut app, PlannedKind::Charger).first().copied()
-        })
-        .expect("Defenders outside every Charger radius must plan a Charger");
-    let lines = (0..60)
-        .map(|_| {
-            app.update();
-            planned(&mut app, PlannedKind::Filament)
-        })
-        .find(|lines| !lines.is_empty())
-        .expect("a Charger no station powers must plan a line path");
-    assert!(
-        planned(&mut app, PlannedKind::PowerStation).is_empty(),
-        "a path to the stocked station exists, so no station is planned"
-    );
-
-    let charges = |app: &App| {
-        defenders
-            .iter()
-            .map(|&defender| app.world().get::<Charge>(defender).unwrap().current)
-            .collect::<Vec<_>>()
-    };
-    let mut previous = charges(&app);
-    for tick in 0..4000 {
-        app.update();
-        let current = charges(&app);
-        if current.iter().zip(&previous).any(|(now, then)| now > then) {
-            let world = app.world();
-            assert!(world.get::<Charger>(charger).is_some());
-            for &line in &lines {
-                assert!(
-                    world.get::<Filament>(line).is_some(),
-                    "every planned line was built before the first pulse"
-                );
-            }
-            assert!(world.resource::<PowerNetworks>().is_powered(charger));
-            assert!(
-                world.get::<PowerStation>(station).unwrap().amount
-                    < world.resource::<Tuning>().power.power_station_capacity,
-                "the Root pays for the Charge"
-            );
-            assert_eq!(
-                planned(&mut app, PlannedKind::Filament).len(),
-                0,
-                "no lines were planned twice"
-            );
-            return;
-        }
-        assert_eq!(
-            planned(&mut app, PlannedKind::Charger).len(),
-            usize::from(app.world().get::<Charger>(charger).is_none()),
-            "duplicate Charger plan at tick {tick}"
-        );
-        previous = current;
-    }
-    panic!(
-        "no charging pulse; Charger built: {}",
-        app.world().get::<Charger>(charger).is_some()
-    );
-}
-
 fn enemy_nanobots_remain(app: &mut App, enemy: SwarmId) -> bool {
     app.world_mut()
         .query::<&SwarmMember>()
@@ -159,7 +41,7 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
 
     use bevy::time::TimeUpdateStrategy;
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{ChargePlugin, Structure, StructureKind},
+        nanobot::{Structure, StructureKind},
         resources::{ResourceKind, ResourceLedger},
     };
 
@@ -168,18 +50,18 @@ fn destroying_the_last_inactive_facility_wins_while_a_distant_worker_survives() 
     app.insert_resource(IntentGrid::new(64, 64))
         .insert_resource(Time::<Fixed>::from_duration(cadence))
         .insert_resource(TimeUpdateStrategy::ManualDuration(cadence))
-        .add_plugins((CombatPlugin, ChargePlugin, SwarmEliminationPlugin))
+        .add_plugins((CombatPlugin, SwarmEliminationPlugin))
         .add_systems(FixedLast, nanobot_death_cleanup_system);
     app.update();
 
     let home = common::cell_world_center(IVec2::ZERO);
-    let own = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Defender, 8)]);
+    let player = common::spawn_swarm_with_nanobots(&mut app, home, &[(NanobotType::Defender, 8)]);
+    common::spawn_home_facility(&mut app, player);
     app.world_mut().resource_mut::<ResourceLedger>().add_for(
         SwarmId::PLAYER,
         ResourceKind::Minerals,
         2_000,
     );
-    common::spawn_supplied_charger(&mut app, own, SwarmId::PLAYER, IVec2::NEG_X);
     install_empty_reachability(&mut app);
 
     let worker_start = common::cell_world_center(IVec2::new(0, 12));

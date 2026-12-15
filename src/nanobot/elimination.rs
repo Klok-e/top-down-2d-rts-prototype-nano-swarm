@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::resources::Stockpile;
 
 use super::{
-    Charger, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Swarm, SwarmId,
+    OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Swarm, SwarmId,
     nanobot_death_cleanup_system,
 };
 
@@ -40,7 +40,6 @@ fn detect_swarm_elimination(
             Or<(
                 With<ProductionFacility>,
                 With<Stockpile>,
-                With<Charger>,
                 With<PowerStation>,
             )>,
             Without<PlannedStructure>,

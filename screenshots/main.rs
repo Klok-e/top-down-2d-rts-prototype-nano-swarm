@@ -30,15 +30,14 @@ mod brush_feedback;
 mod build_zone_placement;
 mod combat_presentation;
 mod combat_scenes;
-mod construction_access;
 mod construction_lifecycle;
 mod default_map;
-mod defender_combat_readability;
 mod deposit_presentation;
 mod exterior_work;
 mod fill_indicators;
 mod growth;
 mod harness;
+mod held_ground_buff;
 mod local_avoidance;
 mod match_banner;
 mod nanobot_presentation;
@@ -215,16 +214,12 @@ fn main() -> std::process::ExitCode {
             run(combat_scenes::rendered_motion)
         })
         .with_ignored_flag(true),
-        Trial::test("construction_access", || {
-            run(construction_access::construction_access)
-        })
-        .with_ignored_flag(true),
         Trial::test("build_zone_placement", || {
             run(build_zone_placement::build_zone_placement)
         })
         .with_ignored_flag(true),
-        Trial::test("defender_combat_readability", || {
-            run(defender_combat_readability::defender_combat_readability)
+        Trial::test("held_ground_buff", || {
+            run(held_ground_buff::held_ground_buff)
         })
         .with_ignored_flag(true),
         Trial::test("exterior_work", || run(exterior_work::exterior_work)).with_ignored_flag(true),

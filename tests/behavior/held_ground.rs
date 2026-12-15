@@ -35,7 +35,7 @@ const SHARED: IVec2 = IVec2::X;
 const OPPONENT_HOME: IVec2 = IVec2::ONE;
 
 fn ground_app() -> App {
-    let mut app = common::sim_app_with_charge_planned();
+    let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins((PowerPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);

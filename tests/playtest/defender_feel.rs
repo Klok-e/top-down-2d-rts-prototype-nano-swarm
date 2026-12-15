@@ -1,5 +1,5 @@
-//! Near-runtime Defender feel flow: authored-front travel, readable combat,
-//! and radius charging.
+//! Near-runtime Defender feel flow: authored-front travel and readable
+//! combat.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -10,14 +10,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, ChargePlugin, Charger, CombatPlugin, DefenderResponse, DirectMovementComponent,
-        GatherPlugin, HaulPlugin, Health, MaintenanceAssignment, MaintenancePlugin,
-        MaintenanceProgress, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
-        OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
-        PlannedStructurePlugin, PlannedStructureProgress, PopulationDemand, PopulationDemandPlugin,
-        PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, StrategicControllerPlugin,
-        Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState, SwarmId, SwarmMember,
-        TerritorySnapshot, nanobot_death_cleanup_system, world_to_cell,
+        CombatPlugin, DefenderResponse, DirectMovementComponent, GatherPlugin, HaulPlugin, Health,
+        MaintenancePlugin, MatchOutcome, Nanobot, NanobotPlugin, NanobotType, OpponentSwarmIdAlloc,
+        OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructurePlugin, PopulationDemand,
+        PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin,
+        StrategicControllerPlugin, Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState,
+        SwarmId, SwarmMember, TerritorySnapshot, nanobot_death_cleanup_system, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     scenario::spawn_selected_scenario,
@@ -73,7 +71,6 @@ fn default_headless_app() -> App {
         .add_plugins(MaintenancePlugin)
         .add_plugins(ProductionPlugin)
         .add_plugins(SwarmEliminationPlugin)
-        .add_plugins(ChargePlugin)
         .add_plugins(PowerPlugin)
         .add_plugins(CombatPlugin)
         .add_plugins(StrategicControllerPlugin)
@@ -240,7 +237,7 @@ fn with_shipped_build_costs_each_swarm_pays_for_its_first_source_stockpile() {
         .expect("the authored economy uses the shipped balance");
     assert!(
         tuning.construction.source_stockpile_cost > 0,
-        "the shipped balance charges for Source Stockpiles"
+        "the shipped balance pays for Source Stockpiles"
     );
     app.insert_resource(tuning);
     let fixed_step = app.world().resource::<Time<Fixed>>().timestep();
@@ -491,154 +488,6 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
     }
 }
 
-#[test]
-fn authored_charger_planning_and_maintenance_follow_defenders_in_radius() {
-    let mut app = common::sim_app_with_charge_planned();
-    app.add_plugins(MaintenancePlugin);
-    let charger_cell = IVec2::ZERO;
-    let center = common::cell_world_center(charger_cell);
-    let swarm = common::spawn_swarm_at(&mut app, center);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        charger_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    let defenders = common::spawn_uncovered_defenders(&mut app, center);
-    let builder = common::spawn_worker_at(&mut app, center + Vec2::X * 68.0);
-
-    for _ in 0..120 {
-        app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .any(|plan| plan.kind == PlannedKind::Charger)
-        {
-            break;
-        }
-    }
-
-    let planned_charger = {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &PlannedStructure, &OwnerSwarm)>()
-            .iter(world)
-            .find_map(|(entity, planned, owner)| {
-                (planned.kind == PlannedKind::Charger && owner.0 == swarm).then_some(entity)
-            })
-            .expect("uncovered Defenders should create one owner-scoped Charger plan")
-    };
-
-    let plan_position = app
-        .world()
-        .entity(planned_charger)
-        .get::<Transform>()
-        .expect("planned Charger has a position")
-        .translation;
-    app.world_mut().entity_mut(builder).insert((
-        Transform::from_translation(plan_position),
-        PlannedStructureClaim {
-            cell: charger_cell,
-            target: planned_charger,
-        },
-        PlannedStructureProgress {
-            cell: charger_cell,
-            target: planned_charger,
-        },
-    ));
-
-    for _ in 0..(Tuning::default().construction.work_ticks as usize + 300) {
-        app.update();
-        if app.world().get::<Charger>(planned_charger).is_some() {
-            break;
-        }
-    }
-    assert!(
-        app.world()
-            .entity(planned_charger)
-            .get::<Charger>()
-            .is_some(),
-        "the authored Worker should complete the observed-need plan",
-    );
-    app.world_mut()
-        .entity_mut(planned_charger)
-        .get_mut::<Structure>()
-        .expect("completed Charger has shared condition")
-        .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
-    app.world_mut().despawn(builder);
-    let charger_position = app
-        .world()
-        .get::<Transform>(planned_charger)
-        .unwrap()
-        .translation
-        .truncate();
-    let service_worker = common::spawn_worker_at(&mut app, charger_position + Vec2::X * 144.0);
-
-    for _ in 0..80 {
-        app.update();
-        if app
-            .world()
-            .get::<MaintenanceAssignment>(service_worker)
-            .is_some()
-            || app
-                .world()
-                .get::<MaintenanceProgress>(service_worker)
-                .is_some()
-        {
-            break;
-        }
-    }
-
-    let worker = app.world().entity(service_worker);
-    let maintenance_target = worker
-        .get::<MaintenanceAssignment>()
-        .map(|assignment| assignment.target)
-        .or_else(|| {
-            worker
-                .get::<MaintenanceProgress>()
-                .map(|progress| progress.target)
-        });
-    assert_eq!(
-        maintenance_target,
-        Some(planned_charger),
-        "a Charger with Defenders in its radius should create observable Worker Maintenance",
-    );
-
-    for defender in defenders {
-        app.world_mut().despawn(defender);
-    }
-    app.world_mut().despawn(service_worker);
-    {
-        let mut charger_entity = app.world_mut().entity_mut(planned_charger);
-        let mut condition = charger_entity
-            .get_mut::<Structure>()
-            .expect("unattended Charger remains a structure");
-        condition.health = Tuning::default().construction.max_health;
-        condition.ticks_since_maintained = Tuning::default().maintenance.buffer_ticks
-            + Tuning::default().maintenance.degradation_interval_ticks
-            - 1;
-    }
-    let idle_worker = common::spawn_worker_at(&mut app, center);
-
-    app.update();
-
-    let idle_worker = app.world().entity(idle_worker);
-    assert!(
-        idle_worker.get::<MaintenanceAssignment>().is_none()
-            && idle_worker.get::<MaintenanceProgress>().is_none(),
-        "a Charger with no Defender in its radius should not consume Worker upkeep",
-    );
-    assert_eq!(
-        app.world()
-            .entity(planned_charger)
-            .get::<Structure>()
-            .expect("unattended Charger remains standing while degrading")
-            .health,
-        Tuning::default().construction.max_health - 1,
-        "unattended Charger should decay through shared condition rules",
-    );
-}
-
 fn live_defenders(world: &mut World, swarm: SwarmId) -> usize {
     world
         .query_filtered::<(&SwarmMember, &NanobotType, &Health), With<Nanobot>>()
@@ -664,20 +513,6 @@ fn positions(world: &mut World) -> HashMap<Entity, Vec2> {
         .iter(world)
         .map(|(entity, transform)| (entity, transform.translation.truncate()))
         .collect()
-}
-
-fn assert_charge_bounds(world: &mut World) {
-    for (charge, kind) in world
-        .query_filtered::<(&Charge, &NanobotType), With<Nanobot>>()
-        .iter(world)
-    {
-        if *kind != NanobotType::Defender {
-            continue;
-        }
-        assert!(charge.current.is_finite());
-        assert!(charge.current >= 0.0);
-        assert!(charge.current <= charge.max);
-    }
 }
 
 fn participants_in_front(world: &mut World, cell: IVec2, swarm: SwarmId) -> usize {
@@ -708,13 +543,12 @@ fn assert_default_tick_state(
             );
         }
     }
-    assert_charge_bounds(world);
 
     current_positions
 }
 
 fn spawn_runtime_front() -> (App, IVec2) {
-    let mut app = common::sim_app_with_charge();
+    let mut app = common::sim_app_with_logistics();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
     app.add_plugins(PopulationDemandPlugin);
     app.add_plugins(CombatPlugin);
@@ -782,8 +616,6 @@ fn spawn_runtime_front() -> (App, IVec2) {
         grid.paint(front, IntentKind::Defend, SwarmId::PLAYER);
     }
 
-    common::spawn_supplied_charger(&mut app, player_swarm, SwarmId::PLAYER, PLAYER_DEFEND_CELL);
-    common::spawn_supplied_charger(&mut app, opponent_swarm, opponent_id, front);
     {
         let ledger = &mut *app.world_mut().resource_mut::<ResourceLedger>();
         ledger.add_for(SwarmId::PLAYER, ResourceKind::Minerals, 60);
@@ -800,48 +632,11 @@ fn spawn_runtime_front() -> (App, IVec2) {
         common::cell_world_center(OPPONENT_CELL) - Vec2::new(160.0, 0.0),
     );
 
-    let mut player_defenders = {
-        let world = app.world_mut();
-        world
-            .query_filtered::<(Entity, &SwarmMember, &NanobotType), With<Nanobot>>()
-            .iter(world)
-            .filter_map(|(entity, member, kind)| {
-                (member.0 == SwarmId::PLAYER && *kind == NanobotType::Defender).then_some(entity)
-            })
-            .collect::<Vec<_>>()
-    };
-    player_defenders.sort_by_key(|entity| entity.to_bits());
-    for entity in player_defenders.into_iter().take(3) {
-        app.world_mut()
-            .entity_mut(entity)
-            .get_mut::<Charge>()
-            .unwrap()
-            .current = 0.5;
-    }
-    let mut opponent_defenders = {
-        let world = app.world_mut();
-        world
-            .query_filtered::<(Entity, &SwarmMember, &NanobotType), With<Nanobot>>()
-            .iter(world)
-            .filter_map(|(entity, member, kind)| {
-                (member.0 == opponent_id && *kind == NanobotType::Defender).then_some(entity)
-            })
-            .collect::<Vec<_>>()
-    };
-    opponent_defenders.sort_by_key(|entity| entity.to_bits());
-    for entity in opponent_defenders.into_iter().take(1) {
-        app.world_mut()
-            .entity_mut(entity)
-            .get_mut::<Charge>()
-            .unwrap()
-            .current = 0.5;
-    }
-
     (app, front)
 }
 
 #[test]
-fn default_front_has_readable_combat_with_radius_charging() {
+fn default_front_has_readable_combat() {
     let (mut app, front) = spawn_runtime_front();
     let initial_player_health = aggregate_defender_health(app.world_mut(), SwarmId::PLAYER);
     let initial_opponent_health = aggregate_defender_health(app.world_mut(), OPPONENT_SWARM);
@@ -865,7 +660,6 @@ fn default_front_has_readable_combat_with_radius_charging() {
             }
         }
         previous_positions = current_positions;
-        assert_charge_bounds(app.world_mut());
 
         let player_participants = participants_in_front(app.world_mut(), front, SwarmId::PLAYER);
         let opponent_participants = participants_in_front(app.world_mut(), front, OPPONENT_SWARM);

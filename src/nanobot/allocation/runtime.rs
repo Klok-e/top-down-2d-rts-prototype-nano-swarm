@@ -1602,7 +1602,7 @@ pub fn reconcile_autonomy_tuning(
     if old.autonomy == new.autonomy
         && old.construction == new.construction
         && old.logistics == new.logistics
-        && old.charge == new.charge
+        && old.held_ground == new.held_ground
         && old.production == new.production
         && old.maintenance == new.maintenance
     {

@@ -74,26 +74,6 @@ mkdir -p "$assets_dir"
     -fill '#fff3a3' -draw 'rectangle 27,10 37,16' \
     "$assets_dir/sink_stockpile.png"
 
-# Planned Charger: ghost charging pad ring and faint battery core.
-"${im[@]}" -size 64x64 xc:none \
-    -fill '#15284d55' -draw 'circle 32,34 32,10' \
-    -fill none -stroke '#82aaffcc' -strokewidth 4 -draw 'circle 32,34 32,12' \
-    -fill '#a9c9ff88' -stroke none -draw 'rectangle 27,22 37,42' \
-    -fill '#a9c9ff88' -draw 'rectangle 29,18 35,22' \
-    -fill '#3f7fff99' -draw 'rectangle 29,32 35,39' \
-    "$assets_dir/planned_charger.png"
-
-# Charger: powered charging node with battery core and contact prongs.
-"${im[@]}" -size 64x64 xc:none \
-    -fill '#15284d' -draw 'circle 32,34 32,9' \
-    -fill '#3f7fff' -draw 'circle 32,34 32,13' \
-    -fill '#a9c9ff' -draw 'rectangle 25,20 39,44' \
-    -fill '#d7e7ff' -draw 'rectangle 28,16 36,20' \
-    -fill '#66e38a' -draw 'rectangle 28,32 36,41' \
-    -fill '#15284d' -draw 'rectangle 17,31 24,37' \
-    -fill '#15284d' -draw 'rectangle 40,31 47,37' \
-    "$assets_dir/charger.png"
-
 # Player Worker: round body with small work notch/dot.
 "${im[@]}" -size 64x64 xc:none \
     -fill '#1c392e' -draw 'circle 32,32 32,10' \

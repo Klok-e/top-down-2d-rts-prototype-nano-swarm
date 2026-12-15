@@ -12,8 +12,8 @@ from plans import BUILD, CELLS, DEFEND, GATHER, PLANS, SIDE, decode, edge_neighb
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
-          "OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor", "OwnFacility", "OwnSource", "OwnSink", "OwnCharger",
-          "OwnStation", "OwnLine", "HostileFacility", "HostileSource", "HostileSink", "HostileCharger",
+          "OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor", "OwnFacility", "OwnSource", "OwnSink",
+          "OwnStation", "OwnLine", "HostileFacility", "HostileSource", "HostileSink",
           "HostileStation", "HostileLine", "OwnPlan"]
 
 

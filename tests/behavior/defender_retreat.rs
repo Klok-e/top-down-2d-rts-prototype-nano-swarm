@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, DefenderResponse, DefenderRout, DirectMovementComponent, Health, SwarmId,
+        DefenderResponse, DefenderRout, DirectMovementComponent, Health, HeldGroundBuff, SwarmId,
         SwarmMember, VelocityComponent, world_to_cell,
     },
     navigation::Obstacle,
@@ -45,6 +45,7 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
     let center = common::cell_world_center(cell);
     let hostile =
         common::spawn_stationary_defender_at(&mut app, center + Vec2::X * 160.0, OPPONENT);
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut()
         .entity_mut(defender)
@@ -53,6 +54,7 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
                 current: 40,
                 max: 100,
             },
+            HeldGroundBuff,
             DefenderResponse { target: hostile },
         ))
         .remove::<VelocityComponent>();
@@ -72,10 +74,12 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
     }
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 0.0;
+    app.world_mut()
+        .entity_mut(hostile)
+        .remove::<HeldGroundBuff>();
     app.update();
     assert!(app.world().get::<DefenderRout>(defender).is_none());
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 1.0;
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     for _ in 0..confirm - 1 {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());

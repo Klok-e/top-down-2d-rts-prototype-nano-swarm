@@ -79,7 +79,7 @@ pub struct ProgressChecker {
     pub last_update_time: f64,
 }
 
-/// Shared health pool for Nanobot combat and empty-Charge damage.
+/// Shared health pool for Nanobot combat.
 /// Zero health is terminal; live tuning edits preserve the surviving fraction.
 #[derive(Debug, Component, Clone, Copy)]
 pub struct Health {
