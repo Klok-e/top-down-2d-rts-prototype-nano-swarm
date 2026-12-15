@@ -2223,6 +2223,7 @@ mod tests {
                     intent: ProtocolIntent::Build,
                     x: 2,
                     y: -3,
+                    swarm: None,
                 },
             }
         );
@@ -2297,6 +2298,7 @@ mod tests {
                     intent: ProtocolIntent::Defend,
                     x: cell.x,
                     y: cell.y,
+                    swarm: None,
                 },
             })
             .unwrap();
@@ -2349,6 +2351,7 @@ mod tests {
                     intent: ProtocolIntent::Defend,
                     x: 1,
                     y: 0,
+                    swarm: None,
                 },
             })
             .unwrap();

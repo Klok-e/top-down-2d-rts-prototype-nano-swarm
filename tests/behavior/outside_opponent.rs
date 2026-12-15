@@ -188,7 +188,7 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
         app.update();
     }
     let served = observe(&mut app, &control);
-    assert_eq!(shown(&served, "OwnDefend").contains(&PLAYER_CELL), true);
+    assert!(shown(&served, "OwnDefend").contains(&PLAYER_CELL));
     assert_eq!(
         shown(&served, "RecentPaint"),
         [PLAYER_CELL],
