@@ -123,7 +123,9 @@ impl DefenderEngagements {
         else {
             return false;
         };
-        if actor.actor.is_none() {
+        // Without held ground, and out in a Wave, a Defender acts on every
+        // hostile Defender.
+        if actor.actor.is_none_or(|actor| actor.wave) {
             return index.outnumbered(actor.position, actor.swarm, radius, ratio);
         }
         index.outnumbered_where(actor.position, actor.swarm, radius, ratio, &|hostile| {
