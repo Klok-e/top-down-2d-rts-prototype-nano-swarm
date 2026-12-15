@@ -96,6 +96,7 @@ fn a_spectator_sees_both_swarms_markers_and_the_contested_objective() {
 #[test]
 fn markers_follow_their_objective_and_go_with_it() {
     let mut app = marker_app(Some(SwarmId::PLAYER));
+    let entities = app.world().entities().len();
     app.world_mut()
         .resource_mut::<Objectives>()
         .set(SwarmId::PLAYER, Some(objective(IVec2::new(5, 5), true)));
@@ -121,4 +122,9 @@ fn markers_follow_their_objective_and_go_with_it() {
         .set(SwarmId::PLAYER, None);
     app.update();
     assert!(markers(&mut app).is_empty());
+    assert_eq!(
+        app.world().entities().len(),
+        entities,
+        "markers reuse their entities, so the simulation's entities stay the same"
+    );
 }

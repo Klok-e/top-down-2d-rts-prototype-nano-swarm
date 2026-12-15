@@ -4,8 +4,6 @@
 //! the world under structures and Nanobots and take no input, so a click on
 //! one paints the cell under it.
 
-use std::collections::HashMap;
-
 use bevy::{
     asset::Asset,
     prelude::*,
@@ -63,17 +61,48 @@ pub struct ObjectiveMarkerLayerPlugin;
 
 impl Plugin for ObjectiveMarkerLayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, add_marker_mesh)
+        app.add_systems(Startup, spawn_marker_slots)
             .add_systems(PostUpdate, update_objective_markers);
     }
 }
+
+/// Marker slots spawned at startup: an Objective and a Muster Cell for each
+/// of two swarms. More are spawned only for more swarms.
+const SLOTS: usize = 4;
+
+/// An entity that draws a marker while it carries an [`ObjectiveMarker`].
+/// Slots are reused rather than spawned during a match, so that markers never
+/// change which entities the simulation's Nanobots and structures get.
+#[derive(Component)]
+struct MarkerSlot;
 
 /// The quad every marker is drawn on.
 #[derive(Resource)]
 struct MarkerMesh(Handle<Mesh>);
 
-fn add_marker_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
-    commands.insert_resource(MarkerMesh(meshes.add(Rectangle::new(1.0, 1.0))));
+fn marker_slot(mesh: &MarkerMesh, materials: &mut Assets<ObjectiveMarkerMaterial>) -> impl Bundle {
+    (
+        Name::new("Objective marker"),
+        MarkerSlot,
+        Mesh2d(mesh.0.clone()),
+        MeshMaterial2d(materials.add(ObjectiveMarkerMaterial {
+            params: MarkerParams::default(),
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+    )
+}
+
+fn spawn_marker_slots(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ObjectiveMarkerMaterial>>,
+) {
+    let mesh = MarkerMesh(meshes.add(Rectangle::new(1.0, 1.0)));
+    for _ in 0..SLOTS {
+        commands.spawn(marker_slot(&mesh, &mut materials));
+    }
+    commands.insert_resource(mesh);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -164,12 +193,16 @@ fn update_objective_markers(
     objectives: Option<Res<Objectives>>,
     rules: Option<Res<SessionRules>>,
     camera: Query<&Projection, With<MainCamera>>,
-    mut markers: Query<(
-        Entity,
-        &mut ObjectiveMarker,
-        &mut Transform,
-        &MeshMaterial2d<ObjectiveMarkerMaterial>,
-    )>,
+    mut slots: Query<
+        (
+            Entity,
+            Option<&ObjectiveMarker>,
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial2d<ObjectiveMarkerMaterial>,
+        ),
+        With<MarkerSlot>,
+    >,
     mut materials: ResMut<Assets<ObjectiveMarkerMaterial>>,
     mesh: Res<MarkerMesh>,
 ) {
@@ -186,44 +219,39 @@ fn update_objective_markers(
     let side = ZONE_BLOCK_SIZE.max(MIN_SCREEN_PX * zoom);
     let cell_fraction = ZONE_BLOCK_SIZE / side;
 
-    let mut existing = HashMap::new();
-    for (entity, marker, ..) in &markers {
-        let slot = (marker.swarm, matches!(marker.kind, MarkerKind::Muster));
-        if existing.insert(slot, entity).is_some() {
-            commands.entity(entity).despawn();
-        }
-    }
-    for (marker, toward) in wanted {
-        let translation = get_world_from_zone(marker.cell).extend(OBJECTIVE_MARKER_Z);
-        let transform =
-            Transform::from_translation(translation).with_scale(Vec3::new(side, side, 1.0));
-        let next = params(marker, toward, cell_fraction);
-        let slot = (marker.swarm, matches!(marker.kind, MarkerKind::Muster));
-        if let Some(entity) = existing.remove(&slot)
-            && let Ok((_, mut current, mut current_transform, material)) = markers.get_mut(entity)
-        {
-            current.set_if_neq(marker);
-            current_transform.set_if_neq(transform);
-            if materials
-                .get(&material.0)
-                .is_some_and(|material| material.params != next)
-            {
-                materials
-                    .get_mut(&material.0)
-                    .expect("checked above")
-                    .params = next;
-            }
+    let mut free = slots.iter().map(|(entity, ..)| entity).collect::<Vec<_>>();
+    free.sort_unstable();
+    for (index, (marker, toward)) in wanted.iter().copied().enumerate() {
+        let Some(&entity) = free.get(index) else {
+            commands.spawn(marker_slot(&mesh, &mut materials));
             continue;
+        };
+        let (_, current, mut transform, mut visibility, material) =
+            slots.get_mut(entity).expect("a free slot");
+        if current != Some(&marker) {
+            commands.entity(entity).insert(marker);
         }
-        commands.spawn((
-            Name::new("Objective marker"),
-            marker,
-            Mesh2d(mesh.0.clone()),
-            MeshMaterial2d(materials.add(ObjectiveMarkerMaterial { params: next })),
-            transform,
-        ));
+        let translation = get_world_from_zone(marker.cell).extend(OBJECTIVE_MARKER_Z);
+        transform.set_if_neq(
+            Transform::from_translation(translation).with_scale(Vec3::new(side, side, 1.0)),
+        );
+        visibility.set_if_neq(Visibility::Inherited);
+        let next = params(marker, toward, cell_fraction);
+        if materials
+            .get(&material.0)
+            .is_some_and(|material| material.params != next)
+        {
+            materials
+                .get_mut(&material.0)
+                .expect("checked above")
+                .params = next;
+        }
     }
-    for entity in existing.into_values() {
-        commands.entity(entity).despawn();
+    for &entity in free.iter().skip(wanted.len()) {
+        let (_, current, _, mut visibility, _) = slots.get_mut(entity).expect("a free slot");
+        if current.is_some() {
+            commands.entity(entity).remove::<ObjectiveMarker>();
+        }
+        visibility.set_if_neq(Visibility::Hidden);
     }
 }
