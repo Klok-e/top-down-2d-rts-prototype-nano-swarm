@@ -13,7 +13,7 @@
 //! - a group with a Production Facility on live ground and no station gets a
 //!   Power Station on the free Build cell beside it
 //!   nearest its center;
-//! - **Grow:** into each growing cell, nearest home first, the swarm plans
+//! - **Grow:** into each growing cell, oldest claim first, the swarm plans
 //!   the path from its live Filaments to the cell's growth point,
 //!   or failing that the reachable navigation cell in it nearest that point,
 //!   with new Filaments only in claimed cells it holds or is growing into.
@@ -50,7 +50,7 @@ use super::{
     Swarm, SwarmId, SwarmMember, Waves,
     claims::{
         DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
-        muster_cell, nearest_root, weighed_defenders,
+        muster_cell, weighed_defenders,
     },
     components::Health,
     construction_access::ConstructionAccess,
@@ -66,7 +66,7 @@ const REVIEW_PERIOD: Duration = Duration::from_millis(100);
 #[allow(clippy::type_complexity)]
 pub struct PowerPlanningInputs<'w, 's> {
     structure_sprites: Res<'w, StructureSprites>,
-    swarms: Query<'w, 's, (Entity, &'static SwarmId, Option<&'static Transform>), With<Swarm>>,
+    swarms: Query<'w, 's, (Entity, &'static SwarmId), With<Swarm>>,
     structures: Query<
         'w,
         's,
@@ -537,7 +537,7 @@ pub fn power_auto_creation_system(
     let swarm_of = |owner: Option<&OwnerSwarm>| {
         owner
             .and_then(|owner| inputs.swarms.get(owner.0).ok())
-            .map(|(_, &id, _)| id)
+            .map(|(_, &id)| id)
     };
     let mut occupied = HashSet::new();
     let mut nodes = HashMap::<SwarmId, Vec<Node>>::new();
@@ -607,12 +607,11 @@ pub fn power_auto_creation_system(
     }
 
     let mut swarms = inputs.swarms.iter().collect::<Vec<_>>();
-    swarms.sort_unstable_by_key(|(_, id, _)| **id);
+    swarms.sort_unstable_by_key(|(_, id)| **id);
     let mut layout = None;
     // Plans made earlier in this review, of every swarm planned so far.
     let mut planned = HashSet::new();
-    for (owner, &swarm, transform) in swarms {
-        let home = transform.map_or(Vec2::ZERO, |transform| transform.translation.truncate());
+    for (owner, &swarm) in swarms {
         let Some(nodes) = nodes.get(&swarm) else {
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
@@ -627,6 +626,13 @@ pub fn power_auto_creation_system(
                 .is_some_and(|paint| paint.has_owned(kind, swarm))
         };
         let claimed = |cell| owned(cell, IntentKind::Defend);
+        let claim_order = |cell: IVec2| {
+            (
+                grid.claim_order(swarm, cell).unwrap_or(u64::MAX),
+                cell.y,
+                cell.x,
+            )
+        };
         let held_by_other = |cell| ground.holder(cell).is_some_and(|holder| holder != swarm);
         let claimed_and_held = |cell| claimed(cell) && ground.is_held_by(cell, swarm);
         let reusable = |cell| claimed(cell) && !held_by_other(cell);
@@ -705,15 +711,13 @@ pub fn power_auto_creation_system(
                 _ => choose_objective(
                     current.map(|current| current.cell),
                     &eligible,
-                    |cell| ground.was_lost_by(cell, swarm),
-                    home,
+                    claim_order,
                     committed.is_some(),
                 )?,
             };
-            let muster =
-                muster_cell(cell, live_ground, |cell| map.room(cell), home).or(committed
-                    .filter(|current| current.cell == cell)
-                    .map(|current| current.muster))?;
+            let muster = muster_cell(cell, live_ground, |cell| map.room(cell)).or(committed
+                .filter(|current| current.cell == cell)
+                .map(|current| current.muster))?;
             Some((cell, muster))
         })();
         if let Some(objectives) = objectives.as_deref_mut() {
@@ -790,7 +794,7 @@ pub fn power_auto_creation_system(
             let mut order = growing;
             // A growing cell the swarm's own lines already reach needs nothing.
             order.retain(|cell| !reached.contains(cell));
-            order.sort_by(nearest_root(home));
+            order.sort_unstable_by_key(|&cell| claim_order(cell));
             // One shortest-path tree serves every growing cell, so their paths
             // share its branches and no navigation cell is planned twice.
             let explored =

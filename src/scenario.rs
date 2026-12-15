@@ -180,7 +180,7 @@ impl HomeStart {
     }
 
     fn intents(&self) -> [(IVec2, IntentKind); 7] {
-        [
+        let mut intents = [
             (self.deposit, IntentKind::Gather),
             (self.home, IntentKind::Build),
             (self.flank, IntentKind::Build),
@@ -188,7 +188,9 @@ impl HomeStart {
             (self.link, IntentKind::Defend),
             (self.deposit, IntentKind::Defend),
             (self.flank, IntentKind::Defend),
-        ]
+        ];
+        intents.sort_by_key(|(cell, _)| (cell.y, cell.x));
+        intents
     }
 }
 
@@ -786,6 +788,24 @@ mod tests {
                 .has_owned(IntentKind::Build, SwarmId(1)),
             "paint belongs to its swarm alone"
         );
+    }
+
+    #[test]
+    fn the_starting_claims_are_ordered_by_row_then_column() {
+        for (owner, start) in [
+            (SwarmId::PLAYER, player_start()),
+            (SwarmId(7), opponent_start()),
+        ] {
+            let grid = painted_start(owner, &start);
+            let mut cells = [start.home, start.link, start.deposit, start.flank];
+            cells.sort_by_key(|cell| grid.claim_order(owner, *cell));
+            let by_position = {
+                let mut sorted = cells;
+                sorted.sort_by_key(|cell| (cell.y, cell.x));
+                sorted
+            };
+            assert_eq!(cells, by_position);
+        }
     }
 
     #[test]

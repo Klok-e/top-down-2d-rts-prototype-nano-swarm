@@ -156,190 +156,127 @@ pub fn pending_cells(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId) -> 
     cells
 }
 
-/// The Objective among `candidates`: a current Objective that is still a
-/// candidate stays, unless no Wave has set out for it (`committed`), it is
-/// not a lost cell and a lost cell is a candidate. Otherwise lost cells come
-/// first, then the cell whose centre is nearest `root`, ties by lower row and
-/// then lower column.
-pub(crate) fn choose_objective(
+/// The Objective among `candidates`, ordered by `claim_order` (earliest claim
+/// first). A current Objective that is still a candidate stays unless it is
+/// not `committed` to a Wave and another candidate was claimed earlier.
+pub(crate) fn choose_objective<K: Ord>(
     current: Option<IVec2>,
     candidates: &[IVec2],
-    lost: impl Fn(IVec2) -> bool,
-    root: Vec2,
+    claim_order: impl Fn(IVec2) -> K,
     committed: bool,
 ) -> Option<IVec2> {
-    let nearer = nearest_root(root);
     let best = candidates
         .iter()
         .copied()
-        .min_by(|a, b| lost(*b).cmp(&lost(*a)).then(nearer(a, b)));
+        .min_by_key(|&cell| claim_order(cell));
     match current.filter(|cell| candidates.contains(cell)) {
-        Some(current) if committed || lost(current) || !best.is_some_and(&lost) => Some(current),
+        Some(current)
+            if committed || best.is_none_or(|best| claim_order(current) <= claim_order(best)) =>
+        {
+            Some(current)
+        }
         _ => best,
     }
 }
 
-/// The share of a cell's ground, clear of rock, at which a Reserve has room
-/// to gather in it.
-pub(crate) const MUSTER_ROOM: f32 = 0.5;
-
-/// The Muster Cell for `objective`: among the cells of live ground sharing an
-/// edge with it that have room, the share of their ground `room` reports at
-/// least [`MUSTER_ROOM`], the one whose centre is nearest `root`; with none
-/// that has room, the roomiest. Ties by lower row and then lower column.
+/// The Muster Cell for `objective`: the roomiest cell of live ground sharing
+/// an edge with it, by the share of its ground `room` reports, ties by lower
+/// row and then lower column.
 pub(crate) fn muster_cell(
     objective: IVec2,
     live_ground: impl Fn(IVec2) -> bool,
     room: impl Fn(IVec2) -> f32,
-    root: Vec2,
 ) -> Option<IVec2> {
-    let nearest = nearest_root(root);
-    let candidates = EDGE_NEIGHBOURS
+    EDGE_NEIGHBOURS
         .iter()
         .map(|step| objective + *step)
         .filter(|&cell| live_ground(cell))
         .map(|cell| (cell, room(cell)))
-        .collect::<Vec<_>>();
-    candidates
-        .iter()
-        .filter(|(_, room)| *room >= MUSTER_ROOM)
-        .map(|&(cell, _)| cell)
-        .min_by(&nearest)
-        .or_else(|| {
-            candidates
-                .iter()
-                .min_by(|a, b| b.1.total_cmp(&a.1).then(nearest(&a.0, &b.0)))
-                .map(|&(cell, _)| cell)
+        .min_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then((a.0.y, a.0.x).cmp(&(b.0.y, b.0.x)))
         })
-}
-
-/// Orders cells by the distance of their centres from `root`, ties by lower
-/// row and then lower column.
-pub(crate) fn nearest_root(root: Vec2) -> impl Fn(&IVec2, &IVec2) -> std::cmp::Ordering {
-    move |a, b| {
-        let distance = |cell: &IVec2| crate::ai::get_world_from_zone(*cell).distance_squared(root);
-        distance(a)
-            .total_cmp(&distance(b))
-            .then((a.y, a.x).cmp(&(b.y, b.x)))
-    }
+        .map(|(cell, _)| cell)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ROOT: Vec2 = Vec2::new(256.0, 256.0);
+    /// Claim order of the test cells: by column.
+    fn by_column(cell: IVec2) -> (i32, i32) {
+        (cell.x, cell.y)
+    }
 
     #[test]
-    fn the_candidate_nearest_the_root_wins_with_ties_by_row_then_column() {
-        let candidates = [IVec2::new(1, 0), IVec2::new(0, 1), IVec2::new(2, 2)];
+    fn the_earliest_claimed_candidate_wins() {
+        let candidates = [IVec2::new(3, 0), IVec2::new(1, 5), IVec2::new(2, 2)];
         assert_eq!(
-            choose_objective(None, &candidates, |_| false, ROOT, false),
-            Some(IVec2::new(1, 0))
+            choose_objective(None, &candidates, by_column, false),
+            Some(IVec2::new(1, 5))
+        );
+        assert_eq!(choose_objective(None, &[], by_column, false), None);
+    }
+
+    #[test]
+    fn an_earlier_claim_replaces_the_objective_until_a_wave_has_set_out() {
+        let early = IVec2::new(1, 0);
+        let late = IVec2::new(3, 0);
+        assert_eq!(
+            choose_objective(Some(late), &[late, early], by_column, false),
+            Some(early)
+        );
+        assert_eq!(
+            choose_objective(Some(late), &[late, early], by_column, true),
+            Some(late),
+            "a Wave has set out"
+        );
+        assert_eq!(
+            choose_objective(Some(early), &[late, early], by_column, false),
+            Some(early),
+            "a later claim does not replace it"
         );
     }
 
     #[test]
-    fn a_lost_cell_comes_first_and_replaces_an_objective_that_is_not_lost() {
-        let near = IVec2::new(1, 0);
-        let lost = IVec2::new(3, 0);
-        let candidates = [near, lost];
-        let was_lost = |cell| cell == lost;
-        assert_eq!(
-            choose_objective(None, &candidates, was_lost, ROOT, false),
-            Some(lost)
-        );
-        assert_eq!(
-            choose_objective(Some(near), &candidates, was_lost, ROOT, false),
-            Some(lost)
-        );
-        let other = IVec2::new(0, 3);
-        assert_eq!(
-            choose_objective(
-                Some(lost),
-                &[near, lost, other],
-                |cell| cell != near,
-                ROOT,
-                false
-            ),
-            Some(lost),
-            "a lost Objective keeps its place"
-        );
-    }
-
-    #[test]
-    fn the_muster_cell_is_the_nearest_with_room_or_else_the_roomiest() {
-        let objective = IVec2::new(2, 2);
-        let live = [IVec2::new(1, 2), IVec2::new(2, 1), IVec2::new(3, 2)];
-        let live_ground = |cell| live.contains(&cell);
-        let cramped = IVec2::new(2, 1);
-        let rocky = |cell: IVec2| if cell == cramped { 0.2 } else { 0.6 };
-        assert_eq!(
-            muster_cell(objective, live_ground, rocky, ROOT),
-            Some(IVec2::new(1, 2)),
-            "the nearest with room"
-        );
-        let shares = |cell: IVec2| match cell.x {
-            1 => 0.3,
-            2 => 0.1,
-            _ => 0.3,
-        };
-        assert_eq!(
-            muster_cell(objective, live_ground, shares, ROOT),
-            Some(IVec2::new(1, 2)),
-            "with none that has room, the roomiest, ties nearest the Root"
-        );
-    }
-
-    #[test]
-    fn the_muster_cell_is_the_live_ground_beside_the_objective_nearest_the_root() {
-        let objective = IVec2::new(2, 2);
-        let live = [IVec2::new(1, 2), IVec2::new(2, 1), IVec2::new(3, 2)];
-        let live_ground = |cell| live.contains(&cell);
-        assert_eq!(
-            muster_cell(objective, live_ground, |_| 1.0, ROOT),
-            Some(IVec2::new(2, 1)),
-            "(1, 2) and (2, 1) are equally near the Root; the lower row wins"
-        );
-        assert_eq!(
-            muster_cell(objective, |cell| cell == IVec2::new(1, 1), |_| 1.0, ROOT),
-            None,
-            "a corner is not an edge"
-        );
-    }
-
-    #[test]
-    fn a_later_candidate_does_not_replace_the_objective_until_it_ends() {
+    fn an_objective_that_stops_being_a_candidate_ends() {
         let far = IVec2::new(3, 0);
         let near = IVec2::new(1, 0);
         assert_eq!(
-            choose_objective(Some(far), &[far, near], |_| false, ROOT, false),
-            Some(far)
+            choose_objective(Some(far), &[near], by_column, false),
+            Some(near)
         );
+        assert_eq!(choose_objective(Some(far), &[], by_column, true), None);
         assert_eq!(
-            choose_objective(Some(far), &[near], |_| false, ROOT, false),
+            choose_objective(Some(far), &[near], by_column, true),
             Some(near),
-            "an Objective that stops being a candidate ends"
-        );
-        assert_eq!(
-            choose_objective(Some(far), &[], |_| false, ROOT, false),
-            None
+            "a committed Objective still ends when it stops being a candidate"
         );
     }
 
     #[test]
-    fn a_lost_cell_does_not_replace_an_objective_a_wave_has_set_out_for() {
-        let near = IVec2::new(1, 0);
-        let lost = IVec2::new(3, 0);
-        let was_lost = |cell| cell == lost;
+    fn the_muster_cell_is_the_roomiest_live_cell_beside_the_objective() {
+        let objective = IVec2::new(2, 2);
+        let south = objective - IVec2::Y;
+        let north = objective + IVec2::Y;
+        let live = |cell| cell == south || cell == north;
         assert_eq!(
-            choose_objective(Some(near), &[near, lost], was_lost, ROOT, true),
-            Some(near)
+            muster_cell(objective, live, |cell| if cell == south {
+                0.75
+            } else {
+                1.0
+            }),
+            Some(north)
         );
         assert_eq!(
-            choose_objective(Some(near), &[lost], was_lost, ROOT, true),
-            Some(lost),
-            "a committed Objective still ends when it stops being a candidate"
+            muster_cell(objective, live, |_| 0.4),
+            Some(south),
+            "equally roomy cells go to the lower row"
+        );
+        assert_eq!(
+            muster_cell(objective, |cell| cell == IVec2::new(1, 1), |_| 1.0),
+            None,
+            "a corner is not an edge"
         );
     }
 }

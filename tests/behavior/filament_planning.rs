@@ -359,7 +359,7 @@ fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
 #[test]
 fn a_hostile_defender_makes_a_growing_cell_the_objective_only_when_there_is_none() {
     let mut app = planning_app();
-    player(&mut app, [HOME, EAST, NORTH]);
+    player(&mut app, [HOME, NORTH, EAST]);
     common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     settle(&mut app);
     assert_eq!(objective(&app), None);
@@ -381,7 +381,7 @@ fn a_hostile_defender_makes_a_growing_cell_the_objective_only_when_there_is_none
     assert_eq!(
         objective(&app).map(|objective| objective.cell),
         Some(NORTH),
-        "with an Objective, a second contested cell is not one"
+        "with an Objective, a later-claimed contested cell is not one"
     );
     assert!(growing(&app).contains(&EAST), "it goes on growing");
 }
@@ -404,43 +404,115 @@ fn an_objective_that_turns_clear_stays_the_objective_and_grows() {
 }
 
 #[test]
-fn the_objective_is_the_contested_candidate_nearest_the_root_and_a_lost_cell_comes_first() {
+fn growing_cells_are_planned_oldest_claim_first() {
+    for (claims, first, second) in [
+        ([HOME, NORTH, EAST], NORTH, EAST),
+        ([HOME, EAST, NORTH], EAST, NORTH),
+    ] {
+        let mut app = planning_app();
+        player(&mut app, claims);
+        settle(&mut app);
+        let world = app.world_mut();
+        let plans = world
+            .query::<(Entity, &PlannedStructure, &Transform)>()
+            .iter(world)
+            .filter(|(_, plan, _)| plan.kind == PlannedKind::Filament)
+            .map(|(entity, _, transform)| (world_to_cell(transform.translation.truncate()), entity))
+            .collect::<Vec<_>>();
+        let latest = |cell| {
+            plans
+                .iter()
+                .filter(|plan| plan.0 == cell)
+                .map(|plan| plan.1.index())
+                .max()
+        };
+        let earliest = |cell| {
+            plans
+                .iter()
+                .filter(|plan| plan.0 == cell)
+                .map(|plan| plan.1.index())
+                .min()
+        };
+        assert!(latest(first).is_some() && earliest(second).is_some());
+        assert!(
+            latest(first) < earliest(second),
+            "claimed in the order {claims:?}"
+        );
+    }
+}
+
+#[test]
+fn an_older_contested_claim_replaces_the_objective_only_before_a_wave_sets_out() {
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Waves, tuning::Tuning};
+
+    for committed in [false, true] {
+        let mut app = planning_app();
+        player(&mut app, [HOME, NORTH, EAST]);
+        common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+        {
+            let mut tuning = app.world_mut().resource_mut::<Tuning>();
+            tuning.combat.garrison_size = 0;
+            tuning.combat.wave_min = 2;
+        }
+        hostile_defender_in(&mut app, EAST);
+        settle(&mut app);
+        assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
+        if committed {
+            for offset in [-30.0, 0.0, 30.0] {
+                common::spawn_stationary_defender_at(
+                    &mut app,
+                    common::cell_world_center(HOME) + Vec2::X * offset,
+                    SwarmId::PLAYER,
+                );
+            }
+            settle(&mut app);
+            assert!(
+                app.world()
+                    .resource::<Waves>()
+                    .out(SwarmId::PLAYER)
+                    .is_some()
+            );
+        }
+        hostile_defender_in(&mut app, NORTH);
+        settle(&mut app);
+        let expected = if committed { EAST } else { NORTH };
+        assert_eq!(
+            objective(&app).map(|objective| objective.cell),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn the_objective_is_the_earliest_claimed_contested_candidate() {
+    for (claims, expected) in [([HOME, EAST, NORTH], EAST), ([HOME, NORTH, EAST], NORTH)] {
+        let mut app = planning_app();
+        player(&mut app, claims);
+        common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+        hostile_defender_in(&mut app, EAST);
+        hostile_defender_in(&mut app, NORTH);
+        settle(&mut app);
+        assert_eq!(
+            objective(&app).map(|objective| objective.cell),
+            Some(expected),
+            "claimed in the order {claims:?}"
+        );
+    }
+}
+
+#[test]
+fn a_claim_made_again_after_a_release_is_the_newest() {
     let mut app = planning_app();
-    player(&mut app, [HOME, EAST, NORTH]);
+    player(&mut app, [HOME, NORTH, EAST]);
     common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .erase(NORTH, IntentKind::Defend, SwarmId::PLAYER);
+    claim(&mut app, [NORTH]);
     hostile_defender_in(&mut app, EAST);
     hostile_defender_in(&mut app, NORTH);
     settle(&mut app);
-    assert_eq!(
-        objective(&app).map(|objective| objective.cell),
-        Some(EAST),
-        "EAST's centre is nearer the Root than NORTH's"
-    );
-
-    let mut app = planning_app();
-    let swarm = player(&mut app, [HOME, NORTH]);
-    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    // Hold NORTH through a column of Filaments, then lose it.
-    let column = (2..=7)
-        .map(|y| filament(&mut app, swarm, IVec2::new(5, y)))
-        .collect::<Vec<_>>();
-    settle(&mut app);
-    assert!(
-        app.world()
-            .resource::<HeldGround>()
-            .is_held_by(NORTH, SwarmId::PLAYER)
-    );
-    app.world_mut().despawn(*column.last().unwrap());
-    claim(&mut app, [EAST]);
-    hostile_defender_in(&mut app, EAST);
-    hostile_defender_in(&mut app, NORTH);
-    settle(&mut app);
-
-    assert_eq!(
-        objective(&app).map(|objective| objective.cell),
-        Some(NORTH),
-        "a contested cell the swarm held and lost comes first"
-    );
+    assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
 }
 
 #[test]

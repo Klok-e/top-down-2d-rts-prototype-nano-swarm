@@ -5,7 +5,7 @@
 //! shader storage buffers. The GPU zone material reads from this resource via a
 //! mirror system; the resource itself never reads from rendering.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     input::{ButtonInput, keyboard::KeyCode},
@@ -154,6 +154,8 @@ pub struct IntentGrid {
     width: i32,
     height: i32,
     revision: u64,
+    /// The revision that first painted each current claim.
+    claims: HashMap<(SwarmId, IVec2), u64>,
     cells: Vec<IntentCell>,
     /// Non-empty cells in deterministic `(y, x)` order. Simulation systems use
     /// this sparse index instead of scanning the million-cell map every tick.
@@ -172,6 +174,7 @@ impl IntentGrid {
             width: width.max(0),
             height: height.max(0),
             revision: 0,
+            claims: HashMap::new(),
             cells: vec![IntentCell::default(); size],
             active_cells: Vec::new(),
             render_dirty: HashSet::new(),
@@ -200,6 +203,12 @@ impl IntentGrid {
     /// Monotonic revision of externally visible cell state.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The order of a current Defend claim. Repainting leaves its place;
+    /// releasing and claiming again puts it at the end.
+    pub fn claim_order(&self, swarm: SwarmId, cell: IVec2) -> Option<u64> {
+        self.claims.get(&(swarm, cell)).copied()
     }
 
     /// True when `point` falls inside the grid bounds.
@@ -235,6 +244,9 @@ impl IntentGrid {
                 self.insert_active(point);
             }
             self.mark_dirty(point);
+            if kind == IntentKind::Defend {
+                self.claims.insert((swarm, point), self.revision);
+            }
         }
         true
     }
@@ -251,6 +263,9 @@ impl IntentGrid {
                 self.remove_active(point);
             }
             self.mark_dirty(point);
+            if kind == IntentKind::Defend {
+                self.claims.remove(&(swarm, point));
+            }
         }
         true
     }
@@ -460,6 +475,22 @@ mod tests {
                 IntentKind::Corridor
             ]
         );
+    }
+
+    #[test]
+    fn a_claim_keeps_its_place_until_released_and_a_new_claim_comes_last() {
+        let mut grid = IntentGrid::new(4, 4);
+        let (a, b) = (IVec2::ZERO, IVec2::X);
+        let swarm = SwarmId(7);
+        grid.paint(a, IntentKind::Defend, swarm);
+        grid.paint(b, IntentKind::Defend, swarm);
+        grid.paint(a, IntentKind::Defend, swarm);
+        assert!(grid.claim_order(swarm, a) < grid.claim_order(swarm, b));
+        grid.erase(a, IntentKind::Defend, swarm);
+        assert_eq!(grid.claim_order(swarm, a), None);
+        grid.paint(a, IntentKind::Defend, swarm);
+        assert!(grid.claim_order(swarm, b) < grid.claim_order(swarm, a));
+        assert_eq!(grid.claim_order(SwarmId(8), a), None);
     }
 
     #[test]

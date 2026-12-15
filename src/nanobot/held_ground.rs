@@ -33,8 +33,6 @@ pub struct HeldGround {
     live: HashSet<Entity>,
     /// Consecutive ticks each withering Filament has withered.
     withering: HashMap<Entity, u32>,
-    /// Cells each swarm has held and lost since it last held them.
-    lost: HashSet<(IVec2, SwarmId)>,
 }
 
 impl HeldGround {
@@ -101,11 +99,6 @@ impl HeldGround {
     /// that is not live is withering.
     pub fn is_live(&self, filament: Entity) -> bool {
         self.live.contains(&filament)
-    }
-
-    /// Whether `swarm` held `cell` and has lost it since.
-    pub fn was_lost_by(&self, cell: IVec2, swarm: SwarmId) -> bool {
-        self.lost.contains(&(cell, swarm))
     }
 }
 
@@ -404,7 +397,6 @@ pub(crate) fn held_ground_system(
         cells,
         live,
         withering,
-        lost,
     } = ground.bypass_change_detection();
     let mut next_live = HashSet::with_capacity(live.len());
     let mut next_withering = HashMap::with_capacity(withering.len());
@@ -426,17 +418,6 @@ pub(crate) fn held_ground_system(
         }
     }
     *withering = next_withering;
-    for (&cell, held) in cells.iter() {
-        if next_cells
-            .get(&cell)
-            .is_none_or(|next| next.holder != held.holder)
-        {
-            lost.insert((cell, held.holder));
-        }
-    }
-    for (&cell, held) in &next_cells {
-        lost.remove(&(cell, held.holder));
-    }
     if *cells != next_cells || *live != next_live {
         *cells = next_cells;
         *live = next_live;

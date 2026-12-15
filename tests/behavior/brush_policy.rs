@@ -289,7 +289,7 @@ impl DriveBrush for Recorder {
 }
 
 #[test]
-fn each_swarm_observes_its_starting_ground_objective_and_full_root_at_the_start_of_a_match() {
+fn each_swarm_observes_its_starting_ground_and_objective_and_no_root_at_the_start_of_a_match() {
     let latest = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     let mut app = unfinished_match_app(Scenario::AiBattle, 1, model());
     app.insert_resource(DefaultController(ControllerKind::Driven))
@@ -338,7 +338,11 @@ fn each_swarm_observes_its_starting_ground_objective_and_full_root_at_the_start_
             shown("OwnObjective").is_empty(),
             "swarm {swarm} grows into its clear home flank {flank} with no Objective"
         );
-        assert_eq!((scalar("OwnRoot"), scalar("HostileRoot")), (255, 255));
+        assert_eq!(
+            (scalar("OwnRoot"), scalar("HostileRoot")),
+            (0, 0),
+            "the Root inputs are fed with zeros"
+        );
         assert_eq!(scalar("OwnHeld"), scalar("HostileHeld"));
         assert!(scalar("OwnHeld") > 0);
     }
