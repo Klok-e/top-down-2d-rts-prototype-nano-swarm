@@ -88,6 +88,10 @@ layout!(
         PastHostileDefenders,
         RecentPaint,
         RecentErase,
+        OwnHeld,
+        HostileHeld,
+        OwnCutOff,
+        OwnObjective,
     }
 );
 
@@ -134,8 +138,37 @@ layout!(
         GatherQuota,
         ProductionIdle,
         ActsFirst,
+        OwnHeld,
+        HostileHeld,
+        OwnRoot,
+        HostileRoot,
     }
 );
+
+/// Planes the game no longer encodes that a model may still read, as zeros.
+pub const RETIRED_PLANES: &[&str] = &[];
+/// Scalars the game no longer encodes that a model may still read, as zeros.
+pub const RETIRED_SCALARS: &[&str] = &[];
+
+/// The names of the inputs an observation encodes, in storage order, and of
+/// the retired inputs a model may still name.
+#[derive(Debug, Clone, Copy)]
+pub struct InputNames<'a> {
+    pub planes: &'a [&'a str],
+    pub scalars: &'a [&'a str],
+    pub retired_planes: &'a [&'a str],
+    pub retired_scalars: &'a [&'a str],
+}
+
+impl InputNames<'static> {
+    /// The game's observation.
+    pub const ENCODED: Self = Self {
+        planes: PLANES,
+        scalars: SCALARS,
+        retired_planes: RETIRED_PLANES,
+        retired_scalars: RETIRED_SCALARS,
+    };
+}
 
 /// Bytes in one encoded observation: every plane, then every scalar.
 pub const INPUT_BYTES: usize = PLANES.len() * CELLS + SCALARS.len();
@@ -170,6 +203,7 @@ struct Totals {
     plans: u32,
     /// Cells with the swarm's paint, counted only for the observing swarm.
     tiles: u32,
+    held: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -265,8 +299,47 @@ impl Encoder {
         if self.past.len() > HISTORY_DECISIONS {
             self.past.pop_front();
         }
+        self.encode_ground(owner, observation, &mut input, &mut totals);
         encode_scalars(owner, observation, &totals, &mut input);
         input.0
+    }
+
+    /// Both swarms' Held Cells, the observer's cut-off cells and its Objective.
+    fn encode_ground(
+        &self,
+        owner: SwarmId,
+        observation: &Observation<'_>,
+        input: &mut Input,
+        totals: &mut [Totals; 2],
+    ) {
+        for (cell, held) in observation.held {
+            let own = held.holder == owner;
+            totals[usize::from(!own)].held += 1;
+            let Some(index) = self.board.index(*cell) else {
+                continue;
+            };
+            input.set(
+                if own {
+                    Plane::OwnHeld
+                } else {
+                    Plane::HostileHeld
+                },
+                index,
+                255,
+            );
+            if own && held.cut_off {
+                input.set(Plane::OwnCutOff, index, 255);
+            }
+        }
+        let objective = observation
+            .swarms
+            .iter()
+            .find(|swarm| swarm.id == owner)
+            .and_then(|swarm| swarm.objective)
+            .and_then(|cell| self.board.index(cell));
+        if let Some(index) = objective {
+            input.set(Plane::OwnObjective, index, 255);
+        }
     }
 
     fn encode_terrain(&self, owner: SwarmId, observation: &Observation<'_>, input: &mut Input) {
@@ -603,6 +676,17 @@ fn encode_scalars(
         input.scalars_from(first, &values);
     }
     input.scalar(Scalar::OwnTiles, log(totals[0].tiles as f32, CELLS as f32));
+    for (total, scalar) in totals.iter().zip([Scalar::OwnHeld, Scalar::HostileHeld]) {
+        input.scalar(scalar, log(total.held as f32, CELLS as f32));
+    }
+    for swarm in observation.swarms {
+        let scalar = if swarm.id == owner {
+            Scalar::OwnRoot
+        } else {
+            Scalar::HostileRoot
+        };
+        input.scalar(scalar, share(swarm.root_health));
+    }
     // Shared systems resolve lower swarm IDs first, which can decide even fights.
     let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
     input.scalar(Scalar::ActsFirst, share(f32::from(acts_first)));
@@ -640,5 +724,141 @@ impl Input {
     fn scalars_from(&mut self, first: Scalar, values: &[u8]) {
         let start = PLANES.len() * CELLS + first as usize;
         self.0[start..start + values.len()].copy_from_slice(values);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ai::get_world_from_zone, brush_policy::SwarmState, intent::IntentGrid, nanobot::HeldCell,
+        reachability::SwarmReachabilityMap, tuning::Tuning,
+    };
+
+    const PLAYER: SwarmId = SwarmId(0);
+    const OPPONENT: SwarmId = SwarmId(1);
+    const PLAYER_HOME: IVec2 = IVec2::new(0, 0);
+    const OPPONENT_HOME: IVec2 = IVec2::new(24, 24);
+
+    fn swarm(id: SwarmId, home: IVec2, objective: IVec2, root_health: f32) -> SwarmState {
+        SwarmState {
+            id,
+            home: get_world_from_zone(home),
+            income: 0.0,
+            banked: 0,
+            production_idle: false,
+            gather_quota: 0,
+            demand: [0; NanobotType::COUNT],
+            objective: Some(objective),
+            root_health,
+        }
+    }
+
+    fn held(holder: SwarmId, cells: &[(i32, i32, bool)]) -> Vec<(IVec2, HeldCell)> {
+        cells
+            .iter()
+            .map(|&(x, y, cut_off)| (IVec2::new(x, y), HeldCell { holder, cut_off }))
+            .collect()
+    }
+
+    fn plane<'a>(input: &'a [u8], name: &str) -> &'a [u8] {
+        let plane = PLANES.iter().position(|&plane| plane == name).unwrap();
+        &input[plane * CELLS..(plane + 1) * CELLS]
+    }
+
+    fn scalar(input: &[u8], name: &str) -> u8 {
+        input[PLANES.len() * CELLS + SCALARS.iter().position(|&it| it == name).unwrap()]
+    }
+
+    /// The board indices at which `plane` shows.
+    fn shown(input: &[u8], name: &str) -> Vec<usize> {
+        let mut out = plane(input, name)
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| **value > 0)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        out.sort_unstable();
+        out
+    }
+
+    fn indices(board: Board, cells: impl IntoIterator<Item = IVec2>) -> Vec<usize> {
+        let mut out = cells
+            .into_iter()
+            .map(|cell| board.index(cell).unwrap())
+            .collect::<Vec<_>>();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn each_swarm_sees_both_swarms_ground_and_its_own_cut_off_cells_objective_and_root() {
+        let grid = IntentGrid::new(64, 64);
+        let reachability = SwarmReachabilityMap::new(
+            &grid,
+            [],
+            [
+                (PLAYER, get_world_from_zone(PLAYER_HOME)),
+                (OPPONENT, get_world_from_zone(OPPONENT_HOME)),
+            ],
+        )
+        .unwrap();
+        let swarms = [
+            swarm(PLAYER, PLAYER_HOME, IVec2::new(1, 0), 1.0),
+            swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 22), 0.5),
+        ];
+        let player_ground = held(PLAYER, &[(0, 0, false), (0, 1, true)]);
+        let opponent_ground = held(
+            OPPONENT,
+            &[(24, 24, false), (24, 23, false), (24, 21, true)],
+        );
+        let ground = [player_ground.clone(), opponent_ground.clone()].concat();
+        let tuning = Tuning::default();
+        let observation = Observation {
+            tick: 0,
+            grid: &grid,
+            reachability: &reachability,
+            terrain: &[],
+            swarms: &swarms,
+            bots: &[],
+            structures: &[],
+            deposits: &[],
+            held: &ground,
+            tuning: &tuning,
+        };
+        let sides = [
+            (PLAYER, &player_ground, &opponent_ground, 1.0, 0.5),
+            (OPPONENT, &opponent_ground, &player_ground, 0.5, 1.0),
+        ];
+        let mut home_indices = Vec::new();
+        for (owner, own, hostile, own_root, hostile_root) in sides {
+            let mut encoder = Encoder::new(owner, &observation).unwrap();
+            let board = encoder.board();
+            let input = encoder.encode(owner, &observation);
+            let cells = |ground: &[(IVec2, HeldCell)], cut_off_only: bool| {
+                indices(
+                    board,
+                    ground
+                        .iter()
+                        .filter(|(_, held)| held.cut_off || !cut_off_only)
+                        .map(|(cell, _)| *cell),
+                )
+            };
+            assert_eq!(shown(&input, "OwnHeld"), cells(own, false));
+            assert_eq!(shown(&input, "HostileHeld"), cells(hostile, false));
+            assert_eq!(shown(&input, "OwnCutOff"), cells(own, true));
+            let objective = swarms[owner.0 as usize].objective.unwrap();
+            assert_eq!(shown(&input, "OwnObjective"), indices(board, [objective]));
+            let count = |ground: &[(IVec2, HeldCell)]| log(ground.len() as f32, CELLS as f32);
+            assert_eq!(scalar(&input, "OwnHeld"), count(own));
+            assert_eq!(scalar(&input, "HostileHeld"), count(hostile));
+            assert_eq!(scalar(&input, "OwnRoot"), share(own_root));
+            assert_eq!(scalar(&input, "HostileRoot"), share(hostile_root));
+            home_indices.push(board.index(own[0].0).unwrap());
+        }
+        assert_eq!(
+            home_indices[0], home_indices[1],
+            "the opponent's rotated board shows its home where the player's shows the player's"
+        );
     }
 }

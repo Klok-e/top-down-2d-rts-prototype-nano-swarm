@@ -15,8 +15,6 @@ SIDE = 29
 CELLS = SIDE * SIDE
 GATHER, BUILD, DEFEND = 0, 1, 2
 EDIT_PLANES = ("OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor")
-OWN_STRUCTURES = ("OwnFacility", "OwnSource", "OwnSink", "OwnStation", "OwnLine")
-HOSTILE_STRUCTURES = ("HostileFacility", "HostileSource", "HostileSink", "HostileStation", "HostileLine")
 # A player paints at a finite pace; the paced scripted controller made four edits per decision.
 EDITS_PER_DECISION = 4
 EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
@@ -29,36 +27,51 @@ class View:
     reachable: np.ndarray  # bool [SIDE, SIDE]: cells the write rules let the swarm paint
     open_ground: np.ndarray  # float [SIDE, SIDE]: share of each cell free of rock
     paint: np.ndarray  # bool [kind, SIDE, SIDE]: the swarm's own paint, kinds in `EDIT_PLANES` order
-    own_ground: np.ndarray  # bool [SIDE, SIDE]
-    enemy_ground: np.ndarray  # bool [SIDE, SIDE]
+    own_ground: np.ndarray  # bool [SIDE, SIDE]: the swarm's Held Cells
+    live_ground: np.ndarray  # bool [SIDE, SIDE]: the swarm's Held Cells that are not cut off
+    enemy_ground: np.ndarray  # bool [SIDE, SIDE]: the enemy's Held Cells
     home: tuple
-    home_cells: tuple  # cells that start with the swarm's Build paint
+    home_cells: tuple  # the cells the swarm holds at the start of a match
     enemy_home: tuple | None
     deposits: tuple  # cells of Resource Deposits with minerals left
     neutral_deposits: tuple  # the deposits no swarm has exclusive rights to
 
 
+def starting_cells(home, home_deposit, own_ground):
+    """The cells a swarm holds at the start: its home cell, its home deposit's cell and the link cell between them.
+
+    The two cells touch at a corner. Of the two cells that share an edge with both, the link cell is the one the
+    swarm held at the start; a plan sees only the present, so it takes those of the two it holds, or both if it
+    holds neither.
+    """
+    if home_deposit is None:
+        return (home,)
+    corners = [(home[0], home_deposit[1]), (home_deposit[0], home[1])]
+    links = [cell for cell in corners if own_ground[cell]] or corners
+    return (home, *sorted(links), home_deposit)
+
+
 def decode(raw, planes):
-    """The `View` of one observation, with today's rules: ground is where a swarm's built structures show."""
+    """The `View` of one observation."""
     plane = lambda name: raw[planes.index(name) * CELLS : (planes.index(name) + 1) * CELLS].reshape(SIDE, SIDE)
-    shows = lambda names: np.any([plane(name) > 0 for name in names], axis=0)
-    cell = lambda name: next(iter(zip(*np.nonzero(plane(name)))), None)
-    home = tuple(map(int, cell("OwnHome")))
+    cell = lambda name: next((tuple(map(int, c)) for c in zip(*np.nonzero(plane(name)))), None)
+    cells = lambda mask: tuple(sorted(tuple(map(int, c)) for c in zip(*np.nonzero(mask))))
+    home = cell("OwnHome")
+    own_ground = plane("OwnHeld") > 0
     exclusive = (plane("OwnDeposit") > 0) | (plane("HostileDeposit") > 0)
     deposit = plane("Deposit") > 0
-    enemy_home = cell("HostileHome")
     return View(
         reachable=plane("Reachable") > 0,
         open_ground=plane("OpenGround") / 255,
         paint=np.stack([plane(name) > 0 for name in EDIT_PLANES]),
-        own_ground=shows(OWN_STRUCTURES),
-        enemy_ground=shows(HOSTILE_STRUCTURES),
+        own_ground=own_ground,
+        live_ground=own_ground & (plane("OwnCutOff") == 0),
+        enemy_ground=plane("HostileHeld") > 0,
         home=home,
-        # Every layout starts the swarm's Build paint on its home cell and the next cell toward the enemy's row.
-        home_cells=(home, (home[0] + 1, home[1])),
-        enemy_home=None if enemy_home is None else tuple(map(int, enemy_home)),
-        deposits=tuple(sorted(map(lambda c: tuple(map(int, c)), zip(*np.nonzero(deposit))))),
-        neutral_deposits=tuple(sorted(map(lambda c: tuple(map(int, c)), zip(*np.nonzero(deposit & ~exclusive))))),
+        home_cells=starting_cells(home, cell("OwnDeposit"), own_ground),
+        enemy_home=cell("HostileHome"),
+        deposits=cells(deposit),
+        neutral_deposits=cells(deposit & ~exclusive),
     )
 
 
@@ -120,7 +133,10 @@ def unique(cells):
 
 
 class Plan:
-    """A plan's rules: the cells it claims. Every plan but Idle also gathers on the deposits it claims and builds at home."""
+    """A plan's rules: the cells it claims beside the cells it starts holding, which it keeps claimed.
+
+    Every plan but Idle also gathers on the deposits it claims and builds on the cells it starts holding.
+    """
 
     name = None
 
@@ -133,7 +149,7 @@ class Plan:
 
     def wanted(self, view):
         """The `(kind, cell)` paint the plan wants, most urgent first."""
-        claims = unique(self.claims(view))
+        claims = unique([*view.home_cells, *self.claims(view)])
         deposits = set(view.deposits)
         out = [(BUILD, cell) for cell in view.home_cells]
         for cell in claims:
@@ -199,7 +215,7 @@ class Front(Plan):
 
 
 class Expand(Plan):
-    """Claims a line to the nearest neutral deposit, then to the next, and toward the enemy home only once it holds both."""
+    """Claims a line to the nearest neutral deposit, then to the next once it holds the first, and toward the enemy home only once it holds both."""
 
     name = "expand"
 
@@ -218,7 +234,7 @@ class Expand(Plan):
 
 
 class Cutter(Expand):
-    """Plays Expand, and claims each enemy cell beside its ground that at most two enemy cells border."""
+    """Plays Expand, and claims each enemy Held Cell beside its live ground that at most two enemy Held Cells share an edge with."""
 
     name = "cutter"
 
@@ -227,7 +243,7 @@ class Cutter(Expand):
         for row, column in zip(*np.nonzero(view.enemy_ground)):
             cell = (int(row), int(column))
             beside = edge_neighbours(cell)
-            if any(view.own_ground[step] for step in beside) and sum(view.enemy_ground[step] for step in beside) <= 2:
+            if any(view.live_ground[step] for step in beside) and sum(view.enemy_ground[step] for step in beside) <= 2:
                 cuts.append(cell)
         return cuts + super().claims(view)
 

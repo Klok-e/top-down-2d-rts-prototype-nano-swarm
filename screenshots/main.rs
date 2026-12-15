@@ -30,6 +30,7 @@ mod brush_feedback;
 mod build_zone_placement;
 mod combat_presentation;
 mod combat_scenes;
+mod construction_access;
 mod construction_lifecycle;
 mod default_map;
 mod deposit_presentation;
@@ -212,6 +213,10 @@ fn main() -> std::process::ExitCode {
             .with_ignored_flag(true),
         Trial::test("combat_motion_144_hz", || {
             run(combat_scenes::rendered_motion)
+        })
+        .with_ignored_flag(true),
+        Trial::test("construction_access", || {
+            run(construction_access::construction_access)
         })
         .with_ignored_flag(true),
         Trial::test("build_zone_placement", || {

@@ -18,10 +18,10 @@ use crate::{
     },
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        DefenderRout, Filament, GatherQuotas, Health, HeldGroundBuff, MatchOutcome, Nanobot,
-        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, PowerNetworks,
-        PowerStation, ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId,
-        SwarmMember, is_powered,
+        DefenderRout, Filament, GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome,
+        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure,
+        PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, RegionalAllocationSet,
+        Root, Structure, Swarm, SwarmId, SwarmMember, is_powered,
     },
     navigation::Obstacle,
     reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
@@ -231,7 +231,7 @@ fn strategic_intent_system(
             Option<&Structure>,
             Option<&ProductionFacility>,
             (Option<&Stockpile>, Option<&StockpileRole>),
-            (Option<&PowerStation>, Has<Filament>),
+            (Option<&PowerStation>, Has<Filament>, Has<Root>),
             Option<&PlannedStructure>,
         ),
         Or<(
@@ -244,13 +244,15 @@ fn strategic_intent_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, networks): (
+    (ledger, gather_quotas, demand, outcome, driver, networks, ground, objectives): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
         Option<Res<PowerNetworks>>,
+        Option<Res<HeldGround>>,
+        Option<Res<Objectives>>,
     ),
     mut grid: ResMut<IntentGrid>,
     reachability: Res<SwarmReachabilityMap>,
@@ -295,6 +297,7 @@ fn strategic_intent_system(
 
     let mut banked = BTreeMap::<SwarmId, u32>::new();
     let mut idle = BTreeMap::<SwarmId, bool>::new();
+    let mut root_health = BTreeMap::<SwarmId, f32>::new();
     let mut structure_states: Vec<StructureState> = structures
         .iter()
         .filter_map(
@@ -305,7 +308,7 @@ fn strategic_intent_system(
                 condition,
                 facility,
                 (stockpile, role),
-                (station, line),
+                (station, line, root),
                 plan,
             )| {
                 let owner = *owners.get(&owner.0)?;
@@ -338,6 +341,12 @@ fn strategic_intent_system(
                     });
                     *idle.entry(owner).or_default() |= full_and_idle;
                 }
+                let condition = condition.map_or(1.0, |condition| {
+                    condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
+                });
+                if root && plan.is_none() {
+                    root_health.insert(owner, condition);
+                }
                 let (center, half) = Obstacle::structure(transform).bounds();
                 Some(StructureState {
                     id: entity.to_bits(),
@@ -348,9 +357,7 @@ fn strategic_intent_system(
                     half,
                     operational,
                     powered: !consumer || is_powered(networks.as_deref(), entity),
-                    condition: condition.map_or(1.0, |condition| {
-                        condition.health as f32 / condition.kind.max_health(&tuning).max(1) as f32
-                    }),
+                    condition,
                     minerals,
                 })
             },
@@ -375,6 +382,11 @@ fn strategic_intent_system(
                     .as_ref()
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
+            objective: objectives
+                .as_ref()
+                .and_then(|objectives| objectives.get(*id))
+                .map(|objective| objective.cell),
+            root_health: root_health.get(id).copied().unwrap_or_default(),
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
@@ -398,6 +410,12 @@ fn strategic_intent_system(
         .collect();
     deposit_states.sort_by_key(|deposit| deposit.id);
 
+    let mut held: Vec<_> = ground
+        .as_ref()
+        .map(|ground| ground.cells().collect())
+        .unwrap_or_default();
+    held.sort_unstable_by_key(|(cell, _)| (cell.y, cell.x));
+
     let terrain: Vec<Obstacle> = rocks
         .iter()
         .map(|(rock, transform)| rock.obstacle(transform))
@@ -419,6 +437,7 @@ fn strategic_intent_system(
             bots: &bot_states,
             structures: &structure_states,
             deposits: &deposit_states,
+            held: &held,
             tuning: &tuning,
         };
         for (owner, entity) in ordered {

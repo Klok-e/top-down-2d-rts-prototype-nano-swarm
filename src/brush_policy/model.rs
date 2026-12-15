@@ -10,20 +10,26 @@ use rand::{RngExt, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use tract_onnx::prelude::*;
 
-use super::{BrushAction, CELLS, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE};
+use super::{BrushAction, CELLS, InputNames, SIDE};
 use crate::{intent::IntentKind, tuning::Tuning};
-
-const PLANE_BYTES: usize = PLANES.len() * CELLS;
 
 /// What a model was trained on, and how it got there.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
-    pub schema: u32,
     /// Balance in the form of [`gameplay_balance`].
     pub balance: serde_json::Value,
+    /// The inputs the network reads, in its order.
+    pub observation: ModelInputs,
     /// Revision, settings, seeds and outcomes of the training run.
     #[serde(flatten)]
     pub training: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Names of a network's planes and scalars, in the order it reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInputs {
+    pub planes: Vec<String>,
+    pub scalars: Vec<String>,
 }
 
 /// The tuning that decides how the game plays, which a policy adapts to.
@@ -45,23 +51,81 @@ pub enum ModelError {
         path: PathBuf,
         error: serde_json::Error,
     },
-    #[error("model schema {found} differs from the game's schema {SCHEMA_VERSION}")]
-    Schema { found: u32 },
+    #[error("the model reads the {kind} {name}, which the game neither encodes nor retires")]
+    UnknownInput { kind: &'static str, name: String },
     #[error("cannot load {path}: {error:#}", path = path.display())]
     Network { path: PathBuf, error: TractError },
+}
+
+/// Where each input a network reads lies in the game's encoded observation.
+#[derive(Debug, Clone)]
+struct Feed {
+    /// Planes in the game's observation, before its scalars.
+    encoded_planes: usize,
+    /// The game's plane for each of the network's, `None` for a retired one.
+    planes: Vec<Option<usize>>,
+    /// The game's scalar for each of the network's, `None` for a retired one.
+    scalars: Vec<Option<usize>>,
+}
+
+impl Feed {
+    fn new(inputs: &ModelInputs, names: InputNames<'_>) -> Result<Self, ModelError> {
+        let resolve = |kind, wanted: &[String], encoded: &[&str], retired: &[&str]| {
+            wanted
+                .iter()
+                .map(|name| match encoded.iter().position(|it| it == name) {
+                    Some(index) => Ok(Some(index)),
+                    None if retired.contains(&name.as_str()) => Ok(None),
+                    None => Err(ModelError::UnknownInput {
+                        kind,
+                        name: name.clone(),
+                    }),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Self {
+            encoded_planes: names.planes.len(),
+            planes: resolve("plane", &inputs.planes, names.planes, names.retired_planes)?,
+            scalars: resolve(
+                "scalar",
+                &inputs.scalars,
+                names.scalars,
+                names.retired_scalars,
+            )?,
+        })
+    }
+
+    /// The network's planes, then its scalars, read from the encoded `input`.
+    fn read(&self, input: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.planes.len() * CELLS + self.scalars.len());
+        for plane in &self.planes {
+            match plane {
+                Some(plane) => out.extend_from_slice(&input[plane * CELLS..(plane + 1) * CELLS]),
+                None => out.resize(out.len() + CELLS, 0),
+            }
+        }
+        let scalars = &input[self.encoded_planes * CELLS..];
+        out.extend(
+            self.scalars
+                .iter()
+                .map(|scalar| scalar.map_or(0, |it| scalars[it])),
+        );
+        out
+    }
 }
 
 /// Weights and manifest, immutable once loaded.
 pub struct BrushModel {
     network: Arc<TypedRunnableModel>,
     manifest: Manifest,
+    feed: Feed,
 }
 
 impl std::fmt::Debug for BrushModel {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("BrushModel")
-            .field("schema", &self.manifest.schema)
+            .field("observation", &self.manifest.observation)
             .finish_non_exhaustive()
     }
 }
@@ -76,6 +140,7 @@ impl BrushModel {
                     include_bytes!("../../assets/policy/brush_policy.onnx"),
                     include_bytes!("../../assets/policy/brush_policy.json"),
                     Path::new("assets/policy/brush_policy.onnx"),
+                    InputNames::ENCODED,
                 );
                 Arc::new(model.expect("the released policy loads"))
             })
@@ -83,34 +148,51 @@ impl BrushModel {
     }
 
     /// Load the network at `path` and the manifest beside it, named like the
-    /// network with a `json` extension.
+    /// network with a `json` extension, to read the game's observation.
     pub fn load(path: &Path) -> Result<Self, ModelError> {
+        Self::load_for(path, InputNames::ENCODED)
+    }
+
+    /// Load as [`Self::load`] does, for an observation that encodes `names`.
+    /// The network reads the inputs its manifest names, in the manifest's
+    /// order; a retired input reads as zeros.
+    pub fn load_for(path: &Path, names: InputNames<'_>) -> Result<Self, ModelError> {
         let read = |path: &Path| {
             fs::read(path).map_err(|error| ModelError::Read {
                 path: path.to_path_buf(),
                 error,
             })
         };
-        Self::parse(&read(path)?, &read(&path.with_extension("json"))?, path)
+        Self::parse(
+            &read(path)?,
+            &read(&path.with_extension("json"))?,
+            path,
+            names,
+        )
     }
 
     /// `path` names the network in errors.
-    fn parse(network: &[u8], manifest: &[u8], path: &Path) -> Result<Self, ModelError> {
+    fn parse(
+        network: &[u8],
+        manifest: &[u8],
+        path: &Path,
+        names: InputNames<'_>,
+    ) -> Result<Self, ModelError> {
         let manifest: Manifest =
             serde_json::from_slice(manifest).map_err(|error| ModelError::Manifest {
                 path: path.with_extension("json"),
                 error,
             })?;
-        if manifest.schema != SCHEMA_VERSION {
-            return Err(ModelError::Schema {
-                found: manifest.schema,
-            });
-        }
-        let network = load_network(network).map_err(|error| ModelError::Network {
+        let feed = Feed::new(&manifest.observation, names)?;
+        let network = load_network(network, &feed).map_err(|error| ModelError::Network {
             path: path.to_path_buf(),
             error,
         })?;
-        Ok(Self { network, manifest })
+        Ok(Self {
+            network,
+            manifest,
+            feed,
+        })
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -133,13 +215,20 @@ impl BrushModel {
         }
     }
 
+    /// The bytes the network reads from the encoded observation `input`: the
+    /// manifest's planes, then its scalars, each in the manifest's order, with
+    /// zeros for retired inputs.
+    pub fn read(&self, input: &[u8]) -> Vec<u8> {
+        self.feed.read(input)
+    }
+
     /// Edit logits and the decision's stop logit.
     fn logits(&self, input: &[u8]) -> TractResult<(Vec<f32>, f32)> {
-        debug_assert_eq!(input.len(), INPUT_BYTES);
-        let scaled: Vec<f32> = input.iter().map(|&byte| f32::from(byte) / 255.0).collect();
-        let (planes, scalars) = scaled.split_at(PLANE_BYTES);
-        let planes = Tensor::from_shape(&[1, PLANES.len(), SIDE, SIDE], planes)?;
-        let scalars = Tensor::from_shape(&[1, SCALARS.len()], scalars)?;
+        let read = self.read(input);
+        let scaled: Vec<f32> = read.iter().map(|&byte| f32::from(byte) / 255.0).collect();
+        let (planes, scalars) = scaled.split_at(self.feed.planes.len() * CELLS);
+        let planes = Tensor::from_shape(&[1, self.feed.planes.len(), SIDE, SIDE], planes)?;
+        let scalars = Tensor::from_shape(&[1, self.feed.scalars.len()], scalars)?;
         let output = self
             .network
             .run(tvec!(planes.into_tvalue(), scalars.into_tvalue()))?;
@@ -156,17 +245,23 @@ impl BrushModel {
             "the network has {} stop logits",
             stop.len()
         );
-        Ok((values(0)?, stop[0]))
+        let edits = values(0)?;
+        anyhow::ensure!(
+            edits.len() == BrushAction::COUNT,
+            "the network has {} edit logits",
+            edits.len()
+        );
+        Ok((edits, stop[0]))
     }
 }
 
-fn load_network(mut contents: &[u8]) -> TractResult<Arc<TypedRunnableModel>> {
+fn load_network(mut contents: &[u8], feed: &Feed) -> TractResult<Arc<TypedRunnableModel>> {
     tract_onnx::onnx()
         .model_for_read(&mut contents)?
         // The value output only serves training.
         .with_outputs_by_name(["edits", "stop"])?
-        .with_input_fact(0, f32::fact([1, PLANES.len(), SIDE, SIDE]).into())?
-        .with_input_fact(1, f32::fact([1, SCALARS.len()]).into())?
+        .with_input_fact(0, f32::fact([1, feed.planes.len(), SIDE, SIDE]).into())?
+        .with_input_fact(1, f32::fact([1, feed.scalars.len()]).into())?
         .into_optimized()?
         .into_runnable()
 }
@@ -213,6 +308,7 @@ fn sample(input: &[u8], edits: &[f32], stop: f32, rng: &mut StdRng) -> Vec<Brush
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brush_policy::INPUT_BYTES;
     use rand::SeedableRng;
 
     fn reachable_input() -> Vec<u8> {

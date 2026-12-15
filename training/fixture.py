@@ -1,5 +1,9 @@
-"""Write the small untrained model the game's behaviour tests load, sized for the worker's observation."""
+"""Write the small untrained model the game's behaviour tests load, sized for the worker's observation.
 
+Beside it goes the part of its manifest the tests keep: the inputs it reads.
+"""
+
+import json
 import math
 
 import torch
@@ -22,6 +26,8 @@ def main():
     with torch.no_grad():
         model.stop.bias.fill_(-math.log(EDITS_PER_DECISION))
     export(model, FIXTURE)
+    observation = {kind: hello[kind] for kind in ("planes", "scalars")}
+    FIXTURE.with_suffix(".json").write_text(json.dumps({"observation": observation}, indent=1) + "\n")
 
 
 if __name__ == "__main__":

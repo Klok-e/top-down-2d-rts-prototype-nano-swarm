@@ -35,7 +35,6 @@ def release(checkpoint_path, output, outcomes=None):
     hello = data["hello"]
     export(model, output)
     manifest = {
-        "schema": hello["schema"],
         "balance": hello["balance"],
         "code_revision": hello["code_revision"],
         "dirty_worktree": hello["dirty_worktree"],
@@ -51,13 +50,13 @@ def release(checkpoint_path, output, outcomes=None):
 def load_release(path, device="cpu", target=None):
     """Rebuild the trainable network, its value layers included, from a released model.
 
-    With a worker hello as `target` whose schema differs from the release's, the
-    weights are adapted to it first.
+    With a worker hello as `target` whose inputs differ from those the release
+    reads, the weights are adapted to it first.
     """
     manifest = json.loads(path.with_suffix(".json").read_text())
     network = {key: manifest["network"][key] for key in ("planes", "scalars", "widths", "blocks")}
     stored = {i.name: torch.from_numpy(numpy_helper.to_array(i).copy()) for i in onnx.load(str(path)).graph.initializer}
-    if target is not None and manifest["schema"] != target["schema"]:
+    if target is not None and manifest["observation"] != {kind: target[kind] for kind in ("planes", "scalars")}:
         stored = adapt(stored, manifest, target)
         network.update(planes=len(target["planes"]), scalars=len(target["scalars"]))
     model = BrushPolicy(**network)

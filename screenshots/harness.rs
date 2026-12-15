@@ -18,11 +18,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation, ProductionFacility, Root,
-        Structure, StructureKind, SwarmId, footprint_intent_cells, nav_cell_center,
+        Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation,
+        ProductionFacility, Root, Structure, StructureKind, SwarmId, footprint_intent_cells,
+        nav_cell_center,
     },
-    navigation::{CELL_WIDTH, Obstacle},
+    navigation::Obstacle,
     resources::StockpileRole,
+    structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
@@ -62,6 +64,59 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
         .collect::<Vec<_>>();
     for entity in entities {
         let _ = world.despawn(entity);
+    }
+}
+
+/// Give the swarm `owner` the ground a match gives it: its Root stands on
+/// navigation cell `root`, and Filaments run from it through the navigation
+/// cells that lead to each of `waypoints` in turn, along columns first. Every
+/// cell a Filament stands in gets the swarm's Defend paint, which a Filament
+/// needs to operate. Held ground is published by the next fixed tick. Call it
+/// after clearing the scene's structures and intent.
+pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[IVec2]) {
+    let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
+    let tuning = world.resource::<Tuning>().clone();
+    let image = world
+        .resource::<StructureSprites>()
+        .handle(PlannedKind::PowerStation, StructureVisualState::Completed)
+        .expect("Power Station art");
+    world.spawn((
+        Root,
+        PowerStation::full(&tuning),
+        OwnerSwarm(owner),
+        StructureVisual::completed(PlannedKind::PowerStation).components(
+            image,
+            PlannedKind::PowerStation.footprint_transform(nav_cell_center(root).extend(1.0)),
+        ),
+    ));
+    let mut at = root;
+    let mut path = Vec::new();
+    for &waypoint in waypoints {
+        while at != waypoint {
+            if at.x != waypoint.x {
+                at.x += (waypoint.x - at.x).signum();
+            } else {
+                at.y += (waypoint.y - at.y).signum();
+            }
+            path.push(at);
+        }
+    }
+    for cell in path {
+        let transform =
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(1.0));
+        let center = transform.translation.truncate();
+        world.resource_mut::<IntentGrid>().paint(
+            top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(center),
+            IntentKind::Defend,
+            swarm,
+        );
+        world.spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::with_tuning(StructureKind::Filament, &tuning),
+            transform,
+            Visibility::default(),
+        ));
     }
 }
 
@@ -136,24 +191,6 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
                 .is_some_and(|placement| placement.has_owned(intent, swarm))
         );
     }
-}
-
-/// Hold `cell` as live ground for `owner` with a Root in a navigation cell
-/// inside it, without visible artwork or a StructureOverlay bar.
-pub fn hold_cell(world: &mut World, owner: Entity, cell: IVec2) {
-    let corner = (cell.as_vec2() * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE
-        / CELL_WIDTH)
-        .ceil()
-        .as_ivec2();
-    let nav = corner + IVec2::ONE;
-    let tuning = world.resource::<Tuning>().clone();
-    world.spawn((
-        Root,
-        PowerStation::full(&tuning),
-        Structure::with_tuning(StructureKind::Root, &tuning),
-        OwnerSwarm(owner),
-        PlannedKind::PowerStation.footprint_transform(nav_cell_center(nav).extend(0.0)),
-    ));
 }
 
 /// Check after a simulation update has reconciled the fixture's paint.

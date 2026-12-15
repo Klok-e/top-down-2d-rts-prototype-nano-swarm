@@ -12,15 +12,20 @@ from plans import BUILD, CELLS, DEFEND, GATHER, PLANS, SIDE, decode, edge_neighb
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
-          "OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor", "OwnFacility", "OwnSource", "OwnSink",
-          "OwnStation", "OwnLine", "HostileFacility", "HostileSource", "HostileSink",
-          "HostileStation", "HostileLine", "OwnPlan"]
+          "OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor", "OwnHeld", "HostileHeld", "OwnCutOff"]
+HOME, LINK, HOME_DEPOSIT, FLANK = (2, 2), (1, 2), (1, 1), (3, 2)
+STARTING_CELLS = {HOME, LINK, HOME_DEPOSIT}
+ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
 
 
-def row(names, winner, ticks, layout="standard", seed=0, draw=False, sent=(0, 0), applied=(0, 0)):
+def row(names, winner, ticks, layout="standard", seed=0, draw=False, sent=(0, 0), applied=(0, 0), ground=None):
+    """A match result; `ground` gives each swarm's `(held, cut off, starting cells lost, recent gathering)` at the end."""
+    swarms = [dict(sent=s, edits=a) for s, a in zip(sent, applied)]
+    for swarm, (held, cut_off, lost, gathered) in zip(swarms, ground or ()):
+        swarm.update(held_cells=held, cut_off_cells=cut_off, starting_cells_lost=lost, recent_minerals_gathered=gathered)
     return dict(names=list(names), winner=winner, ticks=ticks, layout=layout, seed=seed, max_ticks=216_000,
                 termination="tick_limit" if winner is None and not draw else "swarm_elimination", draw=draw,
-                wall_seconds=1.0, swarms=[dict(sent=s, edits=a) for s, a in zip(sent, applied)])
+                wall_seconds=1.0, swarms=swarms)
 
 
 def check_arithmetic():
@@ -54,6 +59,14 @@ def check_arithmetic():
     assert "| a – b | 7 | 5 | 2 | 30.0 |" in rendered, rendered
     assert rendered.count("| met |") == 4
     assert "| a | 10 | 8 | 2 |" in rendered
+
+    # Ground at the end shows only for matches whose results report it.
+    ground = Table(["a", "b"], [row(("a", "b"), None, 100, ground=((10, 1, 0, 30), (3, 0, 1, 0))),
+                                row(("b", "a"), None, 100, ground=((5, 2, 0, 0), (14, 0, 0, 12))),
+                                row(("a", "b"), None, 100)])
+    assert ground.ground("a") == (2, 12, 0.5, 0, 0) and ground.ground("b") == (2, 4, 1, 1, 2)
+    assert "| a | 2 | 12 | 0.5 | 0 | 0 |" in ground.render() and "| b | 2 | 4 | 1 | 1 | 2 |" in ground.render()
+    assert Table(["a", "b"], rows[:1]).ground("a") == (0, None, None, 0, 0)
 
     # A plan that beats every other misses the second target; no cycle misses the third.
     dominant = Table(["a", "b", "c"], [row(("a", "b"), 0, 25 * minute), row(("a", "c"), 0, 25 * minute),
@@ -174,24 +187,30 @@ def check_claim():
 
 
 class Board:
-    """An observation built plane by plane, in board coordinates."""
+    """An observation built plane by plane, in board coordinates, as a match starts: each swarm holds its home cell,
+    its link cell and its home deposit's cell, and paints as the game's start does."""
 
     def __init__(self):
         self.raw = np.zeros(len(PLANES) * CELLS + 3, np.uint8)
         self.set("Reachable", np.ones((SIDE, SIDE), bool))
         self.set("OpenGround", np.ones((SIDE, SIDE), bool))
-        self.mark("OwnHome", (2, 2))
-        self.mark("HostileHome", (26, 26))
-        self.mark("Deposit", (3, 3))
-        self.mark("OwnDeposit", (3, 3))
-        self.mark("Deposit", (25, 25))
-        self.mark("HostileDeposit", (25, 25))
+        self.mark("OwnHome", HOME)
+        self.mark("HostileHome", ENEMY_HOME)
+        self.mark("Deposit", HOME_DEPOSIT)
+        self.mark("OwnDeposit", HOME_DEPOSIT)
+        self.mark("Deposit", ENEMY_DEPOSIT)
+        self.mark("HostileDeposit", ENEMY_DEPOSIT)
         for cell in ((2, 12), (12, 2), (26, 16)):
             self.mark("Deposit", cell)
-        for cell in ((2, 2), (3, 2)):
+        for cell in (HOME, LINK, HOME_DEPOSIT, FLANK):
+            self.mark("OwnDefend", cell)
+        for cell in (HOME, FLANK):
             self.mark("OwnBuild", cell)
-        self.mark("OwnFacility", (2, 2))
-        self.mark("HostileFacility", (26, 26))
+        self.mark("OwnGather", HOME_DEPOSIT)
+        for cell in STARTING_CELLS:
+            self.mark("OwnHeld", cell)
+        for cell in (ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT):
+            self.mark("HostileHeld", cell)
 
     def plane(self, name):
         start = PLANES.index(name) * CELLS
@@ -235,40 +254,68 @@ def is_line(cells, start, end):
 
 
 def check_decoding():
-    view = Board().view()
-    assert view.home == (2, 2) and view.enemy_home == (26, 26) and view.home_cells == ((2, 2), (3, 2))
+    board = Board()
+    view = board.view()
+    assert view.home == HOME and view.enemy_home == ENEMY_HOME
+    assert set(view.home_cells) == STARTING_CELLS, view.home_cells
     assert view.neutral_deposits == ((2, 12), (12, 2), (26, 16))
-    assert view.own_ground[2, 2] and view.enemy_ground[26, 26] and view.own_ground.sum() == 1
+    assert {tuple(map(int, c)) for c in zip(*np.nonzero(view.own_ground))} == STARTING_CELLS
+    assert view.live_ground.sum() == 3 and view.enemy_ground.sum() == 3 and view.enemy_ground[ENEMY_LINK]
+    # Held ground cut off from the Root is still held, but not live.
+    board.mark("OwnHeld", (1, 3))
+    board.mark("OwnCutOff", (1, 3))
+    view = board.view()
+    assert view.own_ground[1, 3] and not view.live_ground[1, 3] and view.live_ground[LINK]
+    assert not view.enemy_ground[1, 3]
+    # Painted ground the swarm does not hold is no ground; the cells it starts holding stay its home cells.
+    assert view.paint[DEFEND][FLANK] and not view.own_ground[FLANK] and FLANK not in view.home_cells
+    # With both cells beside home and deposit held, or neither, both are home cells.
+    board.mark("OwnHeld", (2, 1))
+    assert set(board.view().home_cells) == STARTING_CELLS | {(2, 1)}
+    board.mark("OwnHeld", (2, 1), 0)
+    board.mark("OwnHeld", LINK, 0)
+    assert set(board.view().home_cells) == STARTING_CELLS | {(2, 1)}
 
 
 def check_plans():
     board = Board()
     assert board.settle(PLANS["idle"](PLANES)) == []
 
+    # Every other plan keeps its starting cells claimed and builds on them.
+    for name in ("turtle", "expand", "lance", "front", "cutter"):
+        board = Board()
+        plan = PLANS[name](PLANES)
+        board.settle(plan)
+        assert STARTING_CELLS <= set(plan.claims(board.view()) + list(board.view().home_cells)), name
+        assert STARTING_CELLS | {FLANK} <= painted(board, DEFEND), name
+        assert STARTING_CELLS | {FLANK} <= painted(board, BUILD), name
+        assert HOME_DEPOSIT in painted(board, GATHER), name
+
     board = Board()
     edits = board.settle(PLANS["turtle"](PLANES))
     block = {(r, c) for r in (1, 2, 3) for c in (1, 2, 3)}
-    assert painted(board, DEFEND) == block and painted(board, GATHER) == {(3, 3)}
-    assert painted(board, BUILD) == {(2, 2), (3, 2)}, "starting Build paint stays and nothing is erased"
-    assert len(edits) == len(set(edits)) == 10
+    assert painted(board, DEFEND) == block and painted(board, GATHER) == {HOME_DEPOSIT}
+    assert painted(board, BUILD) == STARTING_CELLS | {FLANK}, "nothing is erased"
+    assert len(edits) == len(set(edits)) == 5 + 2
 
     board = Board()
     lance = PLANS["lance"](PLANES)
     board.settle(lance)
     line = lance.claims(board.view())
-    assert is_line(line, (2, 2), (26, 26)) and len(line) == 49 and painted(board, DEFEND) == set(line)
+    assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49
+    assert painted(board, DEFEND) == set(line) | STARTING_CELLS | {FLANK}
 
     # A rock-filled cell is avoided when open ground costs no more steps.
     board = Board()
     board.plane("OpenGround")[3:26, 2] = 0
     line = lance.claims(board.view())
-    assert is_line(line, (2, 2), (26, 26)) and len(line) == 49 and (3, 2) not in line
+    assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49 and (3, 2) not in line
 
     # Unpaintable cells are never claimed.
     board = Board()
     board.plane("Reachable")[10, :28] = 0
     line = lance.claims(board.view())
-    assert is_line(line, (2, 2), (26, 26)) and (10, 28) in line
+    assert is_line(line, HOME, ENEMY_HOME) and (10, 28) in line
 
     board = Board()
     front = PLANS["front"](PLANES)
@@ -285,26 +332,32 @@ def check_plans():
     first = painted(board, DEFEND)
     assert (2, 12) in first or (12, 2) in first
     target, other = ((2, 12), (12, 2)) if (2, 12) in first else ((12, 2), (2, 12))
-    assert other not in first and (26, 26) not in first and painted(board, GATHER) == {target}
-    board.mark("OwnSource", target)
+    assert other not in first and ENEMY_HOME not in first and painted(board, GATHER) == {HOME_DEPOSIT, target}
+    board.mark("OwnHeld", target)
     board.settle(expand)
     second = painted(board, DEFEND)
-    assert other in second and (26, 26) not in second and painted(board, GATHER) == {target, other}
-    board.mark("OwnSource", other)
+    assert other in second and ENEMY_HOME not in second and painted(board, GATHER) == {HOME_DEPOSIT, target, other}
+    # Held ground that is cut off still counts as held.
+    board.mark("OwnHeld", other)
+    board.mark("OwnCutOff", other)
     board.settle(expand)
-    assert (26, 26) in painted(board, DEFEND) and painted(board, GATHER) >= {target, other}
+    assert ENEMY_HOME in painted(board, DEFEND)
 
-    # Cutter claims enemy ground beside its own that at most two enemy cells border.
+    # Cutter claims exactly the enemy Held Cells beside its live ground that at most two enemy Held Cells border.
     board = Board()
-    for cell in ((5, 5), (6, 5), (5, 6), (5, 4), (4, 5), (9, 9), (9, 10), (14, 14), (13, 14), (15, 14), (14, 13)):
-        board.mark("HostileLine", cell)
-    for cell in ((5, 7), (4, 4), (9, 8), (14, 15)):
-        board.mark("OwnLine", cell)
+    for cell in ((5, 5), (6, 5), (5, 6), (5, 4), (4, 5), (9, 9), (9, 10), (14, 14), (13, 14), (15, 14), (14, 13),
+                 (20, 20), (20, 21)):
+        board.mark("HostileHeld", cell)
+    for cell in ((5, 7), (4, 4), (9, 8), (14, 15), (20, 19)):
+        board.mark("OwnHeld", cell)
+    board.mark("OwnCutOff", (20, 19))
     cutter = PLANS["cutter"](PLANES)
-    claims = set(cutter.claims(board.view()))
-    assert {(5, 6), (5, 4), (4, 5), (9, 9)} <= claims, claims
-    assert (14, 14) not in claims, "a cell that three enemy cells border is no cut"
-    assert (6, 5) not in claims and (9, 10) not in claims, "a cut lies beside the plan's own ground"
+    view = board.view()
+    cuts = set(cutter.claims(view)) & {tuple(map(int, c)) for c in zip(*np.nonzero(view.enemy_ground))}
+    assert cuts == {(5, 6), (5, 4), (4, 5), (9, 9)}, cuts
+    # (14, 14) has three enemy cells beside it, (6, 5) and (9, 10) lie beside no own ground, and (20, 20) lies
+    # only beside ground that is cut off.
+    assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
 
 
 def main():

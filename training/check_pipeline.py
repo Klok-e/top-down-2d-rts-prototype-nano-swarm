@@ -47,7 +47,7 @@ def check_adapt(hello):
     """A release adapted to another layout plays as before while its retired inputs are empty."""
     planes, scalars = hello["planes"], hello["scalars"]
     old_planes, old_scalars = ["Retired", *reversed(planes)], [*scalars[1:], "Retired", scalars[0]]
-    manifest = {"schema": hello["schema"] - 1, "observation": {"planes": old_planes, "scalars": old_scalars}}
+    manifest = {"observation": {"planes": old_planes, "scalars": old_scalars}}
     old = BrushPolicy(len(old_planes), len(old_scalars), [16, 24, 32], [1, 1, 1])
     for parameter in old.parameters():
         torch.nn.init.normal_(parameter, std=0.05)  # nonzero everywhere, so a wrong mapping shows

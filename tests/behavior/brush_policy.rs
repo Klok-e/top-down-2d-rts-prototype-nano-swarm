@@ -13,7 +13,7 @@ use std::{
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
-    brush_policy::{BrushModel, SCHEMA_VERSION, gameplay_balance},
+    brush_policy::{BrushModel, CELLS, InputNames, ModelError, PLANES, SCALARS, gameplay_balance},
     build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{MatchOutcome, SwarmId},
@@ -29,8 +29,25 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 const OPPONENT: SwarmId = SwarmId(1);
 
-/// A small untrained network, stamped as trained on the default balance.
-fn model() -> Arc<BrushModel> {
+/// The names of the fixture network's inputs, in its order.
+fn fixture_inputs() -> (Vec<String>, Vec<String>) {
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brush_policy.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    let names = |kind: &str| serde_json::from_value(manifest["observation"][kind].clone()).unwrap();
+    (names("planes"), names("scalars"))
+}
+
+/// The small untrained fixture network, stamped as trained on the default
+/// balance and reading the inputs `planes` and `scalars` of an observation
+/// that encodes `names`.
+fn load_model(
+    planes: &[String],
+    scalars: &[String],
+    names: InputNames<'_>,
+) -> Result<BrushModel, ModelError> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let directory = root.join(format!(
@@ -42,13 +59,51 @@ fn model() -> Arc<BrushModel> {
     let path = directory.join("policy.onnx");
     fs::copy(root.join("tests/fixtures/brush_policy.onnx"), &path).unwrap();
     let manifest = serde_json::json!({
-        "schema": SCHEMA_VERSION,
         "balance": gameplay_balance(&Tuning::default()),
+        "observation": {"planes": planes, "scalars": scalars},
     });
     fs::write(path.with_extension("json"), manifest.to_string()).unwrap();
-    let model = BrushModel::load(&path).unwrap();
+    let model = BrushModel::load_for(&path, names);
     fs::remove_dir_all(directory).unwrap();
-    Arc::new(model)
+    model
+}
+
+/// The fixture network for the game's observation.
+fn model() -> Arc<BrushModel> {
+    let (planes, scalars) = fixture_inputs();
+    Arc::new(load_model(&planes, &scalars, InputNames::ENCODED).unwrap())
+}
+
+/// An encoded observation of `names` in which every byte of a plane holds the
+/// plane's position plus one, and every scalar its position plus 101.
+fn numbered_input(names: InputNames<'_>) -> Vec<u8> {
+    let mut input = Vec::new();
+    for plane in 0..names.planes.len() {
+        input.extend([plane as u8 + 1; CELLS]);
+    }
+    input.extend((0..names.scalars.len()).map(|scalar| scalar as u8 + 101));
+    input
+}
+
+/// What a network reads as `[plane value per plane, scalar values]`, checking
+/// that each plane holds one value.
+fn read_values(model: &BrushModel, input: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (planes, scalars) = fixture_inputs();
+    let read = model.read(input);
+    assert_eq!(read.len(), planes.len() * CELLS + scalars.len());
+    let (board, scalars) = read.split_at(planes.len() * CELLS);
+    let planes = board
+        .chunks(CELLS)
+        .map(|plane| {
+            assert!(plane.iter().all(|&value| value == plane[0]));
+            plane[0]
+        })
+        .collect();
+    (planes, scalars.to_vec())
+}
+
+fn position(names: &[&str], name: &str) -> u8 {
+    names.iter().position(|&it| it == name).unwrap() as u8
 }
 
 fn match_app(scenario: Scenario, seed: u64, model: Arc<BrushModel>) -> App {
@@ -206,12 +261,89 @@ fn the_released_policy_was_trained_on_the_shipped_balance() {
 }
 
 #[test]
+fn a_model_is_fed_its_inputs_in_its_manifests_order() {
+    let (mut planes, mut scalars) = fixture_inputs();
+    planes.reverse();
+    scalars.rotate_left(1);
+    let model = load_model(&planes, &scalars, InputNames::ENCODED).unwrap();
+    let names = InputNames::ENCODED;
+    let (read_planes, read_scalars) = read_values(&model, &numbered_input(names));
+    let expected_planes: Vec<u8> = planes
+        .iter()
+        .map(|name| position(PLANES, name) + 1)
+        .collect();
+    let expected_scalars: Vec<u8> = scalars
+        .iter()
+        .map(|name| position(SCALARS, name) + 101)
+        .collect();
+    assert_eq!(read_planes, expected_planes);
+    assert_eq!(read_scalars, expected_scalars);
+}
+
+#[test]
+fn a_model_naming_a_retired_input_loads_and_reads_zeros_there() {
+    let (planes, scalars) = fixture_inputs();
+    let encoded_planes: Vec<&str> = PLANES
+        .iter()
+        .copied()
+        .filter(|&it| it != "OwnSink")
+        .collect();
+    let encoded_scalars: Vec<&str> = SCALARS
+        .iter()
+        .copied()
+        .filter(|&it| it != "OwnSinks")
+        .collect();
+    let names = InputNames {
+        planes: &encoded_planes,
+        scalars: &encoded_scalars,
+        retired_planes: &["OwnSink"],
+        retired_scalars: &["OwnSinks"],
+    };
+    let model = load_model(&planes, &scalars, names).unwrap();
+    let (read_planes, read_scalars) = read_values(&model, &numbered_input(names));
+    for (name, value) in planes.iter().zip(read_planes) {
+        let expected = if name == "OwnSink" {
+            0
+        } else {
+            position(&encoded_planes, name) + 1
+        };
+        assert_eq!(value, expected, "plane {name}");
+    }
+    for (name, value) in scalars.iter().zip(read_scalars) {
+        let expected = if name == "OwnSinks" {
+            0
+        } else {
+            position(&encoded_scalars, name) + 101
+        };
+        assert_eq!(value, expected, "scalar {name}");
+    }
+}
+
+#[test]
+fn a_model_naming_an_input_the_game_neither_encodes_nor_retires_refuses_to_load() {
+    let (planes, scalars) = fixture_inputs();
+    let mut unknown_plane = planes.clone();
+    unknown_plane[7] = "Moonlight".into();
+    let mut unknown_scalar = scalars.clone();
+    unknown_scalar[3] = "Tides".into();
+    for (planes, scalars, name) in [
+        (&unknown_plane, &scalars, "Moonlight"),
+        (&planes, &unknown_scalar, "Tides"),
+    ] {
+        let error = load_model(planes, scalars, InputNames::ENCODED).unwrap_err();
+        assert!(matches!(error, ModelError::UnknownInput { .. }), "{error}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
+#[test]
 fn the_released_policy_plays_by_default() {
     let model = BrushModel::released();
     let mut app = build_app_with_presentation(Presentation::SimulationOnly);
     let mut selection = ScenarioSelection::default();
     selection.current = Scenario::AiBattle;
     app.insert_resource(selection)
+        .insert_resource(SimulationSeed(1))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
     app.finish();
     app.cleanup();
@@ -227,4 +359,17 @@ fn the_released_policy_plays_by_default() {
         })
         .collect::<Vec<_>>();
     assert_eq!(released, [true, true]);
+    // Untrained on the held-ground rules, the released policy mostly waits.
+    for _ in 0..600 {
+        app.update();
+    }
+    let profiles = app.world().resource::<ControllerTelemetry>().profiles();
+    assert!(
+        profiles
+            .values()
+            .map(|profile| profile.intent_edits)
+            .sum::<u64>()
+            > 0,
+        "{profiles:?}"
+    );
 }
