@@ -98,6 +98,8 @@ mod sink_stockpile;
 mod source_stockpile_flow;
 #[path = "behavior/source_stockpile_placement.rs"]
 mod source_stockpile_placement;
+#[path = "behavior/status_panel.rs"]
+mod status_panel;
 #[path = "behavior/stockpile_and_haul.rs"]
 mod stockpile_and_haul;
 #[path = "behavior/structure_overlay.rs"]

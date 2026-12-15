@@ -97,7 +97,8 @@ fn a_spectator_sees_both_swarms_markers_and_the_contested_objective() {
 #[test]
 fn markers_follow_their_objective_and_go_with_it() {
     let mut app = marker_app(Some(SwarmId::PLAYER));
-    let entities = app.world().entities().len();
+    let first = marker_entities(&mut app);
+    assert_eq!(first.len(), 2);
     app.world_mut()
         .resource_mut::<Objectives>()
         .set(SwarmId::PLAYER, Some(objective(IVec2::new(5, 5), true)));
@@ -117,15 +118,36 @@ fn markers_follow_their_objective_and_go_with_it() {
             ),
         ]
     );
+    assert_eq!(
+        marker_entities(&mut app),
+        first,
+        "the markers move on the entities that drew them"
+    );
 
     app.world_mut()
         .resource_mut::<Objectives>()
         .set(SwarmId::PLAYER, None);
     app.update();
     assert!(markers(&mut app).is_empty());
+    app.world_mut()
+        .resource_mut::<Objectives>()
+        .set(SwarmId::PLAYER, Some(objective(IVec2::new(1, 7), false)));
+    app.update();
     assert_eq!(
-        app.world().entities().len(),
-        entities,
-        "markers reuse their entities, so the simulation's entities stay the same"
+        marker_entities(&mut app),
+        first,
+        "markers return on the entities spawned at startup, so a match's \
+         entities do not depend on them"
     );
+}
+
+/// The entities carrying a marker, in order.
+fn marker_entities(app: &mut App) -> Vec<Entity> {
+    let mut entities = app
+        .world_mut()
+        .query_filtered::<Entity, With<ObjectiveMarker>>()
+        .iter(app.world())
+        .collect::<Vec<_>>();
+    entities.sort_unstable();
+    entities
 }
