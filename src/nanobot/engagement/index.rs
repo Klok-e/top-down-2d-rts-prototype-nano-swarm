@@ -367,10 +367,22 @@ impl DefenderIndex {
     }
 
     /// Whether any Defender outside `swarm` is within `radius`.
+    #[cfg(test)]
     pub(super) fn any_hostile(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
+        self.any_hostile_where(position, swarm, radius, &|_| true)
+    }
+
+    /// [`Self::any_hostile`] among the hostiles `admits` accepts.
+    pub(super) fn any_hostile_where(
+        &self,
+        position: Vec2,
+        swarm: SwarmId,
+        radius: f32,
+        admits: &dyn Fn(&EngagementDefender) -> bool,
+    ) -> bool {
         let within = self.within(position, radius, self.coarse_radius(radius));
         self.visit_near(position, radius, |candidate| {
-            if candidate.swarm != swarm && within(candidate) {
+            if candidate.swarm != swarm && within(candidate) && admits(self.defender(candidate)) {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())

@@ -331,3 +331,38 @@ fn a_garrison_beside_a_hostile_reserve_gathered_in_its_muster_cell_does_not_rout
     assert!(app.world().get::<DefenderRout>(own).is_none());
     assert_eq!(health(&app, own), 30);
 }
+
+#[test]
+fn a_rout_ends_beside_a_hostile_garrison_across_the_border() {
+    let Border { mut app, enemy, .. } = border();
+    app.world_mut().resource_mut::<Tuning>().combat.rout_radius = 500.0;
+    let across =
+        [-30.0, 0.0, 30.0].map(|dy| garrison(&mut app, at_border(40.0) + Vec2::Y * dy, enemy));
+    // Three intruders in BORDER outnumber a weak Defender, which routs to
+    // MIDDLE, within twice the rout radius of the Garrison across the border.
+    let own = common::spawn_defender_at(&mut app, at_border(-100.0));
+    app.world_mut().get_mut::<Health>(own).unwrap().current = 30;
+    let intruders =
+        [-30.0, 0.0, 30.0].map(|dy| defender(&mut app, at_border(-200.0) + Vec2::Y * dy, enemy));
+    let mut routed = false;
+    for _ in 0..300 {
+        app.update();
+        if app.world().get::<DefenderRout>(own).is_some() {
+            routed = true;
+            break;
+        }
+    }
+    assert!(routed, "the intruders it acts on rout it");
+    for intruder in intruders {
+        app.world_mut().despawn(intruder);
+    }
+    advance(&mut app, 600);
+    assert!(
+        position(&app, own).distance(position(&app, across[1])) < 1000.0,
+        "it rests within twice the rout radius of the Garrison across the border"
+    );
+    assert!(
+        app.world().get::<DefenderRout>(own).is_none(),
+        "a hostile it does not act on keeps no Rout going"
+    );
+}

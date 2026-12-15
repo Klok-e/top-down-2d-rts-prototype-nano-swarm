@@ -73,11 +73,40 @@ impl DefenderEngagements {
         self.contacts.remove(&entity);
     }
 
-    /// Whether a Defender outside `swarm` is within `radius` of `position`.
+    /// Whether a hostile Defender that a Defender of `swarm` posted at
+    /// `position` would act on is within `radius` of it.
     pub(super) fn hostile_near(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
-        self.defenders
-            .as_ref()
-            .is_some_and(|defenders| defenders.any_hostile(position, swarm, radius))
+        let posted = Actor {
+            swarm,
+            wave: false,
+            objective: None,
+            answering: None,
+        };
+        self.defenders.as_ref().is_some_and(|defenders| {
+            defenders.any_hostile_where(position, swarm, radius, &|hostile| {
+                hostile
+                    .hostile
+                    .is_none_or(|hostile| acts_on(posted, hostile))
+            })
+        })
+    }
+
+    /// Whether a hostile Defender that `defender` acts on is within `radius`
+    /// of it.
+    pub(super) fn acted_on_near(&self, defender: Entity, radius: f32) -> bool {
+        let Some(index) = self.defenders.as_ref() else {
+            return false;
+        };
+        let Some(actor) = self
+            .places
+            .get(&defender)
+            .map(|&place| index.defenders()[place])
+        else {
+            return false;
+        };
+        index.any_hostile_where(actor.position, actor.swarm, radius, &|hostile| {
+            actor.acts_on(hostile)
+        })
     }
 
     /// Whether Defender strength within `radius` of `defender` leaves its swarm
