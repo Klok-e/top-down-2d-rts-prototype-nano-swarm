@@ -191,7 +191,7 @@ fn blocked_build_cell_creates_no_overlapping_sink_fallback() {
 
 /// Minimum centre-to-centre distance between a planned Source
 /// Stockpile and any obstacle (deposit, planned structure,
-/// completed stockpile, production facility, or charger). The
+/// completed stockpile, or production facility). The
 /// threshold is the sum of both half-footprints plus the
 /// shared padding: 32 + 16 + 32 = 80. The placement
 /// algorithm's "centre-to-centre distance is less than the
@@ -272,6 +272,43 @@ fn source_stockpile_placement_rejects_production_facility_overlap() {
 }
 
 #[test]
+fn source_stockpile_placement_rejects_power_station_overlap() {
+    // Same shape as the Production Facility overlap test, with a Power Station
+    // standing on the site the planner takes when nothing is in the way.
+    let mut app = common::sim_app_with_gather();
+    let cell = IVec2::new(0, 0);
+    let center = common::cell_world_center(cell);
+    paint_gather(&mut app, cell);
+    let swarm = common::spawn_swarm_at(&mut app, center);
+    let _worker = common::spawn_worker_at(&mut app, center + Vec2::new(0.0, -100.0));
+    let _deposit = common::spawn_deposit(
+        &mut app,
+        common::DepositFixture {
+            world_pos: center,
+            amount: 100,
+            capacity: 1000,
+            radius: 32.0,
+        },
+    );
+    let station_pos = Vec2::new(468.0, 252.0);
+    common::spawn_power_station(&mut app, swarm, station_pos, 0);
+    let _hauler = common::spawn_hauler_at(&mut app, center);
+
+    for _ in 0..DEMAND_TICK_BUDGET {
+        app.update();
+    }
+
+    let pos = planned_source_stockpile_position(&mut app)
+        .expect("Planned Source Stockpile must still be created at a non-overlapping candidate");
+    assert!(
+        pos.distance(station_pos) >= SOURCE_STOCKPILE_OBSTACLE_GAP,
+        "Source Stockpile placement must reject candidates that overlap a \
+         Power Station; got pos={pos:?}, station={station_pos:?}, \
+         threshold={SOURCE_STOCKPILE_OBSTACLE_GAP}"
+    );
+}
+
+#[test]
 fn source_stockpile_placement_respects_scaled_facility_footprint() {
     let mut app = common::sim_app_with_gather();
     let cell = IVec2::ZERO;
@@ -307,108 +344,6 @@ fn source_stockpile_placement_respects_scaled_facility_footprint() {
     assert!(
         source_pos.distance(facility_pos) >= scaled_facility_gap,
         "Source Stockpile must not hide under scaled facility sprite; source={source_pos:?}, facility={facility_pos:?}, threshold={scaled_facility_gap}"
-    );
-}
-
-#[test]
-fn source_stockpile_placement_rejects_charger_overlap() {
-    // Acceptance: "Source Stockpile placement rejects
-    // candidates that overlap ... Chargers ... including a
-    // small padding gap." Same shape as the Production
-    // Facility overlap test, with a Charger as the
-    // obstacle.
-    let mut app = common::sim_app_with_charge();
-    let cell = IVec2::new(0, 0);
-    let center = common::cell_world_center(cell);
-    paint_gather(&mut app, cell);
-    let _swarm = common::spawn_swarm_at(&mut app, center);
-    let _worker = common::spawn_worker_at(&mut app, center + Vec2::new(0.0, -100.0));
-    let _deposit = common::spawn_deposit(
-        &mut app,
-        common::DepositFixture {
-            world_pos: center,
-            amount: 100,
-            capacity: 1000,
-            radius: 32.0,
-        },
-    );
-    let charger_pos = center + Vec2::new(96.0, 0.0);
-    let charger = common::spawn_operational_charger_at(&mut app, IVec2::new(0, 0));
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(Transform::from_translation(charger_pos.extend(0.0)));
-
-    for _ in 0..DEMAND_TICK_BUDGET {
-        app.update();
-    }
-
-    let pos = planned_source_stockpile_position(&mut app)
-        .expect("Planned Source Stockpile must still be created at a non-overlapping candidate");
-    assert!(
-        pos.distance(charger_pos) >= SOURCE_STOCKPILE_OBSTACLE_GAP,
-        "Source Stockpile placement must reject candidates that overlap a \
-         Charger; got pos={pos:?}, charger={charger_pos:?}, threshold={SOURCE_STOCKPILE_OBSTACLE_GAP}"
-    );
-}
-
-#[test]
-fn charger_placement_rejects_planned_sink_stockpile_overlap() {
-    // Acceptance: "Charger placement rejects candidates
-    // that overlap ... Planned Structures ... including a
-    // small padding gap." A Planned Sink Stockpile in the
-    // same Build cell must be in the Charger placement's
-    // obstacle list, so the demand system either picks a
-    // different position or produces no plan when every
-    // candidate overlaps.
-    let mut app = common::sim_app_with_charge_planned();
-    common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    common::spawn_worker_at(&mut app, Vec2::new(65.0, 400.0));
-    let cell = IVec2::new(0, 0);
-    let center = common::cell_world_center(cell);
-    paint_build(&mut app, cell);
-    let swarm = common::spawn_swarm_at(&mut app, center);
-    common::spawn_uncovered_defenders(&mut app, center);
-    // A Planned Sink Stockpile at the cell center. The
-    // Charger's natural placement (cell center) must
-    // collide with this plan, so the demand system must
-    // either pick an alternative position or produce no
-    // plan. The "no overlapping fallback" acceptance
-    // requires no overlap with the planned Sink.
-    let sink_plan =
-        common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::SinkStockpile);
-    app.world_mut()
-        .entity_mut(sink_plan)
-        .insert(OwnerSwarm(swarm));
-
-    for _ in 0..100 {
-        app.update();
-    }
-
-    let world = app.world_mut();
-    let sink_pos = world
-        .entity(sink_plan)
-        .get::<Transform>()
-        .expect("sink plan has Transform")
-        .translation
-        .truncate();
-    let mut q = world.query::<(&PlannedStructure, &Transform)>();
-    let mut charger_count = 0u32;
-    for (planned, transform) in q.iter(world) {
-        if planned.kind != PlannedKind::Charger {
-            continue;
-        }
-        charger_count += 1;
-        let charger_pos = transform.translation.truncate();
-        assert!(
-            charger_pos.distance(sink_pos) >= SOURCE_STOCKPILE_OBSTACLE_GAP,
-            "Charger placement must not overlap a Planned Sink Stockpile; \
-             got charger={charger_pos:?}, sink_plan={sink_pos:?}, \
-             threshold={SOURCE_STOCKPILE_OBSTACLE_GAP}"
-        );
-    }
-    assert!(
-        charger_count > 0,
-        "uncovered Defenders must still produce a plan at a non-overlapping Build site"
     );
 }
 

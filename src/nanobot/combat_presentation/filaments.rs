@@ -9,9 +9,9 @@ use bevy::prelude::*;
 
 use crate::{
     nanobot::{
-        Charger, EDGE_NEIGHBOURS, Filament, OwnerSwarm, PlannedKind, PlannedStructure,
-        PowerNetworks, PowerStation, ProductionFacility, SwarmId, footprint_cells, is_powered,
-        nav_cell_center, swarm_presentation_color,
+        EDGE_NEIGHBOURS, Filament, OwnerSwarm, PlannedKind, PlannedStructure, PowerNetworks,
+        PowerStation, ProductionFacility, SwarmId, footprint_cells, is_powered, nav_cell_center,
+        swarm_presentation_color,
     },
     navigation::CELL_WIDTH,
 };
@@ -67,7 +67,6 @@ fn collect_filaments(
         Or<(
             With<Filament>,
             With<PowerStation>,
-            With<Charger>,
             With<ProductionFacility>,
             With<PlannedStructure>,
         )>,
@@ -87,10 +86,7 @@ fn collect_filaments(
         if plan.is_some_and(|plan| {
             !matches!(
                 plan.kind,
-                PlannedKind::Filament
-                    | PlannedKind::PowerStation
-                    | PlannedKind::Charger
-                    | PlannedKind::ProductionFacility
+                PlannedKind::Filament | PlannedKind::PowerStation | PlannedKind::ProductionFacility
             )
         }) {
             continue;

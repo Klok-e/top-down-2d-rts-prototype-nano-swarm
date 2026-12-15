@@ -9,10 +9,11 @@ use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, CombatAppearance, CombatPlugin, DefenderAttackCooldown, DefenderResponse,
-        DirectMovementComponent, Health, NanobotBundle, NanobotType, OwnerSwarm, PlannedKind,
-        ProductionFacility, ResolvedCombatFact, Structure, StructureCombatAppearance,
-        StructureKind, Swarm, SwarmId, SwarmMember, nanobot_death_cleanup_system,
+        CombatAppearance, CombatPlugin, DefenderAttackCooldown, DefenderResponse,
+        DirectMovementComponent, Health, HeldGroundBuff, NanobotBundle, NanobotType, OwnerSwarm,
+        PlannedKind, PowerPlugin, ProductionFacility, ResolvedCombatFact, Structure,
+        StructureCombatAppearance, StructureKind, Swarm, SwarmId, SwarmMember,
+        nanobot_death_cleanup_system,
     },
     structure_overlay::StructureOverlayPlugin,
     structure_sprites::StructureVisual,
@@ -32,12 +33,6 @@ fn effective_damage(app: &App, swarm: SwarmId) -> serde_json::Value {
 fn assert_position(actual: Vec2, expected: Vec2) {
     assert_abs_diff_eq!(actual.x, expected.x, epsilon = 0.01);
     assert_abs_diff_eq!(actual.y, expected.y, epsilon = 0.01);
-}
-
-fn paint_player_territory(app: &mut App, cell: IVec2) {
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
 }
 
 #[test]
@@ -69,8 +64,8 @@ fn delivered_hit_publishes_the_resolved_combat_snapshot() {
     assert!(app.world().get::<DefenderResponse>(attacker).is_none());
     assert_eq!(
         app.world().entity(target).get::<Health>().unwrap().current,
-        61,
-        "a charged Defender hits at base attack plus the Charge bonus",
+        74,
+        "an unbuffed Defender hits at base attack",
     );
     let facts = resolved_facts(&app);
     let [ResolvedCombatFact::Hit(hit)] = facts.as_slice() else {
@@ -90,11 +85,11 @@ fn delivered_hit_publishes_the_resolved_combat_snapshot() {
         hit.target.appearance,
         CombatAppearance::Nanobot(NanobotType::Worker),
     );
-    assert_eq!(hit.damage, 39);
+    assert_eq!(hit.damage, 26);
     assert!(!hit.target_destroyed);
     let damage = effective_damage(&app, SwarmId::PLAYER);
-    assert_eq!(damage["effective_damage_total"], 39);
-    assert_eq!(damage["effective_damage_nanobots"], 39);
+    assert_eq!(damage["effective_damage_total"], 26);
+    assert_eq!(damage["effective_damage_nanobots"], 26);
     assert_eq!(damage["effective_damage_structures"], 0);
 }
 
@@ -123,11 +118,8 @@ fn simultaneous_overkill_is_attributed_once_with_a_stable_swarm_remainder() {
         app.world_mut()
             .entity_mut(attacker)
             .insert((SwarmMember::new(swarm), DefenderAttackCooldown::new(0)));
-        if swarm == SwarmId(22) {
-            app.world_mut().entity_mut(attacker).insert(Charge {
-                current: 0.0,
-                max: 1.0,
-            });
+        if swarm != SwarmId(22) {
+            app.world_mut().entity_mut(attacker).insert(HeldGroundBuff);
         }
     }
 
@@ -305,10 +297,12 @@ fn firing_prefers_defenders_then_other_nanobots_then_structures() {
 #[test]
 fn pursuit_destination_tracks_the_claimed_entity_each_fixed_step() {
     let mut app = common::sim_app_with_combat();
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+    app.add_plugins(PowerPlugin);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, SwarmId(11)));
     let cell = IVec2::new(2, 2);
-    paint_player_territory(&mut app, cell);
+    common::hold_cells(&mut app, player, &[cell]);
+    app.update();
     let center = common::cell_world_center(cell);
     let responder = common::spawn_defender_at(&mut app, center - Vec2::X * 200.0);
     let target = common::spawn_worker_at(&mut app, center + Vec2::X * 200.0);
@@ -378,7 +372,6 @@ fn acquisition_and_jittered_cadence_are_bounded_and_frame_independent() {
                                 nanobot_type: NanobotType::Defender,
                                 ..default()
                             },
-                            Charge::with_tuning(&tuning),
                             Transform::from_xyz(index as f32 * 320.0, 0.0, 0.0),
                         ));
                     }
@@ -565,7 +558,6 @@ fn zero_health_nearest_target_is_skipped_for_the_nearest_living_hostile() {
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     app.world_mut().spawn((Swarm {}, SwarmId(11)));
     let cell = IVec2::ZERO;
-    paint_player_territory(&mut app, cell);
     let center = common::cell_world_center(cell);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut()
@@ -588,7 +580,7 @@ fn zero_health_nearest_target_is_skipped_for_the_nearest_living_hostile() {
 
     assert_eq!(
         app.world().entity(live).get::<Health>().unwrap().current,
-        61
+        74
     );
     let facts = resolved_facts(&app);
     let [ResolvedCombatFact::Hit(hit)] = facts.as_slice() else {
@@ -604,7 +596,6 @@ fn lethal_structure_hit_publishes_stable_appearance_and_despawns_target() {
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     let opponent = app.world_mut().spawn((Swarm {}, SwarmId(11))).id();
     let cell = IVec2::ZERO;
-    paint_player_territory(&mut app, cell);
     let center = common::cell_world_center(cell);
     let attacker = common::spawn_defender_at(&mut app, center - Vec2::X * 16.0);
     app.world_mut()
@@ -618,7 +609,7 @@ fn lethal_structure_hit_publishes_stable_appearance_and_despawns_target() {
         .spawn((
             structure,
             OwnerSwarm(opponent),
-            StructureVisual::completed(PlannedKind::Charger),
+            StructureVisual::completed(PlannedKind::ProductionFacility),
             Transform::from_translation(target_position.extend(0.0)),
         ))
         .id();
@@ -636,7 +627,7 @@ fn lethal_structure_hit_publishes_stable_appearance_and_despawns_target() {
     };
     assert_eq!(hit.attacker.entity, attacker);
     assert_eq!(
-        hit.damage, 10,
+        hit.damage, 7,
         "presentation retains nominal structure damage"
     );
     assert!(hit.target_destroyed);
@@ -646,7 +637,7 @@ fn lethal_structure_hit_publishes_stable_appearance_and_despawns_target() {
         death.victim.appearance,
         CombatAppearance::Structure(StructureCombatAppearance {
             kind: StructureKind::Basic,
-            visual: Some(StructureVisual::completed(PlannedKind::Charger)),
+            visual: Some(StructureVisual::completed(PlannedKind::ProductionFacility)),
         }),
     );
     assert_eq!(

@@ -18,11 +18,14 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Nanobot, NanobotVisual, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
-        footprint_intent_cells,
+        Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation,
+        ProductionFacility, Root, Structure, StructureKind, SwarmId, footprint_intent_cells,
+        nav_cell_center,
     },
     navigation::Obstacle,
     resources::StockpileRole,
+    structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
+    tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
@@ -64,6 +67,59 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
     }
 }
 
+/// Give the swarm `owner` the ground a match gives it: its Root stands on
+/// navigation cell `root`, and Filaments run from it through the navigation
+/// cells that lead to each of `waypoints` in turn, along columns first. Every
+/// cell a Filament stands in gets the swarm's Defend paint, which a Filament
+/// needs to operate. Held ground is published by the next fixed tick. Call it
+/// after clearing the scene's structures and intent.
+pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[IVec2]) {
+    let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
+    let tuning = world.resource::<Tuning>().clone();
+    let image = world
+        .resource::<StructureSprites>()
+        .handle(PlannedKind::PowerStation, StructureVisualState::Completed)
+        .expect("Power Station art");
+    world.spawn((
+        Root,
+        PowerStation::full(&tuning),
+        OwnerSwarm(owner),
+        StructureVisual::completed(PlannedKind::PowerStation).components(
+            image,
+            PlannedKind::PowerStation.footprint_transform(nav_cell_center(root).extend(1.0)),
+        ),
+    ));
+    let mut at = root;
+    let mut path = Vec::new();
+    for &waypoint in waypoints {
+        while at != waypoint {
+            if at.x != waypoint.x {
+                at.x += (waypoint.x - at.x).signum();
+            } else {
+                at.y += (waypoint.y - at.y).signum();
+            }
+            path.push(at);
+        }
+    }
+    for cell in path {
+        let transform =
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(1.0));
+        let center = transform.translation.truncate();
+        world.resource_mut::<IntentGrid>().paint(
+            top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(center),
+            IntentKind::Defend,
+            swarm,
+        );
+        world.spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::with_tuning(StructureKind::Filament, &tuning),
+            transform,
+            Visibility::default(),
+        ));
+    }
+}
+
 /// Erase authored intent through the grid so the simulation and render mirror both see the reset.
 pub fn clear_intent(world: &mut World) {
     let mut grid = world.resource_mut::<IntentGrid>();
@@ -78,10 +134,6 @@ pub fn clear_intent(world: &mut World) {
     for (cell, kind, swarm) in layers {
         grid.erase(cell, kind, swarm);
     }
-}
-
-pub fn assert_rendered_zone(world: &mut World, cell: IVec2, expected: ZonePointData) {
-    assert_eq!(rendered_zone(world, cell), expected, "overlay at {cell}");
 }
 
 /// What the camera's intent overlay shows at `cell`.

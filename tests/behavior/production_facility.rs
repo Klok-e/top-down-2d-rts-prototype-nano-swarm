@@ -217,11 +217,15 @@ fn damaged_facility_does_not_commit_until_operational() {
 #[test]
 fn funded_cycles_count_as_coverage_for_other_facilities() {
     let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_size = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    for x in 0..4 {
+    for x in 0..2 {
         app.world_mut().resource_mut::<IntentGrid>().paint(
             IVec2::new(x, 0),
-            IntentKind::Corridor,
+            IntentKind::Defend,
             SwarmId::PLAYER,
         );
     }
@@ -562,11 +566,6 @@ fn delivery_window_follows_measured_delivery_time_once_a_hauler_arrives() {
 fn covered_demand(hopper: u32) -> (App, Entity) {
     let mut app = common::sim_app_with_production();
     app.init_resource::<BattleCounters>();
-    // Produced Defenders need no Charge, so they add no spending.
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .drain_per_tick = 0.0;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, hopper);
     (app, facility)

@@ -24,16 +24,7 @@ use crate::structure_sprites::{StructureSprites, StructureVisual, StructureVisua
 /// transform determines the physical whole-cell rectangle.
 pub const PLANNED_STRUCTURE_FOOTPRINT: f32 = crate::navigation::STRUCTURE_SPRITE_SIZE;
 
-/// Planned kind the foundation slice implements.
-///
-/// The PRD names Source Stockpile, Sink Stockpile, Production
-/// Facility, and Charger as the eventual kinds. The
-/// foundation slice ships the lifecycle plus the Source and
-/// Sink Stockpile kinds (issue #26 migrates Sink Stockpiles
-/// onto the planned-structure lifecycle). Issue #27 migrates
-/// Production Facilities onto the same lifecycle. Issue #28
-/// migrates Chargers onto the same lifecycle. All four
-/// PRD-named kinds now live on the shared foundation.
+/// Every kind that can be planned on the shared lifecycle.
 ///
 /// All variants are data-less so [`PlannedKind::ALL`] can stay a `const` array.
 #[derive(Debug, Component, Default, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +44,6 @@ pub enum PlannedKind {
     /// Completes into a [`ProductionFacility`]. The planner uses owned Build
     /// paint for recovery or expansion justified by funding and spare delivery.
     ProductionFacility,
-    /// Completes into a [`crate::nanobot::Charger`] planned in owned Build paint
-    /// where its radius would cover Defenders that no Charger covers.
-    Charger,
     /// Completes into a [`crate::nanobot::PowerStation`] that powers its network.
     PowerStation,
     /// Completes into a [`crate::nanobot::Filament`] that connects network
@@ -71,15 +59,14 @@ impl PlannedKind {
             PlannedKind::SourceStockpile => 0,
             PlannedKind::SinkStockpile => 1,
             PlannedKind::ProductionFacility => 2,
-            PlannedKind::Charger => 3,
-            PlannedKind::PowerStation => 4,
-            PlannedKind::Filament => 5,
+            PlannedKind::PowerStation => 3,
+            PlannedKind::Filament => 4,
         }
     }
 
     /// Number of distinct planned kinds the foundation slice
     /// models.
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 5;
 
     /// Every planned kind in stable declaration order. Useful
     /// for tests and future "iterate every kind" loops.
@@ -87,7 +74,6 @@ impl PlannedKind {
         PlannedKind::SourceStockpile,
         PlannedKind::SinkStockpile,
         PlannedKind::ProductionFacility,
-        PlannedKind::Charger,
         PlannedKind::PowerStation,
         PlannedKind::Filament,
     ];
@@ -95,7 +81,7 @@ impl PlannedKind {
     pub const fn placement_intent(self) -> IntentKind {
         match self {
             Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile | Self::ProductionFacility | Self::Charger | Self::PowerStation => {
+            Self::SinkStockpile | Self::ProductionFacility | Self::PowerStation => {
                 IntentKind::Build
             }
             Self::Filament => IntentKind::Defend,
@@ -129,7 +115,6 @@ impl PlannedKind {
             Self::SourceStockpile => construction.source_stockpile_cost,
             Self::SinkStockpile => construction.sink_stockpile_cost,
             Self::ProductionFacility => construction.production_facility_cost,
-            Self::Charger => construction.charger_cost,
             Self::PowerStation => construction.power_station_cost,
             Self::Filament => construction.filament_cost,
         }
@@ -150,7 +135,6 @@ impl PlannedKind {
             PlannedKind::ProductionFacility => 3,
             PlannedKind::SourceStockpile
             | PlannedKind::SinkStockpile
-            | PlannedKind::Charger
             | PlannedKind::PowerStation
             | PlannedKind::Filament => 1,
         }
@@ -240,8 +224,8 @@ struct SinkDemandSite {
 /// [`super::sink_break_even_margin`]. A Sink pays while it does so for at least
 /// one own facility whose zone contains it; one that pays for none gets no
 /// Maintenance or new material and decays. A Planned Sink is still built.
-/// Chargers and power structures do not create Sink demand. Runs on the
-/// allocation cadence because it computes walking paths.
+/// Power structures do not create Sink demand. Runs on the allocation
+/// cadence because it computes walking paths.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn sink_stockpile_demand_system(
     mut commands: Commands,
@@ -269,7 +253,7 @@ pub fn sink_stockpile_demand_system(
     )>,
     terminals: Query<
         (&Transform, Has<crate::nanobot::Filament>),
-        crate::nanobot::power::ChargerOrPowerStructure,
+        crate::nanobot::power::PowerStructure,
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
@@ -288,10 +272,8 @@ pub fn sink_stockpile_demand_system(
     }
     // Planned Structures of any kind are in the obstacle
     // list so a fresh Sink Stockpile cannot overlap a
-    // pending Production Facility or Charger plan. Only
-    // Production Facility plans create sink-side demand:
-    // chargers are direct-delivery terminals and do not
-    // auto-plan Sink Stockpiles (ADR-0005).
+    // pending Production Facility plan. Only Production
+    // Facility plans create sink-side demand (ADR-0005).
     let mut demand_sites: Vec<SinkDemandSite> = Vec::new();
     for (entity, planned_structure, transform, owner) in &planned {
         obstacles.push(super::placement::placement_obstacle(
@@ -326,8 +308,8 @@ pub fn sink_stockpile_demand_system(
             });
         }
     }
-    // Chargers and power structures create no Sink Stockpile demand. They
-    // stay in the obstacle list so facility-side sink plans cannot overlap them.
+    // Power structures create no Sink Stockpile demand. They stay in the
+    // obstacle list so facility-side sink plans cannot overlap them.
     for (transform, filament) in &terminals {
         obstacles.push(super::placement::placement_obstacle(transform, filament));
     }
@@ -500,12 +482,11 @@ mod tests {
                 PlannedKind::SourceStockpile,
                 PlannedKind::SinkStockpile,
                 PlannedKind::ProductionFacility,
-                PlannedKind::Charger,
                 PlannedKind::PowerStation,
                 PlannedKind::Filament,
             ]
         );
-        assert_eq!(PlannedKind::COUNT, 6);
+        assert_eq!(PlannedKind::COUNT, 5);
         assert_eq!(PlannedKind::default(), PlannedKind::SourceStockpile);
         for (expected_index, kind) in PlannedKind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index(), expected_index);
@@ -540,7 +521,8 @@ mod tests {
 
     #[test]
     fn a_plan_offers_work_only_once_its_build_cost_has_arrived() {
-        let mut p = PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO).with_mineral_cost(10);
+        let mut p = PlannedStructure::new(PlannedKind::ProductionFacility, IVec2::ZERO)
+            .with_mineral_cost(10);
         assert_eq!(p.available_work(), 0);
         assert!(!p.can_accept_worker());
         assert!(!p.try_claim(Entity::PLACEHOLDER));
@@ -562,14 +544,15 @@ mod tests {
     #[test]
     fn a_plan_is_priced_and_timed_by_its_kind() {
         let mut tuning = crate::tuning::Tuning::default();
-        tuning.construction.charger_cost = 7;
+        tuning.construction.production_facility_cost = 7;
         tuning.construction.filament_cost = 1;
-        let charger = PlannedStructure::with_tuning(PlannedKind::Charger, IVec2::ZERO, &tuning);
+        let facility =
+            PlannedStructure::with_tuning(PlannedKind::ProductionFacility, IVec2::ZERO, &tuning);
         let line = PlannedStructure::with_tuning(PlannedKind::Filament, IVec2::ZERO, &tuning);
-        assert_eq!(charger.mineral_cost(), 7);
+        assert_eq!(facility.mineral_cost(), 7);
         assert_eq!(line.mineral_cost(), 1);
         assert_eq!(
-            charger.construction_progress(),
+            facility.construction_progress(),
             (0, tuning.construction.work_ticks)
         );
         assert_eq!(

@@ -78,3 +78,65 @@ python3 plan_table.py .work/plan-table/<run> [--plans idle,turtle,expand,lance,f
 ## Recorded tables
 
 Record each full table below with its date, the code revision from `hello.json`, the command and any missed target. A missed target is reported to the maintainer and does not block later slices.
+
+### 2026-12-15: baseline on the rules before held ground
+
+- **Revision:** `6657d7e294b684334039d1d38f671c3d96223fd4` (dirty worktree: false), the plan table tool on the rules as they stood before slice 2 of #166.
+- **Command:** `python3 plan_table.py .work/plan-table/baseline --seeds 2 --max-ticks 144000 --workers 4`, run in `training/`. Two seeds and a limit of 40 simulated minutes, to bound the run at two and a half hours; a full table uses four seeds.
+- **Missed targets:** Idle loses to every plan (only Expand and Cutter beat it; Turtle, Lance and Front never decided a match against it); three plans beat each other in a cycle (none: Front beats every plan it decided matches with, except Idle); the median decided match without Idle lasts 20 to 40 minutes (10.2).
+- **Reading:** 70 of 120 matches reached the limit undecided. Decided matches are either rushes (Front and Lance against Turtle, Expand and Cutter in 7 to 14 minutes) or late wins by a wider economy.
+
+#### Wins
+
+Each cell gives the row plan's wins against the column plan out of their decided matches. Bold marks a plan that beats the other: at least 60% of the decided matches.
+
+| Wins | idle | turtle | expand | lance | front | cutter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| idle |  | 0/0 | 0/6 | 0/0 | 0/0 | 0/3 |
+| turtle | 0/0 |  | 0/4 | 0/4 | 0/5 | 0/4 |
+| expand | **6/6** | **4/4** |  | 1/3 | 1/5 | 2/4 |
+| lance | 0/0 | **4/4** | **2/3** |  | 1/4 | 2/4 |
+| front | 0/0 | **5/5** | **4/5** | **3/4** |  | **4/4** |
+| cutter | **3/3** | **4/4** | 2/4 | 2/4 | 0/4 |  |
+
+#### Pairs
+
+| Pair | Matches | Decided | Undecided | Median decided minutes |
+| --- | ---: | ---: | ---: | ---: |
+| idle – turtle | 8 | 0 | 8 |  |
+| idle – expand | 8 | 6 | 2 | 31.5 |
+| idle – lance | 8 | 0 | 8 |  |
+| idle – front | 8 | 0 | 8 |  |
+| idle – cutter | 8 | 3 | 5 | 25.7 |
+| turtle – expand | 8 | 4 | 4 | 27.1 |
+| turtle – lance | 8 | 4 | 4 | 7.9 |
+| turtle – front | 8 | 5 | 3 | 6.8 |
+| turtle – cutter | 8 | 4 | 4 | 30.7 |
+| expand – lance | 8 | 3 | 5 | 21.9 |
+| expand – front | 8 | 5 | 3 | 9.5 |
+| expand – cutter | 8 | 4 | 4 | 17.5 |
+| lance – front | 8 | 4 | 4 | 13.6 |
+| lance – cutter | 8 | 4 | 4 | 16.1 |
+| front – cutter | 8 | 4 | 4 | 6.9 |
+
+All pairs: 120 matches, 50 decided, 70 undecided.
+
+#### Targets
+
+| Target | Result | Evidence |
+| --- | --- | --- |
+| Idle loses to every plan | missed | 2 of 5 plans beat Idle |
+| No plan beats every other plan | met | beats every other plan: none |
+| Three plans beat each other in a cycle | missed | no cycle |
+| The median decided match without Idle lasts 20 to 40 simulated minutes | missed | 10.2 minutes |
+
+#### Edits
+
+| Plan | Chosen | Applied | Rejected |
+| --- | ---: | ---: | ---: |
+| idle | 0 | 0 | 0 |
+| turtle | 320 | 320 | 0 |
+| expand | 1962 | 1962 | 0 |
+| lance | 1900 | 1900 | 0 |
+| front | 5840 | 5840 | 0 |
+| cutter | 1943 | 1943 | 0 |

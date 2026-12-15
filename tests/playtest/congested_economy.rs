@@ -209,6 +209,10 @@ fn hauler_repeatedly_delivers_around_occupied_terminal_approach() {
     }
 }
 
+/// How far west of a one-cell site's centre its working Nanobots stand: its
+/// half width plus a body radius.
+const FACE_OFFSET: f32 = 72.0;
+
 #[test]
 fn worker_builds_around_occupied_site_approach() {
     for (cadence, max_updates) in [
@@ -219,15 +223,22 @@ fn worker_builds_around_occupied_site_approach() {
         app.insert_resource(Time::<Fixed>::from_duration(cadence));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(cadence));
         let cell = IVec2::ZERO;
-        let center = common::cell_world_center(cell);
         let site = common::spawn_planned_structure_at_cell(&mut app, cell);
+        // The footprint snaps to the navigation grid.
+        let center = app
+            .world()
+            .get::<Transform>(site)
+            .unwrap()
+            .translation
+            .truncate();
         let plan = *app.world().get::<PlannedStructure>(site).unwrap();
         app.world_mut()
             .entity_mut(site)
             .insert(plan.with_work_remaining(5));
         let mut working_bots = Vec::new();
         for y in [-68.0, 0.0, 68.0] {
-            let working_bot = common::spawn_hauler_at(&mut app, center + Vec2::new(-68.0, y));
+            let working_bot =
+                common::spawn_hauler_at(&mut app, center + Vec2::new(-FACE_OFFSET, y));
             app.world_mut()
                 .entity_mut(working_bot)
                 .insert(Commitment::Working);
@@ -271,7 +282,7 @@ fn worker_builds_around_occupied_site_approach() {
                     .translation
                     .truncate();
                 assert!(
-                    position.distance(center + Vec2::new(-68.0, y)) < 0.001,
+                    position.distance(center + Vec2::new(-FACE_OFFSET, y)) < 0.001,
                     "construction traffic must preserve active workers' positions"
                 );
             }

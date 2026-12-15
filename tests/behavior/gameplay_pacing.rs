@@ -4,10 +4,11 @@ mod common;
 use approx::assert_abs_diff_eq;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
+    intent::IntentGrid,
     nanobot::{
-        Charge, CombatPlugin, Health, NanobotSimulationSet, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureProgress, ResolvedCombatFact, Structure, StructureKind,
-        Swarm, SwarmId, SwarmMember,
+        CombatPlugin, Commitment, Health, HeldGroundBuff, NanobotSimulationSet, OwnerSwarm,
+        PlannedKind, PlannedStructure, PlannedStructureProgress, PowerPlugin, ResolvedCombatFact,
+        Structure, StructureKind, Swarm, SwarmId, SwarmMember,
     },
     tuning::Tuning,
 };
@@ -173,8 +174,31 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
     None
 }
 
+/// A combat app in which the player's Root holds the cell at the origin, with
+/// the player's Defender standing at the centre of it. Returns the app and
+/// that centre.
+fn defender_on_live_ground() -> (App, Vec2) {
+    let mut app = common::sim_app_with_combat();
+    app.insert_resource(IntentGrid::new(16, 16))
+        .add_plugins(PowerPlugin);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::hold_cell(&mut app, player, IVec2::ZERO);
+    let centre = common::cell_world_center(IVec2::ZERO);
+    let defender = common::spawn_defender_at(&mut app, centre);
+    // A working Defender holds its position instead of roaming its cell.
+    app.world_mut()
+        .entity_mut(defender)
+        .insert(Commitment::Working);
+    app.update();
+    assert!(
+        app.world().get::<HeldGroundBuff>(defender).is_some(),
+        "the Defender stands on its own live ground"
+    );
+    (app, centre)
+}
+
 #[test]
-fn charged_defender_duel_reaches_first_death_about_four_seconds_after_first_hit() {
+fn unbuffed_defender_duel_reaches_first_death_four_to_five_and_a_half_seconds_after_first_hit() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -186,13 +210,34 @@ fn charged_defender_duel_reaches_first_death_about_four_seconds_after_first_hit(
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 400)
         .expect("in-range Defenders must fight until one is killed");
     assert!(
-        (200..=280).contains(&elapsed),
+        (240..=330).contains(&elapsed),
         "duel lasted {elapsed} ticks"
     );
 }
 
 #[test]
-fn single_charged_defender_takes_about_six_seconds_to_destroy_a_structure() {
+fn buffed_defender_duel_reaches_first_death_two_to_three_and_a_third_seconds_after_first_hit() {
+    let (mut app, centre) = defender_on_live_ground();
+    let intruder = common::spawn_defender_at(&mut app, centre + Vec2::X * 100.0);
+    app.world_mut()
+        .entity_mut(intruder)
+        .insert(SwarmMember::new(SwarmId(11)));
+
+    let elapsed = ticks_from_first_hit_to_destruction(&mut app, 400)
+        .expect("a Defender and an intruder in range must fight until one is killed");
+    assert!(
+        (140..=200).contains(&elapsed),
+        "buffed duel lasted {elapsed} ticks"
+    );
+    assert_eq!(
+        app.world().get::<Health>(intruder).unwrap().current,
+        0,
+        "the Defender on its own ground kills the intruder"
+    );
+}
+
+#[test]
+fn unbuffed_defender_takes_eight_to_eleven_seconds_to_destroy_a_structure() {
     let mut app = common::minimal_app();
     app.add_plugins(CombatPlugin);
     common::spawn_defender_at(&mut app, Vec2::ZERO);
@@ -209,35 +254,30 @@ fn single_charged_defender_takes_about_six_seconds_to_destroy_a_structure() {
     let elapsed = ticks_from_first_hit_to_destruction(&mut app, 700)
         .expect("a Defender must eventually destroy an undefended structure");
     assert!(
-        (300..=400).contains(&elapsed),
+        (480..=660).contains(&elapsed),
         "structure lasted {elapsed} ticks"
     );
 }
 
 #[test]
-fn shipped_charge_drain_is_shared_by_both_swarms() {
-    let mut app = common::sim_app_with_charge();
-    let pacing = Tuning::default();
-    app.update();
-    app.insert_resource(pacing.clone());
-    let player = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    let opponent = common::spawn_defender_at(&mut app, Vec2::X * 300.0);
-    app.world_mut()
-        .entity_mut(opponent)
-        .insert(SwarmMember::new(SwarmId(11)));
+fn buffed_defender_takes_five_and_a_third_to_seven_seconds_to_destroy_an_intruding_structure() {
+    let (mut app, centre) = defender_on_live_ground();
+    let owner = app.world_mut().spawn((Swarm {}, SwarmId(11))).id();
+    app.world_mut().spawn((
+        Structure {
+            health: 100,
+            ..Structure::new(StructureKind::Basic)
+        },
+        OwnerSwarm(owner),
+        Transform::from_translation((centre + Vec2::X * 80.0).extend(0.0)),
+    ));
 
-    app.update();
-
-    let expected = 0.999875;
-    for defender in [player, opponent] {
-        let actual = app
-            .world()
-            .entity(defender)
-            .get::<Charge>()
-            .unwrap()
-            .current;
-        assert_abs_diff_eq!(actual, expected, epsilon = 1e-6);
-    }
+    let elapsed = ticks_from_first_hit_to_destruction(&mut app, 700)
+        .expect("a Defender must eventually destroy an intruding structure");
+    assert!(
+        (320..=420).contains(&elapsed),
+        "structure lasted {elapsed} ticks"
+    );
 }
 
 #[test]
@@ -251,10 +291,14 @@ fn gameplay_plugins_install_the_shipped_pacing() {
             .attack_interval_ticks,
         40,
     );
-    let charge = common::sim_app_with_charge();
+    let ground = common::sim_app_with_logistics();
     assert_abs_diff_eq!(
-        charge.world().resource::<Tuning>().charge.drain_per_tick,
-        0.000125,
+        ground
+            .world()
+            .resource::<Tuning>()
+            .held_ground
+            .held_attack_bonus,
+        0.5,
     );
     let planned = common::sim_app_with_planned();
     assert_eq!(

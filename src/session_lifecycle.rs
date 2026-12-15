@@ -38,7 +38,6 @@ impl Plugin for SessionLifecyclePlugin {
             .register_required_components::<ProductionFacility, SessionEntity>()
             .register_required_components::<Structure, SessionEntity>()
             .register_required_components::<Stockpile, SessionEntity>()
-            .register_required_components::<crate::nanobot::Charger, SessionEntity>()
             .register_required_components::<crate::nanobot::PowerStation, SessionEntity>()
             .register_required_components::<crate::nanobot::Filament, SessionEntity>()
             .register_required_components::<crate::nanobot::OwnerSwarm, SessionEntity>()
@@ -92,6 +91,7 @@ fn process_start_requests(world: &mut World) {
     world.insert_resource(OpponentSwarmIdAlloc::default());
     world.insert_resource(BrushSelection::default());
     crate::nanobot::reset_session(world);
+    crate::growth::reset_session(world);
     crate::navigation_runtime::reset_session(world);
     world.remove_resource::<SwarmReachabilityMap>();
     world.resource_mut::<SessionGeneration>().0 += 1;

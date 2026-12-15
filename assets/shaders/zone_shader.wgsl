@@ -14,8 +14,11 @@ var<uniform> spectator: u32;
 const GATHER: u32 = 0u;
 const BUILD: u32 = 1u;
 const DEFEND: u32 = 2u;
-// Above the two rows of kinds: the first row's swarm holds the cell, or a
-// swarm of the second row does.
+// A cell's word: the first swarm's kinds in its lowest bits, every other
+// swarm's (for spectators) above them, and above both whether the first
+// row's swarm holds the cell, or a swarm of the second row does.
+const KINDS: u32 = 15u;
+const SECOND_SHIFT: u32 = 4u;
 const FIRST_HOLDS: u32 = 256u;
 const SECOND_HOLDS: u32 = 512u;
 
@@ -84,10 +87,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let x = min(u32(grid.x), width - 1u);
     let y = min(u32(grid.y), height - 1u);
     let value = zone_map[y * width + x];
-    // Kind masks: the first swarm's in bits 0..=3 and, for spectators, every
-    // other swarm's in bits 4..=7.
-    let first = value & 15u;
-    let second = (value >> 4u) & 15u;
+    let first = value & KINDS;
+    let second = (value >> SECOND_SHIFT) & KINDS;
     if first == 0u && second == 0u {
         return vec4<f32>(0.0);
     }

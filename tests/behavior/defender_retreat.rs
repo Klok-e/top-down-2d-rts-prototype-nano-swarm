@@ -1,8 +1,12 @@
+//! Rout: an outmatched Defender retreats to the nearest safe Held Cell, or
+//! with no Held Cell to the nearest safe cell with one of its swarm's
+//! completed structures, and rejoins defence once clear.
+
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, DefenderResponse, DefenderRout, DirectMovementComponent, Health, SwarmId,
+        DefenderResponse, DefenderRout, DirectMovementComponent, Health, HeldGroundBuff, SwarmId,
         SwarmMember, VelocityComponent, world_to_cell,
     },
     navigation::Obstacle,
@@ -29,22 +33,35 @@ fn move_hostile(app: &mut App, entity: Entity, position: Vec2) {
         .translation = position.extend(0.0);
 }
 
-fn paint(app: &mut App, cell: IVec2, kind: IntentKind) {
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, kind, SwarmId::PLAYER);
+/// An app in which the player holds `cells`, the first with its Root.
+fn held_app(cells: &[IVec2]) -> App {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::hold_cells(&mut app, player, cells);
+    app.update();
+    app
+}
+
+/// An app in which the player holds `cells`, published once, with no
+/// systems that recompute held ground or the Held Ground buff, so a test sets
+/// each buff itself.
+fn fixed_ground_app(cells: &[IVec2]) -> App {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround;
+    let ground = held_app(cells).world().resource::<HeldGround>().clone();
+    let mut app = common::sim_app();
+    app.insert_resource(ground);
+    app
 }
 
 #[test]
 fn rout_confirmation_restarts_when_local_strength_recovers() {
-    let mut app = common::sim_app();
     let cell = IVec2::ONE;
     let retreat_cell = cell - IVec2::X;
-    paint(&mut app, cell, IntentKind::Defend);
-    paint(&mut app, retreat_cell, IntentKind::Defend);
+    let mut app = fixed_ground_app(&[retreat_cell, cell]);
     let center = common::cell_world_center(cell);
     let hostile =
         common::spawn_stationary_defender_at(&mut app, center + Vec2::X * 160.0, OPPONENT);
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     let defender = common::spawn_defender_at(&mut app, center);
     app.world_mut()
         .entity_mut(defender)
@@ -53,6 +70,7 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
                 current: 40,
                 max: 100,
             },
+            HeldGroundBuff,
             DefenderResponse { target: hostile },
         ))
         .remove::<VelocityComponent>();
@@ -72,10 +90,12 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
     }
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 0.0;
+    app.world_mut()
+        .entity_mut(hostile)
+        .remove::<HeldGroundBuff>();
     app.update();
     assert!(app.world().get::<DefenderRout>(defender).is_none());
-    app.world_mut().get_mut::<Charge>(hostile).unwrap().current = 1.0;
+    app.world_mut().entity_mut(hostile).insert(HeldGroundBuff);
     for _ in 0..confirm - 1 {
         app.update();
         assert!(app.world().get::<DefenderRout>(defender).is_none());
@@ -99,11 +119,9 @@ fn rout_confirmation_restarts_when_local_strength_recovers() {
 
 #[test]
 fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_and_clearance() {
-    let mut app = common::sim_app();
     let cell = IVec2::ONE;
     let retreat_cell = cell - IVec2::X;
-    paint(&mut app, cell, IntentKind::Defend);
-    paint(&mut app, retreat_cell, IntentKind::Defend);
+    let mut app = held_app(&[retreat_cell, cell]);
     let start = common::cell_world_center(cell);
     let destination = common::cell_world_center(retreat_cell);
     let obstacle_at = |app: &mut App, point| {
@@ -191,16 +209,21 @@ fn rout_reaches_safe_cell_and_rejoins_after_minimum_time_and_clearance() {
 }
 
 #[test]
-fn unsafe_defend_paint_prevents_routing_to_other_swarm_tiles() {
-    let mut app = common::sim_app();
+fn a_rout_needs_a_safe_held_cell_and_ignores_claims_and_other_paint() {
     let cell = IVec2::ONE;
-    let fallback = cell - IVec2::X;
-    paint(&mut app, cell, IntentKind::Defend);
-    paint(&mut app, fallback, IntentKind::Gather);
+    let held = cell - IVec2::X;
+    let mut app = held_app(&[held, cell]);
+    let painted = cell + IVec2::Y;
+    {
+        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        grid.paint(painted, IntentKind::Defend, SwarmId::PLAYER);
+        grid.paint(painted, IntentKind::Gather, SwarmId::PLAYER);
+    }
     let center = common::cell_world_center(cell);
+    // Near enough to make every Held Cell unsafe, but not the painted one.
     let hostile =
-        common::spawn_stationary_defender_at(&mut app, center + Vec2::X * 160.0, OPPONENT);
-    let defender = common::spawn_defender_at(&mut app, center);
+        common::spawn_stationary_defender_at(&mut app, center - Vec2::new(160.0, 100.0), OPPONENT);
+    let defender = common::spawn_defender_at(&mut app, center + Vec2::new(0.0, 60.0));
     app.world_mut().entity_mut(defender).insert((
         Health {
             current: 20,
@@ -216,34 +239,75 @@ fn unsafe_defend_paint_prevents_routing_to_other_swarm_tiles() {
     for _ in 0..confirm + 4 {
         app.update();
     }
-    assert!(app.world().get::<DefenderRout>(defender).is_none());
-    assert!(app.world().get::<DefenderResponse>(defender).is_some());
+    assert!(
+        app.world().get::<DefenderRout>(defender).is_none(),
+        "no Held Cell is safe, and paint is no refuge"
+    );
 
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Defend, SwarmId::PLAYER);
-    app.update();
+    move_hostile(&mut app, hostile, center + Vec2::new(160.0, 60.0));
+    for _ in 0..confirm + 4 {
+        app.update();
+        if app.world().get::<DefenderRout>(defender).is_some() {
+            break;
+        }
+    }
     assert_eq!(
         app.world()
             .get::<DefenderRout>(defender)
             .map(|rout| rout.cell),
-        Some(fallback)
+        Some(held),
+        "the nearest safe Held Cell, though the painted cell is nearer"
     );
-    let movement = app
-        .world()
-        .get::<DirectMovementComponent>(defender)
-        .unwrap();
-    assert_eq!(movement.xy, common::cell_world_center(fallback));
+}
+
+#[test]
+fn with_no_held_cell_a_rout_goes_to_the_nearest_safe_cell_with_a_completed_structure() {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let cell = IVec2::ONE;
+    let refuge = IVec2::new(3, 1);
+    common::spawn_power_station(&mut app, player, common::cell_world_center(refuge), 0);
+    app.world_mut().resource_mut::<IntentGrid>().paint(
+        cell - IVec2::X,
+        IntentKind::Defend,
+        SwarmId::PLAYER,
+    );
+    app.update();
+    let center = common::cell_world_center(cell);
+    common::spawn_stationary_defender_at(&mut app, center - Vec2::X * 160.0, OPPONENT);
+    let defender = common::spawn_defender_at(&mut app, center);
+    app.world_mut().entity_mut(defender).insert(Health {
+        current: 20,
+        max: 100,
+    });
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .rout_confirm_ticks = 1;
+
+    for _ in 0..4 {
+        app.update();
+        if app.world().get::<DefenderRout>(defender).is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        app.world()
+            .get::<DefenderRout>(defender)
+            .map(|rout| rout.cell),
+        Some(refuge)
+    );
 }
 
 #[test]
 fn rout_uses_the_accessible_part_of_a_retreat_cell_across_a_wall() {
-    let mut app = common::sim_app();
-    app.insert_resource(IntentGrid::new(4, 4));
     let start_cell = IVec2::ONE;
     let retreat_cell = start_cell - IVec2::X;
-    paint(&mut app, start_cell, IntentKind::Defend);
-    paint(&mut app, retreat_cell, IntentKind::Defend);
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(IntentGrid::new(4, 4));
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::hold_cells(&mut app, player, &[retreat_cell, start_cell]);
+    app.update();
     let start = common::cell_world_center(start_cell);
     let retreat_center = common::cell_world_center(retreat_cell);
     let wall = common::spawn_structure_at(&mut app, Vec2::new(360.0, 0.0));

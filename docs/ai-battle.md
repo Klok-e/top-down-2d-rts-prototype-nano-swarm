@@ -48,7 +48,7 @@ mkdir -p .tmp &&
 
 `--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--policy PATH` gives both swarms that ONNX policy instead of the released one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
-The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Chargers built, Power Stations built, Filaments built, Charger pulses, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Power Stations built, Filaments built, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 
 ## Recorded results
 
@@ -69,7 +69,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
 | `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, Power Stations, planned structures, and Nanobot cargo. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate including production power, plus what its Power Stations spent on Charge over the trailing Charge cycle. Full Charge upkeep for its Defenders replaces the measurement until a full cycle has passed since the first pulse, and for a cycle after a previously powered Charger was last unpowered or the swarm last had no powered Charger. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate including production power. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
 | `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility or Power Station (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
@@ -90,27 +90,23 @@ Each `mineral_starvation_onsets` entry records the first fixed tick of a continu
 
 See the [battle statistics reference](agents/agent-control.md#battle-statistics) for onset retention and polling.
 
-Power and Charge fields are recorded for each swarm.
+Power fields are recorded for each swarm.
 
 | Field | Measurement |
 | --- | --- |
 | `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
-| `charger_plans_started`, `chargers_built` | Cumulative Charger plans created and Chargers completed. |
-| `charger_plans_paint_cancelled`, `charger_plans_access_cancelled` | Cumulative Charger plans cancelled after losing required Build paint or failing final construction access validation. |
-| `charger_pulses` | Cumulative Charger pulses that restored Charge to at least one Defender. |
 | `power_stations_built`, `filaments_built` | Cumulative Power Stations and Filaments completed through construction, excluding scenario starting structures. |
 | `filaments_lost` | Cumulative Filaments destroyed. Filaments are excluded from `structures_built` and `structures_lost`. |
-| `power_minerals_spent_on_charge`, `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for Charge and production respectively. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Both totals are included in `minerals_consumed`. |
+| `power_minerals_spent_on_production` | Cumulative whole minerals withdrawn from Power Stations for production. Fractional credit is counted when withdrawn, not again when used; the direct cost paid from a Production Facility's hopper is separate. Included in `minerals_consumed`. |
 | `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
-| `powered_chargers`, `unpowered_chargers` | Counts of standing, completed Chargers by power state at sample time. |
 | `powered_production_facilities`, `unpowered_production_facilities` | Counts of standing, completed Production Facilities by power state at sample time. |
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
+| `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
+| `garrison_defenders`, `reserve_defenders`, `gathered_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, and of the Reserve gathered in the Muster Cell, at sample time. |
 | `unpowered_facility_seconds` | Cumulative simulated time summed across standing, completed Production Facilities without power, regardless of production demand. Two unpowered facilities for one second contribute two facility-seconds. |
-| `defenders_within_charger_radius` | Living Defenders receiving the defense bonus from an operational, powered friendly Charger at sample time. Each Defender counts once. |
-| `charged_defenders` | Living Defenders with any Charge remaining at sample time. |
 
 Strategic Controller fields are recorded for each swarm.
 

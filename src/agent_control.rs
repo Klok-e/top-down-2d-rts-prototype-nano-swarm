@@ -31,9 +31,10 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
-        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
-        Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
+        GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot,
+        NanobotType, Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
+        Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, is_gathered,
+        pending_cells,
     },
     perf::RecordedHitches,
     reachability::{
@@ -1188,6 +1189,24 @@ fn collect_agent_state(
             })
             .collect::<Vec<_>>()
     };
+    let defenders = {
+        let mut query = world.query_filtered::<(
+            &SwarmMember,
+            &NanobotType,
+            Option<&Health>,
+            &Transform,
+            Option<&GarrisonPost>,
+        ), With<Nanobot>>();
+        query
+            .iter(world)
+            .filter(|(_, kind, health, ..)| {
+                **kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0)
+            })
+            .map(|(member, _, _, transform, post)| {
+                (member.0, transform.translation.truncate(), post.copied())
+            })
+            .collect::<Vec<_>>()
+    };
     let production = world.resource::<crate::tuning::Tuning>().production.clone();
     let facilities = {
         let mut query = world.query::<(&ProductionFacility, &OwnerSwarm, Option<&Structure>)>();
@@ -1209,7 +1228,6 @@ fn collect_agent_state(
         serde_json::json!({
             "income": haul.map(|haul| haul.income),
             "spending_capacity": gather.map(|gather| gather.spending_capacity),
-            "charge_demand": gather.map(|gather| gather.charge_demand),
             "reserve_target": gather.map(|gather| gather.reserve_target),
             "reserve_stock": gather.map(|gather| gather.reserve_stock),
             "gather_rate": gather.map(|gather| gather.gather_rate),
@@ -1243,17 +1261,30 @@ fn collect_agent_state(
         let pending = grid
             .zip(held_ground)
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
+        let objective = objectives.and_then(|objectives| objectives.get(id));
+        let own = defenders.iter().filter(|(swarm, ..)| *swarm == id);
+        let garrison = own.clone().filter(|(.., post)| post.is_some()).count();
+        let gathered = own
+            .clone()
+            .filter(|(_, position, post)| is_gathered(objective, post.as_ref(), *position))
+            .count();
         serde_json::json!({
             "held_cells": held(false),
             "cut_off_cells": held(true),
             "claimed_cells": coordinates(claimed),
             "pending_cells": coordinates(pending),
-            "objective": objectives.and_then(|objectives| objectives.get(id)).map(|objective| {
+            "objective": objective.map(|objective| {
                 serde_json::json!({
                     "cell": [objective.cell.x, objective.cell.y],
                     "contested": objective.contested,
                 })
             }),
+            "muster_cell": objective.map(|objective| [objective.muster.x, objective.muster.y]),
+            "defenders": {
+                "garrison": garrison,
+                "reserve": own.count() - garrison,
+                "gathered": gathered,
+            },
         })
     };
     let demand = world

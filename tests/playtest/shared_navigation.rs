@@ -107,18 +107,11 @@ fn both_swarms_and_all_types_detour_around_completed_structure() {
             NanobotType::Hauler,
             NanobotType::Defender,
         ] {
-            for blocker_kind in ["stockpile", "charger", "facility", "deposit"] {
+            for blocker_kind in ["stockpile", "facility", "deposit"] {
                 let mut app = common::sim_app_with_movement();
                 let owner = common::spawn_swarm_at(&mut app, Vec2::new(900.0, 900.0));
                 let obstacle = match blocker_kind {
                     "stockpile" => common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 100),
-                    "charger" => common::spawn_charger(
-                        &mut app,
-                        common::ChargerFixture {
-                            cell: IVec2::ZERO,
-                            ticks_since_maintained: 0,
-                        },
-                    ),
                     "deposit" => common::spawn_deposit(
                         &mut app,
                         common::DepositFixture {
@@ -751,7 +744,6 @@ fn searched_traffic_uses_the_quieter_opening_and_keeps_a_sole_opening_passable()
 #[test]
 fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
         nanobot::{DefenderRout, Health, SwarmId},
         tuning::Tuning,
     };
@@ -777,12 +769,11 @@ fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
             interaction: None,
             speed: None,
         };
+        // With no Held Cell, a rout heads for a cell with one of the
+        // swarm's completed structures.
+        let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         if counterflow_routing {
-            app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::ZERO,
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            );
+            common::spawn_power_station(&mut app, player, Vec2::new(36., 468.), 0);
             common::spawn_stationary_defender_at(&mut app, Vec2::new(880., lane_y), SwarmId(1));
         }
         let counterflow = [660., 735.].map(|x| {
@@ -830,11 +821,7 @@ fn routed_defenders_neither_create_nor_follow_the_ordinary_traffic_penalty() {
                     "the Defender first takes the same bend as any ordinary traveller"
                 );
             }
-            app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::X,
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            );
+            common::spawn_power_station(&mut app, player, Vec2::new(548., 468.), 0);
             common::spawn_stationary_defender_at(&mut app, Vec2::new(20., lane_y), SwarmId(1));
             bot
         } else {

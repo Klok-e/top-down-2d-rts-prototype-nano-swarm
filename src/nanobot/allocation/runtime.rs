@@ -133,6 +133,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::TerritorySnapshot>()
             .init_resource::<super::defender_staging::DefenderStagingLayouts>()
             .init_resource::<super::DefenderStagingAssignments>()
+            .init_resource::<super::garrisons::GarrisonReview>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
             .init_resource::<RegionalAllocationWake>()
@@ -172,6 +173,8 @@ impl Plugin for RegionalAllocationPlugin {
             .add_systems(
                 FixedUpdate,
                 (
+                    super::garrisons::review_garrison_posts_system,
+                    ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,
                     super::defender_staging::reconcile_defender_staging_system,
@@ -1602,7 +1605,7 @@ pub fn reconcile_autonomy_tuning(
     if old.autonomy == new.autonomy
         && old.construction == new.construction
         && old.logistics == new.logistics
-        && old.charge == new.charge
+        && old.held_ground == new.held_ground
         && old.production == new.production
         && old.maintenance == new.maintenance
     {

@@ -245,9 +245,8 @@ impl ProductionFacility {
     }
 
     /// Free capacity in the input hopper for hauler delivery.
-    /// Mirrors [`crate::resources::Stockpile::free_space`] and
-    /// [`crate::nanobot::Charger::free_space`] so the hauler
-    /// sink selection treats all three terminal/buffer kinds
+    /// Mirrors [`crate::resources::Stockpile::free_space`] so the
+    /// hauler sink selection treats both terminal/buffer kinds
     /// through the same shape.
     pub fn input_free_space(&self) -> u32 {
         self.input_capacity.saturating_sub(self.input_amount)
@@ -367,7 +366,6 @@ pub fn production_facility_auto_creation_system(
             With<PlannedStructure>,
             With<ProductionFacility>,
             With<Stockpile>,
-            With<crate::nanobot::Charger>,
             With<crate::nanobot::PowerStation>,
             With<crate::nanobot::Filament>,
         )>,

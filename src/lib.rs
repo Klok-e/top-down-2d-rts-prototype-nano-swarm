@@ -158,7 +158,6 @@ fn build_app_with_logging(
         .insert_resource(tuning::TuningReconciliation(vec![
             nanobot::reconcile_economy_tuning,
             nanobot::reconcile_combat_tuning,
-            nanobot::reconcile_charge_tuning,
             nanobot::reconcile_power_tuning,
             nanobot::reconcile_logistics_tuning,
             nanobot::allocation::reconcile_autonomy_tuning,
@@ -243,11 +242,8 @@ fn build_app_with_logging(
         .add_plugins(nanobot::HaulPlugin)
         // The legacy `BuildPlugin` (issue #10's `BuildSite` /
         // `Structure` auto-creation) is intentionally NOT
-        // registered. After the four Planned Structure
-        // migration issues (#25 Source Stockpile, #26 Sink
-        // Stockpile, #27 Production Facility, #28 Charger)
-        // every demand-driven support structure lives on
-        // the `PlannedStructurePlugin` lifecycle. Issue #29
+        // registered. Every demand-driven support structure
+        // lives on the `PlannedStructurePlugin` lifecycle. Issue #29
         // removed the remaining "spontaneous Build-paint
         // spawn" path -- a Build cell now plans a Sink
         // Stockpile through the planned-structure chain,
@@ -262,7 +258,7 @@ fn build_app_with_logging(
         .add_plugins(PlannedStructurePlugin)
         // MaintenancePlugin chains after planned-structure work so maintenance
         // can reset condition before degradation. Completed Stockpiles,
-        // Production Facilities, Chargers, and power structures receive the shared `Structure`
+        // Production Facilities, and power structures receive the shared `Structure`
         // condition sidecar and participate in this lifecycle.
         .add_plugins(nanobot::MaintenancePlugin)
         // ProductionPlugin chains after `move_velocity_system`
@@ -273,12 +269,10 @@ fn build_app_with_logging(
         // Match outcomes observe completed creation and death cleanup each tick.
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(battle_statistics::BattleStatisticsPlugin)
-        // ChargePlugin drains Charge, pulses Chargers, and marks Defenders inside a
-        // Charger radius before combat reads them.
-        .add_plugins(nanobot::ChargePlugin)
-        // Power networks settle before Chargers pulse and facilities produce.
+        // Power networks and held ground settle before facilities produce and
+        // the Held Ground buff before combat reads it.
         .add_plugins(nanobot::PowerPlugin)
-        // Combat consumes territory-wide responses and Charge-scaled stats.
+        // Combat consumes territory-wide responses and buffed Defender stats.
         .add_plugins(CombatPlugin)
         // The authored opponent changes only its own Defend intent; normal
         // allocation and role systems execute the resulting pressure.

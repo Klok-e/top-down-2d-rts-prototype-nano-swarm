@@ -1,27 +1,24 @@
 //! Regression tests for issue #29: Remove remaining spontaneous
 //! support-structure spawning.
 //!
-//! After the four predecessor issues (Source Stockpile #23/#24/#25,
-//! Sink Stockpile #26, Production Facility #27, Charger #28) every
-//! demand-driven support structure is supposed to live on the
-//! Planned Structure lifecycle. Scenario seed structures may
-//! still spawn completed at startup, but paint and demand alone
-//! must never produce a completed structure (Stockpile,
-//! ProductionFacility, Charger, or the legacy `BuildSite`).
+//! Every demand-driven support structure lives on the Planned
+//! Structure lifecycle. Scenario seed structures may still spawn
+//! completed at startup, but paint and demand alone must never
+//! produce a completed structure (Stockpile, ProductionFacility,
+//! or the legacy `BuildSite`).
 //!
 //! Each test isolates one demand source -- Gather paint, Build
-//! paint, production demand, and Defenders outside every Charger radius -- and asserts
-//! that no completed structure of any kind appears without a
-//! Worker building a planned structure first. The last test
-//! covers the "scenario seed structures remain valid" half of
-//! the contract by exercising the default scenario's seed
-//! `ProductionFacility`.
+//! paint, and production demand -- and asserts that no completed
+//! structure of any kind appears without a Worker building a
+//! planned structure first. The last test covers the "scenario
+//! seed structures remain valid" half of the contract by
+//! exercising the default scenario's seed `ProductionFacility`.
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     intent::{IntentGrid, IntentKind},
-    nanobot::{Charger, PlannedStructure, ProductionFacility, SwarmId},
+    nanobot::{PlannedStructure, ProductionFacility, SwarmId},
     resources::Stockpile,
 };
 
@@ -38,7 +35,6 @@ enum DemandSource {
     GatherPaint,
     BuildPaint,
     ProductionDemand,
-    UncoveredDefenders,
 }
 
 impl DemandSource {
@@ -48,7 +44,6 @@ impl DemandSource {
             DemandSource::GatherPaint => "Gather paint",
             DemandSource::BuildPaint => "Build paint",
             DemandSource::ProductionDemand => "production demand",
-            DemandSource::UncoveredDefenders => "Defenders outside every Charger radius",
         }
     }
 }
@@ -65,11 +60,6 @@ fn completed_stockpile_count(world: &mut World) -> usize {
 /// world.
 fn completed_facility_count(world: &mut World) -> usize {
     world.query::<&ProductionFacility>().iter(world).count()
-}
-
-/// Helper: count completed `Charger` entities in the world.
-fn completed_charger_count(world: &mut World) -> usize {
-    world.query::<&Charger>().iter(world).count()
 }
 
 /// Helper: count any kind of `PlannedStructure` entity in the
@@ -98,10 +88,10 @@ fn gather_paint_does_not_instant_spawn_any_support_structure() {
     // for a Worker to build the plan.
     //
     // The test also asserts that no other kind of completed
-    // support structure (ProductionFacility, Charger,
-    // legacy BuildSite) appears as a side effect of Gather
-    // paint, so a regression that re-introduces a stray
-    // auto-spawner would be caught here.
+    // support structure (ProductionFacility, legacy BuildSite)
+    // appears as a side effect of Gather paint, so a regression
+    // that re-introduces a stray auto-spawner would be caught
+    // here.
     let mut app = common::sim_app_with_gather_planned();
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
@@ -125,7 +115,6 @@ fn gather_paint_does_not_instant_spawn_any_support_structure() {
     let world = app.world_mut();
     let stockpiles = completed_stockpile_count(world);
     let facilities = completed_facility_count(world);
-    let chargers = completed_charger_count(world);
     let plans = planned_count(world);
     assert_eq!(
         stockpiles,
@@ -137,12 +126,6 @@ fn gather_paint_does_not_instant_spawn_any_support_structure() {
         facilities,
         0,
         "{} must not spawn a completed ProductionFacility",
-        DemandSource::GatherPaint.name()
-    );
-    assert_eq!(
-        chargers,
-        0,
-        "{} must not spawn a completed Charger",
         DemandSource::GatherPaint.name()
     );
     // Demand DID notice the deposit: a planned Source
@@ -166,9 +149,9 @@ fn build_paint_does_not_instant_spawn_any_support_structure() {
     // nothing, when no swarm exists to plan for).
     //
     // The test also pins the absence of any other completed
-    // support structure (ProductionFacility, Charger,
-    // legacy `BuildSite`) so a regression that re-adds a
-    // spontaneous auto-spawner for any kind fails here.
+    // support structure (ProductionFacility, legacy
+    // `BuildSite`) so a regression that re-adds a spontaneous
+    // auto-spawner for any kind fails here.
     let mut app = common::sim_app_with_planned();
     let cell = IVec2::new(0, 0);
     paint_owned(&mut app, cell, IntentKind::Build);
@@ -180,7 +163,6 @@ fn build_paint_does_not_instant_spawn_any_support_structure() {
     let world = app.world_mut();
     let stockpiles = completed_stockpile_count(world);
     let facilities = completed_facility_count(world);
-    let chargers = completed_charger_count(world);
     let plans = planned_count(world);
     assert_eq!(
         stockpiles,
@@ -192,12 +174,6 @@ fn build_paint_does_not_instant_spawn_any_support_structure() {
         facilities,
         0,
         "{} must not spawn a completed ProductionFacility",
-        DemandSource::BuildPaint.name()
-    );
-    assert_eq!(
-        chargers,
-        0,
-        "{} must not spawn a completed Charger",
         DemandSource::BuildPaint.name()
     );
     // Issue #34: Build paint alone is only a placement constraint.
@@ -214,9 +190,8 @@ fn build_paint_with_swarm_does_not_spawn_legacy_buildsite() {
     // Acceptance: "demand-driven support structures should
     // always pass through Planned Structure first." The
     // legacy `BuildSite`/`Structure` system (issue #10) was
-    // the previous "instant Build-paint spawn" path. It is
-    // not part of the PRD-named kind set (Source / Sink /
-    // Production / Charger) and must not appear as a side
+    // the previous "instant Build-paint spawn" path. It is not
+    // part of the planned kind set and must not appear as a side
     // effect of Build paint any more. The new Sink Stockpile
     // plan covers the demand; the legacy system has been
     // disabled.
@@ -225,9 +200,9 @@ fn build_paint_with_swarm_does_not_spawn_legacy_buildsite() {
     // `BuildPlugin`, so a regression that re-adds the
     // `BuildPlugin` to the production app would not be
     // visible here -- the regression suite covers the
-    // completed-structure contract (no instant Stockpile,
-    // Facility, or Charger) in the other tests in this
-    // file. This test pins the related contract that the
+    // completed-structure contract (no instant Stockpile or
+    // Facility) in the other tests in this file. This test
+    // pins the related contract that the
     // planned-structure system does not produce any
     // `BuildSite` entity of its own.
     let mut app = common::sim_app_with_build_planned();
@@ -275,6 +250,8 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
     let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(0, 0);
     paint_owned(&mut app, cell, IntentKind::Build);
+    // The claim asks for Defenders.
+    paint_owned(&mut app, cell, IntentKind::Defend);
 
     for _ in 0..Tuning::default().production.pressure_ticks + 100 {
         app.update();
@@ -286,7 +263,6 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
     let world = app.world_mut();
     let facilities = completed_facility_count(world);
     let stockpiles = completed_stockpile_count(world);
-    let chargers = completed_charger_count(world);
     let plans = planned_count(world);
     assert_eq!(
         facilities,
@@ -300,12 +276,6 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
         "{} must not spawn a completed Stockpile",
         DemandSource::ProductionDemand.name()
     );
-    assert_eq!(
-        chargers,
-        0,
-        "{} must not spawn a completed Charger",
-        DemandSource::ProductionDemand.name()
-    );
     assert!(
         plans >= 1,
         "{} should plan a Production Facility; got {plans} plans",
@@ -314,63 +284,12 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
 }
 
 #[test]
-fn uncovered_defenders_do_not_instant_spawn_completed_charger() {
-    // Uncovered Defenders plan a Charger, not a
-    // completed one. No other completed support structure
-    // appears as a side effect.
-    let mut app = common::sim_app_with_charge_planned();
-    common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let cell = IVec2::new(0, 0);
-    let cell_center = common::cell_world_center(cell);
-    paint_owned(&mut app, cell, IntentKind::Build);
-    common::spawn_uncovered_defenders(&mut app, cell_center);
-
-    for _ in 0..100 {
-        app.update();
-        if planned_count(app.world_mut()) > 0 {
-            break;
-        }
-    }
-
-    let world = app.world_mut();
-    let chargers = completed_charger_count(world);
-    let stockpiles = completed_stockpile_count(world);
-    let facilities = completed_facility_count(world);
-    let plans = planned_count(world);
-    assert_eq!(
-        chargers,
-        0,
-        "{} must not spawn a completed Charger; got {chargers}",
-        DemandSource::UncoveredDefenders.name()
-    );
-    assert_eq!(
-        stockpiles,
-        0,
-        "{} must not spawn a completed Stockpile",
-        DemandSource::UncoveredDefenders.name()
-    );
-    assert_eq!(
-        facilities,
-        0,
-        "{} must not spawn a completed ProductionFacility",
-        DemandSource::UncoveredDefenders.name()
-    );
-    assert!(
-        plans >= 1,
-        "{} should plan a Charger in the Build cell; got {plans} plans",
-        DemandSource::UncoveredDefenders.name()
-    );
-}
-
-#[test]
 fn all_demand_sources_share_zero_completed_structures() {
     // Compendium: run every demand source in a single app
     // and assert the world has zero completed support
-    // structures of any kind. A future regression that adds
-    // a new "spontaneous spawn" path for any of the four
-    // PRD kinds (or the legacy BuildSite) will trip this
-    // test in one place. The test name in the failure
+    // structures of any kind. A future regression that adds a
+    // new "spontaneous spawn" path for any planned kind (or
+    // the legacy BuildSite) will trip this test in one place. The test name in the failure
     // message makes the offending demand source obvious
     // because the assertion runs after each tick of every
     // source.
@@ -383,20 +302,16 @@ fn all_demand_sources_share_zero_completed_structures() {
     // the production app would have to be caught by code
     // review, not by this test.
     let mut app = common::sim_app_with_build_planned();
-    // Add the production + charge + defend plugins on top
-    // so every demand source is exercised. The
-    // `PlannedStructurePlugin` is already included by
-    // `sim_app_with_build_planned`.
+    // Add the production and population plugins on top so every
+    // demand source is exercised. The `PlannedStructurePlugin` is
+    // already included by `sim_app_with_build_planned`.
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionPlugin);
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PopulationDemandPlugin);
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HaulPlugin);
-    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::ChargePlugin);
     let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    // Gather cell (with deposit + worker), Build cell
-    // (no swarm demand), and Defend cell (with Defenders no
-    // Charger covers). The test paints all three before the first
-    // tick so every demand source has a chance to fire on
-    // the same update.
+    // Gather cell (with deposit + worker), Build cell, and Defend
+    // cell. The test paints all three before the first tick so
+    // every demand source has a chance to fire on the same update.
     let gather_cell = IVec2::new(0, 0);
     let gather_center = common::cell_world_center(gather_cell);
     let _worker = common::spawn_worker_at(&mut app, gather_center + Vec2::new(0.0, -100.0));
@@ -413,16 +328,13 @@ fn all_demand_sources_share_zero_completed_structures() {
     let build_cell = IVec2::new(1, 0);
     paint_owned(&mut app, build_cell, IntentKind::Build);
     let defend_cell = IVec2::new(2, 0);
-    let defend_center = common::cell_world_center(defend_cell);
     paint_owned(&mut app, defend_cell, IntentKind::Defend);
-    common::spawn_uncovered_defenders(&mut app, defend_center);
 
     for _ in 0..3 {
         app.update();
         let world = app.world_mut();
         let stockpiles = completed_stockpile_count(world);
         let facilities = completed_facility_count(world);
-        let chargers = completed_charger_count(world);
         let legacy_sites = {
             let mut q = world.query::<&top_down_2d_rts_prototype_nano_swarm::nanobot::BuildSite>();
             q.iter(world).count()
@@ -434,10 +346,6 @@ fn all_demand_sources_share_zero_completed_structures() {
         assert_eq!(
             facilities, 0,
             "any demand tick must not spawn a completed ProductionFacility; got {facilities}"
-        );
-        assert_eq!(
-            chargers, 0,
-            "any demand tick must not spawn a completed Charger; got {chargers}"
         );
         assert_eq!(
             legacy_sites, 0,
@@ -469,6 +377,7 @@ fn scenario_seed_facility_remains_a_completed_production_facility() {
     let swarm_center = Vec2::new(0.0, 0.0);
     let _swarm = common::spawn_swarm_at(&mut app, swarm_center);
     paint_owned(&mut app, IVec2::ZERO, IntentKind::Build);
+    paint_owned(&mut app, IVec2::ZERO, IntentKind::Defend);
     let seed = common::spawn_facility_at(&mut app, _swarm, swarm_center);
     let _stockpile = common::spawn_stockpile(
         &mut app,

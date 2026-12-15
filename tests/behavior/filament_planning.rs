@@ -26,7 +26,7 @@ const FAR_EAST: IVec2 = IVec2::new(2, 0);
 const ROOT: IVec2 = IVec2::new(5, 1);
 
 fn planning_app() -> App {
-    let mut app = common::sim_app_with_charge_planned();
+    let mut app = common::sim_app_with_logistics_planned();
     app.insert_resource(IntentGrid::new(16, 16))
         .add_plugins((PowerPlugin, MaintenancePlugin));
     configure_structure_paint(&mut app);
@@ -112,7 +112,8 @@ fn growth_lays_filaments_from_the_root_to_the_free_cell_nearest_the_objectives_c
         objective(&app),
         Some(Objective {
             cell: EAST,
-            contested: false
+            contested: false,
+            muster: HOME
         })
     );
     let path = planned(&mut app);
@@ -206,7 +207,8 @@ fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
         objective(&app),
         Some(Objective {
             cell: EAST,
-            contested: true
+            contested: true,
+            muster: HOME
         }),
         "the held claim is the Objective and is contested"
     );
@@ -230,7 +232,8 @@ fn a_hostile_defender_contests_the_objective_without_stopping_growth() {
         objective(&app),
         Some(Objective {
             cell: EAST,
-            contested: true
+            contested: true,
+            muster: HOME
         })
     );
     assert!(

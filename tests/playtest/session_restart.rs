@@ -21,6 +21,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::{BattleRun, BattleStatisticsConfig, BattleStatisticsPlugin, RunStatus},
     building::ProcessingFacility,
     fly_camera::{CameraZoom2d, FlyCamera2d},
+    growth::{Colour, GroundHistory, GrowthField, GrowthStatePlugin},
     intent::{BrushSelection, IntentGrid, IntentKind, brush_selection_keyboard_system},
     nanobot::{
         HeldGround, MaintenancePlugin, MatchOutcome, Nanobot, OpponentSwarmIdAlloc, PowerPlugin,
@@ -301,6 +302,92 @@ fn held_ground_follows_the_session_before_its_first_fixed_tick() {
     assert!(held_cells(&app, SwarmId::PLAYER).contains(&PLAYER_CELL));
 }
 
+/// The kinds of each row of paint at `cell` and whether each row's swarm
+/// holds it, as the zone shader decodes the word last uploaded there.
+fn paint_seen_by_the_shader(
+    app: &App,
+    overlay: &Handle<ZoneMaterial>,
+    cell: IVec2,
+) -> ((u32, u32), (bool, bool)) {
+    let constant = |name: &str| -> u32 {
+        let prefix = format!("const {name}: u32 = ");
+        include_str!("../../assets/shaders/zone_shader.wgsl")
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix("u;")?.parse().ok())
+            .unwrap_or_else(|| panic!("the zone shader defines {name}"))
+    };
+    let world = app.world();
+    let word = world
+        .resource::<Assets<ZoneMaterial>>()
+        .get(overlay)
+        .expect("the intent overlay material exists")
+        .uploaded_at(world.resource::<Assets<ShaderStorageBuffer>>(), cell)
+        .expect("the cell is on the map");
+    let kinds = constant("KINDS");
+    (
+        (word & kinds, word >> constant("SECOND_SHIFT") & kinds),
+        (
+            word & constant("FIRST_HOLDS") != 0,
+            word & constant("SECOND_HOLDS") != 0,
+        ),
+    )
+}
+
+#[test]
+fn growth_and_paint_follow_the_session_before_its_first_fixed_tick() {
+    let output = TemporaryDirectory::new();
+    let (mut app, _) = unstarted_session_app(output.path());
+    app.add_plugins((PowerPlugin, MaintenancePlugin, GrowthStatePlugin));
+    let overlay = add_intent_overlay(&mut app);
+    let unheld = PLAYER_CELL + IVec2::new(0, -3);
+
+    update_without_a_fixed_tick(&mut app);
+    let field = app.world().resource::<GrowthField>();
+    assert_eq!(field.shown_at(PLAYER_CELL), Some((Colour::Player, false)));
+    assert_eq!(field.shown_at(OPPONENT_CELL), Some((Colour::Other, false)));
+    let ((kinds, _), held) = paint_seen_by_the_shader(&app, &overlay, PLAYER_CELL);
+    assert!(kinds & u32::from(IntentKind::Defend.bit()) != 0);
+    assert_eq!(held, (true, false), "the player's claim is drawn as held");
+
+    for _ in 0..3 {
+        app.update();
+    }
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(unheld, IntentKind::Gather, SwarmId::PLAYER);
+    app.update();
+    assert_eq!(
+        paint_seen_by_the_shader(&app, &overlay, unheld),
+        ((IntentKind::Gather.bit().into(), 0), (false, false)),
+        "Gather where the player holds nothing is drawn as switched off"
+    );
+
+    app.world_mut()
+        .write_message(StartScenario(Scenario::Sandbox));
+    update_without_a_fixed_tick(&mut app);
+
+    assert_scenario_shape(&mut app, Scenario::Sandbox);
+    let field = app.world().resource::<GrowthField>();
+    assert_eq!(
+        field.shown_at(OPPONENT_CELL),
+        None,
+        "the previous match's ground is gone"
+    );
+    assert_eq!(field.shown_at(PLAYER_CELL), Some((Colour::Player, false)));
+    let now = app.world().resource::<Time<Fixed>>().elapsed_secs();
+    assert_eq!(
+        app.world()
+            .resource::<GroundHistory>()
+            .cover(PLAYER_CELL, now),
+        Some(0.0),
+        "the new session's ground grows from bare"
+    );
+    assert_eq!(
+        paint_seen_by_the_shader(&app, &overlay, PLAYER_CELL).1,
+        (true, false)
+    );
+}
+
 #[test]
 fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() {
     let output = TemporaryDirectory::new();
@@ -463,7 +550,7 @@ fn session_restarts_keep_current_shared_tuning() {
     let mut deliberate = Tuning::default();
     deliberate.construction.work_ticks = 73;
     deliberate.combat.attack_interval_ticks = 11;
-    deliberate.charge.drain_per_tick = 0.0007;
+    deliberate.held_ground.held_attack_bonus = 0.7;
     app.insert_resource(deliberate.clone());
 
     assert_eq!(*app.world().resource::<Tuning>(), deliberate);

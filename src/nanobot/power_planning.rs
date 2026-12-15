@@ -9,12 +9,12 @@
 //! all at once. Each review, per swarm:
 //!
 //! - the Objective is kept, or chosen among the swarm's candidates;
-//! - **Rejoin:** every connected group of its Filaments, Power Stations,
-//!   Production Facilities and Chargers outside its Root's Power Network gets
-//!   a path to it, with new Filaments only in cells the swarm claims and holds;
-//! - a group with a Production Facility or Charger on live ground and no
-//!   station, that no path can join, gets a Power Station on the free Build
-//!   cell beside it nearest its center;
+//! - **Rejoin:** every connected group of its Filaments, Power Stations and
+//!   Production Facilities outside its Root's Power Network gets a path to it,
+//!   with new Filaments only in cells the swarm claims and holds;
+//! - a group with a Production Facility on live ground and no station, that no
+//!   path can join, gets a Power Station on the free Build cell beside it
+//!   nearest its center;
 //! - **Grow:** while no other swarm holds the Objective, the swarm plans the
 //!   path from its live Filaments or its Root to the free navigation cell in
 //!   the Objective nearest the Objective's centre, with new Filaments only in
@@ -45,10 +45,10 @@ use crate::{
 };
 
 use super::{
-    Charger, Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+    Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     PowerNetworks, PowerShortfalls, PowerStation, ProductionFacility, Root, Structure,
     SupportCondition, Swarm, SwarmId, SwarmMember,
-    claims::{Objective, Objectives, choose_objective},
+    claims::{Objective, Objectives, choose_objective, muster_cell},
     components::Health,
     construction_access::ConstructionAccess,
     gather::world_to_cell,
@@ -74,7 +74,6 @@ pub struct PowerPlanningInputs<'w, 's> {
             Option<&'static PlannedStructure>,
             Option<&'static SupportCondition>,
             (
-                Has<Charger>,
                 Has<ProductionFacility>,
                 Has<PowerStation>,
                 Has<Filament>,
@@ -86,7 +85,6 @@ pub struct PowerPlanningInputs<'w, 's> {
             With<Structure>,
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
             With<PowerStation>,
             With<Filament>,
         )>,
@@ -114,7 +112,7 @@ pub struct PowerPlanning {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NodeRole {
-    /// A Charger or Production Facility.
+    /// A Production Facility.
     Consumer,
     Station,
     Line,
@@ -455,6 +453,8 @@ pub fn power_auto_creation_system(
         }
     }
     planning.last_review = Some(now);
+    // Without held ground a site is admitted, as in every other rule of it.
+    let simulated = ground.is_some();
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
 
@@ -468,16 +468,14 @@ pub fn power_auto_creation_system(
     let mut station_plans = HashSet::<SwarmId>::new();
     let mut ordered = inputs.structures.iter().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, transform, owner, plan, condition, (charger, facility, station, line, root)) in
-        ordered
-    {
+    for (entity, transform, owner, plan, condition, (facility, station, line, root)) in ordered {
         let cells = footprint_cells(transform).collect::<Vec<_>>();
         occupied.extend(cells.iter().copied());
         let Some(swarm) = swarm_of(owner) else {
             continue;
         };
         let role = match plan.map(|plan| plan.kind) {
-            Some(PlannedKind::Charger | PlannedKind::ProductionFacility) => NodeRole::Consumer,
+            Some(PlannedKind::ProductionFacility) => NodeRole::Consumer,
             Some(PlannedKind::PowerStation) => {
                 station_plans.insert(swarm);
                 NodeRole::Station
@@ -487,7 +485,7 @@ pub fn power_auto_creation_system(
             None if !condition.is_some_and(SupportCondition::is_operational) => continue,
             None if station => NodeRole::Station,
             None if line => NodeRole::Line,
-            None if charger || facility => NodeRole::Consumer,
+            None if facility => NodeRole::Consumer,
             None => continue,
         };
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
@@ -601,33 +599,36 @@ pub fn power_auto_creation_system(
             reuse: &reusable,
         };
 
+        let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let objective = root.and_then(|(root, _)| {
             let pending = super::claims::pending_cells(&grid, ground, swarm);
-            let live_ground = |cell| ground.is_live_ground(cell, swarm);
             let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
             let current = objectives
                 .as_deref()
                 .and_then(|objectives| objectives.get(swarm))
                 .map(|objective| objective.cell);
-            choose_objective(
+            let cell = choose_objective(
                 current,
                 &candidates,
                 |cell| ground.was_lost_by(cell, swarm),
                 root.center,
-            )
+            )?;
+            Some((cell, muster_cell(cell, live_ground, root.center)?))
         });
         if let Some(objectives) = objectives.as_deref_mut() {
             objectives.set(
                 swarm,
-                objective.map(|cell| Objective {
+                objective.map(|(cell, muster)| Objective {
                     cell,
                     contested: held_by_other(cell)
                         || defended
                             .iter()
                             .any(|&(defended, defender)| defended == cell && defender != swarm),
+                    muster,
                 }),
             );
         }
+        let objective = objective.map(|(cell, _)| cell);
 
         let mut station_planned = station_plans.contains(&swarm);
         for (component, group) in groups.iter().enumerate() {
@@ -660,7 +661,7 @@ pub fn power_auto_creation_system(
                 continue;
             };
             let mut sites = station_sites(&map, &build, &cells, consumer.center);
-            sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
+            sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
             let layout = layout.get_or_insert_with(|| access.snapshot());
             match first_accepted(&access, layout, &grid, swarm, &sites) {
                 SiteChoice::Accepted(cell) => {
@@ -726,7 +727,7 @@ pub fn power_auto_creation_system(
                     .flat_map(|node| node.cells.iter().copied())
                     .collect::<Vec<_>>();
                 let mut sites = station_sites(&map, &build, &cells, fallback);
-                sites.retain(|&cell| station_on_live_ground(ground, swarm, cell));
+                sites.retain(|&cell| station_on_live_ground(ground, simulated, swarm, cell));
                 if !stockpiles.is_empty() {
                     let nearest = |cell: &IVec2| {
                         stockpiles
@@ -769,7 +770,15 @@ pub fn power_auto_creation_system(
 
 /// Whether a Power Station on navigation `cell` stands only on `swarm`'s live
 /// ground.
-fn station_on_live_ground(ground: &HeldGround, swarm: SwarmId, cell: IVec2) -> bool {
+fn station_on_live_ground(
+    ground: &HeldGround,
+    simulated: bool,
+    swarm: SwarmId,
+    cell: IVec2,
+) -> bool {
+    if !simulated {
+        return true;
+    }
     let footprint =
         PlannedKind::PowerStation.footprint_transform(nav_cell_center(cell).extend(0.0));
     let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {

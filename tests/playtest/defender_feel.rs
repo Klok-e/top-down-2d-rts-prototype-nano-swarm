@@ -1,5 +1,5 @@
-//! Near-runtime Defender feel flow: authored-front travel, readable combat,
-//! and radius charging.
+//! Near-runtime Defender feel flow: authored-front travel and readable
+//! combat.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -10,14 +10,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, ChargePlugin, Charger, CombatPlugin, DefenderResponse, DirectMovementComponent,
-        GatherPlugin, HaulPlugin, Health, MaintenanceAssignment, MaintenancePlugin,
-        MaintenanceProgress, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
-        OpponentSwarmIdAlloc, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
-        PlannedStructurePlugin, PlannedStructureProgress, PopulationDemand, PopulationDemandPlugin,
-        PowerPlugin, ProductionPlugin, RegionalAllocationPlugin, StrategicControllerPlugin,
-        Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState, SwarmId, SwarmMember,
-        TerritorySnapshot, nanobot_death_cleanup_system, world_to_cell,
+        CombatPlugin, DefenderResponse, DirectMovementComponent, GatherPlugin, HaulPlugin, Health,
+        MaintenancePlugin, MatchOutcome, Nanobot, NanobotPlugin, NanobotType, OpponentSwarmIdAlloc,
+        OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructurePlugin, PopulationDemand,
+        PopulationDemandPlugin, PowerPlugin, ProductionPlugin, RegionalAllocationPlugin,
+        StrategicControllerPlugin, Structure, Swarm, SwarmEliminationPlugin, SwarmEliminationState,
+        SwarmId, SwarmMember, nanobot_death_cleanup_system, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     scenario::spawn_selected_scenario,
@@ -73,7 +71,6 @@ fn default_headless_app() -> App {
         .add_plugins(MaintenancePlugin)
         .add_plugins(ProductionPlugin)
         .add_plugins(SwarmEliminationPlugin)
-        .add_plugins(ChargePlugin)
         .add_plugins(PowerPlugin)
         .add_plugins(CombatPlugin)
         .add_plugins(StrategicControllerPlugin)
@@ -134,30 +131,24 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     };
     assert_eq!(initial_defenders(app.world_mut(), SwarmId::PLAYER), 3);
     assert_eq!(initial_defenders(app.world_mut(), SwarmId(1)), 3);
-    let territory = app.world().resource::<TerritorySnapshot>();
-    assert_eq!(territory.tile_count(SwarmId::PLAYER), 4);
-    assert!(
-        territory.tile_count(SwarmId(1)) >= 4,
-        "the strategic opponent must retain at least its authored starting territory"
-    );
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size;
     let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        2,
-        "four player Swarm Tiles create a peaceful reserve of two Defenders",
+        4 * garrison_size,
+        "four starting claims ask for a Garrison each",
     );
     assert!(
-        demand.desired_for(SwarmId(1), NanobotType::Defender) >= 2,
-        "the strategic opponent must retain a peaceful Defender reserve",
+        demand.desired_for(SwarmId(1), NanobotType::Defender) >= garrison_size,
+        "the strategic opponent must keep claiming ground",
     );
 
     for _ in 0..299 {
         app.update();
     }
-    assert_eq!(
-        initial_defenders(app.world_mut(), SwarmId::PLAYER),
-        3,
-        "the third seeded player Defender remains as excess reserve while the front is peaceful",
+    assert!(
+        initial_defenders(app.world_mut(), SwarmId::PLAYER) >= 3,
+        "the seeded player Defenders survive while the front is peaceful",
     );
     assert!(
         initial_defenders(app.world_mut(), SwarmId(1)) >= 3,
@@ -240,7 +231,7 @@ fn with_shipped_build_costs_each_swarm_pays_for_its_first_source_stockpile() {
         .expect("the authored economy uses the shipped balance");
     assert!(
         tuning.construction.source_stockpile_cost > 0,
-        "the shipped balance charges for Source Stockpiles"
+        "the shipped balance pays for Source Stockpiles"
     );
     app.insert_resource(tuning);
     let fixed_step = app.world().resource::<Time<Fixed>>().timestep();
@@ -274,15 +265,13 @@ fn with_shipped_build_costs_each_swarm_pays_for_its_first_source_stockpile() {
 }
 
 #[test]
-fn authored_paint_edit_redistributes_the_full_unengaged_cohort_without_parking() {
-    let mut app = common::sim_app();
+fn newly_held_ground_redistributes_the_full_unengaged_reserve_without_parking() {
+    let mut app = common::sim_app_with_held_ground();
     let original_cell = IVec2::ZERO;
     let added_cell = IVec2::X;
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        original_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let mut held = common::hold_cells(&mut app, swarm, &[original_cell]);
+    app.update();
     let center = common::cell_world_center(original_cell);
     let defenders = [
         common::spawn_defender_at(&mut app, center + Vec2::new(-20.0, 0.0)),
@@ -317,11 +306,8 @@ fn authored_paint_edit_redistributes_the_full_unengaged_cohort_without_parking()
         );
     }
 
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        added_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    held.extend(&mut app, original_cell, added_cell);
+    app.update();
     app.update();
 
     let moving_to_added = defenders
@@ -335,7 +321,7 @@ fn authored_paint_edit_redistributes_the_full_unengaged_cohort_without_parking()
         .count();
     assert_eq!(
         moving_to_added, 1,
-        "adding a second Defend cell should immediately redistribute one of three Defenders",
+        "a second Held Cell should immediately draw one of three Defenders",
     );
 
     for _ in 0..180 {
@@ -379,32 +365,44 @@ fn authored_paint_edit_redistributes_the_full_unengaged_cohort_without_parking()
 }
 
 #[test]
-fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
+fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::GarrisonPost;
     for (defending_swarm, hostile_swarm) in [
         (SwarmId::PLAYER, SwarmId(11)),
         (SwarmId(11), SwarmId::PLAYER),
     ] {
-        let mut app = common::sim_app();
-        app.world_mut().spawn((Swarm {}, defending_swarm));
+        let mut app = common::sim_app_with_held_ground();
+        app.world_mut()
+            .resource_mut::<Tuning>()
+            .combat
+            .garrison_review_ticks = 1;
+        let owner = app.world_mut().spawn((Swarm {}, defending_swarm)).id();
         app.world_mut().spawn((Swarm {}, hostile_swarm));
-        let original_staging = IVec2::ZERO;
-        let current_staging = IVec2::Y;
-        let non_defend_territory = IVec2::new(2, 0);
-        let diagonal_halo = non_defend_territory + IVec2::ONE;
-        {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            grid.paint(original_staging, IntentKind::Defend, defending_swarm);
-            grid.paint(non_defend_territory, IntentKind::Gather, defending_swarm);
-        }
+        let original_post = IVec2::ZERO;
+        let current_post = IVec2::X;
+        let unclaimed_ground = IVec2::new(2, 0);
+        let diagonal_halo = unclaimed_ground + IVec2::ONE;
+        common::hold_cells(
+            &mut app,
+            owner,
+            &[original_post, current_post, unclaimed_ground],
+        );
+        common::claim_cells(&mut app, defending_swarm, [original_post]);
+        app.update();
         let defender =
-            common::spawn_defender_at(&mut app, common::cell_world_center(original_staging));
+            common::spawn_defender_at(&mut app, common::cell_world_center(original_post));
         app.world_mut()
             .entity_mut(defender)
             .insert(SwarmMember::new(defending_swarm));
         app.update();
+        let post = |app: &App| {
+            app.world()
+                .get::<GarrisonPost>(defender)
+                .map(|post| post.cell)
+        };
+        assert_eq!(post(&app), Some(original_post));
 
-        let target =
-            common::spawn_worker_at(&mut app, common::cell_world_center(non_defend_territory));
+        let target = common::spawn_worker_at(&mut app, common::cell_world_center(unclaimed_ground));
         app.world_mut()
             .entity_mut(target)
             .insert(SwarmMember::new(hostile_swarm));
@@ -424,7 +422,7 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
                 .get::<DefenderResponse>()
                 .map(|response| response.target),
             Some(target),
-            "{defending_swarm:?} should intercept a hostile on owned non-Defend territory",
+            "{defending_swarm:?} should intercept a hostile on held, unclaimed ground",
         );
         for _ in 0..12 {
             app.update();
@@ -437,9 +435,9 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
             .translation
             .truncate();
         assert!(
-            intercepting.distance(common::cell_world_center(non_defend_territory))
-                < before_intercept.distance(common::cell_world_center(non_defend_territory)),
-            "{defending_swarm:?} Defender should physically close on the non-Defend Threat",
+            intercepting.distance(common::cell_world_center(unclaimed_ground))
+                < before_intercept.distance(common::cell_world_center(unclaimed_ground)),
+            "{defending_swarm:?} Defender should physically close on the Threat",
         );
 
         app.world_mut()
@@ -449,8 +447,8 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
             .translation = common::cell_world_center(diagonal_halo).extend(0.0);
         {
             let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            grid.erase(original_staging, IntentKind::Defend, defending_swarm);
-            grid.paint(current_staging, IntentKind::Defend, defending_swarm);
+            grid.erase(original_post, IntentKind::Defend, defending_swarm);
+            grid.paint(current_post, IntentKind::Defend, defending_swarm);
         }
         app.update();
         assert_eq!(
@@ -460,6 +458,11 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
                 .map(|response| response.target),
             Some(target),
             "{defending_swarm:?} should retain its claim through the diagonal Pursuit Halo",
+        );
+        assert_eq!(
+            post(&app),
+            Some(current_post),
+            "{defending_swarm:?}: the review during the pursuit moves the post with the claim",
         );
 
         app.world_mut().despawn(target);
@@ -473,8 +476,8 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
             returning
                 .get::<DirectMovementComponent>()
                 .map(|movement| world_to_cell(movement.xy)),
-            Some(current_staging),
-            "{defending_swarm:?} should return to the staging layout painted during pursuit",
+            Some(current_post),
+            "{defending_swarm:?} should return to its post",
         );
         for _ in 0..180 {
             app.update();
@@ -487,156 +490,8 @@ fn authored_non_defend_pursuit_returns_to_current_staging_for_each_swarm() {
                 .translation
                 .truncate(),
         );
-        assert_eq!(returned_cell, current_staging);
+        assert_eq!(returned_cell, current_post);
     }
-}
-
-#[test]
-fn authored_charger_planning_and_maintenance_follow_defenders_in_radius() {
-    let mut app = common::sim_app_with_charge_planned();
-    app.add_plugins(MaintenancePlugin);
-    let charger_cell = IVec2::ZERO;
-    let center = common::cell_world_center(charger_cell);
-    let swarm = common::spawn_swarm_at(&mut app, center);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        charger_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
-    let defenders = common::spawn_uncovered_defenders(&mut app, center);
-    let builder = common::spawn_worker_at(&mut app, center + Vec2::X * 68.0);
-
-    for _ in 0..120 {
-        app.update();
-        if app
-            .world_mut()
-            .query::<&PlannedStructure>()
-            .iter(app.world())
-            .any(|plan| plan.kind == PlannedKind::Charger)
-        {
-            break;
-        }
-    }
-
-    let planned_charger = {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &PlannedStructure, &OwnerSwarm)>()
-            .iter(world)
-            .find_map(|(entity, planned, owner)| {
-                (planned.kind == PlannedKind::Charger && owner.0 == swarm).then_some(entity)
-            })
-            .expect("uncovered Defenders should create one owner-scoped Charger plan")
-    };
-
-    let plan_position = app
-        .world()
-        .entity(planned_charger)
-        .get::<Transform>()
-        .expect("planned Charger has a position")
-        .translation;
-    app.world_mut().entity_mut(builder).insert((
-        Transform::from_translation(plan_position),
-        PlannedStructureClaim {
-            cell: charger_cell,
-            target: planned_charger,
-        },
-        PlannedStructureProgress {
-            cell: charger_cell,
-            target: planned_charger,
-        },
-    ));
-
-    for _ in 0..(Tuning::default().construction.work_ticks as usize + 300) {
-        app.update();
-        if app.world().get::<Charger>(planned_charger).is_some() {
-            break;
-        }
-    }
-    assert!(
-        app.world()
-            .entity(planned_charger)
-            .get::<Charger>()
-            .is_some(),
-        "the authored Worker should complete the observed-need plan",
-    );
-    app.world_mut()
-        .entity_mut(planned_charger)
-        .get_mut::<Structure>()
-        .expect("completed Charger has shared condition")
-        .ticks_since_maintained = Tuning::default().maintenance.needs_threshold;
-    app.world_mut().despawn(builder);
-    let charger_position = app
-        .world()
-        .get::<Transform>(planned_charger)
-        .unwrap()
-        .translation
-        .truncate();
-    let service_worker = common::spawn_worker_at(&mut app, charger_position + Vec2::X * 144.0);
-
-    for _ in 0..80 {
-        app.update();
-        if app
-            .world()
-            .get::<MaintenanceAssignment>(service_worker)
-            .is_some()
-            || app
-                .world()
-                .get::<MaintenanceProgress>(service_worker)
-                .is_some()
-        {
-            break;
-        }
-    }
-
-    let worker = app.world().entity(service_worker);
-    let maintenance_target = worker
-        .get::<MaintenanceAssignment>()
-        .map(|assignment| assignment.target)
-        .or_else(|| {
-            worker
-                .get::<MaintenanceProgress>()
-                .map(|progress| progress.target)
-        });
-    assert_eq!(
-        maintenance_target,
-        Some(planned_charger),
-        "a Charger with Defenders in its radius should create observable Worker Maintenance",
-    );
-
-    for defender in defenders {
-        app.world_mut().despawn(defender);
-    }
-    app.world_mut().despawn(service_worker);
-    {
-        let mut charger_entity = app.world_mut().entity_mut(planned_charger);
-        let mut condition = charger_entity
-            .get_mut::<Structure>()
-            .expect("unattended Charger remains a structure");
-        condition.health = Tuning::default().construction.max_health;
-        condition.ticks_since_maintained = Tuning::default().maintenance.buffer_ticks
-            + Tuning::default().maintenance.degradation_interval_ticks
-            - 1;
-    }
-    let idle_worker = common::spawn_worker_at(&mut app, center);
-
-    app.update();
-
-    let idle_worker = app.world().entity(idle_worker);
-    assert!(
-        idle_worker.get::<MaintenanceAssignment>().is_none()
-            && idle_worker.get::<MaintenanceProgress>().is_none(),
-        "a Charger with no Defender in its radius should not consume Worker upkeep",
-    );
-    assert_eq!(
-        app.world()
-            .entity(planned_charger)
-            .get::<Structure>()
-            .expect("unattended Charger remains standing while degrading")
-            .health,
-        Tuning::default().construction.max_health - 1,
-        "unattended Charger should decay through shared condition rules",
-    );
 }
 
 fn live_defenders(world: &mut World, swarm: SwarmId) -> usize {
@@ -664,20 +519,6 @@ fn positions(world: &mut World) -> HashMap<Entity, Vec2> {
         .iter(world)
         .map(|(entity, transform)| (entity, transform.translation.truncate()))
         .collect()
-}
-
-fn assert_charge_bounds(world: &mut World) {
-    for (charge, kind) in world
-        .query_filtered::<(&Charge, &NanobotType), With<Nanobot>>()
-        .iter(world)
-    {
-        if *kind != NanobotType::Defender {
-            continue;
-        }
-        assert!(charge.current.is_finite());
-        assert!(charge.current >= 0.0);
-        assert!(charge.current <= charge.max);
-    }
 }
 
 fn participants_in_front(world: &mut World, cell: IVec2, swarm: SwarmId) -> usize {
@@ -708,17 +549,17 @@ fn assert_default_tick_state(
             );
         }
     }
-    assert_charge_bounds(world);
 
     current_positions
 }
 
 fn spawn_runtime_front() -> (App, IVec2) {
-    let mut app = common::sim_app_with_charge();
+    let mut app = common::sim_app_with_logistics();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
     app.add_plugins(PopulationDemandPlugin);
     app.add_plugins(CombatPlugin);
     app.add_plugins(SwarmEliminationPlugin);
+    app.add_plugins(PowerPlugin);
     app.add_systems(FixedLast, nanobot_death_cleanup_system);
 
     let player_swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(PLAYER_CELL));
@@ -752,12 +593,13 @@ fn spawn_runtime_front() -> (App, IVec2) {
             (member.0 == opponent_id && *kind == NanobotType::Defender).then_some(entity)
         })
         .collect::<Vec<_>>();
+    // The opponent's army stands in the player's front cell.
     for (index, entity) in opponent_defenders.into_iter().enumerate() {
         app.world_mut()
             .get_mut::<Transform>(entity)
             .unwrap()
             .translation
-            .x = 1792.;
+            .x = 1380.;
         app.world_mut()
             .get_mut::<Transform>(entity)
             .unwrap()
@@ -775,15 +617,13 @@ fn spawn_runtime_front() -> (App, IVec2) {
         .entity_mut(opponent_hauler)
         .insert(SwarmMember::new(opponent_id));
     let front = OPPONENT_DEFEND_CELL;
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(PLAYER_DEFEND_CELL, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(front, IntentKind::Defend, opponent_id);
-        grid.paint(front, IntentKind::Defend, SwarmId::PLAYER);
-    }
+    let held = [PLAYER_CELL, PLAYER_DEFEND_CELL, front];
+    common::hold_cells(&mut app, player_swarm, &held);
+    common::claim_cells(&mut app, SwarmId::PLAYER, held);
+    app.world_mut()
+        .resource_mut::<IntentGrid>()
+        .paint(front, IntentKind::Defend, opponent_id);
 
-    common::spawn_supplied_charger(&mut app, player_swarm, SwarmId::PLAYER, PLAYER_DEFEND_CELL);
-    common::spawn_supplied_charger(&mut app, opponent_swarm, opponent_id, front);
     {
         let ledger = &mut *app.world_mut().resource_mut::<ResourceLedger>();
         ledger.add_for(SwarmId::PLAYER, ResourceKind::Minerals, 60);
@@ -800,48 +640,11 @@ fn spawn_runtime_front() -> (App, IVec2) {
         common::cell_world_center(OPPONENT_CELL) - Vec2::new(160.0, 0.0),
     );
 
-    let mut player_defenders = {
-        let world = app.world_mut();
-        world
-            .query_filtered::<(Entity, &SwarmMember, &NanobotType), With<Nanobot>>()
-            .iter(world)
-            .filter_map(|(entity, member, kind)| {
-                (member.0 == SwarmId::PLAYER && *kind == NanobotType::Defender).then_some(entity)
-            })
-            .collect::<Vec<_>>()
-    };
-    player_defenders.sort_by_key(|entity| entity.to_bits());
-    for entity in player_defenders.into_iter().take(3) {
-        app.world_mut()
-            .entity_mut(entity)
-            .get_mut::<Charge>()
-            .unwrap()
-            .current = 0.5;
-    }
-    let mut opponent_defenders = {
-        let world = app.world_mut();
-        world
-            .query_filtered::<(Entity, &SwarmMember, &NanobotType), With<Nanobot>>()
-            .iter(world)
-            .filter_map(|(entity, member, kind)| {
-                (member.0 == opponent_id && *kind == NanobotType::Defender).then_some(entity)
-            })
-            .collect::<Vec<_>>()
-    };
-    opponent_defenders.sort_by_key(|entity| entity.to_bits());
-    for entity in opponent_defenders.into_iter().take(1) {
-        app.world_mut()
-            .entity_mut(entity)
-            .get_mut::<Charge>()
-            .unwrap()
-            .current = 0.5;
-    }
-
     (app, front)
 }
 
 #[test]
-fn default_front_has_readable_combat_with_radius_charging() {
+fn an_army_intruding_on_held_ground_meets_readable_combat() {
     let (mut app, front) = spawn_runtime_front();
     let initial_player_health = aggregate_defender_health(app.world_mut(), SwarmId::PLAYER);
     let initial_opponent_health = aggregate_defender_health(app.world_mut(), OPPONENT_SWARM);
@@ -865,7 +668,6 @@ fn default_front_has_readable_combat_with_radius_charging() {
             }
         }
         previous_positions = current_positions;
-        assert_charge_bounds(app.world_mut());
 
         let player_participants = participants_in_front(app.world_mut(), front, SwarmId::PLAYER);
         let opponent_participants = participants_in_front(app.world_mut(), front, OPPONENT_SWARM);

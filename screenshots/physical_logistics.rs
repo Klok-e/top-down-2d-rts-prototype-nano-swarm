@@ -154,7 +154,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     let source = spawn_stockpile(world, Vec2::new(-150.0, -35.0), 16, StockpileRole::Source);
     let sink = spawn_stockpile(world, Vec2::new(-50.0, -35.0), 12, StockpileRole::Sink);
     let facility = spawn_facility(world, Vec2::new(50.0, -35.0));
-    let charger = spawn_charger(world, Vec2::new(150.0, -35.0));
+    let station = spawn_station(world, Vec2::new(150.0, -35.0));
     let worker = spawn_cargo_bot(world, Vec2::new(-55.0, 70.0), NanobotType::Worker, 3);
     let hauler = spawn_cargo_bot(world, Vec2::new(55.0, 70.0), NanobotType::Hauler, 12);
     let owner = player_swarm(world);
@@ -172,7 +172,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     });
     world.spawn(LogisticsReservation {
         source: sink,
-        destination: charger,
+        destination: station,
         kind: ResourceKind::Minerals,
         amount: 8,
         source_remaining: 8,
@@ -185,7 +185,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
             (source, StructureOverlayKind::Stockpile),
             (sink, StructureOverlayKind::Stockpile),
             (facility, StructureOverlayKind::Facility),
-            (charger, StructureOverlayKind::PowerStation),
+            (station, StructureOverlayKind::PowerStation),
             (worker, StructureOverlayKind::Worker),
             (hauler, StructureOverlayKind::Hauler),
         ],
@@ -237,8 +237,8 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
         .id()
 }
 
-fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
-    let charger = PowerStation {
+fn spawn_station(world: &mut World, pos: Vec2) -> Entity {
+    let station = PowerStation {
         amount: 5,
         capacity: 20,
         ..PowerStation::with_tuning(
@@ -247,7 +247,7 @@ fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
     };
     world
         .spawn((
-            charger,
+            station,
             Sprite {
                 color: Color::srgb(0.42, 0.18, 0.55),
                 custom_size: Some(Vec2::splat(58.0)),
@@ -358,15 +358,13 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
         clear_intent(ctx.world);
         let scene = spawn_restart_scene(ctx.world);
         ctx.world.insert_resource(scene);
-    }
-    if ctx.frame <= 2 {
-        return TestFlow::Continue;
-    }
-    if ctx.frame == 3 {
+        // The claims ask for the Defenders the facility produces.
         let mut grid = ctx.world.resource_mut::<IntentGrid>();
         for x in -2..=2 {
             grid.paint(IVec2::new(x, 2), IntentKind::Defend, SwarmId::PLAYER);
         }
+    }
+    if ctx.frame <= 3 {
         return TestFlow::Continue;
     }
 
