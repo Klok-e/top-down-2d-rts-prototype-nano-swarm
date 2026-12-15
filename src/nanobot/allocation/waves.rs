@@ -120,15 +120,12 @@ pub fn ready_count(target: u32, ready_fraction: f32) -> u32 {
 /// What a Wave for a contested Objective asks of the Reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaveNeeds {
-    /// The Reserve target: the Wave target, or the odds if greater, at most
-    /// `wave_cap`.
+    /// The Reserve target: the Wave target, or the odds if greater, however
+    /// far past `wave_cap`.
     pub reserve: u32,
     /// The gathered count that sets a new Wave out: the ready count of the
     /// Wave target, or the odds if greater.
     pub ready: u32,
-    /// Whether the Reserve can reach `ready`: the odds need no more than
-    /// `wave_cap`.
-    pub reachable: bool,
 }
 
 impl WaveNeeds {
@@ -139,9 +136,8 @@ impl WaveNeeds {
         let combat = &tuning.combat;
         let odds = (hostile_defenders as f32 * combat.wave_odds).ceil() as u32;
         Self {
-            reserve: wave_target.max(odds).min(combat.wave_cap),
+            reserve: wave_target.max(odds),
             ready: ready_count(wave_target, combat.wave_ready_fraction).max(odds),
-            reachable: odds <= combat.wave_cap,
         }
     }
 
@@ -375,9 +371,7 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                // An attack whose odds need more than wave_cap waits.
-                let needs = WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning);
-                needs.reachable.then_some(needs.ready)
+                Some(WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).ready)
             }
             None => None,
         });
