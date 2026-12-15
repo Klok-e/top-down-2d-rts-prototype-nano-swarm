@@ -38,7 +38,7 @@ pub const DIM_CORE_BRIGHTNESS: f32 = 0.3;
 /// From middle zoom: how far a buffed core is lightened toward white, and
 /// the swarm-colour brightness of a core without the buff.
 pub const MID_BUFFED_CORE_WHITENESS: f32 = 0.6;
-pub const MID_DIM_CORE_BRIGHTNESS: f32 = 0.1;
+pub const MID_DIM_CORE_BRIGHTNESS: f32 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CombatIndicatorKind {
