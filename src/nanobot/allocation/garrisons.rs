@@ -242,10 +242,12 @@ pub(crate) fn review_posts(
                 .iter()
                 .copied()
                 .filter(|cell| garrisons[cell].len() > first.floor)
+                // The nearest Garrisons give first, so the Reserve gathers
+                // in moments rather than walking in from far along a line.
                 .min_by_key(|cell| {
                     (
-                        std::cmp::Reverse(garrisons[cell].len()),
                         bevy::math::FloatOrd(get_world_from_zone(*cell).distance_squared(muster)),
+                        std::cmp::Reverse(garrisons[cell].len()),
                         cell.y,
                         cell.x,
                     )
@@ -692,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_reserve_takes_from_the_fullest_garrison_nearest_the_muster_cell_down_to_the_floor() {
+    fn a_short_reserve_takes_from_the_garrisons_nearest_the_muster_cell_down_to_the_floor() {
         let owed = [IVec2::new(0, 1), IVec2::new(1, 1), IVec2::new(2, 1)];
         let muster = IVec2::new(2, 1);
         let defenders = posted(&owed, &[4, 2, 3]);
@@ -703,9 +705,9 @@ mod tests {
             draw: true,
         };
         let posts = review_posts(&owed, &defenders, 4, Some(first(1)));
-        // 4,2,3 -> 3,2,3 -> 3,2,2 (a tie, nearer the Muster Cell) -> 2,2,2
-        // -> 2,2,1 (a three-way tie, nearer the Muster Cell).
-        assert_eq!(counts(&owed, &posts), [2, 2, 1]);
+        // The Muster Cell's own Garrison down to the floor, 4,2,3 -> 4,2,1,
+        // then the next nearest, 4,1,1, then the farthest, 3,1,1.
+        assert_eq!(counts(&owed, &posts), [3, 1, 1]);
         assert_eq!(posts.iter().filter(|post| post.is_none()).count(), 4);
         let posts = review_posts(&owed, &defenders, 4, Some(first(2)));
         assert_eq!(

@@ -817,13 +817,18 @@ fn until_contested(app: &mut App, contested: bool, ticks: usize) {
 #[test]
 fn a_contested_objective_that_turns_clear_keeps_the_defenders_drawn_for_it() {
     let Scene { mut app, enemy, .. } = scene(&[], &[OBJECTIVE]);
-    tuning(&mut app).combat.wave_min = 4;
+    {
+        let mut tuning = tuning(&mut app);
+        tuning.combat.wave_min = 4;
+        // No Wave sets out with the three drawn into the Muster Cell.
+        tuning.combat.wave_ready_fraction = 1.0;
+    }
     let intruder =
         common::spawn_stationary_defender_at(&mut app, common::cell_world_center(OBJECTIVE), enemy);
     until_contested(&mut app, true, 600);
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [3, 3, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 3, 1]);
     assert_eq!(reserve(&mut app).len(), 4);
 
     app.world_mut().despawn(intruder);
@@ -836,7 +841,7 @@ fn a_contested_objective_that_turns_clear_keeps_the_defenders_drawn_for_it() {
     );
     assert_eq!(
         garrison_counts(&mut app),
-        [3, 3, 2],
+        [4, 3, 1],
         "a clear Objective returns nothing to the Garrisons"
     );
     assert_eq!(reserve(&mut app).len(), 4);
@@ -1199,7 +1204,7 @@ fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_w
     // The Reserve draws its six from the Garrisons.
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 1, 1]);
     assert_eq!(reserve(&mut app).len(), 6);
 
     hostiles_in(&mut app, enemy, OBJECTIVE, 44);
@@ -1312,7 +1317,7 @@ fn a_reserve_the_odds_drew_keeps_its_defenders_while_the_objective_is_clear() {
     let hostiles = hostiles_in(&mut app, enemy, OBJECTIVE, 4);
     garrisons(&mut app, [4, 4, 4], true);
     advance(&mut app, 2);
-    assert_eq!(garrison_counts(&mut app), [2, 2, 2]);
+    assert_eq!(garrison_counts(&mut app), [4, 1, 1]);
     let drawn = posts(&mut app);
     for hostile in hostiles {
         app.world_mut().despawn(hostile);
