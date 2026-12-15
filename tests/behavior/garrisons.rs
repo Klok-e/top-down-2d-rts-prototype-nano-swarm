@@ -438,3 +438,80 @@ fn the_reserve_gathers_in_the_muster_cell_of_the_objective() {
         assert!(is_gathered(Some(found), None, false, position));
     }
 }
+
+#[test]
+fn a_cut_off_cell_that_is_claimed_and_held_keeps_its_garrison_and_its_demand() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{HeldCell, HeldGround};
+
+    let mut app = common::sim_app_with_held_ground();
+    app.add_plugins(PopulationDemandPlugin);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.combat.garrison_review_ticks = 1;
+        tuning.combat.garrison_size = 1;
+    }
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let mut held = common::hold_cells(&mut app, swarm, &[WEST, MIDDLE, EAST]);
+    // MIDDLE is held but not claimed, so releasing it changes no Garrison.
+    common::claim_cells(&mut app, SwarmId::PLAYER, [WEST, EAST]);
+    app.update();
+    let defenders = defenders_in(&mut app, WEST, 2);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(posted_to(&app, &defenders, EAST), 1);
+    let defender_demand = |app: &App| {
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
+    };
+    let demand = defender_demand(&app);
+    assert_eq!(
+        demand, 2,
+        "a Garrison of one for each claimed and held cell"
+    );
+
+    held.release(&mut app, MIDDLE);
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<HeldGround>().cell(EAST),
+        Some(HeldCell {
+            holder: SwarmId::PLAYER,
+            cut_off: true,
+        })
+    );
+    assert_eq!(
+        posted_to(&app, &defenders, EAST),
+        1,
+        "the cut-off cell keeps its Garrison through later reviews"
+    );
+    assert_eq!(defender_demand(&app), demand, "and is still owed it");
+}
+
+#[test]
+fn a_dead_defender_leaves_a_vacancy_the_next_review_fills_from_the_reserve() {
+    let mut app = garrison_app(&[WEST], &[WEST], 1);
+    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
+    let defenders = defenders_in(&mut app, WEST, garrison_size + 1);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(posted_to(&app, &defenders, WEST), garrison_size);
+    let (posted, reserve): (Vec<Entity>, Vec<Entity>) = defenders
+        .iter()
+        .partition(|defender| post(&app, **defender).is_some());
+    assert_eq!(reserve.len(), 1);
+
+    app.world_mut()
+        .get_mut::<Health>(posted[0])
+        .unwrap()
+        .current = 0;
+    app.update();
+    assert_eq!(
+        post(&app, reserve[0]),
+        Some(WEST),
+        "the Reserve Defender takes the fallen Defender's post"
+    );
+}
