@@ -22,8 +22,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{MatchOutcome, SwarmId},
     reachability::SwarmReachabilityMap,
     scenario::{
-        OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_LINK_CELL,
-        PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL, PLAYER_LINK_CELL, cell_origin,
+        OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, PLAYER_BUILD_FLANK_CELL,
+        PLAYER_CELL, PLAYER_DEPOSIT_CELL, cell_origin,
     },
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
@@ -34,6 +34,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     tuning::{Tuning, TuningStore},
 };
+
+#[path = "../common/mod.rs"]
+mod common;
+
+use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
 
 const OPPONENT: SwarmId = SwarmId(1);
 
@@ -365,8 +370,8 @@ fn expected(names: &[String], encoded: &[&str], offset: u8) -> Vec<u8> {
 
 #[test]
 fn a_model_naming_a_retired_input_loads_and_reads_zeros_there() {
-    // The fixture and the released policy were made while the game still
-    // encoded the Charger and Charge inputs, which it has retired since.
+    // The fixture and the released policy name the Charger and Charge
+    // inputs, which the game does not encode.
     let retired = |names: &[String], retired: &[&str]| {
         names
             .iter()
