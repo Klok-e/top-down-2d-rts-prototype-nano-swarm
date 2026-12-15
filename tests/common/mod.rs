@@ -1,14 +1,10 @@
-//! Shared test helpers for the deterministic simulation test seams
-//! introduced by issue #17.
+//! Shared test helpers for the deterministic simulation test seams.
 //!
 //! Every behavior/playtest integration file in this crate starts from a tiny
-//! Bevy `App` assembled from the same handful of resources and systems. Before
-//! this module landed that setup was duplicated across eleven files, and the
-//! per-file `build_app` functions drifted apart in subtle ways (different grid
-//! sizes, missing `ResourceLedger`, different `Tuning`).
+//! Bevy `App` assembled from the same handful of resources and systems, so
+//! that their grid sizes, ledgers and tuning agree.
 //!
-//! The helpers here are the canonical seams for future behaviour
-//! tests:
+//! The helpers here are the canonical seams for behaviour tests:
 //!
 //! - [`sim_app`] and the `sim_app_with_*` builders start the same
 //!   minimal Bevy `App`: `bevy::time::TimePlugin`, a default
@@ -60,6 +56,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     structure_sprites::StructureSprites,
     tactical_overlay::TacticalOverlayPlugin,
 };
+
+/// The Standard map's link cells, which its layout chooses: each swarm's
+/// starting Filaments run through one from the home cell to the home
+/// deposit's cell.
+pub const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
+pub const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
 
 /// Default `IntentGrid` size for behaviour tests. The starter
 /// map is 8 cells per side, which covers a 4096x4096 world
@@ -208,20 +210,18 @@ pub fn sim_app_with_gather_haul() -> App {
     app
 }
 
-/// `sim_app` + gather. After issue #29 the legacy `BuildPlugin`
-/// is no longer registered, so this helper is just an alias for
-/// [`sim_app_with_gather`]. It stays as a named entry point so
-/// the maintenance test fixtures keep a stable "this app includes
-/// the gather chain" seam as the test list evolves.
+/// `sim_app` + gather: the game registers no `BuildPlugin`, so this is
+/// [`sim_app_with_gather`] under the name the maintenance test fixtures use
+/// for "this app includes the gather chain".
 pub fn sim_app_with_build() -> App {
     sim_app_with_gather()
 }
 
-/// `sim_app` + gather + planned structure. The issue #29
+/// `sim_app` + gather + planned structure. The Build paint
 /// regression tests use this builder to verify that Build paint
-/// routes through `PlannedStructurePlugin` without any legacy
+/// routes through `PlannedStructurePlugin` without any
 /// `BuildSite` auto-spawn path running. The helper intentionally
-/// does NOT include the legacy `BuildPlugin`; the regression
+/// does NOT include `BuildPlugin`; the regression
 /// suite asserts the planned-structure path is the only one
 /// that produces a structure.
 pub fn sim_app_with_build_planned() -> App {
@@ -475,10 +475,9 @@ pub fn spawn_swarm_with_nanobots(
 }
 
 /// Spawn a Worker nanobot at `world_pos` with an idle commitment,
-/// zero velocity, and a fresh `Health` component. Matches the
-/// gather and build worker fixtures in the existing tests; future
-/// tests that need additional components should call this helper
-/// and then `entity_mut(...).insert(...)`.
+/// zero velocity, and a fresh `Health` component. A test that needs
+/// additional components calls this helper and then
+/// `entity_mut(...).insert(...)`.
 ///
 /// The worker is tagged as a member of the player swarm so the
 /// per-swarm intent filter passes for any player-painted cell.

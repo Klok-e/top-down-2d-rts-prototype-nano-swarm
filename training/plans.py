@@ -15,7 +15,7 @@ SIDE = 29
 CELLS = SIDE * SIDE
 GATHER, BUILD, DEFEND = 0, 1, 2
 EDIT_PLANES = ("OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor")
-# A player paints at a finite pace; the paced scripted controller made four edits per decision.
+# A player paints at a finite pace: a plan makes at most four edits per decision.
 EDITS_PER_DECISION = 4
 EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
 

@@ -36,13 +36,9 @@ pub(crate) use map::{clamp_to_map, map_bounds, map_floor_mesh, rock_surface_mesh
 
 pub const PLAYER_CELL: IVec2 = IVec2::new(0, 0);
 pub const PLAYER_BUILD_FLANK_CELL: IVec2 = IVec2::new(0, 1);
-/// The Standard player's link cell: its starting Filaments run through it
-/// from the home cell to the home deposit's cell.
-pub const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
 pub const PLAYER_DEPOSIT_CELL: IVec2 = IVec2::new(-1, -1);
 pub const OPPONENT_CELL: IVec2 = IVec2::new(24, 24);
 pub const OPPONENT_BUILD_FLANK_CELL: IVec2 = IVec2::new(24, 23);
-pub const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
 pub const OPPONENT_DEPOSIT_CELL: IVec2 = IVec2::new(25, 25);
 pub const NEUTRAL_DEPOSIT_CELLS: [IVec2; 4] = [
     IVec2::new(0, 7),
@@ -616,6 +612,12 @@ mod tests {
 
     use super::*;
     use crate::navigation::Obstacle;
+
+    /// The Standard map's link cells, which its layout chooses: each swarm's
+    /// starting Filaments run through one from the home cell to the home
+    /// deposit's cell.
+    const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
+    const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
 
     fn default_reachability(
         grid: &IntentGrid,

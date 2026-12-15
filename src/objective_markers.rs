@@ -83,42 +83,34 @@ impl Plugin for ObjectiveMarkerLayerPlugin {
 }
 
 /// Marker slots spawned at startup: an Objective and a Muster Cell for each
-/// of two swarms. More are spawned only for more swarms.
+/// of the two swarms a scenario has. Markers beyond them are not drawn, and
+/// an error is logged.
 const SLOTS: usize = 4;
 
 /// An entity that draws a marker while it carries an [`ObjectiveMarker`].
-/// Slots are reused rather than spawned during a match, so that markers never
-/// change which entities the simulation's Nanobots and structures get.
+/// Slots are spawned only at startup, so that markers never change which
+/// entities the simulation's Nanobots and structures get.
 #[derive(Component)]
 struct MarkerSlot;
-
-/// The quad every marker is drawn on.
-#[derive(Resource)]
-struct MarkerMesh(Handle<Mesh>);
-
-fn marker_slot(mesh: &MarkerMesh, materials: &mut Assets<ObjectiveMarkerMaterial>) -> impl Bundle {
-    (
-        Name::new("Objective marker"),
-        MarkerSlot,
-        Mesh2d(mesh.0.clone()),
-        MeshMaterial2d(materials.add(ObjectiveMarkerMaterial {
-            params: MarkerParams::default(),
-        })),
-        Transform::default(),
-        Visibility::Hidden,
-    )
-}
 
 fn spawn_marker_slots(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ObjectiveMarkerMaterial>>,
 ) {
-    let mesh = MarkerMesh(meshes.add(Rectangle::new(1.0, 1.0)));
+    let mesh = meshes.add(Rectangle::new(1.0, 1.0));
     for _ in 0..SLOTS {
-        commands.spawn(marker_slot(&mesh, &mut materials));
+        commands.spawn((
+            Name::new("Objective marker"),
+            MarkerSlot,
+            Mesh2d(mesh.clone()),
+            MeshMaterial2d(materials.add(ObjectiveMarkerMaterial {
+                params: MarkerParams::default(),
+            })),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
     }
-    commands.insert_resource(mesh);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -232,7 +224,7 @@ fn update_objective_markers(
         With<MarkerSlot>,
     >,
     mut materials: ResMut<Assets<ObjectiveMarkerMaterial>>,
-    mesh: Res<MarkerMesh>,
+    mut overflow_reported: Local<bool>,
 ) {
     let viewer = rules.map_or(Some(SwarmId::PLAYER), |rules| rules.player_swarm);
     let wanted = objectives.map_or_else(Vec::new, |objectives| {
@@ -259,11 +251,15 @@ fn update_objective_markers(
 
     let mut free = slots.iter().map(|(entity, ..)| entity).collect::<Vec<_>>();
     free.sort_unstable();
-    for (index, (marker, toward)) in wanted.iter().copied().enumerate() {
-        let Some(&entity) = free.get(index) else {
-            commands.spawn(marker_slot(&mesh, &mut materials));
-            continue;
-        };
+    if wanted.len() > free.len() && !*overflow_reported {
+        error!(
+            "{} Objective markers wanted but only {} slots: the rest are not drawn",
+            wanted.len(),
+            free.len()
+        );
+        *overflow_reported = true;
+    }
+    for (&(marker, toward), &entity) in wanted.iter().zip(&free) {
         let (_, current, mut transform, mut visibility, material) =
             slots.get_mut(entity).expect("a free slot");
         if current != Some(&marker) {

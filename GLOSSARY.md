@@ -228,7 +228,7 @@ A specialization of nanobot with different capabilities or efficiency. The playe
 _Avoid_: Class, role, group role
 
 **Worker**:
-A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed. Upkeep comes before growth: a Worker goes to a Planned Structure only while its swarm has no structure due for Maintenance that lacks a Worker and no gathering it could take up to its Gather Quota. Work no Worker can take holds none back, so a swarm with no Source Stockpile yet, or with every Work Position taken, builds. Each Planned Structure a Worker can work on now asks for one Worker, however much work it has left.
+A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed. Upkeep comes before growth: a Worker goes to a Planned Structure only while its swarm has no structure due for Maintenance that lacks a Worker and no gathering it could take up to the smaller of its Gather Quota and all its Workers but one, so with a plan to work on, one Worker always builds. Work no Worker can take holds none back, so a swarm with no Source Stockpile yet, or with every Work Position taken, builds. Each Planned Structure a Worker can work on now asks for one Worker, however much work it has left.
 _Avoid_: Harvester, builder, gatherer
 
 **Hauler**:
