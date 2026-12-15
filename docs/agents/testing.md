@@ -19,9 +19,10 @@ Run one focused test while developing:
 cargo test <test_name>
 ```
 
-Run the behavior or playtest integration target:
+Run one file of the behavior or playtest integration target, or the whole target:
 
 ```bash
+cargo test --test behavior <file_stem>::
 cargo test --test behavior
 cargo test --test playtest
 ```
@@ -34,22 +35,22 @@ cargo test --test screenshots -- --ignored smoke     # filter by name
 cargo test --test screenshots -- --list             # list
 ```
 
-During gameplay iteration, run the affected behavior tests, playtests, and named screenshot cases. Use rendered self-play for acceptance that depends on combat or survival in the player runtime.
+Use rendered self-play for acceptance that depends on combat or survival in the player runtime.
 
 Design each automated test or unattended verification scenario to finish within five minutes of wall-clock execution. If one takes longer, shorten its setup or scenario while preserving the behavior it checks. This applies to scripts that drive the agent control interface unattended.
 
 For checks that need longer observation, [drive the game interactively over the agent control interface](agent-control.md#client). Inspect state, counters, or screenshots between steps. The agent decides when it has enough evidence and sends `shutdown`.
 
-Once focused checks and gameplay review pass, run the following handoff checks on the reviewed gameplay revision:
+Before handoff, format and lint the final code:
 
 ```bash
 cargo fmt
 cargo clippy --all-targets -- -D warnings
-cargo test
-cargo test --test screenshots -- --ignored
 ```
 
-`cargo test` runs unit tests, behavior tests, and headless scripted playtests.
+A change to shared helpers in `tests/common/`, plugin wiring, schedule order, or a tuning value most scenarios read affects most of a suite: run that suite whole, with `cargo test` (unit tests, behavior tests, and headless scripted playtests) or `cargo test --test screenshots -- --ignored`.
+
+List each check in the handoff with its result and the commit it ran on.
 
 ## No-window policy
 
@@ -174,7 +175,7 @@ For a real-process playtest, launch `cargo run -- --headless` with a private `XD
 
 ### Screenshot evidence
 
-For any change, the agent must produce screenshot evidence in addition to deterministic ECS assertions: render the full game app into an offscreen image, capture a frame, read the image back, and describe the visual facts that satisfy the acceptance criteria. The screenshot exists to force the agent to look at the rendered result — deterministic assertions do not catch rendering, UI, camera, or scene-setup breakage, and "cargo test passed" alone is not sufficient evidence.
+For a change to rendering, shaders, UI, camera, scene setup, or startup wiring, or one whose acceptance criteria describe how something looks, the agent must produce screenshot evidence in addition to deterministic ECS assertions: render the full game app into an offscreen image, capture a frame, read the image back, and describe the visual facts that satisfy the acceptance criteria. The screenshot exists to force the agent to look at the rendered result — deterministic assertions do not catch rendering, UI, camera, or scene-setup breakage, and "cargo test passed" alone is not sufficient evidence.
 
 Offscreen tests live in `screenshots/`, a `harness = false` cargo target driven by `libtest-mimic`. They are marked ignored so the default `cargo test` skips GPU rendering (`test foo ... ignored`); run them with `cargo test --test screenshots -- --ignored` (filter: `-- --ignored <name>`). The harness creates no desktop window or compositor connection.
 

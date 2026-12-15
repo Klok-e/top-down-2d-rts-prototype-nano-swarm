@@ -17,6 +17,8 @@ Both logs may be edited during a review, investigation, or any other read-only t
 ## Change Verification
 
 - Review the diff for correctness and code quality.
+- Run only the affected checks: the tests, screenshot cases, and game runs whose result the change could alter.
+- Verify once: a check or review that passed stays valid, whoever ran it, until a later change could alter its result. After a fix, cover only what the fix affects; after a merge, only what both sides' changes affect.
 
 ## Temporary files
 
