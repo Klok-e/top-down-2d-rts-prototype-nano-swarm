@@ -47,3 +47,16 @@ This replaces in part ADR 0063 (the Root, the Power Network as the test of live,
 ## Consequences
 
 Live ground is recomputed every fixed tick by a union of the swarm's claimed and held cells, in place of a union over power networks, and published in one place. `power.rs` (601 lines), most of `power_planning.rs` (1,177 lines; the planning of Filament growth stays) and the Root's code in `held_ground.rs` are removed or reduced. 43 test files that mention power and 27 that mention a Root are rewritten, as are 12 that mention elimination.
+
+## Measured
+
+A headless Standard match, with the Expand plan playing the Opponent Swarm through `--outside-opponent` and the player's swarm left idle, run unbounded to ten simulated minutes in 160 s of wall-clock time on the debug build, with the statistics recorder switched on for the run. Swarm 0 is the idle player, swarm 1 the Opponent Swarm. Minerals gathered per second are the average of the minute before the mark.
+
+| Swarm | Minute | Held Cells | Live cells | Workers / Haulers / Defenders | Production Facilities | Minerals gathered per second |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 5 | 4 | 4 | 4 / 3 / 16 | 1 | 2.00 |
+| 1 | 5 | 41 | 41 | 13 / 6 / 50 | 1 | 2.27 |
+| 0 | 10 | 4 | 4 | 4 / 3 / 16 | 1 | 0.00 |
+| 1 | 10 | 50 | 50 | 14 / 9 / 85 | 1 | 1.13 |
+
+Nobody was eliminated, and no ground was cut off or withered. The idle player stops gathering after minute 4 with 520 minerals unspent and its demand met. The Expand plan holds 41 cells with 339 Filaments at minute 5 and 50 cells with 415 at minute 10 and builds no second Production Facility.
