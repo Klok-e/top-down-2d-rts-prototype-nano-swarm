@@ -21,7 +21,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::match_banner::MatchBannerRoot,
 };
 
-use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities, hold_cell};
 
 #[derive(Resource)]
 struct FillIndicatorTargets {
@@ -30,6 +30,20 @@ struct FillIndicatorTargets {
 }
 
 pub fn fill_indicators(ctx: &mut TestContext) -> TestFlow {
+    if ctx.frame == 0 {
+        let player = ctx
+            .world
+            .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+            .iter(ctx.world)
+            .find(|(_, id)| id.is_player())
+            .unwrap()
+            .0;
+        hold_cell(ctx.world, player, IVec2::ONE);
+        return TestFlow::Continue;
+    }
+    if ctx.frame < 2 {
+        return TestFlow::Continue;
+    }
     if ctx.frame == 2 {
         focus_camera(ctx.world);
         clear_nanobots_and_sprite_entities(ctx.world);
@@ -127,7 +141,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
         world,
         planned,
         StructureVisual::planned(PlannedKind::ProductionFacility),
-        opponent,
+        player,
     );
     insert_fixture_art(
         world,

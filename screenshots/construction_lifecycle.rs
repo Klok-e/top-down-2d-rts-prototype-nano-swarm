@@ -1,5 +1,7 @@
 //! Full-app clearing and cancellation presentation, driven by simulation ticks.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities, hold_cell,
+};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::structure_overlay::CancelledPlanVisual;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -63,6 +65,7 @@ fn prepare(world: &mut World, cancel: bool) {
         .iter(world)
         .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
         .expect("full app must retain the player swarm");
+    hold_cell(world, owner, IVec2::ZERO);
     let plan = world
         .spawn((
             PlannedStructure::new(kind, IVec2::ZERO),

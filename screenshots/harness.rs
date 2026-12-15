@@ -18,11 +18,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Nanobot, NanobotVisual, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
-        footprint_intent_cells,
+        Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, PowerStation, ProductionFacility, Root,
+        Structure, StructureKind, SwarmId, footprint_intent_cells, nav_cell_center,
     },
-    navigation::Obstacle,
+    navigation::{CELL_WIDTH, Obstacle},
     resources::StockpileRole,
+    tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
@@ -135,6 +136,24 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
                 .is_some_and(|placement| placement.has_owned(intent, swarm))
         );
     }
+}
+
+/// Hold `cell` as live ground for `owner` with a Root in a navigation cell
+/// inside it, without visible artwork or a StructureOverlay bar.
+pub fn hold_cell(world: &mut World, owner: Entity, cell: IVec2) {
+    let corner = (cell.as_vec2() * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE
+        / CELL_WIDTH)
+        .ceil()
+        .as_ivec2();
+    let nav = corner + IVec2::ONE;
+    let tuning = world.resource::<Tuning>().clone();
+    world.spawn((
+        Root,
+        PowerStation::full(&tuning),
+        Structure::with_tuning(StructureKind::Root, &tuning),
+        OwnerSwarm(owner),
+        PlannedKind::PowerStation.footprint_transform(nav_cell_center(nav).extend(0.0)),
+    ));
 }
 
 /// Check after a simulation update has reconciled the fixture's paint.

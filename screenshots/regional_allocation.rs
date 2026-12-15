@@ -19,7 +19,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{
     TestContext, TestFlow, assert_logistics_operational, clear_intent,
-    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+    clear_nanobots_and_sprite_entities, hold_cell, paint_logistics_footprint,
 };
 
 #[derive(Component)]
@@ -135,6 +135,7 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
             .unwrap();
         clear_intent(world);
+        hold_cell(world, owner, CELL);
         for (mut projection, mut zoom) in world
             .query::<(&mut Projection, &mut CameraZoom2d)>()
             .iter_mut(world)
