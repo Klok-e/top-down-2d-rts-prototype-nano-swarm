@@ -410,6 +410,7 @@ const STEPS: [(IVec2, u32); 4] = [
 fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
     const MEMBER: u8 = 1;
     const TRUNK: u8 = 2;
+    const OPERATING: u8 = 4;
     let mut words = vec![0u32; rect.len()];
     // Each member cell's swarm, as an index into `swarms` plus one.
     let mut swarms = Vec::<SwarmId>::new();
@@ -430,13 +431,13 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
             MemberKind::Root => (true, member.operational, true),
             MemberKind::Other => (false, false, false),
         };
-        let carries = if member.operational { MEMBER } else { 0 };
+        let operating = if member.operational { OPERATING } else { 0 };
         for &cell in &member.cells {
             let Some(index) = rect.index(cell) else {
                 continue;
             };
             swarm_of[index] = slot;
-            kind_of[index] = carries | if trunk { TRUNK } else { 0 };
+            kind_of[index] = MEMBER | operating | if trunk { TRUNK } else { 0 };
             if root {
                 roots.push(index);
             }
@@ -458,24 +459,16 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
         }
     }
 
-    // Path length from the Root through every operating member, and from the
-    // first cell of any part that the Root does not reach.
+    // Path length from the Root through operating members, which carry its
+    // light as they carry its Power Network. Trunks it does not reach count on
+    // through every member, from the nearest reached cell or else from the
+    // first cell of their part, so that their threads still follow them.
     let mut depth = vec![u32::MAX; rect.len()];
-    roots.sort_unstable();
-    let starts = roots
-        .into_iter()
-        .chain((0..rect.len()).filter(|&index| kind_of[index] & TRUNK != 0));
-    let mut queue = VecDeque::new();
-    for start in starts {
-        if depth[start] != u32::MAX {
-            continue;
-        }
-        depth[start] = 0;
-        queue.push_back(start);
+    let spread = |queue: &mut VecDeque<usize>, depth: &mut [u32], through: u8| {
         while let Some(index) = queue.pop_front() {
             for (step, _) in STEPS {
                 if let Some(next) = neighbour(index, step)
-                    && kind_of[next] & MEMBER != 0
+                    && kind_of[next] & through != 0
                     && swarm_of[next] == swarm_of[index]
                     && depth[next] == u32::MAX
                 {
@@ -483,6 +476,28 @@ fn trunks(rect: GridRect, members: &[Member]) -> Vec<u32> {
                     queue.push_back(next);
                 }
             }
+        }
+    };
+    let mut queue = VecDeque::new();
+    roots.sort_unstable();
+    for root in roots {
+        if depth[root] == u32::MAX {
+            depth[root] = 0;
+            queue.push_back(root);
+            spread(&mut queue, &mut depth, OPERATING);
+        }
+    }
+    let mut reached = (0..rect.len())
+        .filter(|&index| depth[index] != u32::MAX)
+        .collect::<Vec<_>>();
+    reached.sort_by_key(|&index| depth[index]);
+    queue.extend(reached);
+    spread(&mut queue, &mut depth, MEMBER);
+    for start in (0..rect.len()).filter(|&index| kind_of[index] & TRUNK != 0) {
+        if depth[start] == u32::MAX {
+            depth[start] = 0;
+            queue.push_back(start);
+            spread(&mut queue, &mut depth, MEMBER);
         }
     }
     for (word, &steps) in words.iter_mut().zip(&depth) {
@@ -729,37 +744,60 @@ mod tests {
 
     #[test]
     fn the_path_from_the_root_crosses_operating_members_alone() {
-        let station = |x, operational| Member {
+        let station = |operational| Member {
             swarm: SwarmId::PLAYER,
             kind: MemberKind::Other,
             operational,
-            cells: vec![IVec2::new(x, 0)],
+            cells: vec![IVec2::new(2, 0)],
         };
+        // From the Root east across a station to (3, 0), and around it.
         let mut members = vec![
             Member {
                 swarm: SwarmId::PLAYER,
                 kind: MemberKind::Root,
                 operational: true,
-                cells: vec![IVec2::new(0, 0)],
+                cells: vec![IVec2::ZERO],
             },
-            filament(SwarmId::PLAYER, 1, 0, true),
-            station(2, true),
-            filament(SwarmId::PLAYER, 3, 0, true),
+            station(true),
         ];
-        let field = GrowthField::build(map(), &GroundHistory::default(), &members);
-        assert_eq!(field.trunk_at(IVec2::new(3, 0)).unwrap().depth, 3);
+        members.extend(
+            [(1, 0), (3, 0), (1, 1), (1, 2), (2, 2), (3, 2), (3, 1)]
+                .map(|(x, y)| filament(SwarmId::PLAYER, x, y, true)),
+        );
+        let depth = |members: &[Member], x, y| {
+            GrowthField::build(map(), &GroundHistory::default(), members)
+                .trunk_at(IVec2::new(x, y))
+                .unwrap()
+                .depth
+        };
+        assert_eq!(depth(&members, 3, 0), 3, "across the operating station");
         assert_eq!(
-            field.trunk_at(IVec2::new(2, 0)),
+            GrowthField::build(map(), &GroundHistory::default(), &members)
+                .trunk_at(IVec2::new(2, 0)),
             None,
             "a station draws no trunk"
         );
 
-        members[2] = station(2, false);
-        let field = GrowthField::build(map(), &GroundHistory::default(), &members);
+        members[1] = station(false);
+        assert_eq!(depth(&members, 3, 0), 7, "around the station that stopped");
+
+        // Filaments that stopped operating, one beside the Root and two apart
+        // from everything.
+        let mut stopped =
+            [(0, 1), (6, 0), (7, 0)].map(|(x, y)| filament(SwarmId::PLAYER, x, y, false));
+        for filament in &mut stopped {
+            filament.operational = false;
+        }
+        members.extend(stopped);
         assert_eq!(
-            field.trunk_at(IVec2::new(3, 0)).unwrap().depth,
-            0,
-            "a member that does not operate carries no path"
+            depth(&members, 0, 1),
+            1,
+            "a stopped trunk counts on from the cells the Root reaches"
+        );
+        assert_eq!(
+            depth(&members, 7, 0),
+            depth(&members, 6, 0) + 1,
+            "a part apart from them still counts its steps"
         );
 
         members[0].operational = false;
