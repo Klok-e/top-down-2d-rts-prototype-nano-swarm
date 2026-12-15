@@ -752,7 +752,7 @@ pub fn source_stockpile_demand_system(
     facility_obstacles: Query<&Transform, With<crate::nanobot::production::ProductionFacility>>,
     terminal_obstacles: Query<
         (&Transform, Has<crate::nanobot::Filament>),
-        crate::nanobot::power::ChargerOrPowerStructure,
+        crate::nanobot::power::PowerStructure,
     >,
     swarms: Query<(Entity, &SwarmId, &Transform), With<Swarm>>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,

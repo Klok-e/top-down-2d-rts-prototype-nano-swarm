@@ -463,8 +463,7 @@ pub(crate) fn find_build_zone_placement_until(
 }
 
 /// Footprint-valid sites for a one-cell support structure inside a set of
-/// intent cells, such as a swarm's Build cells for Chargers or a facility's
-/// Build cells for its Sink. It depends only on the cells and obstacles it was
+/// intent cells, such as a facility's Build cells for its Sink. It depends only on the cells and obstacles it was
 /// built from, so callers may keep it until either differs by value.
 pub struct SiteLattice {
     cells: Vec<IVec2>,
@@ -528,11 +527,6 @@ impl SiteLattice {
             }
         }
         None
-    }
-
-    /// Every site, in cell order.
-    pub(crate) fn sites(&self) -> impl Iterator<Item = (IVec2, Vec2)> + '_ {
-        self.sites.iter().copied()
     }
 
     fn nearest_sites(&self, origin: Vec2) -> impl Iterator<Item = (IVec2, Vec2)> {

@@ -1,9 +1,8 @@
 //! Friendly interaction access across the combined construction commitment.
 
 use super::{
-    Charger, Filament, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-    PlannedStructure, ProductionFacility, Structure, SwarmId, SwarmMember,
-    gather::cell_overlaps_circle,
+    Filament, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+    ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
 };
 use crate::{
     intent::{IntentGrid, IntentKind},
@@ -325,7 +324,6 @@ pub struct ConstructionAccess<'w, 's> {
                 With<Structure>,
                 With<Stockpile>,
                 With<ProductionFacility>,
-                With<Charger>,
                 With<PlannedStructure>,
             )>,
             Without<Filament>,
@@ -393,32 +391,6 @@ impl ConstructionAccess<'_, '_> {
                 .collect(),
         )
     }
-    /// What is known of sites so far, without scheduling checks for them.
-    pub(crate) fn known_status<'a>(
-        &'a self,
-        layout: &'a AccessLayout,
-        grid: &IntentGrid,
-        swarm: SwarmId,
-        kind: PlannedKind,
-    ) -> impl Fn(Vec2) -> Option<AccessStatus> + 'a {
-        let key = layout.validation_key(grid);
-        let builders = layout.builders_for(swarm);
-        move |position| {
-            let transform = kind.footprint_transform(position.extend(0.0));
-            if self
-                .cancelled
-                .as_ref()
-                .is_some_and(|sites| sites.excludes(layout, swarm, kind, &transform))
-            {
-                return Some(AccessStatus::Rejected);
-            }
-            self.navigation.cached_access(
-                AccessLayout::access_key(key, swarm, Obstacle::structure(&transform), None),
-                &builders,
-            )
-        }
-    }
-
     /// Defer later candidates while an earlier candidate's access is unresolved.
     pub fn placement_status(
         &self,
@@ -945,11 +917,16 @@ mod tests {
             &layout,
             Entity::from_bits(1),
             SwarmId::PLAYER,
-            PlannedKind::Charger,
+            PlannedKind::PowerStation,
             &candidate,
         );
         layout.objects_mut().clear();
-        assert!(sites.excludes(&layout, SwarmId::PLAYER, PlannedKind::Charger, &candidate));
+        assert!(sites.excludes(
+            &layout,
+            SwarmId::PLAYER,
+            PlannedKind::PowerStation,
+            &candidate
+        ));
         layout.objects_mut().push(structure(
             2,
             Vec2::new(324.0, 36.0),
@@ -957,6 +934,11 @@ mod tests {
             Some(SwarmId::PLAYER),
             false,
         ));
-        assert!(!sites.excludes(&layout, SwarmId::PLAYER, PlannedKind::Charger, &candidate));
+        assert!(!sites.excludes(
+            &layout,
+            SwarmId::PLAYER,
+            PlannedKind::PowerStation,
+            &candidate
+        ));
     }
 }

@@ -23,7 +23,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{TestContext, TestFlow, clear_nanobots_and_sprite_entities, hold_ground};
 
-/// The cell of the Opponent Swarm's planned Charger, which it holds.
+/// The cell of the Opponent Swarm's planned Production Facility, which it holds.
 const OPPONENT_PLAN_CELL: IVec2 = IVec2::new(2, 1);
 
 #[derive(Resource)]
@@ -156,7 +156,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
     insert_fixture_art(
         world,
         planned,
-        StructureVisual::planned(PlannedKind::Charger),
+        StructureVisual::planned(PlannedKind::ProductionFacility),
         opponent,
     );
     insert_fixture_art(
@@ -271,8 +271,8 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
 }
 
 fn spawn_planned(world: &mut World, pos: Vec2) -> Entity {
-    let planned =
-        PlannedStructure::new(PlannedKind::Charger, OPPONENT_PLAN_CELL).with_work_remaining(750);
+    let planned = PlannedStructure::new(PlannedKind::ProductionFacility, OPPONENT_PLAN_CELL)
+        .with_work_remaining(750);
     world.spawn((planned, fixture_transform(pos))).id()
 }
 

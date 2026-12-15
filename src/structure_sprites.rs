@@ -59,8 +59,6 @@ pub struct StructureSprites {
     pub source_stockpile: Handle<Image>,
     pub planned_sink_stockpile: Handle<Image>,
     pub sink_stockpile: Handle<Image>,
-    pub planned_charger: Handle<Image>,
-    pub charger: Handle<Image>,
     pub planned_production_facility: Handle<Image>,
     pub production_facility: Handle<Image>,
     pub planned_power_station: Handle<Image>,
@@ -74,8 +72,6 @@ impl StructureSprites {
             source_stockpile: asset_server.load("source_stockpile.png"),
             planned_sink_stockpile: asset_server.load("planned_sink_stockpile.png"),
             sink_stockpile: asset_server.load("sink_stockpile.png"),
-            planned_charger: asset_server.load("planned_charger.png"),
-            charger: asset_server.load("charger.png"),
             planned_production_facility: asset_server.load("planned_production_facility.png"),
             production_facility: asset_server.load(PRODUCTION_FACILITY_TEXTURE),
             planned_power_station: asset_server.load("planned_power_station.png"),
@@ -89,8 +85,6 @@ impl StructureSprites {
         source_stockpile: Handle<Image>,
         planned_sink_stockpile: Handle<Image>,
         sink_stockpile: Handle<Image>,
-        planned_charger: Handle<Image>,
-        charger: Handle<Image>,
         planned_production_facility: Handle<Image>,
         production_facility: Handle<Image>,
         planned_power_station: Handle<Image>,
@@ -101,8 +95,6 @@ impl StructureSprites {
             source_stockpile,
             planned_sink_stockpile,
             sink_stockpile,
-            planned_charger,
-            charger,
             planned_production_facility,
             production_facility,
             planned_power_station,
@@ -112,8 +104,6 @@ impl StructureSprites {
 
     pub fn from_single_handle(handle: Handle<Image>) -> Self {
         Self::from_handles(
-            handle.clone(),
-            handle.clone(),
             handle.clone(),
             handle.clone(),
             handle.clone(),
@@ -139,8 +129,6 @@ impl StructureSprites {
             (PlannedKind::SinkStockpile, StructureVisualState::Completed) => {
                 self.sink_stockpile.clone()
             }
-            (PlannedKind::Charger, StructureVisualState::Planned) => self.planned_charger.clone(),
-            (PlannedKind::Charger, StructureVisualState::Completed) => self.charger.clone(),
             (PlannedKind::ProductionFacility, StructureVisualState::Planned) => {
                 self.planned_production_facility.clone()
             }

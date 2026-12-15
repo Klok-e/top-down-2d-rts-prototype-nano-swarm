@@ -38,20 +38,16 @@ fn travel_from(app: &mut App, bot: Entity, goal: Vec2) {
 }
 
 #[test]
-fn a_loaded_hauler_passes_a_defender_on_its_way_to_a_charger_without_retreating() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::Charger;
-
+fn a_loaded_hauler_passes_a_defender_on_its_way_past_a_structure_without_retreating() {
     let mut app = common::sim_app_with_movement();
     single_file_lane(&mut app, Vec2::ZERO);
-    let charger = common::spawn_structure_at(&mut app, Vec2::new(252., 324.));
+    let structurer = common::spawn_structure_at(&mut app, Vec2::new(252., 324.));
     let transform = app
         .world_mut()
-        .get_mut::<Transform>(charger)
+        .get_mut::<Transform>(structurer)
         .unwrap()
         .with_scale(Vec3::new(1.125, 3.375, 1.));
-    app.world_mut()
-        .entity_mut(charger)
-        .insert((transform, Charger::new(IVec2::ZERO)));
+    app.world_mut().entity_mut(structurer).insert(transform);
     let left = common::spawn_hauler_at(&mut app, Vec2::new(359., 324.));
     let right = common::spawn_defender_at(&mut app, Vec2::new(504., 324.));
     let destination = Vec2::new(504., 324.);

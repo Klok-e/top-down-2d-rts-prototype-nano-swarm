@@ -7,9 +7,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charge, CombatPlugin, Commitment, DefenderRout, Health, Nanobot, NanobotBundle,
-        NanobotPlugin, NanobotType, OpponentSwarm, RegionalAllocationPlugin, ResolvedCombatFact,
-        SwarmBundle, SwarmId, SwarmMember,
+        CombatPlugin, Commitment, DefenderRout, Health, Nanobot, NanobotBundle, NanobotPlugin,
+        NanobotType, OpponentSwarm, RegionalAllocationPlugin, ResolvedCombatFact, SwarmBundle,
+        SwarmId, SwarmMember,
     },
     navigation::BODY_RADIUS,
     reachability::SwarmReachabilityMap,
@@ -130,10 +130,6 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
                     health,
                     swarm_member: SwarmMember::new(swarm),
                     ..Default::default()
-                },
-                Charge {
-                    current: 1.0,
-                    max: 1.0,
                 },
                 Commitment::Idle,
                 Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
