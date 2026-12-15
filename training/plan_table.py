@@ -253,15 +253,18 @@ class Table:
 
     def ground(self, plan):
         """At the end of the plan's matches: how many, the median Held Cells and cut-off cells, the matches in which it
-        had lost a cell it started holding, and those in which it gathered nothing over the last simulated minute."""
+        had lost a cell it started holding, and those in which it gathered nothing over the last simulated minute,
+        split by whether its Population Demand was met then, so that it needed nothing, or not, so that it stalled."""
         ends = [swarm for row in self.rows for name, swarm in zip(row["names"], row["swarms"])
                 if name == plan and "held_cells" in swarm]
         if not ends:
-            return 0, None, None, 0, 0
+            return 0, None, None, 0, 0, 0
+        idle = [end for end in ends if end["recent_minerals_gathered"] == 0]
         return (len(ends), statistics.median(end["held_cells"] for end in ends),
                 statistics.median(end["cut_off_cells"] for end in ends),
                 sum(end["starting_cells_lost"] > 0 for end in ends),
-                sum(end["recent_minerals_gathered"] == 0 for end in ends))
+                sum(end.get("demand_met", False) for end in idle),
+                sum(not end.get("demand_met", False) for end in idle))
 
     def render(self):
         plans = self.plans
@@ -294,13 +297,15 @@ class Table:
             sent, applied = self.edits(plan)
             lines.append(f"| {plan} | {sent} | {applied} | {sent - applied} |")
         lines += ["", "## Ground at the end", "",
-                  "Medians over the plan's matches; the last two columns count matches.", "",
-                  "| Plan | Matches | Held Cells | Cut off | Lost a starting cell | Gathered nothing in the last minute |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: |"]
+                  "Medians over the plan's matches; the last three columns count matches. A swarm that gathered "
+                  "nothing over the last simulated minute needed nothing when its Population Demand was met, and "
+                  "stalled when it was not.", "",
+                  "| Plan | Matches | Held Cells | Cut off | Lost a starting cell | Needed nothing | Stalled |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
         for plan in plans:
-            matches, held, cut_off, lost, idle = self.ground(plan)
+            matches, held, cut_off, lost, needed_nothing, stalled = self.ground(plan)
             if matches:
-                lines.append(f"| {plan} | {matches} | {held:g} | {cut_off:g} | {lost} | {idle} |")
+                lines.append(f"| {plan} | {matches} | {held:g} | {cut_off:g} | {lost} | {needed_nothing} | {stalled} |")
         return "\n".join(lines) + "\n"
 
 

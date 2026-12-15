@@ -965,6 +965,7 @@ fn ai_battle_agent_map_actions_are_rejected_without_modifying_intent() {
                     intent: ProtocolIntent::Gather,
                     x: 0,
                     y: 0,
+                    swarm: None,
                 },
             })
             .unwrap();
