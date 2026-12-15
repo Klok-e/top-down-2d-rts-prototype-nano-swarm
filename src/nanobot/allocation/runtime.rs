@@ -623,9 +623,13 @@ pub fn regional_allocation_acquisition_system(
         .collect::<BTreeMap<_, _>>();
 
     let mut spare_workers = Vec::new();
+    let mut swarm_workers = BTreeMap::<SwarmId, u32>::new();
     let mut candidates = bots
         .iter()
         .filter_map(|(entity, transform, kind, commitment, swarm, lease, _)| {
+            if *kind == NanobotType::Worker {
+                *swarm_workers.entry(swarm.0).or_default() += 1;
+            }
             if *commitment != Commitment::Idle {
                 return None;
             }
@@ -690,16 +694,34 @@ pub fn regional_allocation_acquisition_system(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
-    // Swarms whose idle Workers stay off Planned Structures this pass.
-    let mut upkeep_waiting = candidates
-        .iter()
-        .chain(spare_workers.iter().map(|(bot, ..)| bot))
-        .map(|bot| bot.swarm)
-        .collect::<std::collections::BTreeSet<_>>();
-    upkeep_waiting.retain(|&swarm| {
-        gather_takeable(terminal.gather_quotas.as_deref(), &gather_open, swarm)
-            || maintenance_unattended(&projection, &claim_counts, &terminal.gathering, swarm)
-    });
+    let upkeep_waiting = swarms_keeping_workers_on_upkeep(
+        candidates
+            .iter()
+            .chain(spare_workers.iter().map(|(bot, ..)| bot))
+            .filter(|bot| bot.kind == NanobotType::Worker)
+            .map(|bot| bot.swarm)
+            .collect(),
+        &projection,
+        |structure| {
+            planned_workers
+                .get(&structure.to_bits())
+                .is_some_and(|worker| {
+                    worker.is_none_or(|worker| {
+                        terminal.travelling.contains(Entity::from_bits(worker))
+                    })
+                })
+        },
+        &claim_counts,
+        &terminal.gathering,
+        |swarm| {
+            gather_holds_workers(
+                terminal.gather_quotas.as_deref(),
+                swarm,
+                spare_counts.get(&swarm).copied().unwrap_or_default(),
+                swarm_workers.get(&swarm).copied().unwrap_or_default(),
+            )
+        },
+    );
     hand_off_travelling_worker_jobs(
         &mut commands,
         &mut candidates,
@@ -1477,37 +1499,70 @@ fn gather_closed(
     work.category == OpportunityCategory::Gather && gather_open.get(&swarm) == Some(&0)
 }
 
-/// Upkeep before growth: gathering `swarm` could take below its Gather Quota,
-/// at a free Work Position beside a Source Stockpile with room, holds its
-/// Workers back from Planned Structures.
-fn gather_takeable(
-    quotas: Option<&GatherQuotas>,
-    gather_open: &BTreeMap<SwarmId, u32>,
-    swarm: SwarmId,
-) -> bool {
-    gather_open.get(&swarm).is_some_and(|open| *open > 0)
-        && quotas
-            .and_then(|quotas| quotas.economy(swarm))
-            .is_some_and(|economy| economy.income_headroom > 0.0)
-}
-
-/// Upkeep before growth: a structure of `swarm` due for Maintenance that no
-/// Worker holds, and that its Workers can reach, holds them back from Planned
-/// Structures.
-fn maintenance_unattended(
+/// Upkeep before growth: the swarms among `worker_swarms`, those with an idle
+/// Worker, that have a plan to hand out, one without a Worker or with one
+/// still on its way, and upkeep a Worker could take instead. Their idle Workers stay off Planned Structures this
+/// pass. One walk of the projection serves every swarm, and Maintenance
+/// reachability is queried only for swarms that have such a plan.
+fn swarms_keeping_workers_on_upkeep(
+    worker_swarms: std::collections::BTreeSet<SwarmId>,
     projection: &ActionableProjection,
+    can_hand_out: impl Fn(Entity) -> bool,
     claim_counts: &ClaimCounts,
     gathering: &GatheringInputs,
-    swarm: SwarmId,
-) -> bool {
-    projection
+    gather_holds: impl Fn(SwarmId) -> bool,
+) -> std::collections::BTreeSet<SwarmId> {
+    if worker_swarms.is_empty() {
+        return worker_swarms;
+    }
+    let mut open_plans = std::collections::BTreeSet::new();
+    let mut unattended = Vec::new();
+    for work in projection
         .iter_regions()
         .flat_map(|(_, opportunities)| opportunities)
-        .any(|work| {
-            work.category == OpportunityCategory::Maintenance
-                && work.owner.is_none_or(|owner| owner == swarm)
-                && claims_for(claim_counts, *work) == 0
-                && gathering.access.opportunity(swarm, work.target) != WorkReachability::Unreachable
+    {
+        match work.target {
+            OpportunityTarget::PlannedBuild { structure, .. } if can_hand_out(structure) => {
+                open_plans.insert(work.owner);
+            }
+            OpportunityTarget::Maintenance { .. } if claims_for(claim_counts, *work) == 0 => {
+                unattended.push(*work);
+            }
+            _ => {}
+        }
+    }
+    let compatible = |owner: Option<SwarmId>, swarm| owner.is_none_or(|owner| owner == swarm);
+    worker_swarms
+        .into_iter()
+        .filter(|&swarm| {
+            open_plans.iter().any(|owner| compatible(*owner, swarm))
+                && (gather_holds(swarm)
+                    || unattended.iter().any(|work| {
+                        compatible(work.owner, swarm)
+                            && gathering.access.opportunity(swarm, work.target)
+                                != WorkReachability::Unreachable
+                    }))
+        })
+        .collect()
+}
+
+/// Upkeep before growth: gathering holds `swarm`'s Workers back from Planned
+/// Structures while fewer of them gather than the smaller of its Gather Quota
+/// and all its Workers but one, and a free Work Position beside a Source
+/// Stockpile with room could take another. Spare gatherers do not count:
+/// they leave for any other job. With a plan to work on, one Worker builds.
+fn gather_holds_workers(
+    quotas: Option<&GatherQuotas>,
+    swarm: SwarmId,
+    spare_gatherers: u32,
+    workers: u32,
+) -> bool {
+    quotas
+        .and_then(|quotas| quotas.economy(swarm))
+        .is_some_and(|economy| {
+            let gatherers = economy.gathering_workers.saturating_sub(spare_gatherers);
+            gatherers < economy.gather_quota.min(workers.saturating_sub(1))
+                && economy.income_headroom > 0.0
         })
 }
 
