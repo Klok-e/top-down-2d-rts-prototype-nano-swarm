@@ -100,6 +100,10 @@ pub struct FilamentPlanning {
 /// A swarm's built or planned Filament.
 struct Line {
     entity: Entity,
+    /// A Rejoin plan.
+    rejoin: bool,
+    /// A Rejoin plan no Worker has begun.
+    idle_rejoin: bool,
     /// Built, not planned.
     built: bool,
     cells: Vec<IVec2>,
@@ -413,10 +417,11 @@ fn reached_cells(map: &CellMap, start: &[IVec2]) -> HashSet<IVec2> {
     reached
 }
 
-/// The groups of built wire that no live wire reaches, each as its navigation
-/// cells with its planned wire, and the navigation cells of the wire that is
-/// live or planned to be joined to it. `own_lines` is all built and planned
-/// wire, `built` the built part, `live` the live part.
+/// The groups of built wire that no live wire or plan reaches, each as its
+/// navigation cells with its planned wire, and the navigation cells of every
+/// piece of wire that holds built wire outside the live network, planned
+/// wire joining it to live wire included. `own_lines` is all built and
+/// planned wire, `built` the built part, `live` the live part.
 fn unjoined_groups(
     own_lines: &HashSet<IVec2>,
     built: &HashSet<IVec2>,
@@ -426,7 +431,7 @@ fn unjoined_groups(
     sorted.sort_unstable_by_key(|cell| (cell.y, cell.x));
     let mut seen = HashSet::new();
     let mut groups = Vec::new();
-    let mut joined = HashSet::new();
+    let mut needing = HashSet::new();
     for seed in sorted {
         if !seen.insert(seed) {
             continue;
@@ -442,13 +447,19 @@ fn unjoined_groups(
                 }
             }
         }
-        if group.iter().any(|cell| live.contains(cell)) {
-            joined.extend(group);
-        } else if group.iter().any(|cell| built.contains(cell)) {
+        if group
+            .iter()
+            .any(|cell| built.contains(cell) && !live.contains(cell))
+        {
+            needing.extend(group.iter().copied());
+        }
+        if !group.iter().any(|cell| live.contains(cell))
+            && group.iter().any(|cell| built.contains(cell))
+        {
             groups.push(group);
         }
     }
-    (groups, joined)
+    (groups, needing)
 }
 
 /// Pending cells beside `live_ground` that the Grow rule could reach from
@@ -541,8 +552,14 @@ pub fn filament_planning_system(
             None if filament && condition.is_some_and(SupportCondition::is_operational) => {}
             None => continue,
         }
+        let rejoin = plan.is_some_and(PlannedStructure::is_rejoin);
         lines.entry(swarm).or_default().push(Line {
             entity,
+            rejoin,
+            idle_rejoin: rejoin
+                && plan.is_some_and(|plan| {
+                    plan.active_worker().is_none() && !plan.construction_started()
+                }),
             built: plan.is_none(),
             cells,
         });
@@ -616,7 +633,7 @@ pub fn filament_planning_system(
             .collect::<Vec<_>>();
         let held_rule = PathRule {
             new: &claimed_and_held,
-            reuse: &reusable,
+            reuse: &claimed_and_held,
         };
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
@@ -696,7 +713,29 @@ pub fn filament_planning_system(
             .flat_map(|line| line.cells.iter().copied())
             .collect::<HashSet<_>>();
         let live_cells = live_start.iter().copied().collect::<HashSet<_>>();
-        let (groups, mut joined) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        // A Rejoin plan whose group no longer needs it, because it joined by
+        // another route or its wire is gone, is cancelled unless Workers have
+        // begun it.
+        let (_, needing) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        for line in lines.iter().filter(|line| line.idle_rejoin) {
+            if !line.cells.iter().any(|cell| needing.contains(cell)) {
+                commands.entity(line.entity).despawn();
+                for cell in &line.cells {
+                    map.own_lines.remove(cell);
+                }
+            }
+        }
+        let (groups, _) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        // Rejoin paths end at live wire, or at the Rejoin paths planned to
+        // join it.
+        let mut joined = live_cells.clone();
+        joined.extend(
+            lines
+                .iter()
+                .filter(|line| line.rejoin)
+                .flat_map(|line| line.cells.iter().copied())
+                .filter(|cell| map.own_lines.contains(cell)),
+        );
         for group in groups {
             let near_live_ground =
                 group
@@ -825,6 +864,25 @@ mod tests {
             "the existing line is on the way"
         );
         assert_eq!(path.len(), 5);
+    }
+
+    #[test]
+    fn a_path_may_reuse_planned_wire_only_in_cells_its_rule_allows() {
+        // Planned wire fills the claim cell east of ZERO, which the swarm
+        // does not hold: a rule that asks held ground for reused steps as for
+        // new ones finds no way across, one that only asks for a claim does.
+        let occupied = HashSet::new();
+        let across = (7..=9).map(|x| IVec2::new(x, 0)).collect::<Vec<_>>();
+        let map = map_with(&occupied, &across);
+        let goal = [IVec2::new(10, 0)].into_iter().collect();
+        let start = [IVec2::new(6, 0)];
+        assert!(line_path(&map, &HOME, &start, &goal).is_none());
+        let claimed = |cell: IVec2| cell.x <= 1;
+        let loose = PathRule {
+            new: &home,
+            reuse: &claimed,
+        };
+        assert!(line_path(&map, &loose, &start, &goal).is_some());
     }
 
     #[test]

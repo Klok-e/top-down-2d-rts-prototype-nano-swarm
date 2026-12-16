@@ -746,3 +746,62 @@ fn a_group_far_from_live_ground_gets_no_rejoin_plan() {
     settle(&mut app);
     assert!(rejoin_plans(&mut app).is_empty());
 }
+
+#[test]
+fn a_rejoin_plan_is_cancelled_when_its_group_joins_by_another_route_or_is_gone() {
+    for route in [true, false] {
+        let mut app = planning_app();
+        let swarm = player_holding_east(&mut app, [FAR_EAST]);
+        let piece = filament(&mut app, swarm, IVec2::new(9, 5));
+        settle(&mut app);
+        assert_eq!(rejoin_plans(&mut app), vec![IVec2::new(9, 4)]);
+        if route {
+            // The group joins the row by a wire of its own.
+            for nav in [IVec2::new(10, 5), IVec2::new(10, 4)] {
+                filament(&mut app, swarm, nav);
+            }
+        } else {
+            app.world_mut().despawn(piece);
+        }
+        settle(&mut app);
+        assert!(
+            rejoin_plans(&mut app).is_empty(),
+            "the plan has no group to join (another route: {route})"
+        );
+    }
+}
+
+#[test]
+fn a_worker_takes_a_rejoin_plan_before_an_older_planned_filament() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedStructureClaim;
+
+    let mut app = common::sim_app_with_planned();
+    app.insert_resource(ClaimGrid::new(16, 16));
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    claim(&mut app, [HOME, EAST]);
+    let plan = |app: &mut App, nav: IVec2, rejoin: bool| {
+        let plan = PlannedStructure::new(PlannedKind::Filament, stands_in(nav));
+        app.world_mut()
+            .spawn((
+                if rejoin { plan.for_rejoin() } else { plan },
+                OwnerSwarm(swarm),
+                PlannedKind::Filament.footprint_transform(nav_cell_center(nav).extend(0.0)),
+            ))
+            .id()
+    };
+    // The older plan is in the cell claimed first and nearer the Worker.
+    let older = plan(&mut app, IVec2::new(2, 2), false);
+    let rejoin = plan(&mut app, IVec2::new(12, 2), true);
+    let worker = common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(3, 2)));
+    for _ in 0..30 {
+        app.update();
+        if app.world().get::<PlannedStructureClaim>(worker).is_some() {
+            break;
+        }
+    }
+    let claim = app
+        .world()
+        .get::<PlannedStructureClaim>(worker)
+        .expect("the Worker takes a plan");
+    assert_eq!(claim.target, rejoin, "not the older plan {older:?}");
+}
