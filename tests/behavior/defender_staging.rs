@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, DefenderStagingAssignments, DirectMovementComponent, SwarmId,
         SwarmMember, world_to_cell,
@@ -462,8 +462,8 @@ fn with_no_held_cell_a_defender_stays_in_its_current_cell_whatever_another_swarm
     common::hold_cells(&mut app, opponent, &[enemy]);
     common::claim_cells(&mut app, SwarmId(1), [enemy]);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(enemy, IntentKind::Defend, SwarmId(11));
+        .resource_mut::<ClaimGrid>()
+        .claim(enemy, SwarmId(11));
     app.update();
     let defender = common::spawn_defender_at(&mut app, common::cell_world_center(current));
 

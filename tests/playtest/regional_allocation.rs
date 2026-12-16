@@ -4,7 +4,7 @@
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActionableProjection, Cargo, Commitment, GatherAssignment, GatherQuotas, HaulPlugin,
         LogisticsReservation, MaintenanceAssignment, NanobotType, OpportunityTarget, OwnerSwarm,
@@ -20,8 +20,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 #[test]
@@ -58,9 +58,9 @@ fn exhausted_gather_zone_persists_without_invalid_worker_retries() {
     );
     assert!(
         world
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(gather_cell)
-            .is_some_and(|cell| cell.has(IntentKind::Gather)),
+            .is_some_and(|cell| cell.is_claimed()),
         "Gather intent persists after local depletion"
     );
     assert!(
@@ -90,7 +90,7 @@ fn exhausted_gather_zone_persists_without_invalid_worker_retries() {
 #[test]
 fn lone_idle_worker_gathers_while_distant_construction_is_claimed() {
     let mut app = common::sim_app_with_gather_planned();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
 
     // A Worker in another allocation region claims long-running construction.
     let plan_cell = IVec2::new(9, 1);
@@ -215,11 +215,11 @@ impl SpareGatherFixture {
         let sink = common::spawn_sink_stockpile(&mut app, center - Vec2::Y * 200.0, 1000, 1100);
         app.world_mut().entity_mut(sink).insert(OwnerSwarm(owner));
         common::spawn_facility_with_hopper(&mut app, owner, center - Vec2::Y * 360.0, 0);
-        assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Gather,
-            swarm
-        ));
+        assert!(
+            app.world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, swarm)
+        );
         let required = common::spawn_worker_at(&mut app, center - Vec2::X * 170.0);
         let spare_worker = common::spawn_worker_at(&mut app, center + spare_offset);
         for worker in [required, spare_worker] {
@@ -248,7 +248,7 @@ impl SpareGatherFixture {
     }
 
     fn divide_navigation(&mut self) -> Entity {
-        self.app.insert_resource(IntentGrid::new(2, 2));
+        self.app.insert_resource(ClaimGrid::new(2, 2));
         paint_gather(&mut self.app, IVec2::new(-1, 0));
         let wall = common::spawn_stockpile(&mut self.app, Vec2::ZERO, 0, 0);
         self.app

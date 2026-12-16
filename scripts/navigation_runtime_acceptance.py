@@ -79,10 +79,8 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
                 call("hello")
                 if kind == "normal":
                     call("camera", "256", "256", "1.5")
-                    call("button", "intent.corridor")
-                    for x, y in [(-1, 0), (0, 0), (0, 1)]:
-                        call("paint", "corridor", str(x), str(y))
-                    call("paint", "build", "-1", "1")
+                    for x, y in [(-1, 0), (0, 0), (0, 1), (-1, 1)]:
+                        call("claim", str(x), str(y), "--swarm", "0")
                     capture("start")
                     for name in ["working", "delivery", "later"]:
                         call("wait", "--fixed-ticks", "600")
@@ -96,7 +94,7 @@ def run_scene(kind, output, binary, launch_env, runtime_parent=None):
                         "searched": ("SEARCHED", "arrived"),
                     }[kind]
                     for phase, x in [("passing", "-3"), (final_phase, "-2")]:
-                        call("paint", "corridor", x, "-3")
+                        call("claim", x, "-3", "--swarm", "0")
                         for _ in range(80):
                             call("wait", "--frames", "30")
                             if f"{label} {phase}:" in (output / "process.log").read_text():

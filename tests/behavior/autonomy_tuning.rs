@@ -3,7 +3,7 @@ mod common;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         AllocationClock, AllocationRegion, LeaseDecision, OpportunityCategory, OpportunityTarget,
         RegionalLease, SwarmId, evaluate_lease, reconcile_autonomy_tuning,
@@ -71,12 +71,11 @@ fn tuning_round_trips_and_retired_autonomy_keys_are_ignored() {
 #[test]
 fn live_category_weights_redirect_new_workers_without_revoking_existing_work() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentKind,
         nanobot::{InteractionRegion, RegionalAllocationPlugin},
         navigation::{ConnectivityStatus, Navigation, RouteGoal},
     };
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     app.world_mut()
         .resource_mut::<Tuning>()
         .logistics
@@ -93,11 +92,9 @@ fn live_category_weights_redirect_new_workers_without_revoking_existing_work() {
             radius: 64.0,
         },
     );
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let mut targets = Vec::new();
     for y in [1, 3, 5] {
         for x in [1, 3, 5] {

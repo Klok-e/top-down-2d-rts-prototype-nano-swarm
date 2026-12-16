@@ -1,5 +1,5 @@
 //! The Strategic Controller: read-only world observation and owner-scoped
-//! application of the intent edits a brush policy chooses.
+//! application of the claim edits a scripted plan or policy chooses.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -13,11 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     brush_policy::{
-        Board, BotState, BrushAction, BrushModel, CELLS, DECISION_PERIOD_TICKS, DepositState,
-        Encoder, IntentEdit, IntentEditAction, Observation, StructureKind, StructureState,
-        SwarmState,
+        Board, BotState, BrushAction, BrushModel, CELLS, ClaimEdit, DECISION_PERIOD_TICKS,
+        DepositState, Encoder, Observation, Plan, StructureKind, StructureState, SwarmState,
     },
-    intent::{IntentGrid, IntentKind},
+    claim::{ClaimAction, ClaimGrid},
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
         GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType,
@@ -26,7 +25,7 @@ use crate::{
         WaveMember, Waves,
     },
     navigation::Obstacle,
-    reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
+    reachability::{SwarmReachabilityMap, apply_reachable_claim},
     resources::{ResourceDeposit, ResourceLedger, Stockpile, StockpileRole, buffered_minerals},
     terrain::RockFormation,
 };
@@ -37,6 +36,8 @@ const INCOME_WINDOW_TICKS: u64 = 20 * crate::SIMULATION_HZ as u64;
 /// How a swarm's controller chooses its edits.
 #[derive(Debug, Clone)]
 pub enum ControllerKind {
+    /// A scripted plan.
+    Scripted(Plan),
     /// A trained policy, which keeps these weights for the match.
     Policy(Arc<BrushModel>),
     /// Edits come from the [`BrushDriver`].
@@ -48,7 +49,7 @@ pub enum ControllerKind {
 
 impl Default for ControllerKind {
     fn default() -> Self {
-        Self::Policy(BrushModel::released())
+        Self::Scripted(Plan::default())
     }
 }
 
@@ -94,7 +95,7 @@ pub struct StrategicController {
     /// outside driver.
     latest: Option<(u64, Vec<u8>)>,
     /// Edits an outside driver made since the latest decision.
-    outside_edits: Vec<IntentEdit>,
+    outside_edits: Vec<ClaimEdit>,
 }
 
 impl StrategicController {
@@ -115,7 +116,15 @@ impl StrategicController {
     pub fn policy(&self) -> Option<&Arc<BrushModel>> {
         match &self.kind {
             ControllerKind::Policy(model) => Some(model),
-            ControllerKind::Driven | ControllerKind::Outside => None,
+            ControllerKind::Scripted(_) | ControllerKind::Driven | ControllerKind::Outside => None,
+        }
+    }
+
+    /// The scripted plan in control, if any.
+    pub fn plan(&self) -> Option<Plan> {
+        match &self.kind {
+            ControllerKind::Scripted(plan) => Some(*plan),
+            _ => None,
         }
     }
 
@@ -133,7 +142,7 @@ impl StrategicController {
 
     /// Record an edit an outside driver made, so that the swarm's next
     /// observation shows it as its own recent edits do.
-    pub(crate) fn note_outside_edit(&mut self, edit: IntentEdit) {
+    pub(crate) fn note_outside_edit(&mut self, edit: ClaimEdit) {
         self.outside_edits.push(edit);
     }
 
@@ -158,7 +167,7 @@ impl Plugin for StrategicControllerPlugin {
             .init_resource::<ControllerTelemetry>()
             .add_systems(
                 FixedUpdate,
-                strategic_intent_system
+                strategic_claim_system
                     .in_set(StrategicControllerSet)
                     .after(crate::nanobot::NanobotSimulationSet::Movement)
                     .before(RegionalAllocationSet::Project)
@@ -170,8 +179,9 @@ impl Plugin for StrategicControllerPlugin {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ControllerProfile {
     pub reviews: u64,
-    pub intent_edits: u64,
-    pub defend_erased: u64,
+    pub edits: u64,
+    /// Claims the controller released.
+    pub claims_released: u64,
     /// Wall-clock time spent deciding, except by a driver.
     pub planning_micros: u64,
     /// The swarm's policy was trained on a different gameplay balance.
@@ -242,7 +252,7 @@ impl IncomeHistory {
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn strategic_intent_system(
+fn strategic_claim_system(
     tuning: Res<crate::tuning::Tuning>,
     mut controllers: Query<(Entity, &SwarmId, &mut StrategicController)>,
     swarms: Query<(Entity, &SwarmId, Option<&Transform>), With<Swarm>>,
@@ -289,7 +299,7 @@ fn strategic_intent_system(
         Option<Res<Objectives>>,
         Option<Res<Waves>>,
     ),
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     reachability: Res<SwarmReachabilityMap>,
     time: Res<Time<Fixed>>,
     mut telemetry: ResMut<ControllerTelemetry>,
@@ -420,7 +430,6 @@ fn strategic_intent_system(
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
             objective: objective_of(*id),
-            root_health: 0.0,
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
             wave_ready: DefenderTargets::of(
                 &grid,
@@ -507,6 +516,15 @@ fn strategic_intent_system(
                 }
                 let input = encoder.encode(owner, &observation);
                 match &controller.kind {
+                    ControllerKind::Scripted(plan) => {
+                        let board = encoder.board();
+                        edits = plan
+                            .choose(&input)
+                            .into_iter()
+                            .filter_map(|action| action.edit(board, owner, &grid, &reachability))
+                            .collect();
+                        encoder.note_edits(&edits);
+                    }
                     ControllerKind::Policy(model) => {
                         let board = encoder.board();
                         edits = model
@@ -525,7 +543,7 @@ fn strategic_intent_system(
             }
             let profile = telemetry.profiles.entry(owner.0).or_default();
             profile.planning_micros += started.elapsed().as_micros() as u64;
-            profile.intent_edits += outside_edits;
+            profile.edits += outside_edits;
             decisions.push((owner, edits));
         }
     }
@@ -555,28 +573,13 @@ fn strategic_intent_system(
     for (owner, edits) in decisions {
         let profile = telemetry.profiles.entry(owner.0).or_default();
         profile.reviews += 1;
-        profile.intent_edits += edits.len() as u64;
+        profile.edits += edits.len() as u64;
         for edit in edits {
-            let action = match edit.action {
-                IntentEditAction::Paint => IntentWriteAction::Paint,
-                IntentEditAction::Erase => IntentWriteAction::Erase,
-            };
-            match apply_reachable_intent(
-                &mut grid,
-                &reachability,
-                owner,
-                edit.cell,
-                edit.kind,
-                action,
-            ) {
-                Ok(true)
-                    if edit.kind == IntentKind::Defend && action == IntentWriteAction::Erase =>
-                {
-                    profile.defend_erased += 1;
-                }
+            match apply_reachable_claim(&mut grid, &reachability, owner, edit.cell, edit.action) {
+                Ok(true) if edit.action == ClaimAction::Release => profile.claims_released += 1,
                 Ok(_) => {}
                 Err(error) => {
-                    log::error!("Strategic Controller emitted rejected intent edit: {error}")
+                    log::error!("Strategic Controller emitted rejected claim edit: {error}")
                 }
             }
         }
@@ -589,7 +592,7 @@ pub(crate) fn warm_policies(world: &mut World) {
     let mut controllers = world.query::<(&StrategicController, &Transform)>();
     let (Some(reachability), Some(grid)) = (
         world.get_resource::<SwarmReachabilityMap>(),
-        world.get_resource::<IntentGrid>(),
+        world.get_resource::<ClaimGrid>(),
     ) else {
         return;
     };

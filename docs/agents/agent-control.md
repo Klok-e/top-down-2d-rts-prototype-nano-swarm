@@ -53,7 +53,7 @@ mkdir -p .tmp &&
   python3 scripts/verify_ai_battle.py --artifacts "$run_dir/battle"
 ```
 
-The restart check verifies that switching scenarios and restarting Standard both open an in-progress match at the starting zoom within the same process. The battle check verifies that spectator painting is rejected, that `battle.stats` serves an in-progress summary with no winner and at least two samples, and that Ctrl+C exits without writing files. Both check control FIFO cleanup and save screenshots and a process log in their artifact directory.
+The restart check verifies that switching scenarios and restarting Standard both open an in-progress match at the starting zoom within the same process. The battle check verifies that spectator claiming is rejected, that `battle.stats` serves an in-progress summary with no winner and at least two samples, and that Ctrl+C exits without writing files. Both check control FIFO cleanup and save screenshots and a process log in their artifact directory.
 
 ## Client
 
@@ -64,13 +64,11 @@ python scripts/nano_swarm_control.py hello
 python scripts/nano_swarm_control.py state
 python scripts/nano_swarm_control.py state --details --cell-limit 1
 python scripts/nano_swarm_control.py state --cell-offset 10000 --cell-limit 10000 --map-revision 42
-python scripts/nano_swarm_control.py button intent.defend
 python scripts/nano_swarm_control.py menu
 python scripts/nano_swarm_control.py button menu.sandbox
 python scripts/nano_swarm_control.py button menu.start
-python scripts/nano_swarm_control.py select defend
-python scripts/nano_swarm_control.py paint defend 2 0
-python scripts/nano_swarm_control.py erase defend 2 0
+python scripts/nano_swarm_control.py claim 2 0 --swarm 0
+python scripts/nano_swarm_control.py release 2 0 --swarm 0
 python scripts/nano_swarm_control.py camera 1024 256 2
 python scripts/nano_swarm_control.py pan 128 -64
 python scripts/nano_swarm_control.py wait --fixed-ticks 60
@@ -93,7 +91,7 @@ The line must fit in 4,096 bytes so concurrent clients' requests cannot interlea
 The game serves one client at a time; later connection requests wait in the control FIFO. Requests are processed sequentially as newline-delimited JSON. One line may contain at most 65,536 bytes, excluding its newline, and must complete within 30 seconds.
 
 ```json
-{"id": 7, "method": "map.apply", "params": {"action": "paint", "intent": "defend", "x": 2, "y": 0}}
+{"id": 7, "method": "claim", "params": {"x": 2, "y": 0, "swarm": 0}}
 ```
 
 Request IDs may be unsigned integers or strings. Successful responses have this shape:
@@ -135,8 +133,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `tuning.get` | none | Revision, field metadata and values, editor state |
 | `tuning.set` | `key`, numeric `value` | Applied key, value, and revision |
 | `tuning.toggle` | optional `group` | Editor `open` state |
-| `intent.select` | `intent` | Selects an intent directly |
-| `map.apply` | `action`, `intent`, `x`, `y`, optional `swarm` | Whether intent state changed |
+| `claim`, `release` | `x`, `y`, `swarm` | Whether the named swarm's claim changed |
 | `observation.get` | `swarm` | The observation a trained model reads for a swarm left to an outside driver |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
@@ -146,7 +143,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 
 Each swarm in a `state.get` result holds an `economy` object with its Income, Spending Capacity, Reserve Target and reserve stock, and its Gather and Haul Quota figures. The Haul Quota's figures, `income` included, are null until its first 20-second window ends. Its `ground` object lists its Held Cells as `held_cells`, the cut-off ones among them as `cut_off_cells`, its claimed cells as `claimed_cells`, the claimed cells it does not hold as `pending_cells` and the cells it is growing into as `growing_cells`, each as `[x, y]` Intent Grid cells ordered by row, then column. Its `objective` is null, as it is while the swarm only grows into clear cells, or holds the Objective's `cell` and whether it is `contested`, and `muster_cell` is null or the Muster Cell as `[x, y]`. Its `defenders` object counts the living Defenders posted to Garrisons as `garrison`, those in the Reserve as `reserve`, the Reserve Defenders gathered in the Muster Cell as `gathered`, and those out in a Wave, returning ones included, as `wave`; `wave_ready` is the gathered count that sets the next group of its Wave out while the Objective is contested, and zero otherwise. Its `waves` object counts the Waves the swarm has sent out as `set_out`, and those broken and completed as `broken` and `completed`.
 
-Valid intents are `gather`, `build`, `defend`, and `corridor`. Stable button IDs are `intent.gather`, `intent.build`, `intent.defend`, and `intent.corridor`.
+A `claim` or `release` names the swarm it edits: the player's swarm as the mouse does, or a swarm left to an outside driver. It touches no other swarm's claims.
 
 Player-action commands are rejected after Victory, Defeat, or Draw. State, camera, screenshot, wait, hello, and shutdown remain available for terminal-state inspection. With the scenario menu closed, `button match.dismiss` hides the visible result banner so you can inspect the completed match. It returns `button_unavailable` when the banner is hidden or the menu is open.
 
@@ -194,17 +191,16 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 5.
+`session.hello` reports protocol version 6.
 
 `state.get` returns:
 
-- Selected intent.
-- Map dimensions, sparse active cells, per-layer swarm owners.
+- Map dimensions, sparse active cells, each with the swarms that claim it.
 - Main-camera position and zoom.
 - Match outcome (`in_progress`, `victory`, `defeat`, or `draw`) and `player_eliminated` / `opponent_eliminated` flags. AI Battle uses `swarm_0_wins` / `swarm_1_wins` instead of `victory` / `defeat`; its elimination flags refer to Swarm 0 / Swarm 1 respectively.
 - Per-swarm `eliminated` flag, population, demand, aggregate health, centroid, minerals, and facility counts.
 
-Empty map cells are omitted. Active cells use deterministic row-major ordering. Each response includes at most 10,000 active cells with their independently owned intent layers, `active_cell_total`, `next_cell_offset`, and `map_revision`. Pass both `next_cell_offset` and the unchanged `map_revision` into the next `state.get` call until the offset is `null`. Page zero contains the complete non-map snapshot; continuation pages contain only `map`, preventing live simulation changes from mixing newer swarm or match data into that snapshot. If the map changes between pages, the server returns `stale_state_page`; restart from offset zero. Each layer entry has an intent kind and a non-null owner ID: `0` is the player and positive IDs are opponents. The same kind can appear more than once in a cell, once per owning swarm; consume all entries. Entries are ordered by intent kind, then owner ID. There is no `defend_contests` field.
+Empty map cells are omitted. Active cells use deterministic row-major ordering. Each response includes at most 10,000 active cells with the swarms that claim each, `active_cell_total`, `next_cell_offset`, and `map_revision`. Pass both `next_cell_offset` and the unchanged `map_revision` into the next `state.get` call until the offset is `null`. Page zero contains the complete non-map snapshot; continuation pages contain only `map`, preventing live simulation changes from mixing newer swarm or match data into that snapshot. If the map changes between pages, the server returns `stale_state_page`; restart from offset zero. Each layer entry has an intent kind and a non-null owner ID: `0` is the player and positive IDs are opponents. The same kind can appear more than once in a cell, once per owning swarm; consume all entries. Entries are ordered by intent kind, then owner ID. There is no `defend_contests` field.
 
 ### Execution detail
 
@@ -212,9 +208,9 @@ For AI Battle execution diagnosis, request `state --details --cell-limit 1`. The
 
 `execution` contains `nanobots`, `structures`, and `deposits` collections, each with `total`, `items`, and `truncated`. Each collection returns at most 256 items sorted by entity ID. Check `truncated` before drawing conclusions from absence. IDs are entity bits, not stable identities across fresh matches; task references can name entities outside the returned collection or entities that no longer exist.
 
-Nanobot records expose `id`, `owner`, `type`, `position`, `health`, `movement`, `velocity`, `work_blocked`, and `commitment`. Optional component facts are `defender_response`, `defender_attack_cooldown`, `cargo`, `gather_assignment`, `extract_progress`, `returning_to_stockpile`, `build_assignment`, `build_progress`, `planned_structure_claim`, `planned_structure_progress`, `maintenance_assignment`, `maintenance_progress`, `hauler_assignment`, and `logistics_reservation`; `hauler_loading` is a boolean marker. Cooldown reports `ticks_remaining`.
+Nanobot records expose `id`, `owner`, `type`, `position`, `health`, `movement`, `velocity`, `work_blocked`, and `commitment`. Optional component facts are `defender_response`, `defender_attack_cooldown`, `cargo`, `gather_assignment`, `extract_progress`, `returning_to_stockpile`, `planned_structure_claim`, `planned_structure_progress`, `maintenance_assignment`, `maintenance_progress`, `hauler_assignment`, and `logistics_reservation`; `hauler_loading` is a boolean marker. Cooldown reports `ticks_remaining`.
 
-Structure records expose `id`, `owner` (resolved swarm ID), `owner_entity_id`, `position`, `kind`, `health`, and `maintenance_age_ticks`, plus optional `stockpile`, `production_facility`, `build_site`, and `planned_structure` buffer/progress facts. Kinds include `filament`, and planned kinds include the same name. `planned_structure` reports `completed_work`, `total_work`, the Build Cost as `mineral_cost`, the `minerals` delivered toward it, and `active_worker_id`. Deposit records expose `id`, `position`, `kind`, `amount`, and `capacity`. Absent optional components are `null`.
+Structure records expose `id`, `owner` (resolved swarm ID), `owner_entity_id`, `position`, `kind`, `health`, and `maintenance_age_ticks`, plus optional `stockpile`, `production_facility`, and `planned_structure` buffer/progress facts. Kinds include `filament`, and planned kinds include the same name. `planned_structure` reports `completed_work`, `total_work`, the Build Cost as `mineral_cost`, the `minerals` delivered toward it, and `active_worker_id`. Deposit records expose `id`, `position`, `kind`, `amount`, and `capacity`. Absent optional components are `null`.
 
 These are observed component facts, which may coexist, rather than a guessed exclusive status. Compare snapshots using their response clocks: a single unassigned, empty, or pending observation does not establish a sustained stall.
 
@@ -222,17 +218,17 @@ These are observed component facts, which may coexist, rather than a guessed exc
 
 `--outside-opponent` leaves the Opponent Swarm of every Standard match the process starts, from the command line or the menu, to a driver outside the game. Its Strategic Controller then makes no edits: at each decision, every 30 fixed ticks, it only encodes the swarm's observation. Other scenarios are unaffected. `training/opponent_driver.py` is such a driver; it plays a scripted plan of the [plan table](../verification/plan-table.md).
 
-- `map.apply` with `swarm` naming the Opponent Swarm paints or erases that swarm's own paint under the Strategic Controller's write rules: painting needs ground the swarm can reach (`unreachable_intent_cell` otherwise), erasing removes only that swarm's paint, and other swarms' paint is never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm, or none, keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
-- `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Intent Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
+- `claim` and `release` with `swarm` naming the Opponent Swarm claim or release that swarm's own cell under the Strategic Controller's write rules: claiming needs ground the swarm can reach (`unreachable_claim_cell` otherwise), releasing removes only that swarm's claim, and other swarms' claims are never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
+- `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Claim Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
 
 ## Player Equivalence
 
-Map edits from the agent control interface call the same semantic path as mouse painting:
+Claim edits from the agent control interface call the same semantic path as the mouse's left and right buttons:
 
-- Painting any kind adds the player's own intent, including over enemy paint.
-- Erasing removes only the player's selected kind and preserves all enemy orders.
-- Painting a cell separated from the player's home by permanent terrain returns
-  `unreachable_intent_cell`; it does not create intent.
+- A claim adds the player's own claim, including over an enemy claim.
+- A release removes only the player's claim and preserves all enemy claims.
+- Claiming a cell separated from the player's home by permanent terrain returns
+  `unreachable_claim_cell`; it does not create a claim.
 - Out-of-bounds edits and post-match player actions return errors.
 
 `button.press` sets the real button's `Interaction::Pressed`, lets the existing UI click system process it, and releases it on the next frame. Camera commands return the applied center and zoom after clamping the center to the map boundary and zoom to 1 through 30. They preserve camera depth, synchronize projection and zoom state, and clear pan velocity.
@@ -269,7 +265,7 @@ The control worker polls the control FIFO and performs client I/O in bounded pol
 
 `screenshot_failed`: inspect GPU adapter diagnostics in the game log. Headless mode requires a working Bevy/wgpu adapter but never falls back to a desktop window.
 
-`spectator_only`: AI Battle rejects `map.apply` painting and erasing because both swarms own their control. Use camera, state, screenshots, and menu controls to observe the run. For headless self-play execution and its statistics, read [AI Battle](../ai-battle.md).
+`spectator_only`: AI Battle rejects a `claim` or `release` for the player's swarm because both swarms own their control. Use camera, state, screenshots, and menu controls to observe the run. For headless self-play execution and its statistics, read [AI Battle](../ai-battle.md).
 
 `match_finished`: use `state`, `camera`, or `screenshot` to inspect the terminal state, or open the menu and start a fresh scenario.
 

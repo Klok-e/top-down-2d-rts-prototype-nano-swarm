@@ -11,7 +11,6 @@ use bevy::{
 };
 use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d},
-    intent::{BrushSelection, IntentKind, brush_selection_keyboard_system},
     nanobot::MatchOutcome,
     scenario_selection::{Scenario, ScenarioSelection},
     session_lifecycle::StartScenario,
@@ -134,10 +133,8 @@ fn menu_preserves_an_existing_simulation_pause() {
 #[test]
 fn paused_world_controls_do_not_leak_into_resume() {
     let mut app = menu_app(ScenarioSelection::default());
-    app.init_resource::<BrushSelection>()
-        .add_message::<MouseWheel>()
-        .add_plugins(Camera2dFlyPlugin)
-        .add_systems(Update, brush_selection_keyboard_system);
+    app.add_message::<MouseWheel>()
+        .add_plugins(Camera2dFlyPlugin);
     let camera = app
         .world_mut()
         .spawn((
@@ -157,9 +154,6 @@ fn paused_world_controls_do_not_leak_into_resume() {
     press_escape(&mut app);
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::Digit3);
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::KeyD);
     app.world_mut().write_message(MouseWheel {
         unit: MouseScrollUnit::Line,
@@ -168,10 +162,6 @@ fn paused_world_controls_do_not_leak_into_resume() {
         window: Entity::PLACEHOLDER,
     });
     app.update();
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Gather
-    );
     assert_eq!(
         app.world()
             .entity(camera)
@@ -212,9 +202,6 @@ fn paused_world_controls_do_not_leak_into_resume() {
     app.world_mut()
         .resource_mut::<ButtonInput<KeyCode>>()
         .press(KeyCode::KeyD);
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::Digit3);
     app.world_mut().write_message(MouseWheel {
         unit: MouseScrollUnit::Line,
         x: 0.0,
@@ -222,10 +209,6 @@ fn paused_world_controls_do_not_leak_into_resume() {
         window: Entity::PLACEHOLDER,
     });
     app.update();
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Defend
-    );
     assert!(
         app.world()
             .entity(camera)

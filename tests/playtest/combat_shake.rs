@@ -12,7 +12,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         AgentCommand, AgentControlCorePlugin, AgentControlHandle, AgentRequest, RequestId,
     },
     build_app_with_presentation,
-    intent::{BrushSelection, IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         CombatAppearance, CombatVisualSnapshot, NanobotType, NonCombatDestruction,
         ResolvedCombatDeath, ResolvedCombatFact, ResolvedCombatHit, StructureCombatAppearance,
@@ -162,7 +162,6 @@ fn structure_shake_moves_only_the_rendered_view_and_respects_disabled_tuning() {
         VIEWPORT.as_vec2() / 2.0 + Vec2::new(brush_offset.x, -brush_offset.y),
     ));
     app.world_mut().spawn(window);
-    app.world_mut().resource_mut::<BrushSelection>().kind = IntentKind::Corridor;
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(MouseButton::Left);
@@ -181,17 +180,17 @@ fn structure_shake_moves_only_the_rendered_view_and_respects_disabled_tuning() {
         state["camera"],
         json!({"x": CENTER.x, "y": CENTER.y, "zoom": ZOOM})
     );
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     assert!(
         grid.cell(intended_cell)
             .unwrap()
-            .has_owned(IntentKind::Corridor, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
     assert!(
         !grid
             .cell(shifted_cell)
             .unwrap()
-            .has_owned(IntentKind::Corridor, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
 
     app.world_mut()

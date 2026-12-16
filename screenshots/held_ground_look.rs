@@ -14,9 +14,9 @@ use std::{collections::HashSet, path::Path};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     growth::GroundHistory,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, Filament, Health, HeldCell, HeldGround, Nanobot, NanobotType, OwnerSwarm,
         PlannedKind, StrategicController, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
@@ -29,7 +29,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 };
 
 use crate::harness::{
-    SCREENSHOT_DIR, TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities,
+    SCREENSHOT_DIR, TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities,
 };
 
 /// The player's block of live ground, west of the front.
@@ -120,11 +120,9 @@ impl Layer<'_> {
         }
         let tuning = self.world.resource::<Tuning>().clone();
         let centre = nav_cell_center(cell);
-        self.world.resource_mut::<IntentGrid>().paint(
-            world_to_cell(centre),
-            IntentKind::Defend,
-            self.swarm,
-        );
+        self.world
+            .resource_mut::<ClaimGrid>()
+            .claim(world_to_cell(centre), self.swarm);
         self.world.spawn((
             Filament,
             OwnerSwarm(self.owner),
@@ -209,7 +207,7 @@ fn lay_ground(world: &mut World) {
     {
         world.entity_mut(controller).remove::<StrategicController>();
     }
-    clear_intent(world);
+    clear_claims(world);
 
     let mut player = layer(world, true);
     player.comb(PLAYER_BLOCK, 5);
@@ -226,16 +224,12 @@ fn lay_ground(world: &mut World) {
 
 fn release(world: &mut World, cell: IVec2) {
     let (_, swarm) = swarm_entity(world, true);
-    world
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Defend, swarm);
+    world.resource_mut::<ClaimGrid>().release(cell, swarm);
 }
 
 fn capture(world: &mut World) {
     let (_, swarm) = swarm_entity(world, true);
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(PENDING, IntentKind::Defend, swarm);
+    world.resource_mut::<ClaimGrid>().claim(PENDING, swarm);
     layer(world, true).path(&[
         cell_centre(IVec2::new(3, 7)),
         cell_centre(CAPTURED) + Vec2::new(-90.0, 0.0),

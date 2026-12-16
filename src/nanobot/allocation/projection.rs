@@ -1,4 +1,4 @@
-//! Dirty-region projection from authoritative Intent/ECS state.
+//! Dirty-region projection from authoritative Claim Grid and ECS state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, OpportunityTarget};
 use crate::ZONE_BLOCK_SIZE;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::{
     HeldGroundRules, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, StructureKind,
     SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
@@ -78,7 +78,7 @@ struct SinkSnapshot {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn project_actionable_opportunities_system(
     tuning: Res<crate::tuning::Tuning>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     mut projection: ResMut<ActionableProjection>,
     deposits: Query<(
         Entity,
@@ -315,7 +315,7 @@ pub fn project_actionable_opportunities_system(
     let dirty_regions = projection.take_dirty_regions();
     for region in dirty_regions {
         let mut opportunities = Vec::new();
-        project_intent_work(region, &grid, &held, &deposits, &swarms, &mut opportunities);
+        project_gather_work(region, &grid, &held, &deposits, &swarms, &mut opportunities);
         project_maintenance_work(
             &tuning,
             &held,
@@ -335,9 +335,9 @@ pub fn project_actionable_opportunities_system(
 }
 
 #[allow(clippy::type_complexity)]
-fn project_intent_work(
+fn project_gather_work(
     region: AllocationRegion,
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
     held: &HeldGroundRules,
     deposits: &Query<(
         Entity,
@@ -356,28 +356,22 @@ fn project_intent_work(
             continue;
         }
 
+        // A swarm gathers a deposit from the cells it overlaps that the swarm
+        // holds, cut off or not; the lowest such cell anchors the work.
+        let center = transform.translation.truncate();
         let mut anchors = Vec::<(Option<SwarmId>, IVec2)>::new();
-        for (cell, intent) in grid.iter_active_cells().filter(|(cell, intent)| {
-            intent.has(IntentKind::Gather)
-                && cell_overlaps_circle(*cell, transform.translation.truncate(), deposit.radius)
-        }) {
-            for swarm in intent.owners(IntentKind::Gather) {
+        let mut cells = crate::nanobot::deposit_candidate_cells(grid, center, deposit.radius)
+            .filter(|cell| cell_overlaps_circle(*cell, center, deposit.radius))
+            .collect::<Vec<_>>();
+        cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
+        for cell in cells {
+            for swarm in held.holders(grid, cell) {
                 if deposit_owner.is_some_and(|owner| owner != swarm)
-                    || !held.holds_deposit(swarm, transform.translation.truncate())
+                    || anchors.iter().any(|(owner, _)| *owner == Some(swarm))
                 {
                     continue;
                 }
-                let effective_owner = Some(swarm);
-                if let Some((_, anchor)) = anchors
-                    .iter_mut()
-                    .find(|(owner, _)| *owner == effective_owner)
-                {
-                    if (cell.x, cell.y) < (anchor.x, anchor.y) {
-                        *anchor = cell;
-                    }
-                } else {
-                    anchors.push((effective_owner, cell));
-                }
+                anchors.push((Some(swarm), cell));
             }
         }
 

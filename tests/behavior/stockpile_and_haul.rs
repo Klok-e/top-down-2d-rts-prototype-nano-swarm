@@ -7,7 +7,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, DirectMovementComponent, HaulerAssignment, HaulerLoad, LogisticsReservation,
         NanobotType, OwnerSwarm, ProductionFacility, Swarm, SwarmId,
@@ -41,8 +41,8 @@ fn stockpile_auto_emerges_in_gather_cell_with_demand() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     assert_eq!(
         stockpile_count(app.world_mut()),
         0,
@@ -71,8 +71,8 @@ fn stockpile_not_duplicated_when_one_already_exists() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let cell_world_center = common::cell_world_center(cell);
 
     // Manually pre-place a stockpile in the same cell. The
@@ -91,15 +91,14 @@ fn stockpile_not_duplicated_when_one_already_exists() {
 }
 
 #[test]
-fn stockpile_not_emerged_for_corridor_only_cell() {
-    // The glossary says corridor is "hauler path guidance rather
-    // than a work-producing intent". A corridor-only cell has no
-    // demand in the gather/build sense, so no stockpile emerges.
+fn a_claimed_cell_alone_grows_no_stockpile() {
+    // A claim with no deposit, facility or Sink demand in it asks for no
+    // stockpile.
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Corridor, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
 
     for _ in 0..60 {
         app.update();
@@ -108,7 +107,7 @@ fn stockpile_not_emerged_for_corridor_only_cell() {
     assert_eq!(
         stockpile_count(app.world_mut()),
         0,
-        "corridor-only cells do not create stockpiles"
+        "a claim alone does not create stockpiles"
     );
 }
 
@@ -847,4 +846,31 @@ fn two_hauler_loads_wait_at_a_full_facility_and_drain_over_several_cycles() {
         2 * carry,
         "every carried mineral entered the hopper"
     );
+}
+
+#[test]
+fn an_idle_hauler_waits_at_its_stockpile_and_wanders_nowhere() {
+    let mut app = build_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let sink_pos = Vec2::new(900.0, 400.0);
+    let sink = common::spawn_sink_stockpile(&mut app, sink_pos, 0, 1000);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
+    let start = sink_pos + Vec2::new(-68.0, 0.0);
+    let hauler = common::spawn_hauler_at(&mut app, start);
+
+    for _ in 0..1800 {
+        app.update();
+    }
+
+    let at = app
+        .world()
+        .get::<Transform>(hauler)
+        .unwrap()
+        .translation
+        .truncate();
+    assert!(
+        at.distance(start) < 1.0,
+        "with nothing to haul the Hauler stays beside its Stockpile, not {at} from {start}"
+    );
+    assert!(app.world().get::<HaulerAssignment>(hauler).is_none());
 }

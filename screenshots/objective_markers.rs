@@ -11,8 +11,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
     ai::AiStateComponent,
     ai::get_world_from_zone,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost,
         Health, HeldGround, Nanobot, NanobotBundle, NanobotType, Objective, Objectives, SwarmId,
@@ -124,7 +124,7 @@ fn settled(world: &mut World) -> bool {
         }
     }
     let owed = DefenderTargets::of(
-        world.resource::<IntentGrid>(),
+        world.resource::<ClaimGrid>(),
         Some(world.resource::<HeldGround>()),
         objective,
         Some(world.resource::<Waves>()),
@@ -138,8 +138,8 @@ fn settled(world: &mut World) -> bool {
 /// standing in it contests it, so that it becomes the Objective.
 fn claim_east(world: &mut World) {
     world
-        .resource_mut::<IntentGrid>()
-        .paint(EAST, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(EAST, SwarmId::PLAYER);
     spawn_defender(world, OPPONENT, get_world_from_zone(EAST));
 }
 

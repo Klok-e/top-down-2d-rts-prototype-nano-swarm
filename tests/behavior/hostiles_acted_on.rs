@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, DefenderResponse, DefenderRout, GarrisonPost, Health, SwarmId, WaveMember,
     },
@@ -35,7 +35,7 @@ struct Border {
 /// ACROSS. Posts are reviewed only before any Defender exists.
 fn border() -> Border {
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32))
+    app.insert_resource(ClaimGrid::new(32, 32))
         .add_plugins(CombatPlugin);
     app.world_mut()
         .resource_mut::<Tuning>()
@@ -576,11 +576,9 @@ fn a_fight_between_two_reserves_stops_on_both_sides_once_one_objective_ends() {
         "the two Reserves fight"
     );
     // The player's Objective ends with its claim.
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        ACROSS,
-        top_down_2d_rts_prototype_nano_swarm::intent::IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(ACROSS, SwarmId::PLAYER);
     for _ in 0..30 {
         app.update();
         if app

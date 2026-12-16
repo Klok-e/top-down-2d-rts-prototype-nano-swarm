@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructurePlugin, PopulationDemandPlugin,
         ProductionFacility, ProductionPlugin, SwarmId,
@@ -23,8 +23,8 @@ fn occupied_facility_build_cell_can_plan_its_local_sink() {
     common::spawn_worker_at(&mut app, facility_pos + Vec2::new(-144.0, -144.0));
     common::spawn_hauler_at(&mut app, facility_pos + Vec2::new(-144.0, 0.0));
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     app.world_mut().spawn((
         ProductionFacility::new(),
         OwnerSwarm(player),

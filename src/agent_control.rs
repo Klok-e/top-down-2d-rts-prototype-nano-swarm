@@ -27,9 +27,9 @@ pub use transport::{AgentControlConfig, AgentControlPlugin, AgentControlServerEr
 
 use crate::{
     MainCamera,
-    brush_policy::{IntentEdit, IntentEditAction, PLANES, SCALARS, SIDE},
+    brush_policy::{ClaimEdit, PLANES, SCALARS, SIDE},
+    claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
-    intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost, GatherQuotas,
         GrowingCells, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
@@ -38,15 +38,12 @@ use crate::{
         pending_cells,
     },
     perf::RecordedHitches,
-    reachability::{
-        IntentWriteAction, IntentWriteError, SwarmReachabilityMap, apply_reachable_intent,
-    },
+    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
     resources::{ResourceKind, ResourceLedger},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     strategic_runtime::StrategicController,
-    ui::intent_layer_panel::{IntentLayerButton, IntentLayerPanelRoot},
-    zones::{PlayerIntentAction, PlayerIntentError, apply_player_intent},
+    zones::{ClaimError, apply_player_claim},
 };
 
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -56,7 +53,7 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 5;
+pub const AGENT_PROTOCOL_VERSION: u32 = 6;
 pub const SUPPORTED_METHODS: [&str; 17] = [
     "session.hello",
     "state.get",
@@ -67,8 +64,8 @@ pub const SUPPORTED_METHODS: [&str; 17] = [
     "tuning.get",
     "tuning.set",
     "tuning.toggle",
-    "intent.select",
-    "map.apply",
+    "claim",
+    "release",
     "observation.get",
     "camera.set",
     "camera.pan",
@@ -85,31 +82,7 @@ pub enum RequestId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtocolIntent {
-    Gather,
-    Build,
-    Defend,
-    Corridor,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtocolMapAction {
-    Paint,
-    Erase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProtocolButton {
-    #[serde(rename = "intent.gather")]
-    IntentGather,
-    #[serde(rename = "intent.build")]
-    IntentBuild,
-    #[serde(rename = "intent.defend")]
-    IntentDefend,
-    #[serde(rename = "intent.corridor")]
-    IntentCorridor,
     #[serde(rename = "menu.start")]
     MenuStart,
     #[serde(rename = "menu.standard")]
@@ -170,16 +143,12 @@ pub enum AgentCommand {
     ScreenshotCapture {
         name: Option<String>,
     },
-    IntentSelect {
-        intent: ProtocolIntent,
-    },
-    MapApply {
-        action: ProtocolMapAction,
-        intent: ProtocolIntent,
+    /// Claim or release one cell for `swarm`.
+    ClaimEdit {
+        action: ClaimAction,
         x: i32,
         y: i32,
-        /// The swarm whose paint changes; the player's when absent.
-        swarm: Option<u32>,
+        swarm: u32,
     },
     ObservationGet {
         swarm: u32,
@@ -188,8 +157,7 @@ pub enum AgentCommand {
 
 impl AgentCommand {
     fn is_player_action(&self) -> bool {
-        matches!(self, Self::IntentSelect { .. } | Self::MapApply { .. })
-            || matches!(self, Self::ButtonPress { button } if button.intent().is_some())
+        matches!(self, Self::ClaimEdit { .. })
     }
 }
 
@@ -846,36 +814,26 @@ fn execute_agent_command(
             }
         }
         AgentCommand::FrameWait { .. } => unreachable!("frame waits are queued before execution"),
-        AgentCommand::IntentSelect { intent } => {
-            let Some(mut selection) = world.get_resource_mut::<BrushSelection>() else {
-                return AgentResponse::failure(
-                    request.id,
-                    clock,
-                    "runtime_unavailable",
-                    "BrushSelection resource is unavailable",
-                );
-            };
-            selection.kind = intent.into();
-            serde_json::json!({ "selected_intent": intent })
-        }
-        AgentCommand::MapApply {
+        AgentCommand::ClaimEdit {
             action,
-            intent,
             x,
             y,
-            swarm: Some(swarm),
+            swarm,
         } if world
             .resource::<SessionRules>()
             .player_swarm
             .is_none_or(|player| player.0 != swarm) =>
         {
-            match apply_outside_intent(
-                world,
-                SwarmId(swarm),
-                IVec2::new(x, y),
-                intent.into(),
-                action,
-            ) {
+            let spectator = world.resource::<SessionRules>().player_swarm.is_none();
+            match apply_outside_claim(world, SwarmId(swarm), IVec2::new(x, y), action) {
+                Err(("swarm_not_driven", _)) if spectator => {
+                    return AgentResponse::failure(
+                        request.id,
+                        clock,
+                        "spectator_only",
+                        ClaimError::SpectatorOnly.to_string(),
+                    );
+                }
                 Ok(result) => result,
                 Err((code, message)) => {
                     return AgentResponse::failure(request.id, clock, code, message);
@@ -890,13 +848,7 @@ fn execute_agent_command(
                 }
             }
         }
-        AgentCommand::MapApply {
-            action,
-            intent,
-            x,
-            y,
-            ..
-        } => {
+        AgentCommand::ClaimEdit { action, x, y, .. } => {
             let outcome = world
                 .get_resource::<MatchOutcome>()
                 .copied()
@@ -907,7 +859,7 @@ fn execute_agent_command(
                     request.id,
                     clock,
                     "spectator_only",
-                    PlayerIntentError::SpectatorOnly.to_string(),
+                    ClaimError::SpectatorOnly.to_string(),
                 );
             }
             if outcome != MatchOutcome::InProgress {
@@ -915,7 +867,7 @@ fn execute_agent_command(
                     request.id,
                     clock,
                     "match_finished",
-                    PlayerIntentError::MatchFinished.to_string(),
+                    ClaimError::MatchFinished.to_string(),
                 );
             }
             let Some(reachability) = world.get_resource::<SwarmReachabilityMap>().cloned() else {
@@ -926,54 +878,53 @@ fn execute_agent_command(
                     "SwarmReachabilityMap resource is unavailable",
                 );
             };
-            let Some(mut grid) = world.get_resource_mut::<IntentGrid>() else {
+            let Some(mut grid) = world.get_resource_mut::<ClaimGrid>() else {
                 return AgentResponse::failure(
                     request.id,
                     clock,
                     "runtime_unavailable",
-                    "IntentGrid resource is unavailable",
+                    "ClaimGrid resource is unavailable",
                 );
             };
-            match apply_player_intent(
+            match apply_player_claim(
                 &mut grid,
                 &reachability,
                 outcome,
                 rules,
                 IVec2::new(x, y),
-                intent.into(),
-                action.into(),
+                action,
             ) {
                 Ok(changed) => serde_json::json!({ "changed": changed }),
-                Err(PlayerIntentError::MatchFinished) => {
+                Err(ClaimError::MatchFinished) => {
                     return AgentResponse::failure(
                         request.id,
                         clock,
                         "match_finished",
-                        PlayerIntentError::MatchFinished.to_string(),
+                        ClaimError::MatchFinished.to_string(),
                     );
                 }
-                Err(PlayerIntentError::SpectatorOnly) => {
+                Err(ClaimError::SpectatorOnly) => {
                     return AgentResponse::failure(
                         request.id,
                         clock,
                         "spectator_only",
-                        PlayerIntentError::SpectatorOnly.to_string(),
+                        ClaimError::SpectatorOnly.to_string(),
                     );
                 }
-                Err(PlayerIntentError::OutOfBounds) => {
+                Err(ClaimError::OutOfBounds) => {
                     return AgentResponse::failure(
                         request.id,
                         clock,
                         "out_of_bounds",
-                        PlayerIntentError::OutOfBounds.to_string(),
+                        ClaimError::OutOfBounds.to_string(),
                     );
                 }
-                Err(PlayerIntentError::Unreachable) => {
+                Err(ClaimError::Unreachable) => {
                     return AgentResponse::failure(
                         request.id,
                         clock,
-                        "unreachable_intent_cell",
-                        PlayerIntentError::Unreachable.to_string(),
+                        "unreachable_claim_cell",
+                        ClaimError::Unreachable.to_string(),
                     );
                 }
             }
@@ -1008,14 +959,13 @@ fn outside_controller(
         })
 }
 
-/// Paint or erase for a swarm left to an outside driver, under the write rules
+/// Claim or release for a swarm left to an outside driver, under the write rules
 /// of the Strategic Controller's edits.
-fn apply_outside_intent(
+fn apply_outside_claim(
     world: &mut World,
     swarm: SwarmId,
     cell: IVec2,
-    kind: IntentKind,
-    action: ProtocolMapAction,
+    action: ClaimAction,
 ) -> Result<serde_json::Value, CommandFailure> {
     outside_controller(world, swarm)?;
     let unavailable = |name: &str| ("runtime_unavailable", format!("{name} is unavailable"));
@@ -1023,27 +973,19 @@ fn apply_outside_intent(
         .get_resource::<SwarmReachabilityMap>()
         .cloned()
         .ok_or_else(|| unavailable("SwarmReachabilityMap"))?;
-    let (write, edit) = match action {
-        ProtocolMapAction::Paint => (IntentWriteAction::Paint, IntentEditAction::Paint),
-        ProtocolMapAction::Erase => (IntentWriteAction::Erase, IntentEditAction::Erase),
-    };
     let mut grid = world
-        .get_resource_mut::<IntentGrid>()
-        .ok_or_else(|| unavailable("IntentGrid"))?;
-    let changed = apply_reachable_intent(&mut grid, &reachability, swarm, cell, kind, write)
-        .map_err(|error| {
+        .get_resource_mut::<ClaimGrid>()
+        .ok_or_else(|| unavailable("ClaimGrid"))?;
+    let changed =
+        apply_reachable_claim(&mut grid, &reachability, swarm, cell, action).map_err(|error| {
             let code = match error {
-                IntentWriteError::OutOfBounds => "out_of_bounds",
-                IntentWriteError::Unreachable => "unreachable_intent_cell",
+                ClaimWriteError::OutOfBounds => "out_of_bounds",
+                ClaimWriteError::Unreachable => "unreachable_claim_cell",
             };
             (code, error.to_string())
         })?;
     if changed {
-        outside_controller(world, swarm)?.note_outside_edit(IntentEdit {
-            cell,
-            kind,
-            action: edit,
-        });
+        outside_controller(world, swarm)?.note_outside_edit(ClaimEdit { cell, action });
     }
     Ok(serde_json::json!({ "changed": changed }))
 }
@@ -1090,7 +1032,7 @@ fn collect_agent_state(
     map_revision: Option<u64>,
     details: bool,
 ) -> Result<serde_json::Value, u64> {
-    let map = if let Some(grid) = world.get_resource::<IntentGrid>() {
+    let map = if let Some(grid) = world.get_resource::<ClaimGrid>() {
         let current_revision = grid.revision();
         if map_revision.is_some_and(|revision| revision != current_revision)
             || (cell_offset > 0 && map_revision.is_none())
@@ -1105,19 +1047,9 @@ fn collect_agent_state(
             .collect::<Vec<_>>();
         let active_cells = page_cells
             .iter()
-            .map(|(cell, intents)| {
-                let layers = intents
-                    .iter_layers()
-                    .flat_map(|layer| {
-                        intents.owners(layer.kind).map(move |owner| {
-                            serde_json::json!({
-                                "intent": ProtocolIntent::from(layer.kind),
-                                "owner": owner.0,
-                            })
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                serde_json::json!({ "x": cell.x, "y": cell.y, "layers": layers })
+            .map(|(cell, claims)| {
+                let owners = claims.owners().map(|owner| owner.0).collect::<Vec<_>>();
+                serde_json::json!({ "x": cell.x, "y": cell.y, "owners": owners })
             })
             .collect::<Vec<_>>();
         let next_cell_offset = (cell_offset as usize + active_cells.len() < active_cell_total)
@@ -1136,10 +1068,6 @@ fn collect_agent_state(
     if cell_offset > 0 {
         return Ok(serde_json::json!({ "map": map }));
     }
-
-    let selected_intent = world
-        .get_resource::<BrushSelection>()
-        .map(|selection| ProtocolIntent::from(selection.kind));
 
     let camera = {
         let mut query = world.query_filtered::<(&Transform, &CameraZoom2d), With<MainCamera>>();
@@ -1269,7 +1197,7 @@ fn collect_agent_state(
     let objectives = world.get_resource::<Objectives>();
     let growing_cells = world.get_resource::<GrowingCells>();
     let waves = world.get_resource::<Waves>();
-    let grid = world.get_resource::<IntentGrid>();
+    let grid = world.get_resource::<ClaimGrid>();
     let tuning = world.get_resource::<crate::tuning::Tuning>();
     let ground = |id| {
         let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
@@ -1419,7 +1347,6 @@ fn collect_agent_state(
     }));
     let mut state = serde_json::json!({
         "scenario": scenario,
-        "selected_intent": selected_intent,
         "map": map,
         "camera": camera,
         "match": match_state,
@@ -1453,13 +1380,6 @@ fn resolve_button(world: &mut World, button: ProtocolButton) -> Result<Entity, &
             .query::<(Entity, &MenuAction)>()
             .iter(world)
             .find_map(|(entity, marker)| (*marker == action).then_some(entity))
-    } else if let Some(kind) = button.intent() {
-        world
-            .query::<(Entity, &IntentLayerButton)>()
-            .iter(world)
-            .find_map(|(entity, marker)| {
-                (marker.kind == kind && is_intent_panel_descendant(world, entity)).then_some(entity)
-            })
     } else {
         let finished = world
             .get_resource::<MatchOutcome>()
@@ -1477,19 +1397,6 @@ fn resolve_button(world: &mut World, button: ProtocolButton) -> Result<Entity, &
             .ok()
     };
     entity.ok_or("requested UI button is unavailable")
-}
-
-fn is_intent_panel_descendant(world: &World, entity: Entity) -> bool {
-    let mut current = entity;
-    loop {
-        if world.get::<IntentLayerPanelRoot>(current).is_some() {
-            return true;
-        }
-        let Some(parent) = world.get::<ChildOf>(current) else {
-            return false;
-        };
-        current = parent.parent();
-    }
 }
 
 fn release_agent_buttons(world: &mut World) {
@@ -1775,47 +1682,7 @@ fn complete_agent_waits(
     pending.0 = remaining;
 }
 
-impl From<ProtocolIntent> for IntentKind {
-    fn from(intent: ProtocolIntent) -> Self {
-        match intent {
-            ProtocolIntent::Gather => Self::Gather,
-            ProtocolIntent::Build => Self::Build,
-            ProtocolIntent::Defend => Self::Defend,
-            ProtocolIntent::Corridor => Self::Corridor,
-        }
-    }
-}
-
-impl From<IntentKind> for ProtocolIntent {
-    fn from(intent: IntentKind) -> Self {
-        match intent {
-            IntentKind::Gather => Self::Gather,
-            IntentKind::Build => Self::Build,
-            IntentKind::Defend => Self::Defend,
-            IntentKind::Corridor => Self::Corridor,
-        }
-    }
-}
-
-impl From<ProtocolMapAction> for PlayerIntentAction {
-    fn from(action: ProtocolMapAction) -> Self {
-        match action {
-            ProtocolMapAction::Paint => Self::Paint,
-            ProtocolMapAction::Erase => Self::Erase,
-        }
-    }
-}
-
 impl ProtocolButton {
-    fn intent(self) -> Option<IntentKind> {
-        Some(match self {
-            Self::IntentGather => IntentKind::Gather,
-            Self::IntentBuild => IntentKind::Build,
-            Self::IntentDefend => IntentKind::Defend,
-            Self::IntentCorridor => IntentKind::Corridor,
-            _ => return None,
-        })
-    }
     fn menu_action(self) -> Option<MenuAction> {
         Some(match self {
             Self::MenuStart => MenuAction::Start,
@@ -1862,19 +1729,10 @@ struct WireRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IntentSelectParams {
-    intent: ProtocolIntent,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MapApplyParams {
-    action: ProtocolMapAction,
-    intent: ProtocolIntent,
+struct ClaimEditParams {
     x: i32,
     y: i32,
-    #[serde(default)]
-    swarm: Option<u32>,
+    swarm: u32,
 }
 
 #[derive(Deserialize)]
@@ -2119,19 +1977,15 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 fixed_ticks: params.fixed_ticks,
             }
         }
-        "intent.select" => {
-            let params = serde_json::from_value::<IntentSelectParams>(request.params)
+        method @ ("claim" | "release") => {
+            let params = serde_json::from_value::<ClaimEditParams>(request.params)
                 .map_err(ProtocolError::InvalidJson)?;
-            AgentCommand::IntentSelect {
-                intent: params.intent,
-            }
-        }
-        "map.apply" => {
-            let params = serde_json::from_value::<MapApplyParams>(request.params)
-                .map_err(ProtocolError::InvalidJson)?;
-            AgentCommand::MapApply {
-                action: params.action,
-                intent: params.intent,
+            AgentCommand::ClaimEdit {
+                action: if method == "claim" {
+                    ClaimAction::Claim
+                } else {
+                    ClaimAction::Release
+                },
                 x: params.x,
                 y: params.y,
                 swarm: params.swarm,
@@ -2187,21 +2041,45 @@ mod tests {
     }
 
     #[test]
-    fn parses_typed_intent_selection_request() {
-        let request = parse_request_line(
-            br#"{"id":7,"method":"intent.select","params":{"intent":"defend"}}"#,
-        )
-        .unwrap();
+    fn parses_claim_and_release_requests_naming_a_swarm() {
+        for (method, action) in [
+            ("claim", ClaimAction::Claim),
+            ("release", ClaimAction::Release),
+        ] {
+            let line = format!(
+                r#"{{"id":"edit-1","method":"{method}","params":{{"x":2,"y":-3,"swarm":1}}}}"#
+            );
+            assert_eq!(
+                parse_request_line(line.as_bytes()).unwrap(),
+                AgentRequest {
+                    id: RequestId::String("edit-1".to_string()),
+                    command: AgentCommand::ClaimEdit {
+                        action,
+                        x: 2,
+                        y: -3,
+                        swarm: 1,
+                    },
+                }
+            );
+        }
+    }
 
-        assert_eq!(
-            request,
-            AgentRequest {
-                id: RequestId::Number(7),
-                command: AgentCommand::IntentSelect {
-                    intent: ProtocolIntent::Defend,
-                },
-            }
-        );
+    #[test]
+    fn a_claim_edit_must_name_its_swarm_and_nothing_else() {
+        for params in [
+            r#"{"x":2,"y":-3}"#,
+            r#"{"x":2,"y":-3,"swarm":0,"intent":"defend"}"#,
+        ] {
+            let line = format!(r#"{{"id":1,"method":"claim","params":{params}}}"#);
+            assert!(parse_request_line(line.as_bytes()).is_err(), "{params}");
+        }
+        for method in ["map.apply", "intent.select"] {
+            let line = format!(r#"{{"id":1,"method":"{method}","params":{{}}}}"#);
+            assert!(matches!(
+                parse_request_line(line.as_bytes()),
+                Err(ProtocolError::UnknownMethod(_))
+            ));
+        }
     }
 
     #[test]
@@ -2249,62 +2127,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_typed_map_edit_request() {
-        let request = parse_request_line(
-            br#"{"id":"paint-1","method":"map.apply","params":{"action":"paint","intent":"build","x":2,"y":-3}}"#,
-        )
-        .unwrap();
-
-        assert_eq!(
-            request,
-            AgentRequest {
-                id: RequestId::String("paint-1".to_string()),
-                command: AgentCommand::MapApply {
-                    action: ProtocolMapAction::Paint,
-                    intent: ProtocolIntent::Build,
-                    x: 2,
-                    y: -3,
-                    swarm: None,
-                },
-            }
-        );
-    }
-
-    #[test]
-    fn intent_selection_command_changes_the_runtime_resource() {
-        use crate::intent::{BrushSelection, IntentKind};
-        use bevy::prelude::*;
-
-        let mut app = App::new();
-        app.init_resource::<BrushSelection>();
-        let (control, plugin) = AgentControlCorePlugin::channel(4);
-        app.add_plugins(plugin);
-
-        let response = control
-            .submit(AgentRequest {
-                id: RequestId::Number(11),
-                command: AgentCommand::IntentSelect {
-                    intent: ProtocolIntent::Defend,
-                },
-            })
-            .unwrap();
-        app.update();
-        let response = response.recv().unwrap();
-
-        assert!(response.ok);
-        assert_eq!(response.id, Some(RequestId::Number(11)));
-        assert_eq!(response.frame, 0);
-        assert_eq!(response.fixed_tick, 0);
-        assert_eq!(
-            app.world().resource::<BrushSelection>().kind,
-            IntentKind::Defend
-        );
-    }
-
-    #[test]
-    fn map_command_adds_player_defend_to_a_partially_reachable_enemy_tile() {
+    fn claim_command_adds_the_players_claim_to_a_partially_reachable_enemy_cell() {
         use crate::{
-            intent::{IntentGrid, IntentKind},
+            claim::ClaimGrid,
             nanobot::{MatchOutcome, SwarmId},
             navigation::Obstacle,
             reachability::SwarmReachabilityMap,
@@ -2313,8 +2138,8 @@ mod tests {
 
         let cell = IVec2::new(2, -3);
         let opponent = SwarmId(4);
-        let mut grid = IntentGrid::new(11, 11);
-        grid.paint(cell, IntentKind::Defend, opponent);
+        let mut grid = ClaimGrid::new(11, 11);
+        grid.claim(cell, opponent);
         let reachability = SwarmReachabilityMap::new(
             &grid,
             [Obstacle::Rectangle {
@@ -2334,12 +2159,11 @@ mod tests {
         let response = control
             .submit(AgentRequest {
                 id: RequestId::Number(12),
-                command: AgentCommand::MapApply {
-                    action: ProtocolMapAction::Paint,
-                    intent: ProtocolIntent::Defend,
+                command: AgentCommand::ClaimEdit {
+                    action: ClaimAction::Claim,
                     x: cell.x,
                     y: cell.y,
-                    swarm: None,
+                    swarm: 0,
                 },
             })
             .unwrap();
@@ -2351,25 +2175,22 @@ mod tests {
             response.result,
             Some(serde_json::json!({ "changed": true }))
         );
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         assert_eq!(
-            grid.cell(cell)
-                .unwrap()
-                .owners(IntentKind::Defend)
-                .collect::<Vec<_>>(),
+            grid.cell(cell).unwrap().owners().collect::<Vec<_>>(),
             vec![SwarmId::PLAYER, opponent]
         );
     }
 
     #[test]
-    fn map_command_rejects_an_unreachable_player_paint() {
+    fn claim_command_rejects_an_unreachable_player_claim() {
         use crate::{
-            intent::IntentGrid, nanobot::SwarmId, navigation::Obstacle,
+            claim::ClaimGrid, nanobot::SwarmId, navigation::Obstacle,
             reachability::SwarmReachabilityMap,
         };
         use bevy::prelude::*;
 
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let reachability = SwarmReachabilityMap::new(
             &grid,
             [Obstacle::Rectangle {
@@ -2387,12 +2208,11 @@ mod tests {
         let response = control
             .submit(AgentRequest {
                 id: RequestId::Number(13),
-                command: AgentCommand::MapApply {
-                    action: ProtocolMapAction::Paint,
-                    intent: ProtocolIntent::Defend,
+                command: AgentCommand::ClaimEdit {
+                    action: ClaimAction::Claim,
                     x: 1,
                     y: 0,
-                    swarm: None,
+                    swarm: 0,
                 },
             })
             .unwrap();
@@ -2401,14 +2221,14 @@ mod tests {
 
         assert!(!response.ok);
         let error = response.error.unwrap();
-        assert_eq!(error.code, "unreachable_intent_cell");
+        assert_eq!(error.code, "unreachable_claim_cell");
         assert_eq!(
             error.message,
-            "intent cell is outside the swarm-reachable map"
+            "claim cell is outside the swarm-reachable map"
         );
         assert!(
             app.world()
-                .resource::<IntentGrid>()
+                .resource::<ClaimGrid>()
                 .iter_active_cells()
                 .next()
                 .is_none()
@@ -2418,7 +2238,7 @@ mod tests {
     #[test]
     fn parses_stable_button_id() {
         let request = parse_request_line(
-            br#"{"id":13,"method":"button.press","params":{"button":"intent.defend"}}"#,
+            br#"{"id":13,"method":"button.press","params":{"button":"menu.standard"}}"#,
         )
         .unwrap();
 
@@ -2427,24 +2247,29 @@ mod tests {
             AgentRequest {
                 id: RequestId::Number(13),
                 command: AgentCommand::ButtonPress {
-                    button: ProtocolButton::IntentDefend,
+                    button: ProtocolButton::MenuStandard,
                 },
             }
+        );
+        assert!(
+            parse_request_line(
+                br#"{"id":14,"method":"button.press","params":{"button":"intent.defend"}}"#
+            )
+            .is_err(),
+            "the layer buttons are gone"
         );
     }
 
     #[test]
     fn button_command_activates_and_releases_the_real_ui_button() {
         use crate::{
-            intent::{BrushSelection, IntentKind},
-            ui::intent_layer_panel::{
-                IntentLayerButton, IntentLayerPanelRoot, intent_layer_button_click_system,
-            },
+            scenario_selection::Scenario,
+            ui::scenario_menu::{MenuAction, ScenarioMenu},
         };
         use bevy::prelude::*;
 
         fn clear_interactions_like_headless_ui_focus(
-            mut interactions: Query<&mut Interaction, With<IntentLayerButton>>,
+            mut interactions: Query<&mut Interaction, With<MenuAction>>,
         ) {
             for mut interaction in &mut interactions {
                 *interaction = Interaction::None;
@@ -2452,24 +2277,21 @@ mod tests {
         }
 
         let mut app = App::new();
-        app.init_resource::<BrushSelection>()
-            .add_systems(
-                PreUpdate,
-                clear_interactions_like_headless_ui_focus.in_set(bevy::ui::UiSystems::Focus),
-            )
-            .add_systems(Update, intent_layer_button_click_system);
-        let root = app.world_mut().spawn(IntentLayerPanelRoot).id();
+        app.add_systems(
+            PreUpdate,
+            clear_interactions_like_headless_ui_focus.in_set(bevy::ui::UiSystems::Focus),
+        );
+        let mut menu = ScenarioMenu::default();
+        menu.open = true;
+        app.insert_resource(menu);
         let button = app
             .world_mut()
             .spawn((
                 Button,
-                IntentLayerButton {
-                    kind: IntentKind::Defend,
-                },
+                MenuAction::Select(Scenario::Standard),
                 Interaction::None,
             ))
             .id();
-        app.world_mut().entity_mut(root).add_child(button);
         let (control, plugin) = AgentControlCorePlugin::channel(4);
         app.add_plugins(plugin);
 
@@ -2477,7 +2299,7 @@ mod tests {
             .submit(AgentRequest {
                 id: RequestId::Number(14),
                 command: AgentCommand::ButtonPress {
-                    button: ProtocolButton::IntentDefend,
+                    button: ProtocolButton::MenuStandard,
                 },
             })
             .unwrap();
@@ -2485,10 +2307,6 @@ mod tests {
         let response = response.recv().unwrap();
 
         assert!(response.ok, "{:?}", response.error);
-        assert_eq!(
-            app.world().resource::<BrushSelection>().kind,
-            IntentKind::Defend
-        );
         assert_eq!(
             app.world().entity(button).get::<Interaction>(),
             Some(&Interaction::Pressed)
@@ -2640,11 +2458,8 @@ mod tests {
     }
 
     #[test]
-    fn completed_match_rejects_player_action_commands() {
-        use crate::{
-            intent::{BrushSelection, IntentKind},
-            nanobot::MatchOutcome,
-        };
+    fn completed_match_rejects_claim_commands() {
+        use crate::nanobot::MatchOutcome;
         use bevy::prelude::*;
 
         for outcome in [
@@ -2653,16 +2468,18 @@ mod tests {
             MatchOutcome::Draw,
         ] {
             let mut app = App::new();
-            app.init_resource::<BrushSelection>()
-                .insert_resource(outcome);
+            app.insert_resource(outcome);
             let (control, plugin) = AgentControlCorePlugin::channel(4);
             app.add_plugins(plugin);
 
             let response = control
                 .submit(AgentRequest {
                     id: RequestId::Number(19),
-                    command: AgentCommand::IntentSelect {
-                        intent: ProtocolIntent::Defend,
+                    command: AgentCommand::ClaimEdit {
+                        action: ClaimAction::Claim,
+                        x: 0,
+                        y: 0,
+                        swarm: 0,
                     },
                 })
                 .unwrap();
@@ -2671,10 +2488,6 @@ mod tests {
 
             assert!(!response.ok);
             assert_eq!(response.error.unwrap().code, "match_finished");
-            assert_eq!(
-                app.world().resource::<BrushSelection>().kind,
-                IntentKind::Gather
-            );
         }
     }
 
@@ -2694,7 +2507,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 5);
+        assert_eq!(result["protocol_version"], 6);
         assert!(
             result["methods"]
                 .as_array()
@@ -2738,19 +2551,14 @@ mod tests {
     }
 
     #[test]
-    fn state_get_returns_sparse_owned_intent_state() {
-        use crate::{
-            intent::{BrushSelection, IntentGrid, IntentKind},
-            nanobot::SwarmId,
-        };
+    fn state_get_returns_sparse_claimed_cells() {
+        use crate::{claim::ClaimGrid, nanobot::SwarmId};
         use bevy::prelude::*;
 
-        let mut grid = IntentGrid::new(7, 5);
-        grid.paint(IVec2::new(-2, 1), IntentKind::Build, SwarmId::PLAYER);
+        let mut grid = ClaimGrid::new(7, 5);
+        grid.claim(IVec2::new(-2, 1), SwarmId::PLAYER);
         let mut app = App::new();
-        app.insert_resource(grid).insert_resource(BrushSelection {
-            kind: IntentKind::Build,
-        });
+        app.insert_resource(grid);
         let (control, plugin) = AgentControlCorePlugin::channel(4);
         app.add_plugins(plugin);
 
@@ -2762,26 +2570,26 @@ mod tests {
 
         assert!(response.ok, "{:?}", response.error);
         let state = response.result.unwrap();
-        assert_eq!(state["selected_intent"], "build");
+        assert!(state.get("selected_intent").is_none());
         assert_eq!(state["map"]["width"], 7);
         assert_eq!(state["map"]["height"], 5);
         assert_eq!(state["map"]["active_cells"].as_array().unwrap().len(), 1);
         assert_eq!(state["map"]["active_cells"][0]["x"], -2);
         assert_eq!(state["map"]["active_cells"][0]["y"], 1);
         assert_eq!(
-            state["map"]["active_cells"][0]["layers"][0],
-            serde_json::json!({ "intent": "build", "owner": 0 })
+            state["map"]["active_cells"][0]["owners"],
+            serde_json::json!([0])
         );
     }
 
     #[test]
     fn state_get_paginates_active_cells_with_a_bounded_page() {
-        use crate::intent::{IntentGrid, IntentKind};
+        use crate::claim::ClaimGrid;
         use bevy::prelude::*;
 
-        let mut grid = IntentGrid::new(7, 5);
+        let mut grid = ClaimGrid::new(7, 5);
         for x in -1..=1 {
-            grid.paint(IVec2::new(x, 0), IntentKind::Gather, SwarmId::PLAYER);
+            grid.claim(IVec2::new(x, 0), SwarmId::PLAYER);
         }
         let mut app = App::new();
         app.insert_resource(grid);
@@ -2825,15 +2633,12 @@ mod tests {
 
     #[test]
     fn state_get_continuation_pages_do_not_mix_newer_non_map_state() {
-        use crate::{
-            intent::{IntentGrid, IntentKind},
-            nanobot::MatchOutcome,
-        };
+        use crate::{claim::ClaimGrid, nanobot::MatchOutcome};
         use bevy::prelude::*;
 
-        let mut grid = IntentGrid::new(7, 5);
-        grid.paint(IVec2::new(0, 0), IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(IVec2::new(1, 0), IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = ClaimGrid::new(7, 5);
+        grid.claim(IVec2::new(0, 0), SwarmId::PLAYER);
+        grid.claim(IVec2::new(1, 0), SwarmId::PLAYER);
         let mut app = App::new();
         app.insert_resource(grid)
             .insert_resource(MatchOutcome::InProgress);
@@ -2879,12 +2684,12 @@ mod tests {
 
     #[test]
     fn state_get_rejects_a_page_from_a_changed_map_revision() {
-        use crate::intent::{IntentGrid, IntentKind};
+        use crate::claim::ClaimGrid;
         use bevy::prelude::*;
 
-        let mut grid = IntentGrid::new(7, 5);
-        grid.paint(IVec2::new(0, 0), IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(IVec2::new(1, 0), IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = ClaimGrid::new(7, 5);
+        grid.claim(IVec2::new(0, 0), SwarmId::PLAYER);
+        grid.claim(IVec2::new(1, 0), SwarmId::PLAYER);
         let mut app = App::new();
         app.insert_resource(grid);
         let (control, plugin) = AgentControlCorePlugin::channel(4);
@@ -2904,11 +2709,9 @@ mod tests {
         let revision = first.recv().unwrap().result.unwrap()["map"]["map_revision"]
             .as_u64()
             .unwrap();
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(-1, 0),
-            IntentKind::Gather,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(-1, 0), SwarmId::PLAYER);
 
         let stale = control
             .submit(AgentRequest {
@@ -2930,14 +2733,14 @@ mod tests {
 
     #[test]
     fn state_get_keeps_all_overlapping_owners_on_the_active_cell_page() {
-        use crate::intent::{IntentGrid, IntentKind};
+        use crate::claim::ClaimGrid;
         use bevy::prelude::*;
 
-        let mut grid = IntentGrid::new(7, 5);
+        let mut grid = ClaimGrid::new(7, 5);
         for x in -1..=1 {
             let cell = IVec2::new(x, 0);
-            grid.paint(cell, IntentKind::Defend, SwarmId(7));
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(cell, SwarmId(7));
+            grid.claim(cell, SwarmId::PLAYER);
         }
         let mut app = App::new();
         app.insert_resource(grid);
@@ -2959,12 +2762,9 @@ mod tests {
 
         assert_eq!(state["map"]["active_cells"].as_array().unwrap().len(), 1);
         assert_eq!(
-            state["map"]["active_cells"][0]["layers"],
-            serde_json::json!([
-                {"intent": "defend", "owner": 0}, {"intent": "defend", "owner": 7}
-            ])
+            state["map"]["active_cells"][0]["owners"],
+            serde_json::json!([0, 7])
         );
-        assert!(state["map"].get("defend_contests").is_none());
     }
 
     #[test]

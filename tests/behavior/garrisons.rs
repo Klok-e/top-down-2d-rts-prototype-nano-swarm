@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, DefenderRout, DefenderStanding, DirectMovementComponent, GarrisonPost,
         Health, NanobotType, Objectives, PopulationDemand, PopulationDemandPlugin, SwarmId,
@@ -92,7 +92,7 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
 }
 
 #[test]
-fn defender_demand_is_a_garrison_for_each_claimed_cell_and_no_other_paint() {
+fn defender_demand_is_a_garrison_for_each_held_claim_and_a_reserve_for_the_pending_ones() {
     let mut app = common::sim_app_with_held_ground();
     app.add_plugins(PopulationDemandPlugin);
     let mut app = hold_and_claim(app, &[WEST, MIDDLE], &[WEST, MIDDLE, EAST], 1);
@@ -109,24 +109,9 @@ fn defender_demand_is_a_garrison_for_each_claimed_cell_and_no_other_paint() {
         "two Garrisons owed and a Reserve for the pending cell"
     );
 
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        for cell in [IVec2::new(3, 1), IVec2::new(0, 2)] {
-            grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-            grid.paint(cell, IntentKind::Build, SwarmId::PLAYER);
-            grid.paint(cell, IntentKind::Corridor, SwarmId::PLAYER);
-        }
-        grid.paint(MIDDLE, IntentKind::Gather, SwarmId::PLAYER);
-    }
-    assert_eq!(
-        defender_demand(&mut app),
-        3 * garrison_size,
-        "paint of other kinds raises no demand"
-    );
-
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(EAST, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(EAST, SwarmId::PLAYER);
     assert_eq!(defender_demand(&mut app), 2 * garrison_size);
 }
 
@@ -250,8 +235,8 @@ fn paint_edits_reach_posts_only_at_a_review() {
     );
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(WEST, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(WEST, SwarmId::PLAYER);
     for _ in 1..review_ticks {
         app.update();
         assert_eq!(
@@ -370,11 +355,9 @@ fn a_posted_defender_keeps_its_post_through_a_rout_to_the_nearest_safe_held_cell
 fn without_an_objective_the_reserve_stages_evenly_over_held_cells() {
     let mut app = garrison_app(&[WEST, MIDDLE], &[], 1);
     let pending_elsewhere = IVec2::new(5, 5);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        pending_elsewhere,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(pending_elsewhere, SwarmId::PLAYER);
     let defenders = defenders_in(&mut app, WEST, 4);
     app.update();
     assert!(

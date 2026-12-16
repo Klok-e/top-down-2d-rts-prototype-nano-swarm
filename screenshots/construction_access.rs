@@ -6,13 +6,13 @@
 //! from the structure beyond the wall. The scene spawns no plan: the picture
 //! shows the site the planner chose.
 use crate::harness::{
-    TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities, hold_ground,
+    TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities, hold_ground,
 };
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
         StrategicController, Structure, StructureKind, Swarm, SwarmId,
@@ -44,11 +44,9 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
         return TestFlow::Continue;
     }
     if !ctx.world.resource::<AccessScene>().painted {
-        ctx.world.resource_mut::<IntentGrid>().paint(
-            IVec2::ZERO,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        ctx.world
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::ZERO, SwarmId::PLAYER);
         ctx.world.resource_mut::<AccessScene>().painted = true;
     }
     let mut found = false;
@@ -87,7 +85,7 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
     // passage.
     let centre_status = ctx
         .world
-        .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+        .run_system_once(|access: ConstructionAccess, grid: Res<ClaimGrid>| {
             access.placement_status(
                 &access.snapshot(),
                 &grid,
@@ -129,10 +127,10 @@ fn prepare(world: &mut World) {
     {
         let _ = world.despawn(entity);
     }
-    clear_intent(world);
+    clear_claims(world);
     world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)

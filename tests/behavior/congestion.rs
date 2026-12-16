@@ -115,7 +115,9 @@ fn a_loaded_hauler_waiting_after_overlap_spreads_away_and_keeps_its_cargo() {
     };
     for offset in [Vec2::ZERO, Vec2::X * 4320.0] {
         let mut app = common::minimal_app();
-        app.insert_resource(top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid::new(32, 32));
+        app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
+            32, 32,
+        ));
         app.add_systems(
             FixedUpdate,
             (separation_system, velocity_system, work_standing_system).chain(),

@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         BUILDING_FOOTPRINT_PADDING, BUILDING_FOOTPRINT_RADIUS, Commitment, OwnerSwarm, PlannedKind,
         PlannedStructure, PlannedStructureClaim, SwarmId,
@@ -18,8 +18,8 @@ mod common;
 const DEMAND_TICK_BUDGET: u32 = 600;
 
 fn paint_build(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Build, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 fn spawn_owned_planned_production(app: &mut App, cell: IVec2) -> Entity {
@@ -201,8 +201,8 @@ const SOURCE_STOCKPILE_OBSTACLE_GAP: f32 =
     BUILDING_FOOTPRINT_RADIUS + BUILDING_FOOTPRINT_PADDING + BUILDING_FOOTPRINT_RADIUS;
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 fn planned_source_stockpile_position(app: &mut App) -> Option<Vec2> {

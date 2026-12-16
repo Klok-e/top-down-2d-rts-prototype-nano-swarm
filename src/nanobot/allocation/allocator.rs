@@ -250,7 +250,7 @@ impl CategoryEligibility {
 pub struct AllocationCandidate {
     pub entity_bits: u64,
     pub region: AllocationRegion,
-    /// Intent cell the bot stands in.
+    /// Claim cell the bot stands in.
     pub cell: IVec2,
     pub owner: Option<SwarmId>,
     pub eligibility: CategoryEligibility,
@@ -302,23 +302,44 @@ where
 
 /// Choose bounded work from region buckets already ordered nearest-first.
 /// Runtime adapters use this form to avoid sorting all active regions per bot.
-#[allow(clippy::type_complexity)]
 pub fn choose_bounded_candidate_from_ordered_regions_with_claims<'a, F>(
     bot: AllocationCandidate,
     pull: RegionalPullBudget,
     ordered_regions: impl IntoIterator<Item = (AllocationRegion, &'a [ActionableOpportunity])>,
     bounds: CandidateBounds,
-    mut claim_count: F,
+    claim_count: F,
 ) -> Option<CandidateDecision>
 where
     F: FnMut(ActionableOpportunity) -> Option<usize>,
+{
+    choose_bounded_candidate_in_order(bot, pull, ordered_regions, bounds, claim_count, |_| None)
+}
+
+/// As [`choose_bounded_candidate_from_ordered_regions_with_claims`], with work
+/// ranked by `order` before distance: of the work that has an order, only the
+/// first in it competes with the rest, which distance ranks as before. Distance
+/// decides among work of one order.
+#[allow(clippy::type_complexity)]
+pub fn choose_bounded_candidate_in_order<'a, F, O>(
+    bot: AllocationCandidate,
+    pull: RegionalPullBudget,
+    ordered_regions: impl IntoIterator<Item = (AllocationRegion, &'a [ActionableOpportunity])>,
+    bounds: CandidateBounds,
+    mut claim_count: F,
+    mut order: O,
+) -> Option<CandidateDecision>
+where
+    F: FnMut(ActionableOpportunity) -> Option<usize>,
+    O: FnMut(ActionableOpportunity) -> Option<u64>,
 {
     if bounds.max_regions == 0 || bounds.max_candidates == 0 {
         return None;
     }
 
+    type Score = (u32, usize, usize, usize);
     let mut examined = 0;
-    let mut best: Option<((u32, usize, usize, usize), ActionableOpportunity)> = None;
+    let mut best: Option<(Score, ActionableOpportunity)> = None;
+    let mut best_ordered: Option<(u64, Score, ActionableOpportunity)> = None;
     let mut regions_examined = 0;
     for (_, opportunities) in ordered_regions.into_iter().take(bounds.max_regions) {
         regions_examined += 1;
@@ -344,13 +365,27 @@ where
                 claims,
                 examined,
             );
-            if best.as_ref().is_none_or(|(current, _)| score < *current) {
+            if let Some(order) = order(*opportunity) {
+                if best_ordered
+                    .as_ref()
+                    .is_none_or(|(current, current_score, _)| {
+                        (order, score) < (*current, *current_score)
+                    })
+                {
+                    best_ordered = Some((order, score, *opportunity));
+                }
+            } else if best.as_ref().is_none_or(|(current, _)| score < *current) {
                 best = Some((score, *opportunity));
             }
         }
         if examined == bounds.max_candidates {
             break;
         }
+    }
+    if let Some((_, score, opportunity)) = best_ordered
+        && best.as_ref().is_none_or(|(current, _)| score < *current)
+    {
+        best = Some((score, opportunity));
     }
     best.map(|(_, opportunity)| CandidateDecision {
         opportunity,

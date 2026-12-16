@@ -5,11 +5,11 @@
 
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         HaulerAssignment, HeldGroundPlugin, MaintenancePlugin, Nanobot, NanobotType, OwnerSwarm,
         PlannedKind, PlannedStructure, ProductionFacility, Structure, StructureClearing,
-        StructureKind, SwarmId, configure_structure_paint, nav_cell_center,
+        StructureKind, SwarmId, configure_structure_lifecycle, nav_cell_center,
     },
     physical_world::PhysicalWorld,
     tuning::Tuning,
@@ -20,17 +20,17 @@ mod common;
 
 fn ground_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app
 }
 
 fn paint_and_claim(app: &mut App, cells: impl IntoIterator<Item = IVec2> + Clone) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        assert!(grid.paint(cell, IntentKind::Build, SwarmId::PLAYER));
-        assert!(grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER));
+        assert!(grid.claim(cell, SwarmId::PLAYER));
+        assert!(grid.claim(cell, SwarmId::PLAYER));
     }
 }
 

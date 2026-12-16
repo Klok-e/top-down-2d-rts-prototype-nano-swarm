@@ -11,11 +11,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, MaintenanceAssignment, MaintenanceProgress, NanobotBundle, OwnerSwarm,
         ReturningToStockpile, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
-        SwarmId, configure_structure_paint, worker_gather_delivery_system,
+        SwarmId, configure_structure_lifecycle, worker_gather_delivery_system,
     },
     resources::{ResourceKind, ResourceLedger, Stockpile},
 };
@@ -179,8 +179,8 @@ fn worker_travels_to_and_maintains_stale_structure() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let center = common::cell_world_center(cell);
     let structure = common::spawn_structure_at(&mut app, center);
     // Make the structure stale so the maintenance system
@@ -221,8 +221,8 @@ fn nearer_idle_worker_takes_over_maintenance_from_a_travelling_worker() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let center = common::cell_world_center(cell);
     let structure = common::spawn_structure_at(&mut app, center);
     app.world_mut()
@@ -272,8 +272,8 @@ fn maintenance_does_not_consume_stockpile_resources() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let center = common::cell_world_center(cell);
     let structure = common::spawn_structure_at(&mut app, center);
     app.world_mut()
@@ -328,8 +328,8 @@ fn sufficient_worker_time_keeps_structure_stable() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let center = common::cell_world_center(cell);
     let structure = common::spawn_structure_at(&mut app, center);
     common::spawn_worker_at(&mut app, center + Vec2::new(-100.0, 0.0));
@@ -370,8 +370,8 @@ fn idle_worker_picks_maintenance_over_idling_when_structure_is_stale() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let center = common::cell_world_center(cell);
     let structure = common::spawn_structure_at(&mut app, center);
     app.world_mut()
@@ -439,13 +439,13 @@ fn real_structure_requests_maintenance_without_build_paint() {
 #[test]
 fn a_structure_suspended_by_erased_build_paint_is_inactive_and_degrades() {
     let mut app = build_app();
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     let cell = IVec2::ZERO;
     let center = common::cell_world_center(cell);
     let swarm = common::spawn_swarm_at(&mut app, center);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let stockpile = common::spawn_sink_stockpile(&mut app, center, 0, 100);
     app.world_mut()
         .entity_mut(stockpile)
@@ -461,8 +461,8 @@ fn a_structure_suspended_by_erased_build_paint_is_inactive_and_degrades() {
 
     // Erasing the paint under its footprint suspends a completed structure.
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
     app.world_mut()
         .get_mut::<Structure>(stockpile)
         .unwrap()

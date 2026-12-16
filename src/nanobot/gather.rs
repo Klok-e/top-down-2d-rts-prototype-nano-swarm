@@ -29,10 +29,9 @@ use bevy::prelude::*;
 use crate::nanobot::{HeldGroundRules, InteractionRegion, deposit_work_ring_radius};
 
 use crate::ZONE_BLOCK_SIZE;
-use crate::ai::get_world_from_zone;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::SupportCondition;
-use crate::nanobot::autonomy::{Commitment, NanobotType, SoftWorkSlots, best_candidate};
+use crate::nanobot::autonomy::NanobotType;
 use crate::nanobot::cargo::{Cargo, LogisticsReservation};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember};
 use crate::nanobot::placement::{
@@ -58,7 +57,7 @@ pub type WorkerLoad = Cargo;
 pub struct GatherAssignment {
     pub cell: IVec2,
     pub deposit: Entity,
-    painted: bool,
+    held: bool,
 }
 
 impl GatherAssignment {
@@ -66,32 +65,35 @@ impl GatherAssignment {
         Self {
             cell,
             deposit,
-            painted: false,
+            held: false,
         }
     }
 
-    pub(crate) fn from_paint(cell: IVec2, deposit: Entity) -> Self {
+    /// Work on `deposit` from the held `cell`.
+    pub(crate) fn in_held_cell(cell: IVec2, deposit: Entity) -> Self {
         Self {
             cell,
             deposit,
-            painted: true,
+            held: true,
         }
     }
 
     pub(super) fn interaction(self, transform: &Transform, radius: f32) -> InteractionRegion {
         let region = InteractionRegion::deposit(transform, radius);
-        if self.painted {
+        if self.held {
             region.within_cell(self.cell)
         } else {
             region
         }
     }
 
-    pub(super) fn has_paint_support(self, grid: &IntentGrid, owner: SwarmId) -> bool {
-        !self.painted
-            || grid
-                .cell(self.cell)
-                .is_some_and(|cell| cell.has_owned(IntentKind::Gather, owner))
+    pub(super) fn has_ground_support(
+        self,
+        grid: &ClaimGrid,
+        held: &HeldGroundRules,
+        owner: SwarmId,
+    ) -> bool {
+        !self.held || held.holds(grid, self.cell, owner)
     }
 }
 
@@ -120,25 +122,26 @@ pub fn world_to_cell(world: Vec2) -> IVec2 {
     crate::spatial::floor_to_ivec2(world / ZONE_BLOCK_SIZE)
 }
 
-pub(super) fn painted_gather_regions(
-    grid: &IntentGrid,
+/// The cells a deposit overlaps that `owner` holds, each with the region a
+/// Worker stands in to work the deposit from it.
+pub(super) fn held_gather_regions<'a>(
+    grid: &'a ClaimGrid,
+    held: &'a HeldGroundRules,
     owner: SwarmId,
     transform: Transform,
     radius: f32,
-) -> impl Iterator<Item = (IVec2, InteractionRegion)> + '_ {
+) -> impl Iterator<Item = (IVec2, InteractionRegion)> + 'a {
     let center = transform.translation.truncate();
     let region = InteractionRegion::deposit(&transform, radius);
     deposit_candidate_cells(grid, center, radius)
         .filter(move |cell| {
-            grid.cell(*cell)
-                .is_some_and(|intent| intent.has_owned(IntentKind::Gather, owner))
-                && cell_overlaps_circle(*cell, center, radius)
+            held.holds(grid, *cell, owner) && cell_overlaps_circle(*cell, center, radius)
         })
         .map(move |cell| (cell, region.within_cell(cell)))
 }
 
 pub(crate) fn deposit_candidate_cells(
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
     center: Vec2,
     radius: f32,
 ) -> impl Iterator<Item = IVec2> + use<> {
@@ -153,7 +156,7 @@ pub(crate) fn deposit_candidate_cells(
 }
 
 /// True when the circle (`circle_center`, `circle_radius`) visually
-/// overlaps the rectangle of `cell` in the intent grid. A cell at
+/// overlaps the rectangle of `cell` in the claim grid. A cell at
 /// `(i, j)` spans world coordinates
 /// `[i * ZONE_BLOCK_SIZE, (i + 1) * ZONE_BLOCK_SIZE)` on x and
 /// `[j * ZONE_BLOCK_SIZE, (j + 1) * ZONE_BLOCK_SIZE)` on y. The
@@ -179,31 +182,6 @@ pub fn cell_overlaps_circle(cell: IVec2, circle_center: Vec2, circle_radius: f32
     let dx = circle_center.x - closest_x;
     let dy = circle_center.y - closest_y;
     dx * dx + dy * dy <= circle_radius * circle_radius
-}
-
-fn find_nearest_deposit_in_cell(
-    cell: IVec2,
-    kind: ResourceKind,
-    worker_pos: Vec2,
-    deposits: &Query<(Entity, &ResourceDeposit, &Transform)>,
-) -> Option<Entity> {
-    let mut best: Option<(f32, Entity)> = None;
-    for (entity, deposit, transform) in deposits.iter() {
-        if deposit.kind != kind || deposit.amount == 0 {
-            continue;
-        }
-        // Issue #22: visual overlap with the painted cell's
-        // rectangle, not exact intent-grid cell membership.
-        let deposit_pos = transform.translation.truncate();
-        if !cell_overlaps_circle(cell, deposit_pos, deposit.radius) {
-            continue;
-        }
-        let d = worker_pos.distance(deposit_pos);
-        if best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, entity));
-        }
-    }
-    best.map(|(_, e)| e)
 }
 
 fn reserved_destination_capacity(
@@ -628,27 +606,13 @@ fn find_source_stockpile_placement_for_demand_accepting(
     deposit: &ResourceDeposit,
     deposit_pos: Vec2,
     demand_swarm: SwarmId,
-    (grid, held): (&IntentGrid, &HeldGroundRules),
+    (grid, held): (&ClaimGrid, &HeldGroundRules),
     obstacles: &[Obstacle],
     swarm_origin: Option<Vec2>,
     accepts: impl FnMut(Vec2) -> bool,
 ) -> Option<Vec2> {
-    let mut gather_cells = Vec::new();
-    let mut build_worlds = Vec::new();
-    for (cell, intent_cell) in grid.iter_active_cells() {
-        if intent_cell.has(IntentKind::Gather)
-            && intent_cell.has_owned(IntentKind::Gather, demand_swarm)
-            && held.is_live_ground(cell, demand_swarm)
-        {
-            gather_cells.push(cell);
-        }
-        if intent_cell.has(IntentKind::Build)
-            && intent_cell.has_owned(IntentKind::Build, demand_swarm)
-        {
-            build_worlds.push(get_world_from_zone(cell));
-        }
-    }
-    let haul_direction = compute_haul_direction(deposit_pos, &build_worlds, swarm_origin);
+    let gather_cells = held.live_cells(grid, demand_swarm);
+    let haul_direction = compute_haul_direction(deposit_pos, swarm_origin);
     find_deposit_source_stockpile_placement(
         deposit_pos,
         deposit.radius,
@@ -697,12 +661,12 @@ pub(crate) fn find_deposit_source_stockpile_placement(
 /// resumes extraction.
 ///
 /// The demand system is "demand-driven" rather than
-/// "intent-driven": a Planned Source Stockpile is only created
+/// "claim-driven": a Planned Source Stockpile is only created
 /// when a Worker is actually assigned to the deposit, not
-/// when Gather paint is applied. This matches the acceptance
+/// when a cell is claimed. This matches the acceptance
 /// criterion "no completed Source Stockpile appears
-/// instantly from Gather paint alone" -- the visible result
-/// of painting Gather intent is a planned structure, not a
+/// instantly from a claim alone" -- the visible result
+/// of claiming a deposit's cell is a planned structure, not a
 /// completed stockpile, and it only appears once a Worker has
 /// been routed to the deposit.
 ///
@@ -753,7 +717,7 @@ pub fn source_stockpile_demand_system(
     filament_obstacles: Query<&Transform, With<crate::nanobot::Filament>>,
     swarms: Query<(Entity, &SwarmId, &Transform), With<Swarm>>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     held: HeldGroundRules,
 ) {
     let mut access_layout = access.snapshot();
@@ -862,35 +826,10 @@ pub fn source_stockpile_demand_system(
     }
 }
 
-/// Compute the expected haul direction from `deposit_pos`. The
-/// direction is the unit vector from the deposit to the
-/// nearest Build-painted cell's world center (in `build_worlds`),
-/// with a fallback to `swarm_origin` and a final fallback to a
-/// zero vector (no bias). The Build cell wins because the
-/// PRD's "expected haul direction should prefer a Build Zone
-/// or base/sink direction" rule treats the Build Zone as the
-/// primary sink; the swarm origin is the same destination
-/// when no Build Zone has been painted yet.
-fn compute_haul_direction(
-    deposit_pos: Vec2,
-    build_worlds: &[Vec2],
-    swarm_origin: Option<Vec2>,
-) -> Vec2 {
-    let nearest = build_worlds
-        .iter()
-        .min_by(|a, b| {
-            deposit_pos
-                .distance(**a)
-                .partial_cmp(&deposit_pos.distance(**b))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .copied();
-    if let Some(target) = nearest {
-        let delta = target - deposit_pos;
-        if delta.length() > f32::EPSILON {
-            return delta.normalize();
-        }
-    }
+/// The expected haul direction from `deposit_pos`: the unit vector toward
+/// `swarm_origin`, or zero (no bias) when there is none or it coincides with
+/// the deposit.
+fn compute_haul_direction(deposit_pos: Vec2, swarm_origin: Option<Vec2>) -> Vec2 {
     if let Some(origin) = swarm_origin {
         let delta = origin - deposit_pos;
         if delta.length() > f32::EPSILON {
@@ -902,84 +841,6 @@ fn compute_haul_direction(
     // unknown, so the placement algorithm falls back to its
     // angle-index tie-breaker.
     Vec2::ZERO
-}
-
-/// For each idle Worker with no in-flight gather or carry work, pick
-/// a Gather cell through the autonomy scoring from issue #6 and
-/// assign the closest deposit in that cell. The (cell, Gather) soft
-/// work slot is occupied so future assignees see the cell as busier.
-#[allow(clippy::type_complexity)]
-pub fn worker_gather_assignment_system(
-    mut commands: Commands,
-    grid: Res<IntentGrid>,
-    mut slots: ResMut<SoftWorkSlots>,
-    workers: Query<
-        (Entity, &Transform, &Commitment, &NanobotType, &SwarmMember),
-        (
-            With<Nanobot>,
-            Without<GatherAssignment>,
-            Without<ExtractProgress>,
-            Without<ReturningToStockpile>,
-            Without<DirectMovementComponent>,
-            Without<WorkerLoad>,
-        ),
-    >,
-    deposits: Query<(Entity, &ResourceDeposit, &Transform)>,
-) {
-    // Snapshot the slot counts once per tick so the scoring
-    // function reads a consistent view while we mutate the
-    // resource below.
-    let slots_snapshot = slots.clone();
-    for (entity, transform, commitment, nanobot_type, swarm_member) in &workers {
-        if *nanobot_type != NanobotType::Worker {
-            continue;
-        }
-        if *commitment != Commitment::Idle {
-            continue;
-        }
-
-        let worker_pos = transform.translation.truncate();
-        let Some(candidate) = best_candidate(
-            &grid,
-            NanobotType::Worker,
-            *commitment,
-            worker_pos,
-            &slots_snapshot,
-            ZONE_BLOCK_SIZE,
-            &[IntentKind::Gather],
-            swarm_member.0,
-        ) else {
-            continue;
-        };
-        if candidate.kind != IntentKind::Gather {
-            continue;
-        }
-
-        let Some(deposit_entity) = find_nearest_deposit_in_cell(
-            candidate.cell,
-            ResourceKind::Minerals,
-            worker_pos,
-            &deposits,
-        ) else {
-            // No deposit in the painted cell. The Gather Zone
-            // still stands (it persists across depletion), so the
-            // worker stays idle. A refill on this cell will be
-            // picked up on a later tick.
-            continue;
-        };
-
-        let Ok((_, deposit, deposit_transform)) = deposits.get(deposit_entity) else {
-            continue;
-        };
-
-        slots.occupy(candidate.cell, IntentKind::Gather);
-        commands.entity(entity).insert((
-            GatherAssignment::from_paint(candidate.cell, deposit_entity),
-            InteractionRegion::deposit(deposit_transform, deposit.radius)
-                .within_cell(candidate.cell)
-                .movement_from(worker_pos),
-        ));
-    }
 }
 
 /// Detect a worker that has arrived at its assigned deposit and
@@ -1011,7 +872,6 @@ pub fn worker_gather_assignment_system(
 pub fn worker_gather_arrive_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
-    grid: Res<IntentGrid>,
     navigation: Res<Navigation>,
     clock: Option<Res<super::AllocationClock>>,
     mut workers: Query<
@@ -1041,6 +901,7 @@ pub fn worker_gather_arrive_system(
     identities: Query<&super::CombatIdentity>,
     extracting: Query<&GatherAssignment, (With<Nanobot>, With<ExtractProgress>)>,
     held: HeldGroundRules,
+    grid: Res<ClaimGrid>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let drop_offs = DropOffs {
@@ -1074,7 +935,7 @@ pub fn worker_gather_arrive_system(
                 commands.entity(entity).remove::<GatherAssignment>();
             }
         };
-        if !assignment.has_paint_support(&grid, swarm_member.0) {
+        if !assignment.has_ground_support(&grid, &held, swarm_member.0) {
             release(&mut commands);
             continue;
         }
@@ -1238,7 +1099,6 @@ pub fn worker_gather_arrive_system(
 pub fn worker_gather_extract_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
-    grid: Res<IntentGrid>,
     navigation: Res<Navigation>,
     mut workers: Query<
         (
@@ -1258,6 +1118,7 @@ pub fn worker_gather_extract_system(
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
     held: HeldGroundRules,
+    grid: Res<ClaimGrid>,
 ) {
     for (
         entity,
@@ -1277,7 +1138,7 @@ pub fn worker_gather_extract_system(
         if cargo.amount >= reservation.amount
             || cargo.amount >= tuning.logistics.worker_carry_capacity
             || reservation.source_remaining == 0
-            || !assignment.has_paint_support(&grid, swarm.0)
+            || !assignment.has_ground_support(&grid, &held, swarm.0)
         {
             reservation.source_remaining = 0;
             reservation.destination_remaining = cargo.amount;
@@ -1346,16 +1207,11 @@ pub fn worker_gather_extract_system(
         reservation.source_remaining -= actual;
         ledger.extract_for(swarm.0, deposit.kind, actual);
         if let Some(counters) = counters.as_deref_mut() {
-            let painted = assignment.painted
-                || painted_gather_regions(&grid, swarm.0, *deposit_transform, deposit.radius)
-                    .next()
-                    .is_some();
             counters.record(
                 swarm.0,
                 BattleEvent::Gathered {
                     amount: actual,
                     deposit: assignment.deposit,
-                    painted,
                 },
             );
         }
@@ -1824,7 +1680,7 @@ mod tests {
         // the boundary point is the boundary point itself, so
         // any positive radius overlaps. (This is the case the
         // issue calls out: "even when its center is not in the
-        // same intent grid cell as the selected paint" should
+        // same claim grid cell as the selected paint" should
         // also cover the boundary case -- the new logic is
         // strictly more permissive than exact cell membership.)
         let boundary = Vec2::new(512.0, 256.0);

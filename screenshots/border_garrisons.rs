@@ -5,8 +5,8 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, DefenderRout, GarrisonPost, Health, HeldGround, Nanobot, NanobotType,
         StrategicController, Swarm, SwarmId, SwarmMember, VelocityComponent, world_to_cell,
@@ -17,7 +17,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 };
 
 use crate::harness::{
-    TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities, hold_ground,
+    TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities, hold_ground,
 };
 
 const WEST: IVec2 = IVec2::new(1, 5);
@@ -56,18 +56,21 @@ fn setup_scene(world: &mut World) {
     {
         world.despawn(entity);
     }
-    clear_intent(world);
+    clear_claims(world);
     let swarms = swarms(world);
     world
         .entity_mut(swarms[1].0)
         .remove::<StrategicController>();
     for ((owner, swarm), (cell, side)) in swarms.into_iter().zip([(WEST, -1.0), (EAST, 1.0)]) {
-        // Each Root stands in the far half of its cell, holding the cell.
-        let root = Vec2::new(border_x() + side * 384.0, row_y() - 128.0);
-        hold_ground(world, owner, (root / CELL_WIDTH).floor().as_ivec2(), &[]);
-        world
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, swarm);
+        // Each home Filament stands in the far half of its cell, holding the cell.
+        let home_filament = Vec2::new(border_x() + side * 384.0, row_y() - 128.0);
+        hold_ground(
+            world,
+            owner,
+            (home_filament / CELL_WIDTH).floor().as_ivec2(),
+            &[],
+        );
+        world.resource_mut::<ClaimGrid>().claim(cell, swarm);
         for dy in [-96.0, -32.0, 32.0, 96.0] {
             let start = Vec2::new(border_x() + side * 48.0, row_y() + dy);
             world.spawn((

@@ -5,12 +5,12 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin, MaintenanceAssignment,
         MaintenancePlugin, MaintenanceProgress, PlannedKind, PlannedStructure,
         PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
-        ProductionPlugin, Structure, SwarmId, configure_structure_paint,
+        ProductionPlugin, Structure, SwarmId, configure_structure_lifecycle,
     },
     tuning::Tuning,
 };
@@ -44,12 +44,12 @@ impl Fixture {
     }
 
     fn with_app(mut app: App) -> Self {
-        app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+        app.insert_resource(ClaimGrid::new(16, 16)).add_plugins((
             HeldGroundPlugin,
             MaintenancePlugin,
             PopulationDemandPlugin,
         ));
-        configure_structure_paint(&mut app);
+        configure_structure_lifecycle(&mut app);
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         common::hold_cell(&mut app, swarm, GROUND);
         common::claim_cells(&mut app, SwarmId::PLAYER, [GROUND]);
@@ -61,29 +61,30 @@ impl Fixture {
         common::cell_world_center(GROUND)
     }
 
-    fn paint(&mut self, kind: IntentKind) {
-        self.paint_cell(GROUND, kind);
+    fn claim_home(&mut self) {
+        self.claim_cell(GROUND);
     }
 
-    fn paint_cell(&mut self, cell: IVec2, kind: IntentKind) {
-        assert!(self.app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            kind,
-            SwarmId::PLAYER
-        ));
+    fn claim_cell(&mut self, cell: IVec2) {
+        assert!(
+            self.app
+                .world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, SwarmId::PLAYER)
+        );
     }
 
-    /// A Gather-painted deposit in `GROUND`, with a Source Stockpile beside
+    /// A deposit on held ground in `GROUND`, with a Source Stockpile beside
     /// it when `source` is set.
     fn with_deposit(mut self, source: bool) -> Self {
         self.deposits(1, source.then_some(1_000));
         self
     }
 
-    /// Up to three Gather-painted deposits in a row through the centre of
+    /// Up to three deposit on held grounds in a row through the centre of
     /// `GROUND`, and a Source Stockpile with `room` beside the second one.
     fn deposits(&mut self, count: usize, room: Option<u32>) -> Vec<Entity> {
-        self.paint(IntentKind::Gather);
+        self.claim_home();
         let deposits = (0..count)
             .map(|i| self.deposit(Self::center() + Vec2::new(120.0 * i as f32 - 120.0, 0.0)))
             .collect();
@@ -260,7 +261,7 @@ fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
 fn a_free_worker_maintains_a_structure_due_while_a_filament_plan_waits() {
     let mut fixture = Fixture::new();
     // A Source Stockpile stands on Gather paint; no deposit is painted.
-    fixture.paint(IntentKind::Gather);
+    fixture.claim_home();
     let source = common::spawn_owned_source(
         &mut fixture.app,
         fixture.swarm,
@@ -284,7 +285,7 @@ fn a_free_worker_maintains_a_structure_due_while_a_filament_plan_waits() {
 #[test]
 fn a_nearer_free_worker_takes_no_plan_over_while_a_structure_is_due() {
     let mut fixture = Fixture::new();
-    fixture.paint(IntentKind::Gather);
+    fixture.claim_home();
     let site = Vec2::new(2_400.0, -150.0);
     let plan = fixture.plan(PlannedKind::Filament, site, 10_000);
     let [far] = fixture
@@ -441,8 +442,7 @@ fn with_a_gather_quota_one_above_its_workers_one_gathers_and_one_builds() {
 #[test]
 fn a_swarm_without_a_production_facility_rebuilds_one_with_the_minerals_for_it() {
     let mut fixture = Fixture::with_production();
-    fixture.paint(IntentKind::Build);
-    fixture.paint(IntentKind::Gather);
+    fixture.claim_home();
     // Two deposits ask for a Gather Quota of two, above the one Worker left.
     for x in [-120.0, 0.0] {
         fixture.deposit(Fixture::center() + Vec2::new(x, 180.0));
@@ -470,7 +470,7 @@ fn a_swarm_without_a_production_facility_rebuilds_one_with_the_minerals_for_it()
 #[test]
 fn maintenance_no_worker_can_reach_holds_no_worker_back() {
     let mut fixture = Fixture::new();
-    fixture.paint(IntentKind::Gather);
+    fixture.claim_home();
     let enclosed = Fixture::center() + Vec2::new(150.0, 150.0);
     common::spawn_rock_rectangle(&mut fixture.app, enclosed, Vec2::splat(120.0));
     fixture.due(enclosed);
@@ -481,7 +481,7 @@ fn maintenance_no_worker_can_reach_holds_no_worker_back() {
 #[test]
 fn maintenance_off_held_ground_holds_no_worker_back() {
     let mut fixture = Fixture::new();
-    fixture.paint_cell(UNHELD, IntentKind::Gather);
+    fixture.claim_cell(UNHELD);
     fixture.due(common::cell_world_center(UNHELD));
 
     assert!(fixture.both_build());
@@ -498,7 +498,7 @@ fn maintenance_suspended_by_erased_paint_holds_no_worker_back() {
 #[test]
 fn a_deposit_in_a_cell_the_swarm_does_not_hold_holds_no_worker_back() {
     let mut fixture = Fixture::new();
-    fixture.paint_cell(UNHELD, IntentKind::Gather);
+    fixture.claim_cell(UNHELD);
     let center = common::cell_world_center(UNHELD);
     fixture.deposit(center);
     fixture.source(center + Vec2::new(0.0, 180.0), 0);

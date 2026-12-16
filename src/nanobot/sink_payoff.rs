@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
-use crate::intent::IntentGrid;
+use crate::claim::ClaimGrid;
 use crate::navigation::{Navigation, RouteOutcome};
 use crate::tuning::Tuning;
 
@@ -55,7 +55,7 @@ impl SinkPayoff<'_, '_> {
     /// `facility`, or `None` when no route exists.
     pub fn delivery_path(
         &mut self,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         from: &Transform,
         facility: Entity,

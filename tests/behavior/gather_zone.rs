@@ -4,7 +4,7 @@
 //! extraction, small-load carrying, depletion persistence, and
 //! reactivation. The tests drive a minimal Bevy `App` (no rendering,
 //! no zone material) and assert ECS state directly: resource amounts on
-//! deposits, worker load components, and IntentGrid layers.
+//! deposits, worker load components, and ClaimGrid layers.
 //!
 //! Tests are organised as a vertical-slice TDD loop. Each test isolates
 //! one behavior so failures point at a single contract:
@@ -19,19 +19,16 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Cargo, Commitment, DirectMovementComponent, ExtractProgress, GatherAssignment, NanobotType,
-        ReturningToStockpile, SoftWorkSlots, SwarmId, WorkerLoad, best_candidate,
+        Cargo, DirectMovementComponent, ExtractProgress, GatherAssignment, ReturningToStockpile,
+        SwarmId, WorkerLoad,
     },
     resources::{ResourceDeposit, Stockpile},
 };
 
 #[path = "../common/mod.rs"]
 mod common;
-
-const CELL_SIZE: f32 = ZONE_BLOCK_SIZE;
 
 /// Where these tests put a Source Stockpile by hand, clear of a 32-unit
 /// deposit.
@@ -92,11 +89,11 @@ fn mine_with_three_work_positions() -> (App, Entity, [Vec2; 4]) {
         },
     );
     common::spawn_owned_source(&mut app, owner, center + Vec2::Y * 210.0, 0, 1_000);
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::ZERO, SwarmId::PLAYER,)
+    );
     let work_ring = [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y, Vec2::Y].map(|side| center + side * 100.0);
     (app, deposit, work_ring)
 }
@@ -485,10 +482,9 @@ fn idle_worker_reactivates_when_deposit_refills() {
     let worker = common::spawn_worker_at(&mut app, deposit_pos - Vec2::new(68.0, 0.0));
 
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(
             IVec2::new(0, 0),
-            IntentKind::Gather,
             top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER
         ));
     }
@@ -562,7 +558,7 @@ fn idle_worker_reactivates_when_deposit_refills() {
 }
 
 #[test]
-fn idle_worker_chooses_gather_via_autonomy_scoring() {
+fn an_idle_worker_gathers_a_deposit_in_a_cell_its_swarm_claims() {
     // The autonomy scoring from issue #6 must drive gather work for
     // idle workers: an idle worker on a Gather-painted cell with a
     // deposit in it must be assigned a GatherAssignment that points
@@ -570,10 +566,9 @@ fn idle_worker_chooses_gather_via_autonomy_scoring() {
     let mut app = build_app();
     let cell = IVec2::new(2, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(
             cell,
-            IntentKind::Gather,
             top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER
         ));
     }
@@ -602,27 +597,6 @@ fn idle_worker_chooses_gather_via_autonomy_scoring() {
     // assignment to clearly land on this cell).
     let worker = common::spawn_worker_at(&mut app, cell_world_center + Vec2::new(0.0, -100.0));
 
-    // Sanity: the global scoring function picks this cell for an
-    // idle Worker; this is the contract the assignment system
-    // consumes.
-    {
-        let grid = app.world().resource::<IntentGrid>();
-        let slots = app.world().resource::<SoftWorkSlots>();
-        let picked = best_candidate(
-            grid,
-            NanobotType::Worker,
-            Commitment::Idle,
-            cell_world_center,
-            slots,
-            CELL_SIZE,
-            &[IntentKind::Gather],
-            SwarmId::PLAYER,
-        )
-        .expect("Gather cell must be a candidate");
-        assert_eq!(picked.cell, cell);
-        assert_eq!(picked.kind, IntentKind::Gather);
-    }
-
     // Drive the assignment system; the worker should end up with a
     // GatherAssignment pointing at the deposit in the gather cell.
     for _ in 0..60 {
@@ -647,10 +621,9 @@ fn haulers_do_not_extract_directly() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(
             cell,
-            IntentKind::Gather,
             top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER
         ));
     }

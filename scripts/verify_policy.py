@@ -41,7 +41,7 @@ def main():
         "swarms": [
             {
                 key: swarm[key]
-                for key in ("controller_reviews", "controller_intent_edits", "controller_planning_micros", "tick_max_ms")
+                for key in ("controller_reviews", "controller_claim_edits", "controller_planning_micros", "tick_max_ms")
             }
             for swarm in final
         ],

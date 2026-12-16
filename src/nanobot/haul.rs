@@ -9,7 +9,7 @@
 pub(super) mod restart;
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
-use crate::{intent::IntentGrid, tuning::Tuning};
+use crate::tuning::Tuning;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::nanobot::{
@@ -122,7 +122,6 @@ pub fn hauler_load_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     navigation: Res<Navigation>,
-    grid: Res<IntentGrid>,
     mut haulers: Query<
         (
             Entity,
@@ -216,7 +215,7 @@ pub fn hauler_load_system(
             continue;
         }
 
-        if let Ok((mut deposit, deposit_transform)) = deposits.get_mut(assignment.source) {
+        if let Ok((mut deposit, _)) = deposits.get_mut(assignment.source) {
             if deposit.amount == 0 {
                 finish_reservation(reservation.as_deref_mut(), cargo.amount);
                 transition_to_carrying(&mut commands, entity, cargo.amount);
@@ -232,20 +231,11 @@ pub fn hauler_load_system(
             deposit.amount -= actual;
             ledger.extract_for(swarm.0, deposit.kind, actual);
             if let Some(counters) = counters.as_deref_mut() {
-                let painted = super::gather::painted_gather_regions(
-                    &grid,
-                    swarm.0,
-                    *deposit_transform,
-                    deposit.radius,
-                )
-                .next()
-                .is_some();
                 counters.record(
                     swarm.0,
                     BattleEvent::Gathered {
                         amount: actual,
                         deposit: assignment.source,
-                        painted,
                     },
                 );
             }
@@ -822,10 +812,10 @@ pub fn hauler_delivery_system(
 /// Build-painted cell plans a `PlannedKind::SinkStockpile` that
 /// a Worker builds into a completed `Stockpile` stamped with
 /// [`crate::resources::StockpileRole::Sink`]. Source Stockpiles
-/// follow the same lifecycle but live in Gather cells (see
+/// follow the same lifecycle but live in held cells (see
 /// [`crate::nanobot::gather::source_stockpile_demand_system`]).
 /// There is no longer a path that spawns a completed `Stockpile`
-/// directly from Build paint.
+/// directly from a claim.
 pub struct HaulPlugin;
 
 impl Plugin for HaulPlugin {

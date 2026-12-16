@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{NanobotType, PopulationDemand, ProductionFacility, SwarmId, SwarmMember},
 };
 
@@ -26,11 +26,9 @@ fn claims_eventually_produce_defenders_despite_excess_haulers() {
     }
     common::spawn_defender_at(&mut app, Vec2::ZERO);
     for x in 0..2 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
     }
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
     common::fill_facility_input(&mut app, facility);

@@ -160,12 +160,6 @@ pub fn reconcile_logistics_tuning(
             };
         }
     }
-    if old.logistics.corridor_cost_multiplier != new.logistics.corridor_cost_multiplier
-        && let Some(mut navigation) = world.get_resource_mut::<crate::navigation::Navigation>()
-    {
-        navigation.set_corridor_cost_multiplier(new.logistics.corridor_cost_multiplier);
-    }
-
     if old.logistics.worker_carry_capacity == new.logistics.worker_carry_capacity
         && old.logistics.hauler_carry_capacity == new.logistics.hauler_carry_capacity
         && old.logistics.stockpile_capacity == new.logistics.stockpile_capacity

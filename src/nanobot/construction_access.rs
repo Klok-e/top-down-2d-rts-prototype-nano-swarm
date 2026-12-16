@@ -5,7 +5,7 @@ use super::{
     ProductionFacility, Structure, SwarmId, SwarmMember, gather::cell_overlaps_circle,
 };
 use crate::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     navigation::{AccessCheck, AccessStatus, Navigation, Obstacle, RoutePriority},
     resources::{ResourceDeposit, Stockpile},
     terrain::RockFormation,
@@ -34,6 +34,8 @@ struct AccessObject {
 pub struct AccessLayout {
     objects: Vec<AccessObject>,
     builders: Vec<(SwarmId, Vec2)>,
+    /// The holder of every Held Cell, where held ground is simulated.
+    held: Option<std::collections::HashMap<IVec2, SwarmId>>,
     pending: std::cell::RefCell<std::collections::HashSet<SwarmId>>,
     /// Object-derived parts of `validation_key` and the cancelled-site signature.
     /// Every candidate check needs them, so they are built once per object set.
@@ -51,7 +53,7 @@ impl AccessLayout {
     #[cfg(test)]
     fn accepts(
         &self,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         candidate: &Transform,
         ignored_plan: Option<Entity>,
@@ -66,7 +68,7 @@ impl AccessLayout {
     fn accepts_on(
         &self,
         navigation: &Navigation,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         candidate: &Transform,
         ignored_plan: Option<Entity>,
@@ -87,7 +89,7 @@ impl AccessLayout {
     pub fn check(
         &self,
         navigation: &Navigation,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         candidate: &Transform,
         ignored_plan: Option<Entity>,
@@ -128,7 +130,7 @@ impl AccessLayout {
                     .objects
                     .iter()
                     .filter(|object| {
-                        Some(object.entity) != ignored_plan && self.protects(object, grid, swarm)
+                        Some(object.entity) != ignored_plan && self.protects(object, swarm)
                     })
                     .map(|object| {
                         object.deposit.map_or_else(
@@ -183,17 +185,18 @@ impl AccessLayout {
         hasher.finish()
     }
 
-    fn protects(&self, object: &AccessObject, grid: &IntentGrid, swarm: SwarmId) -> bool {
+    fn protects(&self, object: &AccessObject, swarm: SwarmId) -> bool {
         if let Some(deposit) = object.deposit {
             return deposit.amount > 0
-                && grid.iter_active_cells().any(|(cell, paint)| {
-                    paint.has(IntentKind::Gather)
-                        && paint.has_owned(IntentKind::Gather, swarm)
-                        && cell_overlaps_circle(
-                            cell,
-                            object.transform.translation.truncate(),
-                            deposit.radius,
-                        )
+                && self.held.as_ref().is_none_or(|held| {
+                    held.iter().any(|(cell, holder)| {
+                        *holder == swarm
+                            && cell_overlaps_circle(
+                                *cell,
+                                object.transform.translation.truncate(),
+                                deposit.radius,
+                            )
+                    })
                 });
         }
         matches!(object.owner, AccessOwner::Shared) || object.owner == AccessOwner::Swarm(swarm)
@@ -203,6 +206,7 @@ impl AccessLayout {
         Self {
             objects,
             builders,
+            held: None,
             pending: Default::default(),
             derived: std::cell::OnceCell::new(),
         }
@@ -253,23 +257,20 @@ impl AccessLayout {
     }
 
     /// Invalidate a saved access decision when geometry, commitments, ownership,
-    /// or Gather eligibility changes. Moving crowds do not change static access.
-    pub fn validation_key(&self, grid: &IntentGrid) -> u64 {
+    /// or the ground a swarm holds changes. Moving crowds do not change static access.
+    pub fn validation_key(&self, grid: &ClaimGrid) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.derived().objects_hash.hash(&mut hasher);
         (grid.width(), grid.height()).hash(&mut hasher);
-        let mut gather: Vec<_> = grid
-            .iter_active_cells()
-            .filter(|(_, paint)| paint.has(IntentKind::Gather))
-            .flat_map(|(cell, paint)| {
-                paint
-                    .owners(IntentKind::Gather)
-                    .map(move |owner| (cell.x, cell.y, owner))
-            })
-            .collect();
-        gather.sort_unstable();
-        gather.hash(&mut hasher);
+        if let Some(held) = &self.held {
+            let mut held: Vec<_> = held
+                .iter()
+                .map(|(cell, owner)| (cell.x, cell.y, *owner))
+                .collect();
+            held.sort_unstable();
+            held.hash(&mut hasher);
+        }
         hasher.finish()
     }
 
@@ -341,10 +342,11 @@ pub struct ConstructionAccess<'w, 's> {
         With<Nanobot>,
     >,
     cancelled: Option<Res<'w, CancelledSites>>,
+    ground: Option<Res<'w, super::HeldGround>>,
 }
 impl ConstructionAccess<'_, '_> {
     pub fn snapshot(&self) -> AccessLayout {
-        AccessLayout::new(
+        let mut layout = AccessLayout::new(
             self.objects
                 .iter()
                 // Planned Filaments, like built ones, never block movement.
@@ -389,13 +391,20 @@ impl ConstructionAccess<'_, '_> {
                 .filter(|(_, kind, _)| **kind == NanobotType::Worker)
                 .map(|(transform, _, member)| (member.0, transform.translation.truncate()))
                 .collect(),
-        )
+        );
+        layout.held = self.ground.as_ref().map(|ground| {
+            ground
+                .cells()
+                .map(|(cell, held)| (cell, held.holder))
+                .collect()
+        });
+        layout
     }
     /// Defer later candidates while an earlier candidate's access is unresolved.
     pub fn placement_status(
         &self,
         layout: &AccessLayout,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         kind: PlannedKind,
         position: Vec2,
@@ -414,7 +423,7 @@ impl ConstructionAccess<'_, '_> {
     pub(crate) fn site_status(
         &self,
         layout: &AccessLayout,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         kind: PlannedKind,
         position: Vec2,
@@ -550,7 +559,7 @@ mod tests {
         );
         let candidate = Transform::from_xyz(36.0, 0.0, 0.0).with_scale(Vec3::splat(72.0 / 64.0));
         assert!(!layout.accepts(
-            &IntentGrid::new(2, 2),
+            &ClaimGrid::new(2, 2),
             SwarmId::PLAYER,
             &candidate,
             None,
@@ -587,7 +596,7 @@ mod tests {
         );
         let candidate = crate::navigation::align_structure(Transform::from_xyz(-180.0, 180.0, 0.0));
         assert!(layout.accepts(
-            &IntentGrid::new(2, 2),
+            &ClaimGrid::new(2, 2),
             SwarmId::PLAYER,
             &candidate,
             None,
@@ -631,7 +640,7 @@ mod tests {
             vec![(SwarmId::PLAYER, Vec2::new(-108.0, 0.0))],
         );
         let candidate = crate::navigation::align_structure(Transform::from_xyz(36.0, 36.0, 0.0));
-        let grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
         let navigation = Navigation::new(&grid, vec![]);
         assert!(layout.accepts_on(&navigation, &grid, SwarmId::PLAYER, &candidate, None, None));
         // A same-tick commitment beside the passage makes the candidate close it.
@@ -678,7 +687,7 @@ mod tests {
             vec![(SwarmId::PLAYER, Vec2::new(-108.0, 0.0))],
         );
         let candidate = crate::navigation::align_structure(Transform::from_xyz(36.0, 36.0, 0.0));
-        let grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
         assert!(layout.accepts(&grid, SwarmId::PLAYER, &candidate, None, None));
         layout.objects_mut().push(structure(
             5,
@@ -696,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn only_gather_eligible_deposits_receive_connection_protection() {
+    fn only_deposits_on_held_cells_receive_connection_protection() {
         let mut layout = AccessLayout::new(
             vec![
                 structure(
@@ -738,9 +747,10 @@ mod tests {
             planned: false,
         });
         let candidate = Transform::from_xyz(36.0, 0.0, 0.0).with_scale(Vec3::splat(72.0 / 64.0));
-        let mut grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
+        layout.held = Some(Default::default());
         assert!(layout.accepts(&grid, SwarmId::PLAYER, &candidate, None, None));
-        grid.paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
+        layout.held = Some([(IVec2::ZERO, SwarmId::PLAYER)].into());
         assert!(!layout.accepts(&grid, SwarmId::PLAYER, &candidate, None, None));
         layout
             .objects_mut()
@@ -767,7 +777,7 @@ mod tests {
         );
         let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
         assert!(!layout.accepts(
-            &IntentGrid::new(2, 2),
+            &ClaimGrid::new(2, 2),
             SwarmId::PLAYER,
             &candidate,
             None,
@@ -801,7 +811,7 @@ mod tests {
 
     #[test]
     fn a_check_finishes_while_workers_keep_moving_out_of_sight() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let navigation = Navigation::new(&grid, vec![]);
         let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
         let sides = [Vec2::new(-108.0, 0.0), Vec2::new(180.0, 0.0)];
@@ -823,7 +833,7 @@ mod tests {
 
     #[test]
     fn a_warm_cache_answers_moved_workers_like_a_cold_one() {
-        let grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
         let navigation = Navigation::new(&grid, vec![]);
         let candidate = crate::navigation::align_structure(Transform::from_xyz(252.0, 0.0, 0.0));
         let mut answers = std::collections::BTreeSet::new();
@@ -861,7 +871,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_site_stops_its_passage_search() {
-        let grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
         let navigation = Navigation::new(&grid, vec![]);
         // The wall spans the map, so the Worker on the left cannot reach the site.
         let mut layout = divided_layout(Vec2::new(-108.0, 0.0));

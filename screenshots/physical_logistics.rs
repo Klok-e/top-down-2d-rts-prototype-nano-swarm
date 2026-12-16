@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
         MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, ProductionFacility, Swarm, SwarmId,
@@ -20,7 +20,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 };
 
 use crate::harness::{
-    TestContext, TestFlow, assert_logistics_operational, clear_intent,
+    TestContext, TestFlow, assert_logistics_operational, clear_claims,
     clear_nanobots_and_sprite_entities, paint_logistics_footprint,
 };
 
@@ -332,13 +332,13 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
                 .entity_mut(controller)
                 .remove::<StrategicController>();
         }
-        clear_intent(ctx.world);
+        clear_claims(ctx.world);
         let scene = spawn_restart_scene(ctx.world);
         ctx.world.insert_resource(scene);
         // The claims ask for the Defenders the facility produces.
-        let mut grid = ctx.world.resource_mut::<IntentGrid>();
+        let mut grid = ctx.world.resource_mut::<ClaimGrid>();
         for x in -2..=2 {
-            grid.paint(IVec2::new(x, 2), IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(IVec2::new(x, 2), SwarmId::PLAYER);
         }
     }
     if ctx.frame <= 3 {

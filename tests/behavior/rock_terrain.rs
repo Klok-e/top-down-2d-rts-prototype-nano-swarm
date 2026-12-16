@@ -1,6 +1,6 @@
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{SwarmId, construction_access::ConstructionAccess},
     navigation::{AccessStatus, BODY_RADIUS, Navigation, Obstacle, RouteOutcome},
     physical_world::{PhysicalGeometry, PhysicalWorld},
@@ -29,7 +29,7 @@ fn permanent_rock_blocks_body_placement_and_routes_detour_around_its_ends() {
     assert!(!physical.movement_clear(Vec2::new(-500.0, 0.0), Vec2::new(500.0, 0.0)));
     assert!(physical.can_occupy(Vec2::new(0.0, 640.0)));
     let navigation = app.world().resource::<Navigation>();
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let RouteOutcome::Found(route) = navigation.route(
         Vec2::new(-500.0, 0.0),
         Vec2::new(500.0, 0.0),
@@ -49,7 +49,7 @@ fn permanent_rock_blocks_body_placement_and_routes_detour_around_its_ends() {
 
 fn construction_status(
     access: ConstructionAccess,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     navigation: Res<Navigation>,
 ) -> (AccessStatus, AccessStatus) {
     let layout = access.snapshot();
@@ -92,7 +92,7 @@ fn construction_rejects_overlap_with_circular_rock_but_allows_clear_adjacent_gro
 }
 
 fn spawn_default_rocks(app: &mut App) -> Vec<(RockFormation, Transform)> {
-    app.insert_resource(IntentGrid::new(
+    app.insert_resource(ClaimGrid::new(
         top_down_2d_rts_prototype_nano_swarm::MAP_WIDTH as i32,
         top_down_2d_rts_prototype_nano_swarm::MAP_HEIGHT as i32,
     ));
@@ -188,7 +188,7 @@ fn default_map_answers_match_a_brute_force_scan_of_every_rock() {
 fn navigation_clearance_on_the_default_map_matches_a_brute_force_scan_of_every_rock() {
     let mut app = common::minimal_app();
     let rocks = spawn_default_rocks(&mut app);
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let navigation = Navigation::new(
         grid,
         rocks

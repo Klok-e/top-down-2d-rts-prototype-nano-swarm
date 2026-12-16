@@ -4,13 +4,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
         parse_request_line,
     },
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Commitment, DefenderAttackCooldown,
-        DefenderResponse, DirectMovementComponent, ExtractProgress, GatherAssignment,
-        HaulerAssignment, HaulerLoading, Health, LogisticsReservation, MaintenanceAssignment,
-        MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructureProgress, ProductionFacility,
-        ReturningToStockpile, Structure, StructureKind, Swarm, SwarmEliminationState, SwarmId,
-        SwarmMember, VelocityComponent, WorkBlocked,
+        Cargo, Commitment, DefenderAttackCooldown, DefenderResponse, DirectMovementComponent,
+        ExtractProgress, GatherAssignment, HaulerAssignment, HaulerLoading, Health,
+        LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
+        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
+        PlannedStructureProgress, ProductionFacility, ReturningToStockpile, Structure,
+        StructureKind, Swarm, SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent,
+        WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -158,7 +158,7 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
                 kind: StructureKind::Basic,
                 health: 64,
                 ticks_since_maintained: 123,
-                paint_suspended: false,
+                suspended: false,
                 withering: false,
             },
             OwnerSwarm(player_swarm),
@@ -193,19 +193,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             Structure::new(StructureKind::Basic),
             OwnerSwarm(opponent_swarm),
             Transform::from_xyz(-70.0, 80.0, 0.0),
-        ))
-        .id();
-    let build_site = app
-        .world_mut()
-        .spawn((
-            BuildSite {
-                cell: IVec2::new(-2, 5),
-                kind: StructureKind::Basic,
-                required_materials: 20,
-                consumed_materials: 7,
-            },
-            OwnerSwarm(player_swarm),
-            Transform::from_xyz(-20.0, 50.0, 0.0),
         ))
         .id();
     let mut facility_plan =
@@ -261,14 +248,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             GatherAssignment::new(IVec2::new(1, 2), deposit),
             ExtractProgress { collected: 4 },
             ReturningToStockpile { stockpile },
-            BuildAssignment {
-                cell: IVec2::new(2, 3),
-                target: build_site,
-            },
-            BuildProgress {
-                cell: IVec2::new(2, 3),
-                target: build_site,
-            },
             PlannedStructureClaim {
                 cell: IVec2::new(6, -3),
                 target: planned,
@@ -349,10 +328,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         stockpile.to_bits()
     );
     assert_eq!(
-        worker_state["build_progress"]["target_id"],
-        build_site.to_bits()
-    );
-    assert_eq!(
         worker_state["planned_structure_progress"]["target_id"],
         planned.to_bits()
     );
@@ -389,8 +364,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         by_id(facility)["production_facility"]["current_target"],
         "hauler"
     );
-    assert_eq!(by_id(build_site)["build_site"]["consumed_materials"], 7);
-    assert_eq!(by_id(build_site)["build_site"]["required_materials"], 20);
     assert_eq!(by_id(planned)["planned_structure"]["completed_work"], 29);
     assert_eq!(by_id(planned)["planned_structure"]["total_work"], 40);
     assert_eq!(by_id(planned)["planned_structure"]["minerals"], 10);
@@ -419,11 +392,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
 #[test]
 fn execution_details_are_opt_in_and_only_appear_on_page_zero() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
 
-    let mut grid = IntentGrid::new(5, 5);
-    grid.paint(IVec2::new(0, 0), IntentKind::Gather, SwarmId::PLAYER);
-    grid.paint(IVec2::new(1, 0), IntentKind::Gather, SwarmId::PLAYER);
+    let mut grid = ClaimGrid::new(5, 5);
+    grid.claim(IVec2::new(0, 0), SwarmId::PLAYER);
+    grid.claim(IVec2::new(1, 0), SwarmId::PLAYER);
     let mut app = App::new();
     app.insert_resource(grid).world_mut().spawn((
         Nanobot::default(),
@@ -664,32 +637,30 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     use bevy::prelude::*;
     use serde_json::json;
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
+        claim::ClaimGrid,
         nanobot::{
-            HeldGroundPlugin, MaintenancePlugin, configure_structure_paint, nav_cell_center,
+            HeldGroundPlugin, MaintenancePlugin, configure_structure_lifecycle, nav_cell_center,
         },
     };
 
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
         .combat
         .garrison_review_ticks = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let claim = |app: &mut App, cell| {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
     };
     for cell in [IVec2::ZERO, IVec2::X] {
         claim(&mut app, cell);
     }
-    // The Root in intent cell (0, 0) and Filaments reaching into (1, 0).
+    // The home Filament in claim cell (0, 0) and Filaments reaching into (1, 0).
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(7, 1)));
@@ -741,11 +712,9 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         "three Defenders spread over two Garrisons of four"
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::X,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::X, SwarmId::PLAYER);
     app.update();
     let state = state_get(&mut app, &control, 3, 0, None, false);
     assert_eq!(
@@ -762,10 +731,10 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
 fn state_get_reports_each_swarms_waves_and_wave_members() {
     use bevy::prelude::*;
     use serde_json::json;
-    use top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid;
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
 
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     {
         let mut tuning = app
             .world_mut()

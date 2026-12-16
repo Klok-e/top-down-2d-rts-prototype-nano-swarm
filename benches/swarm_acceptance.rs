@@ -8,15 +8,14 @@ use combat_scenes::{Scene, Variant, headless_scene};
 use criterion::{Criterion, Throughput};
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     growth::GrowthStatePlugin,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
         HeldGround, HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet,
         NanobotType, Objectives, OwnerSwarm, PlannedKind, RegionalAllocationPlugin,
         RegionalAllocationSet, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
-        SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
-        world_to_cell,
+        SwarmMember, move_velocity_system, nav_cell_center, separation_system, world_to_cell,
     },
     navigation::CELL_WIDTH,
     resources::ResourceLedger,
@@ -170,8 +169,7 @@ fn add_acceptance_timing(app: &mut App) {
             FixedUpdate,
             finish_separation_timing
                 .in_set(NanobotSimulationSet::Movement)
-                .after(separation_system)
-                .before(idle_spread_system),
+                .after(separation_system),
         );
 }
 
@@ -182,7 +180,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
             16_667,
         )))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(IntentGrid::new(1000, 1000))
+        .insert_resource(ClaimGrid::new(1000, 1000))
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
         .insert_resource(StructureSprites::from_single_handle(Handle::default()))
@@ -197,24 +195,26 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         // Reserve would leave for it.
         AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap => {}
         AcceptanceScenario::ExhaustedGather => {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
             for y in -8..8 {
                 for x in -8..8 {
-                    grid.paint(IVec2::new(x, y), IntentKind::Gather, SwarmId::PLAYER);
+                    grid.claim(IVec2::new(x, y), SwarmId::PLAYER);
                 }
             }
         }
         AcceptanceScenario::UnengagedStaging => {
-            // The claim on (-1, 0) makes it the Objective, so the Reserve
-            // gathers in the Muster Cell (0, 0). No Garrison is owed.
-            app.world_mut()
-                .resource_mut::<Tuning>()
-                .combat
-                .garrison_size = 0;
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            for cell in [IVec2::NEG_X, IVec2::ZERO] {
-                grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-            }
+            // The opponent holds the cell (-1, 0) the player claims, which
+            // makes it the Objective, so the Reserve gathers in the Muster
+            // Cell (0, 0). No Garrison is owed.
+            // No Wave can ever be big enough to set out.
+            let combat = &mut app.world_mut().resource_mut::<Tuning>().combat;
+            combat.garrison_size = 0;
+            combat.wave_min = 1_000_000;
+            combat.wave_cap = 1_000_000;
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+            grid.claim(IVec2::NEG_X, SwarmId::PLAYER);
+            grid.claim(IVec2::ZERO, SwarmId::PLAYER);
+            hold_one_cell(&mut app, OPPONENT, IVec2::NEG_X);
         }
     }
 
@@ -257,7 +257,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
-/// Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// Claims and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
 /// from `corner`: one line along each row of cells, joined at alternate ends.
 fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
     let owner = app
@@ -292,6 +292,12 @@ fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
             x += step;
         }
     }
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    for dy in 0..HELD_CELLS_SIDE {
+        for dx in 0..HELD_CELLS_SIDE {
+            grid.claim(corner + IVec2::new(dx, dy), swarm);
+        }
+    }
     for cell in path {
         app.world_mut().spawn((
             Filament,
@@ -302,10 +308,36 @@ fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
     }
 }
 
+/// A lone Filament that holds `cell` for `swarm`, with the claim it needs.
+fn hold_one_cell(app: &mut App, swarm: SwarmId, cell: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, swarm);
+    app.world_mut().spawn((
+        Filament,
+        OwnerSwarm(owner),
+        Structure::new(StructureKind::Filament),
+        PlannedKind::Filament.footprint_transform(
+            nav_cell_center(
+                ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+                    .floor()
+                    .as_ivec2(),
+            )
+            .extend(0.0),
+        ),
+    ));
+}
+
 fn holds_no_opponent_ground(scenario: AcceptanceScenario) -> bool {
     matches!(
         scenario,
-        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap
+        AcceptanceScenario::ThreatResponse
+            | AcceptanceScenario::ThreatResponseOnRockMap
+            | AcceptanceScenario::UnengagedStaging
     )
 }
 
@@ -358,13 +390,6 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
             claims.values().all(|&responders| responders <= capacity),
             "warmed responses must stay within each hostile Defender's capacity",
         );
-    } else if scenario == AcceptanceScenario::UnengagedStaging {
-        let responses = app
-            .world_mut()
-            .query::<&DefenderResponse>()
-            .iter(app.world())
-            .count();
-        assert_eq!(responses, 0, "same-swarm Defenders must remain unengaged");
     }
 }
 
@@ -379,8 +404,8 @@ fn warmed_app(scenario: AcceptanceScenario) -> App {
 
 fn warmed_sparse_stranded_app() -> App {
     let mut app = app_with_bots(AcceptanceScenario::ExhaustedGather);
-    let mut grid = IntentGrid::new(1000, 1000);
-    grid.paint(IVec2::new(400, 400), IntentKind::Gather, SwarmId::PLAYER);
+    let mut grid = ClaimGrid::new(1000, 1000);
+    grid.claim(IVec2::new(400, 400), SwarmId::PLAYER);
     app.insert_resource(grid);
     for _ in 0..WARMUP_FRAMES {
         app.update();
@@ -516,11 +541,9 @@ fn unengaged_staging_edit_proof() {
         Some(IVec2::ZERO),
         "the Reserve gathers in the Muster Cell before the edit"
     );
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::NEG_X,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::NEG_X, SwarmId::PLAYER);
     // The Objective ends at the next Filament planning review, after that
     // tick's staging; on the following tick the Reserve stages evenly over
     // the player's Held Cells.
@@ -535,6 +558,15 @@ fn unengaged_staging_edit_proof() {
         app.update();
         reviewed += 1;
     }
+    let responses = app
+        .world_mut()
+        .query::<&DefenderResponse>()
+        .iter(app.world())
+        .count();
+    assert_eq!(
+        responses, 0,
+        "with no Objective no Defender answers the opponent's Filament, which stands on ground nobody holds"
+    );
     let started = Instant::now();
     app.update();
     let frame = started.elapsed();

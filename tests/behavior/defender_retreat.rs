@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, DefenderRout, DirectMovementComponent, Health, HeldGroundBuff, SwarmId,
         SwarmMember, VelocityComponent, world_to_cell,
@@ -43,7 +43,7 @@ fn out_in_a_wave(app: &mut App, hostile: Entity) {
     );
 }
 
-/// An app in which the player holds `cells`, the first with its Root.
+/// An app in which the player holds `cells`, the first with its home Filament.
 fn held_app(cells: &[IVec2]) -> App {
     let mut app = common::sim_app_with_held_ground();
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -225,9 +225,9 @@ fn a_rout_needs_a_safe_held_cell_and_ignores_claims_and_other_paint() {
     let mut app = held_app(&[held, cell]);
     let painted = cell + IVec2::Y;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(painted, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(painted, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(painted, SwarmId::PLAYER);
+        grid.claim(painted, SwarmId::PLAYER);
     }
     let center = common::cell_world_center(cell);
     // Near enough to make every Held Cell unsafe, but not the painted one.
@@ -277,11 +277,9 @@ fn with_no_held_cell_a_rout_goes_to_the_nearest_safe_cell_with_a_completed_struc
     let cell = IVec2::ONE;
     let refuge = IVec2::new(3, 1);
     spawn_structure(&mut app, player, common::cell_world_center(refuge));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell - IVec2::X,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(cell - IVec2::X, SwarmId::PLAYER);
     app.update();
     let center = common::cell_world_center(cell);
     let hostile =
@@ -360,7 +358,7 @@ fn rout_uses_the_accessible_part_of_a_retreat_cell_across_a_wall() {
     let start_cell = IVec2::ONE;
     let retreat_cell = start_cell - IVec2::X;
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(4, 4));
+    app.insert_resource(ClaimGrid::new(4, 4));
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::hold_cells(&mut app, player, &[retreat_cell, start_cell]);
     app.update();

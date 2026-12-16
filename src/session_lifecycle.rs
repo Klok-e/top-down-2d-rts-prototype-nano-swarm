@@ -4,8 +4,8 @@ use bevy::{ecs::system::SystemState, prelude::*};
 
 use crate::{
     MainCamera,
+    claim::ClaimGrid,
     fly_camera::{CameraZoom2d, FlyCamera2d, set_camera_view},
-    intent::{BrushSelection, IntentGrid},
     nanobot::{
         Nanobot, OpponentSwarmIdAlloc, PlannedStructure, ProductionFacility, Structure, Swarm,
     },
@@ -85,10 +85,9 @@ fn process_start_requests(world: &mut World) {
         }
     }
     world.flush();
-    world.resource_mut::<IntentGrid>().reset_session();
+    world.resource_mut::<ClaimGrid>().reset_session();
     world.insert_resource(ResourceLedger::default());
     world.insert_resource(OpponentSwarmIdAlloc::default());
-    world.insert_resource(BrushSelection::default());
     crate::nanobot::reset_session(world);
     crate::growth::reset_session(world);
     crate::navigation_runtime::reset_session(world);
@@ -114,7 +113,6 @@ fn process_start_requests(world: &mut World) {
         world.resource_mut::<ScenarioSelection>().error = Some(error.to_string());
         return;
     }
-    crate::ui::intent_layer_panel::reset_for_session(world);
     if let Some(mut menu) = world.get_resource_mut::<ScenarioMenu>() {
         menu.finish_scenario_start();
     }
@@ -135,7 +133,7 @@ fn populate_session(
     let mut state = SystemState::<(
         Commands,
         Option<Res<AssetServer>>,
-        ResMut<IntentGrid>,
+        ResMut<ClaimGrid>,
         ResMut<OpponentSwarmIdAlloc>,
         Res<crate::tuning::Tuning>,
     )>::new(world);

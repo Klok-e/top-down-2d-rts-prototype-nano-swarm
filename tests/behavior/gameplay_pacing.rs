@@ -4,7 +4,7 @@ mod common;
 use approx::assert_abs_diff_eq;
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, Commitment, Health, HeldGroundBuff, HeldGroundPlugin, NanobotSimulationSet,
         OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureProgress, ResolvedCombatFact,
@@ -174,12 +174,12 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
     None
 }
 
-/// A combat app in which the player's Root holds the cell at the origin, with
+/// A combat app in which the player's home Filament holds the cell at the origin, with
 /// the player's Defender standing at the centre of it. Returns the app and
 /// that centre.
 fn defender_on_live_ground() -> (App, Vec2) {
     let mut app = common::sim_app_with_combat();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins(HeldGroundPlugin);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::hold_cell(&mut app, player, IVec2::ZERO);

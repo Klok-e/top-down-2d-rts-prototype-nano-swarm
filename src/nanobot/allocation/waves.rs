@@ -17,7 +17,7 @@ use bevy::{math::FloatOrd, prelude::*};
 
 use crate::{
     ai::get_world_from_zone,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
         NanobotType, Objective, Objectives, SwarmId, SwarmMember, claims::DefendersByCell,
@@ -98,7 +98,7 @@ impl Waves {
 
 /// The Wave target: `garrison_size` for each of the swarm's pending cells
 /// that another swarm holds, but at least `wave_min` and at most `wave_cap`.
-pub fn wave_target(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId, tuning: &Tuning) -> u32 {
+pub fn wave_target(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId, tuning: &Tuning) -> u32 {
     let enemy_held = pending_cells(grid, ground, swarm)
         .into_iter()
         .filter(|&cell| ground.holder(cell).is_some_and(|holder| holder != swarm))
@@ -153,7 +153,7 @@ impl WaveNeeds {
 
     /// The needs of `swarm`'s Wave for `objective`.
     pub fn for_objective(
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         ground: &HeldGround,
         swarm: SwarmId,
         objective: Objective,
@@ -260,7 +260,7 @@ pub(super) fn wave_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     ground: Option<Res<HeldGround>>,
     mut objectives: Option<ResMut<Objectives>>,
     mut waves: ResMut<Waves>,

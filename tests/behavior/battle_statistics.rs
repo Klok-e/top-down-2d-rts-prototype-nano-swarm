@@ -4,7 +4,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     agent_control::{AgentControlCorePlugin, AgentControlHandle, parse_request_line},
     ai_battle::{AiBattleConfig, AiBattleLayout},
     battle_statistics::{BattleRun, BattleStatisticsConfig, BattleStatisticsPlugin},
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{NanobotType, SwarmId},
     perf::RecorderClock,
     scenario_selection::{Scenario, ScenarioSelection},
@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 18);
 }
 
 #[test]
@@ -231,7 +231,6 @@ fn samples_preserve_gross_events_and_stop_counters_after_draw() {
             BattleEvent::Gathered {
                 amount: 30,
                 deposit: Entity::PLACEHOLDER,
-                painted: false,
             },
             BattleEvent::Consumed(30),
             BattleEvent::StructureBuilt,
@@ -324,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 18);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -554,11 +553,9 @@ fn battle_samples_distinguish_painted_deposits_that_yield_minerals() {
         },
     );
     for cell in [IVec2::ZERO, distant_cell] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Gather,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
     }
 
     for _ in 0..60 {
@@ -579,11 +576,9 @@ fn battle_samples_distinguish_painted_deposits_that_yield_minerals() {
         [1.0, f64::from(income), f64::from(income)],
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut()
         .entity_mut(worker)
         .remove::<GatherAssignment>();
@@ -613,7 +608,7 @@ fn battle_samples_measure_unfunded_demand_per_swarm() {
     };
 
     let mut app = common::sim_app_with_population_demand();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
     app.add_systems(FixedUpdate, production_facility_pick_target_system);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -628,11 +623,9 @@ fn battle_samples_measure_unfunded_demand_per_swarm() {
         .combat
         .garrison_size = 1;
     for x in 0..4 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
     }
     let funded = common::spawn_facility_at(&mut app, player, Vec2::splat(256.0));
     for owner in [player, opponent] {
@@ -678,7 +671,7 @@ fn an_empty_idle_facility_is_not_mineral_starvation() {
     };
 
     let mut app = common::sim_app_with_population_demand();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
     app.add_systems(FixedUpdate, production_facility_pick_target_system);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -717,7 +710,7 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
     };
 
     let mut app = common::sim_app_with_population_demand();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
     app.add_systems(
         FixedUpdate,
@@ -729,11 +722,9 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 2500.0, &[]);
     for x in 0..8 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
     }
 
     let facility = common::spawn_facility_with_hopper(&mut app, player, Vec2::ZERO, 2);
@@ -743,7 +734,7 @@ fn battle_records_mineral_starvation_onsets_before_later_tick_work() {
     app.world_mut().entity_mut(sink).insert(OwnerSwarm(player));
     let suspended = common::spawn_owned_source(&mut app, player, Vec2::X * 512.0, 25, 40);
     app.world_mut().entity_mut(suspended).insert(Structure {
-        paint_suspended: true,
+        suspended: true,
         ..Structure::new(StructureKind::Basic)
     });
     common::spawn_owned_source(&mut app, opponent, Vec2::X * 2500.0, 29, 40);
@@ -971,7 +962,7 @@ fn battle_unspent_minerals_count_every_holder_and_drop_when_a_stockpile_collapse
         health: 1,
         ticks_since_maintained: maintenance.buffer_ticks + maintenance.degradation_interval_ticks
             - 1,
-        paint_suspended: false,
+        suspended: false,
         withering: false,
     };
     world.entity_mut(stockpile).insert(condition);
@@ -1053,7 +1044,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 17);
+    assert_eq!(payload["summary"]["schema_version"], 18);
 }
 
 #[test]
@@ -1320,7 +1311,7 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
     };
 
     let mut app = common::sim_app_with_planned();
-    app.insert_resource(IntentGrid::new(12, 12));
+    app.insert_resource(ClaimGrid::new(12, 12));
     record_battle(&mut app);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
@@ -1330,8 +1321,8 @@ fn plan_completion_and_access_cancellation_are_attributed_to_the_plan_owner() {
         let site = kind.footprint_transform(center.extend(0.));
         let builder = site.translation.truncate() - Vec2::X * 72.;
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Build, swarm);
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, swarm);
         let plan = app
             .world_mut()
             .spawn((
@@ -1408,7 +1399,7 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 #[test]
 fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
+        claim::ClaimGrid,
         nanobot::{GarrisonPost, HeldGroundPlugin, nav_cell_center},
     };
 
@@ -1418,16 +1409,16 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    // The player's Root in intent cell (0, 0) with Filaments into (1, 0), and
-    // the opponent's lone Root in (1, 1).
+    // The player's home Filament in claim cell (0, 0) with Filaments into (1, 0), and
+    // the opponent's lone home Filament in (1, 1).
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(5, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(7, 1)));
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
         for cell in [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)] {
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(cell, SwarmId::PLAYER);
         }
     }
     advance(&mut app, 60);
@@ -1462,11 +1453,9 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
         "without a Muster Cell nobody is gathered"
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::X,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::X, SwarmId::PLAYER);
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["held_cells"], 2);
@@ -1482,10 +1471,10 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
 
 #[test]
 fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
-    use top_down_2d_rts_prototype_nano_swarm::{intent::IntentGrid, nanobot::WaveMember};
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, nanobot::WaveMember};
 
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
     {
         let mut tuning = app
@@ -1547,12 +1536,12 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
 #[test]
 fn a_reserve_defender_in_a_rout_is_not_gathered() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid,
+        claim::ClaimGrid,
         nanobot::{CombatPlugin, DefenderRout, WaveMember},
     };
 
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32))
+    app.insert_resource(ClaimGrid::new(32, 32))
         .add_plugins(CombatPlugin);
     record_battle(&mut app);
     app.world_mut()

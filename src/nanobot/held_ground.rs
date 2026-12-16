@@ -13,9 +13,9 @@ use super::components::{Swarm, SwarmId};
 use super::filament::{EDGE_NEIGHBOURS, Filament};
 use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
-use super::placement::footprint_intent_cells;
+use super::placement::footprint_claim_cells;
 use super::production::OwnerSwarm;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::navigation::Obstacle;
 use crate::tuning::Tuning;
 
@@ -56,7 +56,7 @@ impl HeldGround {
         }
     }
 
-    /// The holder of Intent Grid `cell` and whether it is cut off.
+    /// The holder of Claim Grid `cell` and whether it is cut off.
     pub fn cell(&self, cell: IVec2) -> Option<HeldCell> {
         self.cells.get(&cell).copied()
     }
@@ -135,7 +135,57 @@ impl HeldGroundRules<'_> {
             .is_none_or(|ground| ground.is_live_ground(cell, swarm))
     }
 
-    /// Whether every Intent Grid cell under the footprint of `transform` is
+    /// The cells `swarm` may build on: its live ground where held ground is
+    /// simulated, otherwise its claimed cells.
+    pub fn live_cells(&self, grid: &crate::claim::ClaimGrid, swarm: SwarmId) -> Vec<IVec2> {
+        match self.ground.as_deref() {
+            Some(ground) => ground
+                .held_cells(swarm)
+                .into_iter()
+                .filter_map(|(cell, cut_off)| (!cut_off).then_some(cell))
+                .collect(),
+            None => grid
+                .iter_active_cells()
+                .filter(|(_, paint)| paint.is_claimed_by(swarm))
+                .map(|(cell, _)| cell)
+                .collect(),
+        }
+    }
+
+    /// Whether `swarm` holds `cell`, cut off or not, where Resource Deposits are
+    /// worked and Stockpile zones lie. Without simulated held ground a swarm
+    /// holds the cells it claims.
+    pub fn holds(&self, grid: &crate::claim::ClaimGrid, cell: IVec2, swarm: SwarmId) -> bool {
+        match self.ground.as_deref() {
+            Some(ground) => ground.is_held_by(cell, swarm),
+            None => grid.is_claimed_by(cell, swarm),
+        }
+    }
+
+    /// The swarms that hold `cell`, cut off or not; without simulated held
+    /// ground, the swarms that claim it.
+    pub fn holders(&self, grid: &crate::claim::ClaimGrid, cell: IVec2) -> Vec<SwarmId> {
+        match self.ground.as_deref() {
+            Some(ground) => ground
+                .cell(cell)
+                .map(|held| held.holder)
+                .into_iter()
+                .collect(),
+            None => grid
+                .cell(cell)
+                .map(|claims| claims.owners().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether `cell` is held by `swarm`, cut off or not.
+    pub fn is_held_by(&self, cell: IVec2, swarm: SwarmId) -> bool {
+        self.ground
+            .as_ref()
+            .is_none_or(|ground| ground.is_held_by(cell, swarm))
+    }
+
+    /// Whether every Claim Grid cell under the footprint of `transform` is
     /// held by `swarm`, cut off or not.
     pub fn footprint_is_held(&self, transform: &Transform, swarm: SwarmId) -> bool {
         self.footprint_cells(transform).all(|cell| {
@@ -162,7 +212,7 @@ impl HeldGroundRules<'_> {
 
     /// Whether `swarm` holds the cell a Resource Deposit at `position` stands
     /// in: only there do its Workers extract from the deposit and its Gather
-    /// paint count the deposit's Work Positions.
+    /// Quota count the deposit's Work Positions.
     pub fn holds_deposit(&self, swarm: SwarmId, position: Vec2) -> bool {
         self.ground
             .as_ref()
@@ -173,7 +223,7 @@ impl HeldGroundRules<'_> {
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!("a structure footprint is a rectangle");
         };
-        footprint_intent_cells(center, half)
+        footprint_claim_cells(center, half)
     }
 }
 
@@ -207,7 +257,7 @@ pub(crate) fn publish_held_ground(world: &mut World) {
 #[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub(crate) struct GroundInputs<'w, 's> {
-    grid: Res<'w, IntentGrid>,
+    grid: Res<'w, ClaimGrid>,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
     filaments: Query<
         'w,
@@ -261,7 +311,7 @@ impl GroundInputs<'_, '_> {
             .filter(|&(&cell, held)| {
                 self.grid
                     .cell(cell)
-                    .is_some_and(|paint| paint.has_owned(IntentKind::Defend, held.holder))
+                    .is_some_and(|paint| paint.is_claimed_by(held.holder))
             })
             .map(|(&cell, held)| (cell, held.holder))
             .collect();
@@ -461,14 +511,14 @@ impl Plugin for HeldGroundPlugin {
                 )
                     .chain()
                     .after(super::NanobotSimulationSet::Movement)
-                    .after(super::structure_lifecycle::StructurePaintSet)
+                    .after(super::structure_lifecycle::StructureGroundSet)
                     .before(super::NanobotSimulationSet::Combat),
             )
             // Maintenance sees which Filaments this tick's claim edits cut off.
             .add_systems(
                 FixedUpdate,
                 refresh_withering_system
-                    .after(super::structure_lifecycle::StructurePaintSet)
+                    .after(super::structure_lifecycle::StructureGroundSet)
                     .before(super::NanobotSimulationSet::Maintenance),
             )
             // Plans exist before planned-structure work reads them.

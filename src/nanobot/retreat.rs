@@ -11,7 +11,7 @@ use super::{
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
     tuning::{Tuning, elapsed_fixed_ticks},
@@ -37,7 +37,7 @@ impl DefenderRout {
         &mut self,
         position: Vec2,
         navigation: &Navigation,
-        ground: Option<(&SwarmReachabilityMap, SwarmId, &IntentGrid)>,
+        ground: Option<(&SwarmReachabilityMap, SwarmId, &ClaimGrid)>,
     ) -> Option<Vec2> {
         let revision = navigation.revision();
         if self.navigation_revision != revision
@@ -65,7 +65,7 @@ impl DefenderEngagements {
 /// Cells, or with none the cells its completed structures stand in.
 fn retreat_cells(
     actor: Actor,
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
     ground: Option<&HeldGround>,
     structure_cells: impl FnOnce() -> Vec<IVec2>,
     engagements: &DefenderEngagements,
@@ -94,7 +94,7 @@ fn retreat_destination(
     cell: IVec2,
     position: Vec2,
     navigation: &Navigation,
-    ground: Option<(&SwarmReachabilityMap, SwarmId, &IntentGrid)>,
+    ground: Option<(&SwarmReachabilityMap, SwarmId, &ClaimGrid)>,
 ) -> RetreatDestination {
     let center = get_world_from_zone(cell);
     let preferred = match ground {
@@ -167,7 +167,7 @@ pub fn defender_retreat_system(
     mut commands: Commands,
     mut engagements: ResMut<DefenderEngagements>,
     mut understrength_ticks: Local<EntityHashMap<u32>>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     held_ground: Option<Res<HeldGround>>,
     navigation: Res<Navigation>,
     reachability: Option<Res<SwarmReachabilityMap>>,

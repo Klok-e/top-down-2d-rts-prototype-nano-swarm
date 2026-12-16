@@ -19,7 +19,8 @@ use super::{
     ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
     AllocationRegion, CandidateBounds, CategoryEligibility, CategoryValues, CategoryWeights,
     OpportunityCategory, OpportunityTarget, RegionalLease, RegionalPullBudget,
-    choose_bounded_candidate_from_ordered_regions_with_claims, outward_pull_budgets, pressure_map,
+    choose_bounded_candidate_from_ordered_regions_with_claims, choose_bounded_candidate_in_order,
+    outward_pull_budgets, pressure_map,
 };
 use crate::{
     nanobot::{
@@ -228,7 +229,7 @@ struct BotSnapshot {
 #[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub struct AllocationInputs<'w, 's> {
-    grid: Res<'w, crate::intent::IntentGrid>,
+    grid: Res<'w, crate::claim::ClaimGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
@@ -974,7 +975,7 @@ pub fn regional_allocation_acquisition_system(
             selection.work
         } else {
             let mut gather_approaches = BTreeMap::new();
-            let Some(decision) = choose_bounded_candidate_from_ordered_regions_with_claims(
+            let Some(decision) = choose_bounded_candidate_in_order(
                 allocation_candidate(bot),
                 pull,
                 ordered.iter().copied(),
@@ -1011,6 +1012,7 @@ pub fn regional_allocation_acquisition_system(
                                 cell,
                                 &deposits,
                                 &terminal.grid,
+                                terminal.gathering.access.held(),
                                 &navigation,
                                 rejected.map(|rejected| rejected.region),
                             )?;
@@ -1034,6 +1036,21 @@ pub fn regional_allocation_acquisition_system(
                         OpportunityTarget::Haul { .. } => None,
                     }?;
                     reachable(region).then_some(claims)
+                },
+                // The order a swarm clicked is the order of work: of the
+                // Filaments a Worker can work on, those of the cell claimed
+                // earliest come first.
+                |work| match work.target {
+                    OpportunityTarget::PlannedBuild {
+                        kind: crate::nanobot::PlannedKind::Filament,
+                        ..
+                    } => Some(
+                        terminal
+                            .grid
+                            .claim_order(bot.swarm, work.cell)
+                            .unwrap_or(u64::MAX),
+                    ),
+                    _ => None,
                 },
             ) else {
                 continue;
@@ -1644,7 +1661,7 @@ fn assign_worker_work(
                 return false;
             };
             commands.entity(bot.entity).insert((
-                GatherAssignment::from_paint(approach.cell, deposit),
+                GatherAssignment::in_held_cell(approach.cell, deposit),
                 approach.region.movement_from(bot.position),
             ));
         }
@@ -1732,7 +1749,7 @@ pub fn reconcile_autonomy_tuning(
         }
     }
     let active_cells: Vec<_> = world
-        .get_resource::<crate::intent::IntentGrid>()
+        .get_resource::<crate::claim::ClaimGrid>()
         .map(|grid| grid.iter_active_cells().map(|(cell, _)| cell).collect())
         .unwrap_or_default();
     if let Some(mut projection) = world.get_resource_mut::<ActionableProjection>() {

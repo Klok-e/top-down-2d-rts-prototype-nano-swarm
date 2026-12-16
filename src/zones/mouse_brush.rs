@@ -1,13 +1,10 @@
 use bevy::prelude::*;
 
-use super::{
-    BrushFeedback, BrushHover, PlayerIntentAction, PlayerIntentError, apply_player_intent,
-    get_zone_pos_from_world,
-};
+use super::{BrushFeedback, BrushHover, ClaimError, apply_player_claim, get_zone_pos_from_world};
 use crate::{
     ZONE_BLOCK_SIZE,
+    claim::{ClaimAction, ClaimGrid},
     fly_camera::FlyCamera2d,
-    intent::{BrushSelection, IntentGrid, IntentKind},
     nanobot::MatchOutcome,
     reachability::SwarmReachabilityMap,
     session::SessionRules,
@@ -16,21 +13,19 @@ use crate::{
 
 pub struct BrushSample {
     position: Vec2,
-    action: PlayerIntentAction,
-    kind: IntentKind,
+    action: ClaimAction,
     view_revision: u64,
 }
 
-/// Applies the selected player intent to the cells crossed by the mouse stroke.
+/// Claims or releases, by mouse button, the cells crossed by the mouse stroke.
 #[allow(clippy::too_many_arguments)]
 pub fn zone_brush_system(
     windows: Query<&Window>,
     mouse: Res<ButtonInput<MouseButton>>,
-    brush_selection: Res<BrushSelection>,
     ui_handling: Res<UiHandling>,
     outcome: Option<Res<MatchOutcome>>,
     cameras: Query<(&Transform, &Camera, Option<&FlyCamera2d>)>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     reachability: Option<Res<SwarmReachabilityMap>>,
     menu: Option<Res<ScenarioMenu>>,
     rules: Res<SessionRules>,
@@ -72,15 +67,15 @@ pub fn zone_brush_system(
         return;
     }
     let gesture = [
-        (MouseButton::Left, PlayerIntentAction::Paint),
-        (MouseButton::Right, PlayerIntentAction::Erase),
+        (MouseButton::Left, ClaimAction::Claim),
+        (MouseButton::Right, ClaimAction::Release),
     ]
     .into_iter()
     .find(|(button, _)| mouse.pressed(*button));
     if let Some(feedback) = feedback.as_deref_mut() {
         feedback.hover = Some(BrushHover {
             cell,
-            accepts_action: gesture.is_some_and(|(_, action)| action == PlayerIntentAction::Erase)
+            accepts_action: gesture.is_some_and(|(_, action)| action == ClaimAction::Release)
                 || reachability.contains(owner, cell, &grid),
         });
         feedback.active_gesture = gesture.is_some();
@@ -89,12 +84,10 @@ pub fn zone_brush_system(
         return;
     };
 
-    let kind = brush_selection.kind;
     let view_revision = movement.map_or(0, |movement| movement.view_revision);
     let start = previous_sample
         .filter(|sample| {
             sample.action == action
-                && sample.kind == kind
                 && sample.view_revision == view_revision
                 && !mouse.just_pressed(button)
                 && !reachability.is_changed()
@@ -103,21 +96,13 @@ pub fn zone_brush_system(
     *previous = Some(BrushSample {
         position,
         action,
-        kind,
         view_revision,
     });
 
     let mut unreachable = false;
     for cell in crossed_cells(start, position) {
-        unreachable |= apply_player_intent(
-            &mut grid,
-            &reachability,
-            outcome,
-            *rules,
-            cell,
-            kind,
-            action,
-        ) == Err(PlayerIntentError::Unreachable);
+        unreachable |= apply_player_claim(&mut grid, &reachability, outcome, *rules, cell, action)
+            == Err(ClaimError::Unreachable);
     }
     if unreachable && let Some(mut feedback) = feedback {
         feedback.unreachable = true;

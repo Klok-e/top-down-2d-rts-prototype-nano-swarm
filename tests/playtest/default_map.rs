@@ -1,13 +1,13 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::SwarmId,
     navigation::{Navigation, RouteOutcome},
     scenario::{cell_origin, default_rock_geometry},
 };
 
-fn navigation() -> (IntentGrid, Navigation) {
-    let grid = IntentGrid::new(64, 64);
+fn navigation() -> (ClaimGrid, Navigation) {
+    let grid = ClaimGrid::new(64, 64);
     let rocks = default_rock_geometry()
         .into_iter()
         .map(|(rock, transform)| rock.obstacle(&transform))
@@ -16,7 +16,7 @@ fn navigation() -> (IntentGrid, Navigation) {
     (grid, navigation)
 }
 
-fn route_length(navigation: &Navigation, grid: &IntentGrid, start: Vec2, end: Vec2) -> f32 {
+fn route_length(navigation: &Navigation, grid: &ClaimGrid, start: Vec2, end: Vec2) -> f32 {
     let RouteOutcome::Found(route) = navigation.route(start, end, grid, SwarmId::PLAYER, false)
     else {
         panic!("expected traversable route from {start:?} to {end:?}");
@@ -114,7 +114,7 @@ mod common;
 fn default_map_nanobot_reaches_other_base_in_about_one_minute_of_simulation() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::DirectMovementComponent;
     let mut app = common::sim_app_with_movement();
-    app.insert_resource(IntentGrid::new(64, 64));
+    app.insert_resource(ClaimGrid::new(64, 64));
     for (rock, transform) in default_rock_geometry() {
         app.world_mut().spawn((rock, transform));
     }

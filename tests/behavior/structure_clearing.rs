@@ -145,7 +145,7 @@ fn changed_access_cancels_clearing_and_releases_footprint_during_visual_fade() {
             .is_none()
     );
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid,
+        claim::ClaimGrid,
         navigation::{Navigation, RouteGoal, RoutePriority, RouteStatus},
         physical_world::PhysicalWorld,
     };
@@ -167,7 +167,7 @@ fn changed_access_cancels_clearing_and_releases_footprint_during_visual_fade() {
         RoutePriority::Routine,
     );
     for _ in 0..100 {
-        navigation.advance(app.world().resource::<IntentGrid>(), 32_768);
+        navigation.advance(app.world().resource::<ClaimGrid>(), 32_768);
         if !matches!(navigation.poll(request), RouteStatus::Pending) {
             break;
         }

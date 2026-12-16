@@ -46,18 +46,14 @@ mod gather_zone;
 mod gradual_hauler_pickup;
 #[path = "behavior/growth.rs"]
 mod growth;
-#[path = "behavior/hauler_corridor.rs"]
-mod hauler_corridor;
+#[path = "behavior/hauler_reachability.rs"]
+mod hauler_reachability;
 #[path = "behavior/held_ground.rs"]
 mod held_ground;
 #[path = "behavior/held_ground_buff.rs"]
 mod held_ground_buff;
 #[path = "behavior/hostiles_acted_on.rs"]
 mod hostiles_acted_on;
-#[path = "behavior/idle_spread.rs"]
-mod idle_spread;
-#[path = "behavior/intent_brush.rs"]
-mod intent_brush;
 #[path = "behavior/maintenance.rs"]
 mod maintenance;
 #[path = "behavior/match_banner.rs"]
@@ -76,8 +72,8 @@ mod objective_markers;
 mod opponent_swarm;
 #[path = "behavior/outside_opponent.rs"]
 mod outside_opponent;
-#[path = "behavior/per_swarm_intent_ownership.rs"]
-mod per_swarm_intent_ownership;
+#[path = "behavior/per_swarm_claim_ownership.rs"]
+mod per_swarm_claim_ownership;
 #[path = "behavior/physical_worker_gather.rs"]
 mod physical_worker_gather;
 #[path = "behavior/planned_structure.rs"]
@@ -90,6 +86,8 @@ mod production_facility;
 mod production_facility_planned;
 #[path = "behavior/regional_allocation.rs"]
 mod regional_allocation;
+#[path = "behavior/scripted_opponent.rs"]
+mod scripted_opponent;
 #[path = "behavior/sink_placement.rs"]
 mod sink_placement;
 #[path = "behavior/sink_stockpile.rs"]
@@ -144,8 +142,8 @@ mod task_reachability;
 #[path = "behavior/worker_route_recovery.rs"]
 mod worker_route_recovery;
 
-#[path = "behavior/independent_build_intent.rs"]
-mod independent_build_intent;
+#[path = "behavior/independent_claims.rs"]
+mod independent_claims;
 
 #[path = "behavior/congestion.rs"]
 mod congestion;

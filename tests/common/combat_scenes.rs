@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use bevy::{ecs::message::MessageCursor, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, Commitment, DefenderRout, Filament, Health, HeldGroundPlugin, Nanobot,
         NanobotBundle, NanobotPlugin, NanobotType, OpponentSwarm, OwnerSwarm, PlannedKind,
@@ -93,20 +93,20 @@ impl Variant {
     }
 }
 
-/// The navigation cell at the centre of Intent Grid `cell`.
+/// The navigation cell at the centre of Claim Grid `cell`.
 fn nav_centre(cell: IVec2) -> IVec2 {
     (top_down_2d_rts_prototype_nano_swarm::ai::get_world_from_zone(cell) / CELL_WIDTH)
         .floor()
         .as_ivec2()
 }
 
-/// Claim and hold the block of Intent Grid cells `columns` by `rows` for
+/// Claim and hold the block of Claim Grid cells `columns` by `rows` for
 /// `owner`: Filaments from below the centre of the block's first cell, standing on their Defend paint in `grid`, along a spine up the
 /// first column and along every row, so `owner` holds the whole block as live
 /// ground from the next published held ground.
 fn hold_block(
     world: &mut World,
-    grid: &mut IntentGrid,
+    grid: &mut ClaimGrid,
     owner: Entity,
     columns: std::ops::RangeInclusive<i32>,
     rows: std::ops::RangeInclusive<i32>,
@@ -127,11 +127,7 @@ fn hold_block(
     }
     for nav in filaments {
         let position = nav_cell_center(nav);
-        grid.paint(
-            world_to_cell(position),
-            PlannedKind::Filament.placement_intent(),
-            swarm,
-        );
+        grid.claim(world_to_cell(position), swarm);
         world.spawn((
             Filament,
             OwnerSwarm(owner),
@@ -151,7 +147,7 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
         .single(world)
         .copied()
         .expect("the combat scene needs exactly one opponent swarm");
-    let mut grid = IntentGrid::new(64, 64);
+    let mut grid = ClaimGrid::new(64, 64);
 
     let offset = Vec2::X * scene.offset();
     let offset = if variant == Variant::Mirrored {

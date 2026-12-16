@@ -2,10 +2,10 @@
 use super::{
     GatherAssignment, HeldGroundRules, InteractionRegion, Nanobot, NanobotType, OpportunityTarget,
     OwnerSwarm, ProductionFacility, SupportCondition, SwarmId, SwarmMember,
-    gather::painted_gather_regions,
+    gather::held_gather_regions,
 };
 use crate::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     navigation::{ConnectivityStatus, Navigation, RouteGoal},
     resources::ResourceDeposit,
 };
@@ -33,7 +33,7 @@ pub struct WorkAccess<'w, 's> {
     origins: Local<'s, std::cell::RefCell<WorkOrigins>>,
     generation: Option<Res<'w, crate::session_lifecycle::SessionGeneration>>,
     navigation: Res<'w, Navigation>,
-    grid: Res<'w, IntentGrid>,
+    grid: Res<'w, ClaimGrid>,
     held: HeldGroundRules<'w>,
     bots: Query<
         'w,
@@ -68,12 +68,16 @@ pub struct WorkAccess<'w, 's> {
 }
 
 impl WorkAccess<'_, '_> {
+    pub(crate) fn held(&self) -> &HeldGroundRules<'_> {
+        &self.held
+    }
+
     pub(crate) fn assigned_gather_region(
         &self,
         assignment: GatherAssignment,
         swarm: SwarmId,
     ) -> Option<InteractionRegion> {
-        if !assignment.has_paint_support(&self.grid, swarm) {
+        if !assignment.has_ground_support(&self.grid, &self.held, swarm) {
             return None;
         }
         let (transform, deposit, _) = self.targets.get(assignment.deposit).ok()?;
@@ -252,7 +256,7 @@ impl WorkAccess<'_, '_> {
                 }
                 let mut pending = preferred_access == WorkReachability::Pending;
                 for (_, region) in
-                    painted_gather_regions(&self.grid, swarm, *transform, deposit.radius)
+                    held_gather_regions(&self.grid, &self.held, swarm, *transform, deposit.radius)
                         .filter(|(candidate, _)| *candidate != cell)
                 {
                     match self.crew(swarm, NanobotType::Worker, region, true) {

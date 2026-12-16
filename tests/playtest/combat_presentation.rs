@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::{asset::AssetPlugin, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     MainCamera,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActiveCombatBolts, ActiveCombatEffects, CombatBolt, CombatDeathPop, CombatParticleKind,
         DefenderAttackCooldown, DefenderResponse, Health, NanobotPresentationPlugin,
@@ -32,11 +32,9 @@ fn combat_presentation_app() -> (App, Entity) {
         .world_mut()
         .spawn((Swarm {}, OPPONENT, OpponentSwarm {}))
         .id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     (app, opponent)
 }
 

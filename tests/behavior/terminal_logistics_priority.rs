@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         AllocationClock, HaulerAssignment, InteractionRegion, LogisticsReservation, NanobotType,
         OwnerSwarm, ProductionFacility, RegionalAllocationWake, TerminalDemandAges,
@@ -133,7 +133,7 @@ fn resolve_connection(app: &App, start: Vec2, target: Entity) -> Vec2 {
             return endpoint;
         }
         navigation.advance(
-            world.resource::<IntentGrid>(),
+            world.resource::<ClaimGrid>(),
             world.resource::<NavigationBudget>().0,
         );
     }

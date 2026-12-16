@@ -16,10 +16,10 @@ use image::GenericImageView;
 
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, ProductionFacility, Structure,
-        StructureKind, SwarmId, footprint_intent_cells, nav_cell_center,
+        StructureKind, SwarmId, footprint_claim_cells, nav_cell_center,
     },
     navigation::Obstacle,
     offscreen_frames::OffscreenFrames,
@@ -67,16 +67,16 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
 }
 
 /// Give the swarm `owner` the ground a match gives it: a Filament stands on
-/// navigation cell `root`, and Filaments run from it through the navigation
+/// navigation cell `start`, and Filaments run from it through the navigation
 /// cells that lead to each of `waypoints` in turn, along columns first. Every
-/// cell a Filament stands in gets the swarm's Defend paint, which a Filament
-/// needs to operate. Held ground is published by the next fixed tick. Call it
-/// after clearing the scene's structures and intent.
-pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[IVec2]) {
+/// cell a Filament stands in gets the swarm's claim, which a Filament needs to
+/// operate. Held ground is published by the next fixed tick. Call it after
+/// clearing the scene's structures and claims.
+pub fn hold_ground(world: &mut World, owner: Entity, start: IVec2, waypoints: &[IVec2]) {
     let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
     let tuning = world.resource::<Tuning>().clone();
-    let mut at = root;
-    let mut path = vec![root];
+    let mut at = start;
+    let mut path = vec![start];
     for &waypoint in waypoints {
         while at != waypoint {
             if at.x != waypoint.x {
@@ -91,9 +91,8 @@ pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[I
         let transform =
             PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(1.0));
         let center = transform.translation.truncate();
-        world.resource_mut::<IntentGrid>().paint(
+        world.resource_mut::<ClaimGrid>().claim(
             top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(center),
-            IntentKind::Defend,
             swarm,
         );
         world.spawn((
@@ -106,23 +105,19 @@ pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[I
     }
 }
 
-/// Erase authored intent through the grid so the simulation and render mirror both see the reset.
-pub fn clear_intent(world: &mut World) {
-    let mut grid = world.resource_mut::<IntentGrid>();
-    let layers: Vec<_> = grid
+/// Release the authored claims through the grid so the simulation and render mirror both see the reset.
+pub fn clear_claims(world: &mut World) {
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    let claims: Vec<_> = grid
         .iter_active_cells()
-        .flat_map(|(cell, intent)| {
-            IntentKind::ALL
-                .into_iter()
-                .flat_map(move |kind| intent.owners(kind).map(move |swarm| (cell, kind, swarm)))
-        })
+        .flat_map(|(cell, claims)| claims.owners().map(move |swarm| (cell, swarm)))
         .collect();
-    for (cell, kind, swarm) in layers {
-        grid.erase(cell, kind, swarm);
+    for (cell, swarm) in claims {
+        grid.release(cell, swarm);
     }
 }
 
-/// What the camera's intent overlay shows at `cell`.
+/// What the camera's claim overlay shows at `cell`.
 pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
@@ -134,7 +129,7 @@ pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
         .resource::<Assets<ZoneMaterial>>()
         .get(&handle)
         .expect("camera zone material");
-    let grid = world.resource::<IntentGrid>();
+    let grid = world.resource::<ClaimGrid>();
     assert_eq!(
         (grid.width(), grid.height()),
         (material.width as i32, material.height as i32)
@@ -144,7 +139,7 @@ pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
         .expect("the cell must be on the overlay")
 }
 
-/// Paint every intent cell overlapped by the actual footprint of an owned logistics structure.
+/// Claim every cell overlapped by the actual footprint of an owned logistics structure.
 pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let owner = world
         .get::<OwnerSwarm>(entity)
@@ -152,28 +147,22 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let swarm = *world
         .get::<SwarmId>(owner.0)
         .expect("fixture owner's swarm ID");
-    let intent = if world.get::<ProductionFacility>(entity).is_some() {
-        IntentKind::Build
-    } else {
+    if world.get::<ProductionFacility>(entity).is_none() {
         assert_eq!(
             world.get::<StockpileRole>(entity),
             Some(&StockpileRole::Source)
         );
-        IntentKind::Gather
-    };
+    }
     let transform = world
         .get::<Transform>(entity)
         .expect("logistics fixture transform");
     let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
         unreachable!();
     };
-    let mut grid = world.resource_mut::<IntentGrid>();
-    for cell in footprint_intent_cells(center, half) {
-        grid.paint(cell, intent, swarm);
-        assert!(
-            grid.cell(cell)
-                .is_some_and(|placement| placement.has_owned(intent, swarm))
-        );
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    for cell in footprint_claim_cells(center, half) {
+        grid.claim(cell, swarm);
+        assert!(grid.is_claimed_by(cell, swarm));
     }
 }
 

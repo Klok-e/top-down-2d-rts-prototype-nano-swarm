@@ -38,7 +38,7 @@ impl Actor {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hostile {
     pub entity: Entity,
-    /// The Intent Grid cell it stands in.
+    /// The Claim Grid cell it stands in.
     pub cell: IVec2,
     /// The swarm that holds that cell.
     pub holder: Option<SwarmId>,

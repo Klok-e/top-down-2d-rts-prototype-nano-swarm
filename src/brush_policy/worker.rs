@@ -30,14 +30,14 @@ use bevy::{
 };
 
 use super::{
-    BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SIDE, gameplay_balance,
+    BrushAction, CELLS, DECISION_PERIOD_TICKS, INPUT_BYTES, PLANES, SCALARS, SCHEMA_VERSION, SIDE,
+    gameplay_balance,
 };
 use crate::{
     Presentation,
     ai_battle::{AiBattleConfig, AiBattleLayout},
     battle_statistics::{BattleCounters, BattleRun, BattleTotals},
     build_app_with_tuning,
-    intent::IntentKind,
     nanobot::{
         HeldGround, MatchOutcome, Nanobot, NanobotType, PopulationDemand, SwarmId, SwarmMember,
     },
@@ -82,7 +82,7 @@ fn hello(tuning: &Tuning) -> serde_json::Value {
     serde_json::json!({
         "side": SIDE,
         "cells": CELLS,
-        "kinds": IntentKind::COUNT,
+        "schema_version": SCHEMA_VERSION,
         "planes": PLANES,
         "scalars": SCALARS,
         "input_bytes": INPUT_BYTES,
@@ -267,7 +267,7 @@ fn play(tuning_file: &Path, start: &Start) -> Result<serde_json::Value> {
                 .collect();
             let profile = profiles.get(&swarm.0).cloned().unwrap_or_default();
             entry.insert("decisions".into(), profile.reviews.into());
-            entry.insert("edits".into(), profile.intent_edits.into());
+            entry.insert("edits".into(), profile.edits.into());
             let held = held_cells(world, swarm);
             let cut_off = held.iter().filter(|(_, cut_off)| *cut_off).count();
             let starting_lost = starting_ground[seat]

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, UiRect};
 
 use crate::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
         Health, HeldGround, MatchOutcome, Nanobot, NanobotSprites, NanobotType, Objectives,
@@ -285,7 +285,7 @@ pub(super) fn update_status_panel_system(
         With<Nanobot>,
     >,
     (grid, ground, objectives, waves, tuning): (
-        Option<Res<IntentGrid>>,
+        Option<Res<ClaimGrid>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
         Option<Res<Waves>>,
@@ -687,9 +687,9 @@ mod tests {
             hostile_defenders: 0,
             muster: IVec2::new(1, 0),
         };
-        let mut grid = IntentGrid::new(8, 8);
+        let mut grid = ClaimGrid::new(8, 8);
         for cell in held.into_iter().chain([objective.cell]) {
-            grid.paint(cell, crate::intent::IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(cell, SwarmId::PLAYER);
         }
         app.insert_resource(grid)
             .insert_resource(HeldGround::from_holders(

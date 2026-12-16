@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         NanobotType, OwnerSwarm, PopulationDemand, ProductionFacility,
         SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId, SwarmMember,
@@ -16,11 +16,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 fn add_gather_work(app: &mut App, cell: IVec2) {
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
     common::spawn_deposit(
         app,
         common::DepositFixture {
@@ -82,11 +82,11 @@ fn a_worker_shortage_comes_before_a_larger_defender_shortage() {
     // of either exists, so both shortages are whole.
     for x in -4..4 {
         for y in 1..4 {
-            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::new(x, y),
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            ));
+            assert!(
+                app.world_mut()
+                    .resource_mut::<ClaimGrid>()
+                    .claim(IVec2::new(x, y), SwarmId::PLAYER,)
+            );
         }
     }
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
@@ -123,11 +123,9 @@ fn funded_cycle_retains_its_type_and_produces_an_owned_nanobot() {
         Some(NanobotType::Worker),
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::ZERO, SwarmId::PLAYER);
     for _ in 0..Tuning::default().production.ticks_per_bot {
         app.update();
     }
@@ -223,11 +221,9 @@ fn funded_cycles_count_as_coverage_for_other_facilities() {
         .garrison_size = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     for x in 0..2 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
     }
     common::spawn_defender_at(&mut app, Vec2::ZERO);
     let producing = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
@@ -305,11 +301,9 @@ fn starved_facility_with_unmet_demand_offers_a_queued_cycle_to_haulers() {
         "unmet demand lets haulers queue the cycle after the one being funded",
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::ZERO, SwarmId::PLAYER);
     app.update();
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
@@ -365,7 +359,7 @@ fn delivery_window_follows_the_nearest_usable_stocked_pickup() {
             kind: StructureKind::Basic,
             health: SUPPORT_OPERATIONAL_HEALTH_THRESHOLD - 1,
             ticks_since_maintained: 0,
-            paint_suspended: false,
+            suspended: false,
             withering: false,
         },
     ));
@@ -627,11 +621,9 @@ fn a_defender_costs_ten_and_takes_three_seconds() {
         tuning.production.cost_per_bot = 5;
         tuning.production.ticks_per_bot = 120;
     }
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.update();
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));

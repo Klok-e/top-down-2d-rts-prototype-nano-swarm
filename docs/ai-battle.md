@@ -1,6 +1,6 @@
 # AI Battle
 
-Select **AI Battle** in the scenario menu to watch two automatically controlled swarms. Each swarm starts with the same Strategic Controller and owns its own intent layer, so painting and erasing are disabled. Camera controls, state inspection, screenshots, menu controls, and clean shutdown remain available through the [agent control interface](agents/agent-control.md).
+Select **AI Battle** in the scenario menu to watch two automatically controlled swarms. Each swarm starts with the same Strategic Controller, the scripted Expand plan, and owns its own claims, so claiming and releasing are disabled. Camera controls, state inspection, screenshots, menu controls, and clean shutdown remain available through the [agent control interface](agents/agent-control.md).
 
 ## Run a battle
 
@@ -48,7 +48,7 @@ mkdir -p .tmp &&
 
 `--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--policy PATH` gives both swarms that ONNX policy instead of the released one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
-The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Power Stations built, Filaments built, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Filaments built, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 
 ## Recorded results
 
@@ -64,7 +64,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 
 | Field | Measurement |
 | --- | --- |
-| `owned_deposits` | Distinct Resource Deposits that yielded minerals to the swarm while covered by its Gather paint during the window. |
+| `owned_deposits` | Distinct Resource Deposits that yielded minerals to the swarm while on a cell it held during the window. |
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
@@ -76,7 +76,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `gathering_workers` | Workers travelling to, working at, or returning from a deposit, or holding gathered cargo, at sample time. Includes Spare Gathering. |
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
 | `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
-| `delivered_rate` | Minerals per second the swarm's Production Facilities and Power Stations consumed over that window. |
+| `delivered_rate` | Minerals per second the swarm's Production Facilities consumed over that window. |
 | `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
 | `haul_growing` | Whether the growth guard lets Hauler demand exceed the Haulers it counts as needed: those whose addition raised delivery, and every Hauler present when added Haulers failed in a window in which the swarm's Production Facilities lost a production cycle waiting for minerals in their hoppers and its stock ended above `reserve_target`. In each run of such windows, only the first failure is judged once more. False from any other failure of added Haulers to raise delivery on average until added Haulers raise it, a failure is judged once more, or `haul_growth_retry_ticks` pass without another failure. |
@@ -90,18 +90,16 @@ Each `mineral_starvation_onsets` entry records the first fixed tick of a continu
 
 See the [battle statistics reference](agents/agent-control.md#battle-statistics) for onset retention and polling.
 
-Power fields are recorded for each swarm.
-
 | Field | Measurement |
 | --- | --- |
-| `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
+| `claims_released` | Cumulative claims successfully released by the swarm's Strategic Controller. |
 | `filaments_built` | Cumulative Filaments completed through construction, excluding scenario starting structures. |
 | `filaments_lost` | Cumulative Filaments destroyed. Filaments are excluded from `structures_built` and `structures_lost`. |
 | `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
 | `production_facilities` | Count of standing, completed Production Facilities at sample time. |
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
-| `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
+| `claimed_cells`, `pending_cells` | The swarm's claimed cells at sample time, and how many of them it does not hold. |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
 | `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
 | `garrison_defenders`, `reserve_defenders`, `gathered_defenders`, `wave_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, of the Reserve gathered in the Muster Cell, and out in a Wave, returning ones included, at sample time. |
@@ -111,9 +109,9 @@ Strategic Controller fields are recorded for each swarm.
 
 | Field | Measurement |
 | --- | --- |
-| `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
+| `controller_reviews`, `controller_claim_edits` | Cumulative decisions and the claim and release edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 17. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 18. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

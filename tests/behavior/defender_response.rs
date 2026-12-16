@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
         world_to_cell,
@@ -160,9 +160,9 @@ fn responder_crosses_neutral_and_hostile_gaps_without_releasing_its_claim() {
     let opponent = SwarmId(9);
     app.world_mut().spawn((Swarm {}, opponent));
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(start_cell, IntentKind::Corridor, SwarmId::PLAYER);
-        grid.paint(IVec2::new(2, 0), IntentKind::Build, opponent);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(start_cell, SwarmId::PLAYER);
+        grid.claim(IVec2::new(2, 0), opponent);
     }
     let defender = common::spawn_defender_at(&mut app, common::cell_world_center(start_cell));
     let target = common::spawn_worker_at(&mut app, common::cell_world_center(threatened_cell));

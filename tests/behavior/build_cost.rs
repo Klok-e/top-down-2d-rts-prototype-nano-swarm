@@ -6,10 +6,10 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, HaulerAssignment, LogisticsReservation, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructurePlugin, ProductionFacility, SwarmId, configure_structure_paint,
+        PlannedStructurePlugin, ProductionFacility, SwarmId, configure_structure_lifecycle,
         reconcile_economy_tuning, reconcile_logistics_tuning,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
@@ -253,14 +253,14 @@ fn a_hauler_bound_for_a_cancelled_plan_returns_its_load() {
 #[test]
 fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
     let mut app = common::sim_app_with_planned();
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(1, 1);
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell,
-        IntentKind::Build,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
     let plan = common::spawn_planned_structure_of_kind_at_cell(
         &mut app,
         cell,
@@ -285,11 +285,11 @@ fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
     );
     assert_eq!(swarm_minerals(&app), 6);
 
-    assert!(app.world_mut().resource_mut::<IntentGrid>().erase(
-        cell,
-        IntentKind::Build,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .release(cell, SwarmId::PLAYER)
+    );
     app.update();
 
     assert!(
@@ -313,11 +313,11 @@ fn lone_gatherer(app: &mut App, cost: u32) -> Entity {
         .construction
         .source_stockpile_cost = cost;
     let cell = IVec2::ZERO;
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
     let deposit_pos = common::cell_world_center(cell);
     common::spawn_swarm_at(app, deposit_pos);
     common::spawn_worker_at(app, deposit_pos + Vec2::new(0.0, -100.0));

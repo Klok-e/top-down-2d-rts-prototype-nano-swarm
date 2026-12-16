@@ -37,7 +37,7 @@ impl SwarmId {
 }
 
 /// Marks a nanobot as belonging to a specific [`SwarmId`]. The
-/// autonomy scoring uses this to filter out intent layers owned
+/// autonomy scoring uses this to filter out claims owned
 /// by other swarms; the production chain uses it to stamp the
 /// right id on newly produced children.
 ///

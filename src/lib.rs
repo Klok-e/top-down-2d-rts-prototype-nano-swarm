@@ -9,10 +9,10 @@ pub mod ai_battle;
 pub mod battle_statistics;
 pub mod brush_policy;
 pub mod building;
+pub mod claim;
 pub mod deposit_presentation;
 pub mod fly_camera;
 pub mod growth;
-pub mod intent;
 pub mod materials;
 pub mod nanobot;
 pub mod navigation;
@@ -61,8 +61,8 @@ use bevy::{
     },
     winit::WinitPlugin,
 };
+use claim::ClaimGrid;
 use fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d};
-use intent::IntentGrid;
 use materials::BackgroundMaterial;
 use nanobot::{
     CombatPlugin, NanobotPlugin, NanobotPresentationPlugin, PlannedStructurePlugin,
@@ -214,7 +214,7 @@ fn build_app_with_logging(
     app.insert_resource(fixed_simulation_time())
         .add_plugins(scenario::ScenarioPlugin)
         .insert_resource(virtual_simulation_time())
-        .insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+        .insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .init_resource::<ResourceLedger>()
         .init_resource::<nanobot::OpponentSwarmIdAlloc>();
     if renders {
@@ -235,7 +235,7 @@ fn build_app_with_logging(
             objective_markers::ObjectiveMarkerPlugin,
         ));
     }
-    nanobot::structure_lifecycle::configure_structure_paint(&mut app);
+    nanobot::structure_lifecycle::configure_structure_lifecycle(&mut app);
     app
         // GatherPlugin must come after NanobotPlugin: the gather
         // chain orders itself behind `move_velocity_system`, which
@@ -323,10 +323,10 @@ pub const MAP_WIDTH: u32 = 1000;
 pub const MAP_HEIGHT: u32 = 1000;
 pub const ZONE_BLOCK_SIZE: f32 = 512.;
 
-/// Z-translation for the floor, behind the intent grid and terrain.
+/// Z-translation for the floor, behind the claim grid and terrain.
 pub const BACKGROUND_OVERLAY_Z: f32 = -100.0;
 
-/// Z-translation for the player-intent zone mesh. Sits above the
+/// Z-translation for the claim overlay mesh. Sits above the
 /// background and below the gameplay sprites so the semi-transparent
 /// zone shader is visible and the swarm always renders in front of
 /// paint.
@@ -340,7 +340,7 @@ pub const GAMEPLAY_SPRITE_Z: f32 = 1.0;
 /// Startup camera zoom shared by [`CameraZoom2d`] and the orthographic projection.
 pub const DEFAULT_CAMERA_ZOOM: f32 = 2.0;
 
-/// Place the Intent Zone mesh above the floor and below the terrain.
+/// Place the claim overlay mesh above the floor and below the terrain.
 pub fn zone_overlay_transform(width: f32, height: f32) -> Transform {
     Transform::from_translation(Vec3::new(0.0, 0.0, ZONE_OVERLAY_Z))
         .with_scale(Vec3::new(width, height, 1.0))

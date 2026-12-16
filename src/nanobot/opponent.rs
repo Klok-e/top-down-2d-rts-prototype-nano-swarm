@@ -1,14 +1,13 @@
-//! Prepainted opponent swarm initialisation.
+//! Opponent swarm initialisation.
 //!
 //! An "Opponent Swarm" is a non-player swarm that uses the
-//! same intent, production, logistics, and maintenance systems
-//! as the player swarm. Generic opponents use
-//! prepainted bases; authored scenarios may attach a deterministic intent
-//! controller.
+//! same claim, production, logistics, and maintenance systems
+//! as the player swarm. Generic opponents start with claimed
+//! cells; authored scenarios may attach a deterministic controller.
 //!
 //! The [`spawn_opponent_swarm`] helper materialises one
 //! opponent: a `Swarm` entity with the [`OpponentSwarm`]
-//! marker, prepainted intent on the shared [`IntentGrid`], and seed nanobots as
+//! marker, claimed cells on the shared [`ClaimGrid`], and seed nanobots as
 //! children. Everything the helper produces is a regular
 //! Bevy component the existing systems already understand, so
 //! the opponent has no parallel runtime path.
@@ -16,28 +15,25 @@
 use bevy::prelude::*;
 
 use crate::ai::AiStateComponent;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::autonomy::Commitment;
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::production::OpponentSwarm;
 use crate::nanobot::{NanobotBundle, NanobotType};
 
-/// One prepainted intent cell on the shared grid. The
-/// opponent helper takes a slice of these at spawn time and
-/// writes each layer onto the [`IntentGrid`] in one go, so
-/// the opponent starts with its territory already declared.
+/// One claimed cell on the shared grid. The opponent helper takes a slice of
+/// these at spawn time and claims each in order, so the opponent starts with
+/// its territory already declared.
 #[derive(Debug, Clone, Copy)]
-pub struct PrepaintedIntent {
-    /// Grid cell to paint, in the same coordinate system the
+pub struct StartingClaim {
+    /// Grid cell to claim, in the same coordinate system the
     /// rest of the simulation uses (centered on the origin).
     pub cell: IVec2,
-    /// Which intent layer to activate.
-    pub kind: IntentKind,
 }
 
-impl PrepaintedIntent {
-    pub fn new(cell: IVec2, kind: IntentKind) -> Self {
-        Self { cell, kind }
+impl StartingClaim {
+    pub fn new(cell: IVec2) -> Self {
+        Self { cell }
     }
 }
 
@@ -56,8 +52,8 @@ impl SeedNanobots {
 }
 
 /// Initialise an opponent swarm: spawn a [`Swarm`] entity
-/// carrying the [`OpponentSwarm`] marker, paint the requested intent onto
-/// the shared [`IntentGrid`], and seed the requested top-level
+/// carrying the [`OpponentSwarm`] marker, claim the requested cells on
+/// the shared [`ClaimGrid`], and seed the requested top-level
 /// nanobots. Returns the spawned swarm entity.
 ///
 /// Takes `&mut World` so the helper composes with both Bevy
@@ -67,7 +63,7 @@ impl SeedNanobots {
 pub fn spawn_opponent_swarm(
     world: &mut World,
     world_pos: Vec2,
-    prepainted: &[PrepaintedIntent],
+    claims: &[StartingClaim],
     seeds: &[SeedNanobots],
 ) -> Entity {
     let tuning = world.resource::<crate::tuning::Tuning>().clone();
@@ -90,9 +86,9 @@ pub fn spawn_opponent_swarm(
     // filter routes the prepainted cells to opponent workers
     // only.
     {
-        let mut grid = world.resource_mut::<IntentGrid>();
-        for paint in prepainted {
-            grid.paint(paint.cell, paint.kind, swarm_id);
+        let mut grid = world.resource_mut::<ClaimGrid>();
+        for claim in claims {
+            grid.claim(claim.cell, swarm_id);
         }
     }
 
@@ -171,7 +167,7 @@ mod tests {
     fn build_app() -> App {
         let mut app = App::new();
         app.init_resource::<crate::tuning::Tuning>();
-        app.insert_resource(IntentGrid::new(8, 8));
+        app.insert_resource(ClaimGrid::new(8, 8));
         app
     }
 
@@ -188,8 +184,8 @@ mod tests {
     }
 
     #[test]
-    fn spawn_opponent_swarm_paints_requested_intent() {
-        // Every PrepaintedIntent entry must end up on the
+    fn spawn_opponent_swarm_claims_its_starting_cells() {
+        // Every StartingClaim entry must end up on the
         // shared grid.
         let mut app = build_app();
         let gather_cell = IVec2::new(0, 0);
@@ -198,18 +194,18 @@ mod tests {
             app.world_mut(),
             Vec2::new(0.0, 0.0),
             &[
-                PrepaintedIntent::new(gather_cell, IntentKind::Gather),
-                PrepaintedIntent::new(defend_cell, IntentKind::Defend),
+                StartingClaim::new(gather_cell),
+                StartingClaim::new(defend_cell),
             ],
             &[],
         );
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         let g = grid.cell(gather_cell).unwrap();
-        assert!(g.has(IntentKind::Gather));
-        assert!(g.has_owned(IntentKind::Gather, SwarmId(1)));
+        assert!(g.is_claimed());
+        assert!(g.is_claimed_by(SwarmId(1)));
         let d = grid.cell(defend_cell).unwrap();
-        assert!(d.has(IntentKind::Defend));
-        assert!(d.has_owned(IntentKind::Defend, SwarmId(1)));
+        assert!(d.is_claimed());
+        assert!(d.is_claimed_by(SwarmId(1)));
     }
 
     #[test]

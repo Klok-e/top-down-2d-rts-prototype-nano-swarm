@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         AllocationRegion, Health, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId,
         SwarmMember, TerritorySnapshot, ThreatKind, VelocityComponent,
@@ -29,17 +29,15 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
 #[test]
 fn the_snapshot_lists_each_swarms_held_cells_by_region_and_not_its_paint() {
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, OPPONENT));
     let line = (0..=8).map(|x| IVec2::new(x, 0)).collect::<Vec<_>>();
     common::hold_cells(&mut app, player, &line);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        for kind in [IntentKind::Gather, IntentKind::Build, IntentKind::Defend] {
-            grid.paint(IVec2::new(0, 1), kind, SwarmId::PLAYER);
-        }
-        grid.paint(IVec2::ZERO, IntentKind::Gather, OPPONENT);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(IVec2::new(0, 1), SwarmId::PLAYER);
+        grid.claim(IVec2::ZERO, OPPONENT);
     }
 
     app.update();
@@ -78,9 +76,9 @@ fn living_hostiles_in_held_cells_cut_off_or_not_are_threats_and_hostiles_on_pain
     held.release(&mut app, IVec2::X);
     let painted = IVec2::Y;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(painted, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(painted, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(painted, SwarmId::PLAYER);
+        grid.claim(painted, SwarmId::PLAYER);
     }
     app.update();
 

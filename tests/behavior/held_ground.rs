@@ -2,11 +2,11 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Filament, HeldCell, HeldGround, HeldGroundPlugin, MaintenanceAssignment, MaintenancePlugin,
         MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, Structure,
-        StructureClearing, StructureKind, SwarmId, configure_structure_paint, nav_cell_center,
+        StructureClearing, StructureKind, SwarmId, configure_structure_lifecycle, nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -15,13 +15,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 const OPPONENT: SwarmId = SwarmId(1);
-/// The player's first Filament stands on navigation cell (5, 1) in intent cell (0, 0);
-/// its Filaments run east through (6, 1) to (7, 1) in intent cell (1, 0).
+/// The player's first Filament stands on navigation cell (5, 1) in claim cell (0, 0);
+/// its Filaments run east through (6, 1) to (7, 1) in claim cell (1, 0).
 const PLAYER_HOME_LINE: IVec2 = IVec2::new(5, 1);
 const PLAYER_LINK: IVec2 = IVec2::new(6, 1);
 const PLAYER_REACH: IVec2 = IVec2::new(7, 1);
-/// The opponent's first Filament stands on navigation cell (9, 8) in intent cell (1, 1);
-/// its Filaments run south through (9, 7) to (9, 6) in intent cell (1, 0).
+/// The opponent's first Filament stands on navigation cell (9, 8) in claim cell (1, 1);
+/// its Filaments run south through (9, 7) to (9, 6) in claim cell (1, 0).
 const OPPONENT_HOME_LINE: IVec2 = IVec2::new(9, 8);
 const OPPONENT_LINK: IVec2 = IVec2::new(9, 7);
 const OPPONENT_REACH: IVec2 = IVec2::new(9, 6);
@@ -103,6 +103,45 @@ fn an_equal_split_keeps_the_part_with_more_completed_structures() {
     assert_eq!(held(&app, IVec2::NEG_X), holding(SwarmId::PLAYER, true));
 }
 
+/// Hold `bridge` and the two cells beside it, then cut the bridge: the two
+/// halves are equal in size, standing and structures. Returns which of
+/// `first` and `second` stays live.
+fn live_half_after_an_equal_split(bridge: IVec2, first: IVec2, second: IVec2) -> IVec2 {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let lines = hold_with_one_filament_each(&mut app, swarm, &[first, bridge, second]);
+    app.update();
+    app.world_mut().despawn(lines[1]);
+    app.update();
+    let live = [first, second]
+        .into_iter()
+        .filter(|&cell| held(&app, cell) == holding(SwarmId::PLAYER, false))
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1, "exactly one half stays live: {live:?}");
+    live[0]
+}
+
+#[test]
+fn an_equal_split_keeps_the_part_holding_the_lowest_row_then_the_lowest_column() {
+    // The lowest row wins even when the other part holds a lower column.
+    let bridge = IVec2::new(0, 1);
+    let (low_row, low_column) = (IVec2::new(0, 0), IVec2::new(-1, 1));
+    assert_eq!(
+        live_half_after_an_equal_split(bridge, low_row, low_column),
+        low_row
+    );
+    assert_eq!(
+        live_half_after_an_equal_split(bridge, low_column, low_row),
+        low_row
+    );
+
+    // On one row the lowest column wins.
+    let bridge = IVec2::ZERO;
+    let (west, east) = (IVec2::NEG_X, IVec2::X);
+    assert_eq!(live_half_after_an_equal_split(bridge, west, east), west);
+    assert_eq!(live_half_after_an_equal_split(bridge, east, west), west);
+}
+
 #[test]
 fn cells_touching_only_at_a_corner_are_separate_groups() {
     let mut app = ground_app();
@@ -159,24 +198,24 @@ fn touching_live_ground_again_resets_withering() {
 
 fn ground_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app
 }
 
 fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Defend, swarm);
+        grid.claim(cell, swarm);
     }
 }
 
 fn erase_claim(app: &mut App, swarm: SwarmId, cell: IVec2) {
     assert!(
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .erase(cell, IntentKind::Defend, swarm)
+            .resource_mut::<ClaimGrid>()
+            .release(cell, swarm)
     );
 }
 

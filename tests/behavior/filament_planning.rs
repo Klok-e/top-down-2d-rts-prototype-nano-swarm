@@ -1,16 +1,15 @@
-//! Filament planning: Grow lays Filaments from the swarm's ground into every
-//! uncontested candidate at once, Rejoin joins cut-off groups over held
-//! ground, a Production Facility no path can join gets a Power Station, and
-//! the Objective is the one contested candidate.
+//! Filament planning: Grow lays Filaments from the swarm's live Filaments
+//! into every uncontested candidate at once, and the Objective is the one
+//! contested candidate.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     ai::get_world_from_zone,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         GrowingCells, HeldGround, HeldGroundPlugin, MaintenancePlugin, Objective, Objectives,
-        OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, Structure, StructureKind,
-        SwarmId, configure_structure_paint, growth_point, nav_cell_center, world_to_cell,
+        OwnerSwarm, PlannedKind, PlannedStructure, Structure, StructureKind, SwarmId,
+        configure_structure_lifecycle, growth_point, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
 };
@@ -23,37 +22,37 @@ const HOME: IVec2 = IVec2::ZERO;
 const EAST: IVec2 = IVec2::X;
 const NORTH: IVec2 = IVec2::Y;
 const FAR_EAST: IVec2 = IVec2::new(2, 0);
-/// The player's Root stands on navigation cell (5, 1) in HOME.
-const ROOT: IVec2 = IVec2::new(5, 1);
+/// The player's home Filament stands on navigation cell (5, 1) in HOME.
+const HOME_FILAMENT: IVec2 = IVec2::new(5, 1);
 
 fn planning_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app
 }
 
-fn paint(app: &mut App, swarm: SwarmId, kind: IntentKind, cells: impl IntoIterator<Item = IVec2>) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+fn paint(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        assert!(grid.paint(cell, kind, swarm));
+        assert!(grid.claim(cell, swarm));
     }
 }
 
 fn claim(app: &mut App, cells: impl IntoIterator<Item = IVec2>) {
-    paint(app, SwarmId::PLAYER, IntentKind::Defend, cells);
+    paint(app, SwarmId::PLAYER, cells);
 }
 
 fn filament(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
     common::spawn_filament(app, owner, nav_cell_center(cell))
 }
 
-/// The player's swarm with its Root, claiming `claims`.
+/// The player's swarm with its home Filament, claiming `claims`.
 fn player(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -> Entity {
     let swarm = common::spawn_swarm_at(app, Vec2::ZERO);
     claim(app, claims);
-    common::spawn_filament(app, swarm, nav_cell_center(ROOT));
+    common::spawn_filament(app, swarm, nav_cell_center(HOME_FILAMENT));
     swarm
 }
 
@@ -95,13 +94,13 @@ fn growing(app: &App) -> Vec<IVec2> {
         .to_vec()
 }
 
-/// The intent cells the player's planned Filaments stand in.
+/// The claim cells the player's planned Filaments stand in.
 fn planned_into(app: &mut App) -> std::collections::HashSet<IVec2> {
     planned(app).into_iter().map(stands_in).collect()
 }
 
 /// The player holding HOME and EAST through a built row of Filaments from
-/// the Root, claiming `claims` besides.
+/// the home Filament, claiming `claims` besides.
 fn player_holding_east(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -> Entity {
     let swarm = player(app, [HOME, EAST]);
     claim(app, claims);
@@ -174,17 +173,17 @@ fn growth_lays_one_path_from_live_filaments_to_the_claims_growth_point() {
     assert_eq!(ends, 2, "one path, planned once: {path:?}");
 }
 
-/// The player holding HOME shifted east by `shift` intent cells and growing
-/// into the cell east of it. Nine intent cells span exactly 64 navigation
+/// The player holding HOME shifted east by `shift` claim cells and growing
+/// into the cell east of it. Nine claim cells span exactly 64 navigation
 /// cells, so a shift of nine keeps the open ground's layout.
 fn growing_east_of_home_shifted_by(shift: i32) -> (App, IVec2) {
     let mut app = planning_app();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     let offset = IVec2::new(shift, 0);
     let nav_offset = IVec2::new(shift * 64 / 9, 0);
     let swarm = common::spawn_swarm_at(&mut app, get_world_from_zone(HOME + offset));
     claim(&mut app, [HOME + offset, EAST + offset]);
-    common::spawn_filament(&mut app, swarm, nav_cell_center(ROOT + nav_offset));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(HOME_FILAMENT + nav_offset));
     settle(&mut app);
     (app, nav_offset)
 }
@@ -298,7 +297,7 @@ fn every_uncontested_candidate_grows_in_the_same_review_and_is_held_without_wait
 fn candidates_whose_paths_share_navigation_cells_plan_each_cell_once() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST, NORTH]);
-    // The Root's only way out is the corridor north through (5, 2) and (5, 3).
+    // The home Filament's only way out is the corridor north through (5, 2) and (5, 3).
     for cell in [
         IVec2::new(4, 1),
         IVec2::new(6, 1),
@@ -336,7 +335,7 @@ fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST, NORTH]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
+    paint(&mut app, OPPONENT, [EAST]);
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
@@ -506,8 +505,8 @@ fn a_claim_made_again_after_a_release_is_the_newest() {
     player(&mut app, [HOME, NORTH, EAST]);
     common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(NORTH, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(NORTH, SwarmId::PLAYER);
     claim(&mut app, [NORTH]);
     hostile_defender_in(&mut app, EAST);
     hostile_defender_in(&mut app, NORTH);
@@ -520,7 +519,7 @@ fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST]);
+    paint(&mut app, OPPONENT, [EAST]);
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
@@ -584,11 +583,11 @@ fn planned_filaments_are_cancelled_only_when_their_claim_is_erased() {
         "a hostile Defender cancels nothing"
     );
 
-    assert!(app.world_mut().resource_mut::<IntentGrid>().erase(
-        EAST,
-        IntentKind::Defend,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .release(EAST, SwarmId::PLAYER)
+    );
     settle(&mut app);
     let after = planned(&mut app);
     assert!(after.iter().all(|cell| stands_in(*cell) == HOME));
@@ -601,61 +600,6 @@ fn planned_filaments_are_cancelled_only_when_their_claim_is_erased() {
         "plans in claimed cells stay"
     );
     assert_eq!(objective(&app), None);
-}
-
-#[test]
-fn a_facility_on_live_ground_that_no_path_can_join_gets_a_station_beside_it() {
-    let mut app = planning_app();
-    let swarm = player(&mut app, [HOME]);
-    paint(
-        &mut app,
-        SwarmId::PLAYER,
-        IntentKind::Build,
-        [HOME, FAR_EAST],
-    );
-    common::spawn_worker_at(&mut app, nav_cell_center(IVec2::new(1, 6)));
-    let facility = |app: &mut App, center: IVec2| {
-        let tuning = app
-            .world()
-            .resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
-            .clone();
-        app.world_mut()
-            .spawn((
-                ProductionFacility::with_tuning(&tuning),
-                top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm(swarm),
-                Structure::new(StructureKind::Basic),
-                PlannedKind::ProductionFacility
-                    .footprint_transform(nav_cell_center(center).extend(0.0)),
-            ))
-            .id()
-    };
-    // Rock along navigation column 4 walls the home facility off from the
-    // Root.
-    common::spawn_rock_rectangle(
-        &mut app,
-        Vec2::new(4.5 * CELL_WIDTH, 256.0),
-        Vec2::new(30.0, 256.0),
-    );
-    facility(&mut app, IVec2::new(2, 3));
-    // Off live ground: never powered by planning.
-    facility(&mut app, IVec2::new(17, 3));
-    for _ in 0..60 {
-        app.update();
-    }
-
-    let world = app.world_mut();
-    let stations = world
-        .query::<(&PlannedStructure, &Transform)>()
-        .iter(world)
-        .filter(|(plan, _)| plan.kind == PlannedKind::SinkStockpile)
-        .map(|(_, transform)| {
-            (transform.translation.truncate() / CELL_WIDTH)
-                .floor()
-                .as_ivec2()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(stations.len(), 1, "{stations:?}");
-    assert_eq!(stands_in(stations[0]), HOME);
 }
 
 /// Navigation cells of every planned Filament, with the swarm that owns it.
@@ -681,7 +625,7 @@ fn two_swarms_growing_into_one_cell_at_once_plan_different_navigation_cells() {
     let mut app = planning_app();
     let player = player(&mut app, [HOME, EAST]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    paint(&mut app, OPPONENT, IntentKind::Defend, [EAST, FAR_EAST]);
+    paint(&mut app, OPPONENT, [EAST, FAR_EAST]);
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(16, 3)));
     settle(&mut app);
 
@@ -711,7 +655,7 @@ fn measure_the_planning_review_by_growing_cell_count() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::filament_planning_system;
     for count in [1usize, 10, 60] {
         let mut app = planning_app();
-        app.insert_resource(IntentGrid::new(48, 48));
+        app.insert_resource(ClaimGrid::new(48, 48));
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         // Hold a 15 x 15 block, whose 60 edge neighbours can all be claimed.
         let held = (8..23)

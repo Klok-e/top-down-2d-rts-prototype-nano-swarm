@@ -86,7 +86,6 @@ pub struct LocalMotion {
 pub(super) type ActiveWork = Or<(
     With<super::ExtractProgress>,
     With<super::HaulerLoading>,
-    With<super::BuildProgress>,
     With<super::PlannedStructureProgress>,
     With<super::MaintenanceProgress>,
 )>;
@@ -95,7 +94,6 @@ pub(super) type AssignedWork = Or<(
     With<super::GatherAssignment>,
     With<super::ReturningToStockpile>,
     With<super::HaulerAssignment>,
-    With<super::BuildAssignment>,
     With<super::PlannedStructureClaim>,
     With<super::MaintenanceAssignment>,
 )>;

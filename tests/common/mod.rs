@@ -8,12 +8,12 @@
 //!
 //! - [`sim_app`] and the `sim_app_with_*` builders start the same
 //!   minimal Bevy `App`: `bevy::time::TimePlugin`, a default
-//!   `Tuning`, an `IntentGrid`, a `SoftWorkSlots` resource, a
+//!   `Tuning`, a `ClaimGrid`, a
 //!   `ResourceLedger`, the four shared movement systems chained in
 //!   the order the rest of the plugin graph expects, plus any
 //!   simulation plugin the test needs.
 //! - [`cell_world_center`] turns an `IVec2` cell coordinate into
-//!   the world position the auto-creation systems actually use, so
+//!   the world position the gameplay systems actually use, so
 //!   tests pin placement the same way the systems do.
 //! - The `spawn_*` helpers produce the entities each behaviour test
 //!   cares about. They always use the project's default
@@ -38,17 +38,17 @@ use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 
 use bevy::{math::Vec2, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActionableProjection, Cargo, CombatPlugin, Commitment, DefenderEngagements, Filament,
         GatherPlugin, HaulPlugin, Health, LogisticsReservation, MaintenancePlugin, Nanobot,
         NanobotBundle, NanobotSimulationSet, NanobotType, NanobotVisual, OpponentSwarm, OwnerSwarm,
         PlannedStructure, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
-        ProductionPlugin, RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure,
-        StructureKind, Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
+        ProductionPlugin, RegionalAllocationPlugin, ReturningToStockpile, Structure, StructureKind,
+        Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
         bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
-        idle_spread_system, move_velocity_system, project_actionable_opportunities_system,
-        separation_system, velocity_system, work_standing_system,
+        move_velocity_system, project_actionable_opportunities_system, separation_system,
+        velocity_system, work_standing_system,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     structure_overlay::StructureOverlayPlugin,
@@ -62,7 +62,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 pub const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
 pub const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
 
-/// Default `IntentGrid` size for behaviour tests. The starter
+/// Default `ClaimGrid` size for behaviour tests. The starter
 /// map is 8 cells per side, which covers a 4096x4096 world
 /// region -- enough for every test in the suite without forcing
 /// the test to spell out its own grid size. Tests that need a
@@ -108,7 +108,6 @@ fn register_movement_systems(app: &mut App) {
             defender_retreat_system,
             move_velocity_system,
             separation_system,
-            idle_spread_system,
             velocity_system,
             work_standing_system,
         )
@@ -120,7 +119,7 @@ fn register_movement_systems(app: &mut App) {
 
 /// Build the smallest Bevy `App` that can host the simulation
 /// plugins: a time resource, the shipped `Tuning`, an
-/// `IntentGrid`, and the two swarm-wide resources the autonomy
+/// `ClaimGrid`, and the two swarm-wide resources the autonomy
 /// scoring and resource economy code read. No movement systems,
 /// no plugins -- use this for tests that drive the pure scoring
 /// helpers directly.
@@ -131,9 +130,8 @@ pub fn minimal_app() -> App {
         bevy::time::TimePlugin,
         top_down_2d_rts_prototype_nano_swarm::navigation_runtime::NavigationPlugin,
     ));
-    app.insert_resource(IntentGrid::new(DEFAULT_GRID_WIDTH, DEFAULT_GRID_HEIGHT));
+    app.insert_resource(ClaimGrid::new(DEFAULT_GRID_WIDTH, DEFAULT_GRID_HEIGHT));
     app.init_resource::<Tuning>();
-    app.init_resource::<SoftWorkSlots>();
     app.init_resource::<ResourceLedger>();
     app.insert_resource(StructureSprites::from_single_handle(Handle::default()));
     app.insert_resource(top_down_2d_rts_prototype_nano_swarm::fixed_simulation_time());
@@ -153,7 +151,7 @@ pub fn minimal_app() -> App {
 /// regional allocator changing the authored ECS state.
 pub fn minimal_app_with_actionable_projection() -> App {
     let mut app = minimal_app();
-    app.insert_resource(IntentGrid::new(32, 32))
+    app.insert_resource(ClaimGrid::new(32, 32))
         .init_resource::<ActionableProjection>()
         .add_systems(Update, project_actionable_opportunities_system);
     app
@@ -216,13 +214,8 @@ pub fn sim_app_with_build() -> App {
     sim_app_with_gather()
 }
 
-/// `sim_app` + gather + planned structure. The Build paint
-/// regression tests use this builder to verify that Build paint
-/// routes through `PlannedStructurePlugin` without any
-/// `BuildSite` auto-spawn path running. The helper intentionally
-/// does NOT include `BuildPlugin`; the regression
-/// suite asserts the planned-structure path is the only one
-/// that produces a structure.
+/// `sim_app` + gather + planned structure. Used to verify that structures
+/// come from `PlannedStructurePlugin` alone.
 pub fn sim_app_with_build_planned() -> App {
     let mut app = sim_app_with_gather();
     app.add_plugins(PlannedStructurePlugin);
@@ -341,9 +334,8 @@ pub fn sim_app_with_tactical() -> App {
 /// World position of the centre of `cell` in the project's
 /// coordinate system. Thin wrapper around the canonical
 /// `ai::get_world_from_zone` so tests share the same formula
-/// as the auto-creation systems; pinning "the BuildSite lives
-/// at the cell's world center" stays in lock-step with
-/// gameplay code.
+/// as the gameplay systems, so what tests place at a cell's centre
+/// stays in lock-step with gameplay code.
 pub fn cell_world_center(cell: IVec2) -> Vec2 {
     top_down_2d_rts_prototype_nano_swarm::ai::get_world_from_zone(cell)
 }
@@ -1004,7 +996,7 @@ pub fn sim_app_with_held_ground() -> App {
     app
 }
 
-/// The Filaments that [`hold_cells`] spawned, by the Intent Grid cell each
+/// The Filaments that [`hold_cells`] spawned, by the Claim Grid cell each
 /// stands in.
 pub struct HeldCellsFixture {
     pub owner: Entity,
@@ -1043,7 +1035,7 @@ impl HeldCellsFixture {
     }
 }
 
-/// The navigation cell at the centre of Intent Grid `cell`.
+/// The navigation cell at the centre of Claim Grid `cell`.
 fn nav_centre(cell: IVec2) -> IVec2 {
     use top_down_2d_rts_prototype_nano_swarm::navigation::CELL_WIDTH;
     (cell_world_center(cell) / CELL_WIDTH).floor().as_ivec2()
@@ -1074,9 +1066,9 @@ pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFix
 
 /// Paint `swarm`'s Defend claim on each of `cells`.
 pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Defend, swarm);
+        grid.claim(cell, swarm);
     }
 }
 

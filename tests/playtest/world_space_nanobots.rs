@@ -19,11 +19,7 @@
 //! at the deposit's world position.
 
 use bevy::{math::Vec2, prelude::*};
-use top_down_2d_rts_prototype_nano_swarm::{
-    ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
-    nanobot::SwarmId,
-};
+use top_down_2d_rts_prototype_nano_swarm::{ZONE_BLOCK_SIZE, claim::ClaimGrid, nanobot::SwarmId};
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -35,8 +31,8 @@ fn build_app() -> App {
 }
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 #[test]

@@ -39,7 +39,7 @@ def release(checkpoint_path, output, outcomes=None):
         "code_revision": hello["code_revision"],
         "dirty_worktree": hello["dirty_worktree"],
         "observation": {"planes": hello["planes"], "scalars": hello["scalars"]},
-        "actions": {key: hello[key] for key in ("kinds", "cells", "decision_period_ticks")},
+        "actions": {key: hello[key] for key in ("schema_version", "cells", "decision_period_ticks")},
         "network": {**model.config, "parameters": sum(p.numel() for p in model.parameters())},
         "training": {key: data[key] for key in data if key not in ("config", "state", "hello")},
         "outcomes": outcomes or {},
@@ -54,6 +54,8 @@ def load_release(path, device="cpu", target=None):
     reads, the weights are adapted to it first.
     """
     manifest = json.loads(path.with_suffix(".json").read_text())
+    if target is not None and manifest.get("actions", {}).get("schema_version") != target["schema_version"]:
+        raise ValueError(f"{path} was released for another observation schema than the game's {target['schema_version']}")
     network = {key: manifest["network"][key] for key in ("planes", "scalars", "widths", "blocks")}
     stored = {i.name: torch.from_numpy(numpy_helper.to_array(i).copy()) for i in onnx.load(str(path)).graph.initializer}
     if target is not None and manifest["observation"] != {kind: target[kind] for kind in ("planes", "scalars")}:

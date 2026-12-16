@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::time::Instant;
 use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, NanobotType, OwnerSwarm, PopulationDemandPlugin, ProductionFacility,
         ProductionPlugin, SwarmId,
@@ -37,11 +37,11 @@ fn set_up(tuning: &Tuning, seed: u64) -> (App, Entity, [Entity; 3]) {
         schedule.set_executor_kind(ExecutorKind::SingleThreaded);
     });
 
-    let mut grid = IntentGrid::new(MAP_SIZE, MAP_SIZE);
+    let mut grid = ClaimGrid::new(MAP_SIZE, MAP_SIZE);
     for y in -12..12 {
         for x in 2..19 {
             // Keep typed demand above the three facilities' 120-second production capacity.
-            grid.paint(IVec2::new(x, y), IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(IVec2::new(x, y), SwarmId::PLAYER);
         }
     }
     app.insert_resource(grid);

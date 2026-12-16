@@ -156,11 +156,11 @@ pub(super) fn rejoin_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{intent::IntentGrid, navigation::Obstacle};
+    use crate::{claim::ClaimGrid, navigation::Obstacle};
 
     #[test]
     fn replacement_route_joins_ahead_of_actual_progress() {
-        let navigation = Navigation::new(&IntentGrid::new(4, 4), vec![]);
+        let navigation = Navigation::new(&ClaimGrid::new(4, 4), vec![]);
         let mut points = [
             Vec2::new(10.0, 0.0),
             Vec2::new(20.0, 0.0),
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn replacement_route_rejoins_a_narrow_aisle_without_backtracking() {
         let navigation = Navigation::new(
-            &IntentGrid::new(4, 4),
+            &ClaimGrid::new(4, 4),
             vec![Obstacle::Rectangle {
                 center: Vec2::new(-36.0, 36.0),
                 half: Vec2::splat(36.0),
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn collinear_nodes_do_not_reduce_speed_and_final_arrival_does_not_overshoot() {
-        let navigation = Navigation::new(&IntentGrid::new(4, 4), vec![]);
+        let navigation = Navigation::new(&ClaimGrid::new(4, 4), vec![]);
         let points = [
             Vec2::new(1.0, 0.0),
             Vec2::new(4.0, 0.0),
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn rejected_movement_does_not_consume_route_or_return_to_skipped_nodes() {
-        let navigation = Navigation::new(&IntentGrid::new(4, 4), vec![]);
+        let navigation = Navigation::new(&ClaimGrid::new(4, 4), vec![]);
         let points = [Vec2::new(1.0, 0.0), Vec2::new(10.0, 0.0)];
         let mut follower = RouteFollower::default();
         let mut current = 0;
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn hauler_preserves_a_corridor_turn_in_open_space() {
-        let navigation = Navigation::new(&IntentGrid::new(4, 4), vec![]);
+        let navigation = Navigation::new(&ClaimGrid::new(4, 4), vec![]);
         let points = [Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
         let mut hauler = RouteFollower::default();
         let mut ordinary = RouteFollower::default();
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn duplicate_waypoints_do_not_stall_or_hide_a_hauler_turn() {
-        let navigation = Navigation::new(&IntentGrid::new(4, 4), vec![]);
+        let navigation = Navigation::new(&ClaimGrid::new(4, 4), vec![]);
         let points = [
             Vec2::ZERO,
             Vec2::ZERO,
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn newly_blocked_shortcut_is_rechecked_before_moving() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let mut navigation = Navigation::new(&grid, vec![]);
         let points = [Vec2::new(0.0, 200.0), Vec2::new(200.0, 200.0)];
         let mut follower = RouteFollower::default();

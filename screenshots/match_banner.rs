@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
         OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, WaveMember,
@@ -84,11 +84,9 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
                 .query_filtered::<&SwarmId, With<OpponentSwarm>>()
                 .single(ctx.world)
                 .expect("Standard starts with an opponent swarm");
-            ctx.world.resource_mut::<IntentGrid>().paint(
-                world_to_cell(position.truncate()),
-                IntentKind::Defend,
-                opponent,
-            );
+            ctx.world
+                .resource_mut::<ClaimGrid>()
+                .claim(world_to_cell(position.truncate()), opponent);
             ctx.world.spawn((
                 Nanobot {},
                 NanobotType::Defender,
