@@ -1039,17 +1039,22 @@ pub fn regional_allocation_acquisition_system(
                 },
                 // The order a swarm clicked is the order of work: of the
                 // Filaments a Worker can work on, those of the cell claimed
-                // earliest come first.
+                // earliest come first, the nearest of them first.
                 |work| match work.target {
                     OpportunityTarget::PlannedBuild {
                         kind: crate::nanobot::PlannedKind::Filament,
-                        ..
-                    } => Some(
+                        structure,
+                    } => Some((
                         terminal
                             .grid
                             .claim_order(bot.swarm, work.cell)
                             .unwrap_or(u64::MAX),
-                    ),
+                        structures.get(structure).map_or(u32::MAX, |transform| {
+                            bot.position
+                                .distance_squared(transform.translation.truncate())
+                                as u32
+                        }),
+                    )),
                     _ => None,
                 },
             ) else {

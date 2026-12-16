@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     brush_policy::{
-        Board, BotState, BrushAction, BrushModel, CELLS, ClaimEdit, DECISION_PERIOD_TICKS,
-        DepositState, Encoder, Observation, Plan, StructureKind, StructureState, SwarmState,
+        Board, BotState, BrushAction, BrushModel, ClaimEdit, DECISION_PERIOD_TICKS, DepositState,
+        Encoder, Observation, Plan, StructureKind, StructureState, SwarmState,
     },
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
@@ -586,22 +586,62 @@ fn strategic_claim_system(
     }
 }
 
-/// Resolve the reachability of every board cell that policies will read, so
-/// their first decision does not stall the match.
+/// Build every controller's encoder, resolving the reachability of each board
+/// cell and sampling its terrain, so the first decision does not stall the
+/// match. The encoder reads only the home, the terrain and reachability.
 pub(crate) fn warm_policies(world: &mut World) {
-    let mut controllers = world.query::<(&StrategicController, &Transform)>();
+    let terrain: Vec<Obstacle> = world
+        .query::<(&RockFormation, &Transform)>()
+        .iter(world)
+        .map(|(rock, transform)| rock.obstacle(transform))
+        .collect();
+    let mut controllers = world.query::<(Entity, &StrategicController, &Transform)>();
+    let warm: Vec<_> = controllers
+        .iter(world)
+        .filter(|(_, controller, _)| controller.encoder.is_none())
+        .map(|(entity, controller, home)| (entity, controller.owner(), home.translation.truncate()))
+        .collect();
     let (Some(reachability), Some(grid)) = (
         world.get_resource::<SwarmReachabilityMap>(),
         world.get_resource::<ClaimGrid>(),
     ) else {
         return;
     };
-    for (controller, home) in controllers.iter(world) {
-        if controller.policy().is_some() {
-            let board = Board::for_home(home.translation.truncate());
-            for index in 0..CELLS {
-                reachability.contains(controller.owner(), board.cell(index), grid);
-            }
+    let tuning = world.get_resource::<crate::tuning::Tuning>().cloned();
+    let tuning = tuning.unwrap_or_default();
+    let encoders: Vec<_> = warm
+        .into_iter()
+        .map(|(entity, owner, home)| {
+            let swarms = [SwarmState {
+                id: owner,
+                home,
+                income: 0.0,
+                banked: 0,
+                production_idle: false,
+                gather_quota: 0,
+                demand: Default::default(),
+                objective: None,
+                defenders: Default::default(),
+                wave_ready: 0,
+            }];
+            let observation = Observation {
+                tick: 0,
+                grid,
+                reachability,
+                terrain: &terrain,
+                swarms: &swarms,
+                bots: &[],
+                structures: &[],
+                deposits: &[],
+                held: &[],
+                tuning: &tuning,
+            };
+            (entity, Encoder::new(owner, &observation))
+        })
+        .collect();
+    for (entity, encoder) in encoders {
+        if let Some(mut controller) = world.get_mut::<StrategicController>(entity) {
+            controller.encoder = encoder;
         }
     }
 }
@@ -624,6 +664,36 @@ pub fn reconcile_controller_tuning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warming_builds_the_encoder_of_every_kind_of_controller() {
+        let mut world = World::new();
+        let grid = ClaimGrid::new(64, 64);
+        let reachability =
+            SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)]).unwrap();
+        world.insert_resource(grid);
+        world.insert_resource(reachability);
+        let controllers = [
+            ControllerKind::Scripted(Plan::Expand),
+            ControllerKind::Driven,
+            ControllerKind::Outside,
+        ]
+        .map(|kind| {
+            world
+                .spawn((
+                    StrategicController::new(SwarmId::PLAYER, kind, 0),
+                    Transform::default(),
+                ))
+                .id()
+        });
+
+        warm_policies(&mut world);
+
+        for entity in controllers {
+            let controller = world.get::<StrategicController>(entity).unwrap();
+            assert!(controller.encoder.is_some(), "{:?}", controller.kind);
+        }
+    }
 
     #[test]
     fn income_averages_extraction_over_the_window_and_expires_old_samples() {

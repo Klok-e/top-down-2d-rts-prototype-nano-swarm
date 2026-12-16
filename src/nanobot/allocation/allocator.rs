@@ -317,8 +317,9 @@ where
 
 /// As [`choose_bounded_candidate_from_ordered_regions_with_claims`], with work
 /// ranked by `order` before distance: of the work that has an order, only the
-/// first in it competes with the rest, which distance ranks as before. Distance
-/// decides among work of one order.
+/// first in it competes with the rest, which distance ranks as before. An
+/// order is a rank and the work's own distance from the bot, in any unit: the
+/// nearer work wins among work of one rank.
 #[allow(clippy::type_complexity)]
 pub fn choose_bounded_candidate_in_order<'a, F, O>(
     bot: AllocationCandidate,
@@ -330,7 +331,7 @@ pub fn choose_bounded_candidate_in_order<'a, F, O>(
 ) -> Option<CandidateDecision>
 where
     F: FnMut(ActionableOpportunity) -> Option<usize>,
-    O: FnMut(ActionableOpportunity) -> Option<u64>,
+    O: FnMut(ActionableOpportunity) -> Option<(u64, u32)>,
 {
     if bounds.max_regions == 0 || bounds.max_candidates == 0 {
         return None;
@@ -339,7 +340,7 @@ where
     type Score = (u32, usize, usize, usize);
     let mut examined = 0;
     let mut best: Option<(Score, ActionableOpportunity)> = None;
-    let mut best_ordered: Option<(u64, Score, ActionableOpportunity)> = None;
+    let mut best_ordered: Option<((u64, u32), Score, ActionableOpportunity)> = None;
     let mut regions_examined = 0;
     for (_, opportunities) in ordered_regions.into_iter().take(bounds.max_regions) {
         regions_examined += 1;

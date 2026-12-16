@@ -94,16 +94,21 @@ fn reconcile_structure_ground_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        // A structure is covered while its swarm claims every cell under its
-        // footprint; a plan other than a Filament's also stands only on ground
-        // its swarm holds.
+        // A completed structure is covered while its swarm claims every cell
+        // under its footprint. A plan is cancelled when its Filament's cell
+        // loses its claim, or when a cell under any other plan's footprint
+        // stops being held; a plan under way continues on cut-off ground.
         let covered = if kind == PlannedKind::Filament {
             grid.is_claimed_by(super::world_to_cell(center), swarm)
         } else {
             super::footprint_claim_cells(center, half).all(|cell| grid.is_claimed_by(cell, swarm))
         };
-        let held_ground = kind == PlannedKind::Filament || held.footprint_is_held(transform, swarm);
-        if plan.is_some() && !(covered && held_ground) {
+        let plan_stands = if kind == PlannedKind::Filament {
+            covered
+        } else {
+            held.footprint_is_held(transform, swarm)
+        };
+        if plan.is_some() && !plan_stands {
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if let Some(mut condition) = condition

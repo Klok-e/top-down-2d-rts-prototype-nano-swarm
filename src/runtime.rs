@@ -106,7 +106,7 @@ Options:\n\
     --height <PIXELS>  Set headless height (default: 720, max: 8192)\n\
     --scenario <NAME>  Select standard, sandbox, or ai-battle for this run\n\
     --tuning-file <PATH>  Override the tracked balance file\n\
-    --policy <PATH>    Override the released ONNX policy of automatic swarms\n\
+    --policy <PATH>    Play automatic swarms with this ONNX policy instead of the Expand plan\n\
     --outside-opponent  Leave Standard's Opponent Swarm to a driver over agent control\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\

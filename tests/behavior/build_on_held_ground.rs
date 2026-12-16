@@ -332,6 +332,42 @@ fn a_plan_is_cancelled_with_its_delivered_cost_when_a_cell_under_it_stops_being_
     }
 }
 
+#[test]
+fn releasing_the_claim_cancels_a_planned_filament_but_no_other_plan_under_way() {
+    for kind in NON_FILAMENT_KINDS
+        .into_iter()
+        .chain([PlannedKind::Filament])
+    {
+        let mut fixture = Fixture::new(Ground::Live);
+        let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
+        fixture
+            .app
+            .world_mut()
+            .entity_mut(plan)
+            .insert(OwnerSwarm(fixture.swarm));
+        fixture.run(5);
+        assert!(
+            fixture.app.world().get::<PlannedStructure>(plan).is_some(),
+            "{kind:?} stands on a claimed, held cell"
+        );
+
+        assert!(
+            fixture
+                .app
+                .world_mut()
+                .resource_mut::<ClaimGrid>()
+                .release(GROUND, SwarmId::PLAYER)
+        );
+        fixture.run(5);
+
+        assert_eq!(
+            fixture.app.world().get::<PlannedStructure>(plan).is_some(),
+            kind != PlannedKind::Filament,
+            "{kind:?} after the claim is released while the cell stays held"
+        );
+    }
+}
+
 /// A completed structure of `kind` centred in `GROUND`.
 fn spawn_completed(fixture: &mut Fixture, kind: PlannedKind) -> Entity {
     let center = common::cell_world_center(GROUND);
@@ -463,6 +499,11 @@ fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
 /// A swarm's Source Stockpile beside a deposit in `GROUND`, with the deposit
 /// painted for Gather and a Worker at hand.
 fn gathering_fixture(ground: Ground) -> (Fixture, Entity) {
+    gathering_fixture_at(ground, common::cell_world_center(GROUND))
+}
+
+/// [`gathering_fixture`] with the deposit centred at `center`.
+fn gathering_fixture_at(ground: Ground, center: Vec2) -> (Fixture, Entity) {
     let mut app = common::sim_app_with_gather();
     app.insert_resource(ClaimGrid::new(16, 16)).add_plugins((
         HeldGroundPlugin,
@@ -471,7 +512,6 @@ fn gathering_fixture(ground: Ground) -> (Fixture, Entity) {
     ));
     configure_structure_lifecycle(&mut app);
     let mut fixture = Fixture::standing(app, ground);
-    let center = common::cell_world_center(GROUND);
     let deposit = common::spawn_deposit(
         &mut fixture.app,
         common::DepositFixture {
@@ -537,6 +577,35 @@ fn the_work_positions_of_a_deposit_in_an_unheld_cell_count_for_nothing() {
             "{ground:?}"
         );
     }
+}
+
+#[test]
+fn a_deposit_in_an_unheld_cell_is_not_gathered_for_the_held_cell_it_overlaps() {
+    // The deposit stands in `EAST`, which nobody holds, but its circle reaches
+    // into the held `GROUND`.
+    let edge = common::cell_world_center(EAST) - Vec2::new(256.0 - 16.0, 0.0);
+    let (mut fixture, deposit) = gathering_fixture_at(Ground::Live, edge);
+
+    fixture.run(5);
+    let economy = fixture
+        .app
+        .world()
+        .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .expect("the swarm has an economy");
+    assert_eq!(economy.gather_quota, 0, "no Worker is wanted there");
+    assert!(economy.income_headroom <= 0.0);
+
+    fixture.run(600);
+    assert_eq!(deposit_amount(&fixture, deposit), 1_000);
+    let assigned = {
+        let world = fixture.app.world_mut();
+        world
+            .query::<&top_down_2d_rts_prototype_nano_swarm::nanobot::GatherAssignment>()
+            .iter(world)
+            .count()
+    };
+    assert_eq!(assigned, 0, "no Worker is sent to gather it");
 }
 
 #[test]

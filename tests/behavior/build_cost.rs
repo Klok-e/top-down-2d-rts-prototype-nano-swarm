@@ -251,8 +251,9 @@ fn a_hauler_bound_for_a_cancelled_plan_returns_its_load() {
 }
 
 #[test]
-fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
-    let mut app = common::sim_app_with_planned();
+fn losing_the_ground_under_a_part_paid_plan_loses_its_minerals() {
+    let mut app = common::sim_app_with_held_ground();
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedStructurePlugin);
     configure_structure_lifecycle(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(1, 1);
@@ -261,6 +262,8 @@ fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
             .resource_mut::<ClaimGrid>()
             .claim(cell, SwarmId::PLAYER)
     );
+    let holder = common::hold_cell(&mut app, swarm, cell);
+    app.update();
     let plan = common::spawn_planned_structure_of_kind_at_cell(
         &mut app,
         cell,
@@ -281,20 +284,18 @@ fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
     app.update();
     assert!(
         app.world().get_entity(plan).is_ok(),
-        "the painted plan stands"
+        "the plan on held ground stands"
     );
     assert_eq!(swarm_minerals(&app), 6);
 
-    assert!(
-        app.world_mut()
-            .resource_mut::<ClaimGrid>()
-            .release(cell, SwarmId::PLAYER)
-    );
+    app.world_mut().despawn(holder);
+    // Held ground is published after the check of the tick that loses it.
+    app.update();
     app.update();
 
     assert!(
         app.world().get_entity(plan).is_err(),
-        "losing its paint cancels the plan"
+        "losing its ground cancels the plan"
     );
     assert_eq!(swarm_minerals(&app), 0, "its delivered minerals are lost");
 }

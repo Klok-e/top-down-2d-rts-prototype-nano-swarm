@@ -719,3 +719,48 @@ fn a_worker_takes_the_filaments_of_the_earliest_claimed_cell_first_however_far()
         assert!(active(other).is_none(), "claimed in the order {claims:?}");
     }
 }
+
+#[test]
+fn within_the_earliest_claimed_cell_a_worker_takes_the_nearest_filament() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    const CELL: IVec2 = IVec2::ZERO;
+    let (west, east) = (Vec2::new(100.0, 256.0), Vec2::new(400.0, 256.0));
+    for (spawned, worker_at) in [
+        ([west, east], east),
+        ([east, west], east),
+        ([west, east], west),
+    ] {
+        let mut app = build_app();
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(CELL, SwarmId::PLAYER);
+        let plans = spawned.map(|at| {
+            let plan = common::spawn_planned_structure_of_kind_at_cell(
+                &mut app,
+                CELL,
+                PlannedKind::Filament,
+            );
+            let mut entity = app.world_mut().entity_mut(plan);
+            entity.insert(OwnerSwarm(swarm));
+            entity.get_mut::<Transform>().unwrap().translation = at.extend(0.0);
+            plan
+        });
+        common::spawn_worker_at(&mut app, worker_at + Vec2::new(0.0, 60.0));
+        for _ in 0..40 {
+            app.update();
+        }
+        let taken = plans
+            .into_iter()
+            .zip(spawned)
+            .filter(|(plan, _)| {
+                app.world()
+                    .get::<PlannedStructure>(*plan)
+                    .and_then(PlannedStructure::active_worker)
+                    .is_some()
+            })
+            .map(|(_, at)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(taken, [worker_at], "spawned {spawned:?}");
+    }
+}

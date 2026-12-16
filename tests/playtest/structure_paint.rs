@@ -59,17 +59,19 @@ fn apply_claim(app: &mut App, cell: IVec2, action: ClaimAction) {
 }
 
 /// Hold every cell the tests below build in, and let the ground settle.
-fn hold_building_ground(app: &mut App, owner: Entity) {
-    for cell in [
+/// Returns the Filament that holds each cell.
+fn hold_building_ground(app: &mut App, owner: Entity) -> Vec<(IVec2, Entity)> {
+    let holders = [
         FACILITY_CELL,
         NEIGHBOR,
         IVec2::Y,
         IVec2::new(2, 1),
         IVec2::new(2, 2),
-    ] {
-        common::hold_cell(app, owner, cell);
-    }
+    ]
+    .map(|cell| (cell, common::hold_cell(app, owner, cell)))
+    .to_vec();
     app.update();
+    holders
 }
 
 fn claim_across_facility(app: &mut App) {
@@ -82,10 +84,10 @@ fn claim_across_facility(app: &mut App) {
 }
 
 #[test]
-fn releasing_the_owners_claims_cancels_all_plans_including_a_facility_that_is_clearing() {
+fn losing_held_ground_cancels_all_plans_including_a_facility_that_is_clearing() {
     let (mut app, owner) = sandbox();
     app.init_resource::<BattleCounters>();
-    hold_building_ground(&mut app, owner);
+    let holders = hold_building_ground(&mut app, owner);
     claim_across_facility(&mut app);
     let facility = app
         .world_mut()
@@ -169,20 +171,25 @@ fn releasing_the_owners_claims_cancels_all_plans_including_a_facility_that_is_cl
         },
     ));
 
-    apply_claim(&mut app, NEIGHBOR, ClaimAction::Release);
-    for &(_, cell, _) in &plans {
-        apply_claim(&mut app, cell, ClaimAction::Release);
+    let lost = [NEIGHBOR]
+        .into_iter()
+        .chain(plans.iter().map(|&(_, cell, _)| cell));
+    for cell in lost {
+        let holder = holders.iter().find(|(held, _)| *held == cell).unwrap().1;
+        app.world_mut().despawn(holder);
     }
+    // Held ground is published after the check of the tick that loses it.
+    app.update();
     app.update();
 
     assert!(
         app.world().get_entity(facility).is_err(),
-        "the facility survived erasing one of the cells under its clearing footprint"
+        "the facility survived losing one of the cells under its clearing footprint"
     );
     for (kind, _, entity) in plans {
         assert!(
             app.world().get_entity(entity).is_err(),
-            "{kind:?} plan survived erasing its paint"
+            "{kind:?} plan survived losing its ground"
         );
     }
     assert!(app.world().get::<PlannedStructureClaim>(worker).is_none());

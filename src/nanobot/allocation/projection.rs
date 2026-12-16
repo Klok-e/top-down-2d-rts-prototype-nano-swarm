@@ -356,8 +356,9 @@ fn project_gather_work(
             continue;
         }
 
-        // A swarm gathers a deposit from the cells it overlaps that the swarm
-        // holds, cut off or not; the lowest such cell anchors the work.
+        // A swarm gathers a deposit only if it holds the cell the deposit
+        // stands in; the lowest overlapped cell it holds, cut off or not,
+        // anchors the work.
         let center = transform.translation.truncate();
         let mut anchors = Vec::<(Option<SwarmId>, IVec2)>::new();
         let mut cells = crate::nanobot::deposit_candidate_cells(grid, center, deposit.radius)
@@ -367,6 +368,7 @@ fn project_gather_work(
         for cell in cells {
             for swarm in held.holders(grid, cell) {
                 if deposit_owner.is_some_and(|owner| owner != swarm)
+                    || !held.holds_deposit(swarm, center)
                     || anchors.iter().any(|(owner, _)| *owner == Some(swarm))
                 {
                     continue;
