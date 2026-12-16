@@ -603,7 +603,7 @@ fn state_get_reports_each_swarms_economy() {
     );
     assert_eq!(economy["gather_quota"], json!(gather.gather_quota));
     assert_eq!(economy["income_headroom"], json!(gather.income_headroom));
-    for field in ["income", "haul_quota", "haul_rate", "delivered_rate"] {
+    for field in ["income", "haul_quota", "delivered_rate"] {
         assert!(economy[field].is_null(), "no Haul Quota window has ended");
     }
 
@@ -628,7 +628,6 @@ fn state_get_reports_each_swarms_economy() {
         .expect("a Haul Quota window has ended");
     assert_eq!(economy["income"], json!(haul.income));
     assert_eq!(economy["haul_quota"], json!(haul.haul_quota));
-    assert_eq!(economy["haul_rate"], json!(haul.haul_rate));
     assert_eq!(economy["delivered_rate"], json!(haul.delivered_rate));
 }
 

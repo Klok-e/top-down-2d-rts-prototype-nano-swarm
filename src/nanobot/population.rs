@@ -109,18 +109,23 @@ pub fn backlog_workers(work_ticks: u64, items: u32, tuning: &crate::tuning::Tuni
 }
 
 /// Haulers that deliver `owed` minerals within the backlog horizon. Each
-/// delivers at `haul_rate` minerals per busy second, but at least one full
-/// load per horizon, which is also all it is credited with before the Haul
-/// Quota has measured a rate.
-pub fn backlog_haulers(owed: u32, haul_rate: Option<f32>, tuning: &crate::tuning::Tuning) -> u32 {
+/// delivers one full load per round trip of `round_trip_ticks`, the swarm's
+/// mean over its flows, and at least one load per horizon, which is also all
+/// it is credited with when the swarm has no flow.
+pub fn backlog_haulers(
+    owed: u32,
+    round_trip_ticks: Option<f32>,
+    tuning: &crate::tuning::Tuning,
+) -> u32 {
     if owed == 0 {
         return 0;
     }
     let full_load = tuning.logistics.hauler_carry_capacity.max(1) as f32;
-    let per_hauler = haul_rate.map_or(full_load, |rate| {
-        (rate * tuning.production.backlog_horizon_seconds).max(full_load)
-    });
-    (owed as f32 / per_hauler).ceil() as u32
+    let horizon = seconds_to_ticks(tuning.production.backlog_horizon_seconds) as f32;
+    let loads = round_trip_ticks
+        .filter(|trip| *trip > 0.0)
+        .map_or(1.0, |trip| (horizon / trip).floor().max(1.0));
+    (owed as f32 / (full_load * loads)).ceil() as u32
 }
 
 /// One swarm's Work Backlog as Population Demand sizes it.
@@ -244,13 +249,15 @@ pub fn population_demand_system(
         let backlog = backlogs.remove(&swarm).unwrap_or_default();
         let haul = haul_quotas.economy(swarm);
         let haul_quota = haul.map_or(0, |economy| economy.haul_quota);
-        let haul_rate = haul
-            .map(|economy| economy.haul_rate)
-            .filter(|rate| *rate > 0.0);
+        let round_trip = haul.map(|economy| economy.round_trip_ticks);
         demand.add(
             swarm,
             NanobotType::Hauler,
-            haul_quota.max(backlog_haulers(backlog.owed_minerals(), haul_rate, &tuning)),
+            haul_quota.max(backlog_haulers(
+                backlog.owed_minerals(),
+                round_trip,
+                &tuning,
+            )),
         );
         let gather_quota = quotas
             .economy(swarm)
@@ -402,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn owed_minerals_ask_for_haulers_at_the_measured_rate_but_a_full_load_each_at_least() {
+    fn owed_minerals_ask_for_haulers_by_the_loads_each_fits_into_the_horizon() {
         let mut tuning = crate::tuning::Tuning::default();
         tuning.logistics.hauler_carry_capacity = 10;
         assert_eq!(
@@ -410,10 +417,11 @@ mod tests {
             2,
             "unmeasured: a full load per Hauler"
         );
-        // 0.6 minerals per busy second over 60 s is 36 minerals each.
-        assert_eq!(backlog_haulers(40, Some(0.6), &tuning), 2);
-        assert_eq!(backlog_haulers(40, Some(0.05), &tuning), 4);
-        assert_eq!(backlog_haulers(0, Some(0.6), &tuning), 0);
+        // A 20 s round trip fits three loads into the 60 s horizon.
+        assert_eq!(backlog_haulers(40, Some(1200.0), &tuning), 2);
+        // A trip longer than the horizon still carries one load each.
+        assert_eq!(backlog_haulers(40, Some(7200.0), &tuning), 4);
+        assert_eq!(backlog_haulers(0, Some(1200.0), &tuning), 0);
     }
 
     #[test]

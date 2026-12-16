@@ -586,10 +586,7 @@ pub fn production_facility_pick_target_system(
             if streak.starts() > 0 {
                 streak.clear();
             }
-            ledger.record_mineral_starved_facility_tick(
-                owner_id,
-                tuning.production.cycle_ticks(kind),
-            );
+            ledger.record_mineral_starved_facility_tick(owner_id);
             if let Some(counters) = counters.as_deref_mut() {
                 counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
             }

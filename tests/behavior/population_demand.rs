@@ -2,11 +2,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
-        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, OwnerSwarm,
-        PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember, gather_quota,
-        spending_capacity,
+        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulEconomy, HaulQuotas, NanobotType,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember,
+        gather_quota, spending_capacity,
     },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
+    resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
 };
 
@@ -756,199 +756,104 @@ fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
     assert_eq!(desired(&app, NanobotType::Hauler), 1);
 }
 
-/// Paint Defend on rows 1 to 3 of the default grid: 24 claims keep Defender
-/// demand above what one facility produces during these tests, so it never
-/// runs out of demand.
-fn paint_defend_rows(app: &mut App) {
-    for x in -4..4 {
-        for y in 1..4 {
-            assert!(
-                app.world_mut()
-                    .resource_mut::<ClaimGrid>()
-                    .claim(IVec2::new(x, y), SwarmId::PLAYER,)
-            );
-        }
-    }
-}
+/// A swarm whose one facility spends 3.6 minerals a second, with a Source
+/// Stockpile that holds plenty and sits `cells` cells of 512 units from the
+/// facility, from one interaction position to the other.
+fn flow_app(cells: f32, slack: f32) -> App {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::InteractionRegion;
 
-#[test]
-fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Cargo, HAUL_WINDOW_TICKS, HaulQuotas, throughput_quota,
-    };
-
-    let mut app = common::sim_app_with_production();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
-    // Stock far above the Reserve Target, so there is flow to deliver.
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    // Eight busy Haulers share one facility's consumption, so each delivers
-    // little and the quota outgrows the few pickup trips one facility offers.
-    for i in 0..8 {
-        let hauler = common::spawn_hauler_at(&mut app, Vec2::new(600.0 + 20.0 * i as f32, -600.0));
-        app.world_mut()
-            .entity_mut(hauler)
-            .insert(Cargo::empty(ResourceKind::Minerals));
-    }
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    let hauler_demand = |app: &App| {
-        app.world()
-            .resource::<PopulationDemand>()
-            .desired_for(SwarmId::PLAYER, NanobotType::Hauler)
-    };
-
-    for _ in 0..HAUL_WINDOW_TICKS / 2 {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    assert_eq!(economy(&app), None, "no quota before a full window");
-
-    for _ in 0..HAUL_WINDOW_TICKS {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    let economy = economy(&app).expect("a window has finished");
-    assert!(economy.delivered_rate > 0.0, "{economy:?}");
-    assert!(economy.haul_rate > 0.0, "{economy:?}");
-    assert!(economy.target_flow > 0.0, "{economy:?}");
-    let growth = app.world().resource::<Tuning>().logistics.haul_growth_step;
-    let step = ((economy.haulers as f32 * growth).floor() as u32).max(1);
-    let expected =
-        throughput_quota(economy.target_flow, economy.haul_rate).min(economy.haulers + step);
-    assert!(expected >= 4, "{economy:?}");
-    assert_eq!(economy.haul_quota, expected);
-    assert_eq!(
-        hauler_demand(&app),
-        expected,
-        "the Haul Quota, not pickup trips, sizes Hauler demand"
-    );
-}
-
-#[test]
-fn a_facility_starved_beside_banked_stock_makes_the_haul_window_delivery_short() {
-    let delivery_short = |stock: u32| {
-        let mut app = common::sim_app_with_production();
-        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        paint_defend_rows(&mut app);
-        // Defenders are wanted, and no Hauler fills the empty hopper.
-        common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
-        let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), stock, 1_000);
-        app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-        for _ in 0..HAUL_WINDOW_TICKS * 3 / 2 {
-            app.update();
-        }
-        assert!(
-            app.world()
-                .resource::<ResourceLedger>()
-                .mineral_starved_facility_ticks_for(SwarmId::PLAYER)
-                > 0
-        );
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-            .expect("a window has finished")
-            .delivery_short
-    };
-
-    assert!(delivery_short(1_000), "stock above the Reserve Target");
-    assert!(!delivery_short(0), "nothing banked to deliver");
-}
-
-#[test]
-fn a_window_in_which_the_facility_is_fed_again_is_not_delivery_short() {
-    let mut app = common::sim_app_with_production();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    while economy(&app).is_none() {
-        app.update();
-    }
-    let starved = economy(&app);
-    assert!(starved.unwrap().delivery_short, "the empty hopper's window");
-
-    while economy(&app) == starved {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    assert!(
-        !economy(&app).unwrap().delivery_short,
-        "the earlier window's stalls do not carry over"
-    );
-}
-
-#[test]
-fn the_first_failed_trial_in_a_delivery_short_window_allows_another_step() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::Cargo;
-
-    let mut app = common::sim_app_with_production();
+    let mut app = common::sim_app_with_population_demand();
+    // A map the 20-cell route fits on.
+    app.insert_resource(ClaimGrid::new(48, 48));
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.production.defender_ticks = 120;
-        tuning.production.defender_cost = 40;
-        tuning.production.ticks_per_bot = 120;
+        tuning.production.cost_per_bot = 6;
+        tuning.production.ticks_per_bot = 100;
+        tuning.production.input_capacity = 10;
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.hauler_transfer_per_pulse = 2;
+        tuning.logistics.material_work_ticks = 24;
+        tuning.logistics.bot_speed = 5.0;
+        tuning.logistics.haul_slack = slack;
     }
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    let spawn_busy_haulers = |app: &mut App, count: usize| {
-        for i in 0..count {
-            let hauler = common::spawn_hauler_at(app, Vec2::new(600.0 + 20.0 * i as f32, -600.0));
-            app.world_mut()
-                .entity_mut(hauler)
-                .insert(Cargo::empty(ResourceKind::Minerals));
-        }
+    let swarm = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
+    let source_at = Vec2::new(0.0, 0.0);
+    let source = common::spawn_owned_source(&mut app, swarm, source_at, 100_000, 100_000);
+    let route = |facility_x: f32| {
+        let source = app.world().get::<Transform>(source).unwrap();
+        let terminal = Transform::from_xyz(facility_x, 0.0, 0.0);
+        let dropoff = InteractionRegion::structure(&terminal).approach(source_at);
+        let pickup = InteractionRegion::structure(source).approach(dropoff);
+        pickup.distance(dropoff)
     };
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    spawn_busy_haulers(&mut app, 8);
-    // The reference window: the facility consumes at its full rate.
-    while economy(&app).is_none() {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    // The trial window: four more Haulers while the hopper is refilled only
-    // every six cycles' time, so delivery falls, the added Haulers fail their
-    // trial, and the facility loses cycles waiting.
-    spawn_busy_haulers(&mut app, 4);
-    let reference = economy(&app).unwrap();
-    for tick in 0.. {
-        if tick % 720 == 0 {
-            common::fill_facility_input(&mut app, facility);
-        }
-        app.update();
-        if economy(&app) != Some(reference) {
-            break;
-        }
-    }
+    let facility_x = 1_000.0 + cells * 512.0 - route(1_000.0);
+    assert!((route(facility_x) - cells * 512.0).abs() < 0.5);
+    let mut facility = ProductionFacility::with_tuning(app.world().resource::<Tuning>());
+    facility.current_target = Some(NanobotType::Worker);
+    app.world_mut().spawn((
+        facility,
+        OwnerSwarm(swarm),
+        Transform::from_xyz(facility_x, 0.0, 0.0),
+    ));
+    app
+}
 
-    let trial = economy(&app).unwrap();
-    assert!(
-        0.0 < trial.delivered_rate && trial.delivered_rate < reference.delivered_rate,
-        "{trial:?}"
-    );
-    assert!(trial.delivery_short, "{trial:?}");
-    assert!(
-        trial.haul_quota > trial.haulers,
-        "judgement restarts from every Hauler present, so demand may add more: {trial:?}"
-    );
+fn hauler_demand_after_a_window(app: &mut App) -> (HaulEconomy, u32) {
+    for _ in 0..=HAUL_WINDOW_TICKS + 12 {
+        app.update();
+    }
+    let economy = app
+        .world()
+        .resource::<HaulQuotas>()
+        .economy(SwarmId::PLAYER)
+        .expect("a window has finished");
+    let demand = app
+        .world()
+        .resource::<PopulationDemand>()
+        .desired_for(SwarmId::PLAYER, NanobotType::Hauler);
+    (economy, demand)
+}
+
+#[test]
+fn a_flow_of_three_point_six_minerals_a_second_asks_for_haulers_by_its_route() {
+    for (cells, haulers) in [(2.0, 4), (10.0, 14), (20.0, 27)] {
+        let mut app = flow_app(cells, 1.0);
+        let (economy, demand) = hauler_demand_after_a_window(&mut app);
+        assert!(
+            (economy.target_flow - 3.6).abs() < 0.01,
+            "{cells} cells: {economy:?}"
+        );
+        assert_eq!(economy.haul_quota, haulers, "{cells} cells: {economy:?}");
+        assert_eq!(demand, haulers, "{cells} cells: Hauler demand");
+    }
+}
+
+#[test]
+fn slack_adds_to_the_haulers_a_flow_needs() {
+    let mut app = flow_app(10.0, 1.2);
+    let (economy, demand) = hauler_demand_after_a_window(&mut app);
+    // 13.7 Haulers with 20% more.
+    assert_eq!(economy.haul_quota, 17, "{economy:?}");
+    assert_eq!(demand, 17);
+}
+
+#[test]
+fn hauler_demand_does_not_grow_while_flows_and_routes_stay_the_same() {
+    let mut app = flow_app(10.0, 1.2);
+    let (_, first) = hauler_demand_after_a_window(&mut app);
+    assert_eq!(first, 17);
+    // Nothing delivers anything here: deliveries as slow as can be change no
+    // flow and no route, so they change no demand.
+    for window in 0..6 {
+        for _ in 0..HAUL_WINDOW_TICKS {
+            app.update();
+        }
+        let demand = app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Hauler);
+        assert_eq!(demand, first, "after window {window}");
+    }
 }
 
 #[test]

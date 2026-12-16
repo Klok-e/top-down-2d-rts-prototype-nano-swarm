@@ -214,7 +214,7 @@ pub struct ResourceLedger {
     swarm_totals: HashMap<crate::nanobot::SwarmId, HashMap<ResourceKind, u32>>,
     extracted_minerals: HashMap<crate::nanobot::SwarmId, u64>,
     consumed_minerals: HashMap<crate::nanobot::SwarmId, u64>,
-    mineral_starved_facilities: HashMap<crate::nanobot::SwarmId, (u64, f64)>,
+    mineral_starved_facilities: HashMap<crate::nanobot::SwarmId, u64>,
 }
 
 impl ResourceLedger {
@@ -291,14 +291,8 @@ impl ResourceLedger {
 
     /// A Production Facility serving Population Demand spent a tick unable to
     /// start a cycle for want of minerals.
-    pub(crate) fn record_mineral_starved_facility_tick(
-        &mut self,
-        swarm: crate::nanobot::SwarmId,
-        cycle_ticks: u32,
-    ) {
-        let (ticks, cycles) = self.mineral_starved_facilities.entry(swarm).or_default();
-        *ticks += 1;
-        *cycles += 1.0 / f64::from(cycle_ticks.max(1));
+    pub(crate) fn record_mineral_starved_facility_tick(&mut self, swarm: crate::nanobot::SwarmId) {
+        *self.mineral_starved_facilities.entry(swarm).or_default() += 1;
     }
 
     /// Facility-ticks the swarm's Production Facilities have waited for
@@ -306,16 +300,8 @@ impl ResourceLedger {
     pub fn mineral_starved_facility_ticks_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
         self.mineral_starved_facilities
             .get(&swarm)
-            .map_or(0, |&(ticks, _)| ticks)
-    }
-
-    pub(crate) fn mineral_starved_facility_cycles_for(
-        &self,
-        swarm: crate::nanobot::SwarmId,
-    ) -> f64 {
-        self.mineral_starved_facilities
-            .get(&swarm)
-            .map_or(0.0, |&(_, cycles)| cycles)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Legacy player-owned subtraction.

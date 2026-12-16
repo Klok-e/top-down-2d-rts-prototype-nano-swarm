@@ -77,9 +77,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
 | `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
 | `delivered_rate` | Minerals per second the swarm's Production Facilities consumed over that window. |
-| `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
-| `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
-| `haul_growing` | Whether the growth guard lets Hauler demand exceed the Haulers it counts as needed: those whose addition raised delivery, and every Hauler present when added Haulers failed in a window in which the swarm's Production Facilities lost a production cycle waiting for minerals in their hoppers and its stock ended above `reserve_target`. In each run of such windows, only the first failure is judged once more. False from any other failure of added Haulers to raise delivery on average until added Haulers raise it, a failure is judged once more, or `haul_growth_retry_ticks` pass without another failure. |
+| `haul_quota` | Haulers the swarm's flows need, refreshed every few ticks from `haul_target_flow` split over its producing facilities by what each can spend, each share over the route from the nearest Source Stockpile: rate times the round trip, over a Hauler's load, times `haul_slack`; 0 before the first window. |
 
 Each `mineral_starvation_onsets` entry records the first fixed tick of a continuous stall. Production captures it when an operational facility with unmet Population Demand checks its hopper and cannot fund a cycle, before allocation or delivery on that tick. Recovery followed by another shortage produces a new entry. The per-second `mineral_starved_facility_seconds` field still includes every tick of each stall.
 

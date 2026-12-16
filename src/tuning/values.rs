@@ -160,11 +160,9 @@ tuning_schema! {
         source_proximity_radius: f32 = 384.0 => ("Source proximity radius", "world", 1.0, 16.0, 1.0, 1_000_000.0);
         bot_speed: f32 = 5.0 => ("Bot speed", "world/tick", 1.0, 0.5, 0.01, 1_000_000.0);
         haul_urgency_cost: f32 = 50.0 => ("Haul cost per urgency level", "world/mineral", 1.0, 5.0, 0.0, 1_000_000.0);
-        haul_growth_step: f32 = 0.25 => ("Haul Quota growth step", "of Haulers", 1.0, 0.05, 0.0, 10.0);
-        haul_growth_threshold: f32 = 0.5 => ("Haul Quota growth threshold", "of added rate", 1.0, 0.05, 0.0, 10.0);
-        haul_growth_retry_ticks: u32 = 3600 => ("Haul Quota growth retry", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
+        haul_slack: f32 = 1.2 => ("Hauler slack over the estimate", "×", 1.0, 0.05, 0.0, 100.0);
     }
-    => ignore [corridor_cost_multiplier] => added [deposit_work_positions]
+    => ignore [corridor_cost_multiplier, haul_growth_step, haul_growth_threshold, haul_growth_retry_ticks] => added [deposit_work_positions, haul_slack]
     combat: CombatTuning {
         rout_radius: f32 = 384.0 => ("Rout strength radius", "world", 1.0, 16.0, 0.0, 1536.0);
         rout_ratio: f32 = 0.4 => ("Rout strength ratio", "", 1.0, 0.05, 0.0, 1.6);

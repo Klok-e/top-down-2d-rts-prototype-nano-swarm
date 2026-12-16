@@ -292,11 +292,7 @@ pub struct SwarmSample {
     #[serde(default)]
     pub delivered_rate: f32,
     #[serde(default)]
-    pub haul_rate: f32,
-    #[serde(default)]
     pub haul_quota: u32,
-    #[serde(default)]
-    pub haul_growing: bool,
     pub elimination_seconds: Option<f64>,
     #[serde(default)]
     pub deposit_extraction: Vec<DepositExtraction>,
@@ -430,7 +426,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 18,
+                schema_version: 19,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -609,9 +605,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "gather_rate": s.gather_rate,
                 "haul_target_flow": s.haul_target_flow,
                 "delivered_rate": s.delivered_rate,
-                "haul_rate": s.haul_rate,
                 "haul_quota": s.haul_quota,
-                "haul_growing": s.haul_growing,
                 "deposit_extraction": s.deposit_extraction,
             })
         })
@@ -764,9 +758,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             if let Some(swarm) = swarms.get_mut(&id.0) {
                 swarm.haul_target_flow = economy.target_flow;
                 swarm.delivered_rate = economy.delivered_rate;
-                swarm.haul_rate = economy.haul_rate;
                 swarm.haul_quota = economy.haul_quota;
-                swarm.haul_growing = economy.growing;
             }
         }
     }

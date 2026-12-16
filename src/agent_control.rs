@@ -1189,7 +1189,6 @@ fn collect_agent_state(
             "gather_quota": gather.map(|gather| gather.gather_quota),
             "income_headroom": gather.map(|gather| gather.income_headroom),
             "haul_quota": haul.map(|haul| haul.haul_quota),
-            "haul_rate": haul.map(|haul| haul.haul_rate),
             "delivered_rate": haul.map(|haul| haul.delivered_rate),
         })
     };
