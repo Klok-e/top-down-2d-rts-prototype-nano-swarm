@@ -514,12 +514,23 @@ fn posts(app: &mut App) -> std::collections::BTreeMap<u64, IVec2> {
         .collect()
 }
 
+fn set_review_ticks(app: &mut App, ticks: u32) {
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = ticks;
+}
+
 fn unengaged_staging_edit_proof() {
     let mut app = app_with_bots(AcceptanceScenario::UnengagedStaging);
     add_acceptance_timing(&mut app);
+    // Held ground is published after the first review, so the warm-up reviews
+    // every tick to post the Defenders, and the posts then rest.
+    set_review_ticks(&mut app, 1);
     for _ in 0..WARMUP_FRAMES {
         app.update();
     }
+    set_review_ticks(&mut app, u32::MAX);
     assert_warmed_load(&mut app, AcceptanceScenario::UnengagedStaging);
 
     // With no hostile ground in reach every Defender stands on a Border Cell
@@ -544,10 +555,7 @@ fn unengaged_staging_edit_proof() {
     // Defenders are due there. The posts are reviewed at once.
     let front = IVec2::new(HELD_CELLS_SIDE - 1, 0);
     hold_one_cell(&mut app, OPPONENT, IVec2::new(HELD_CELLS_SIDE, 0));
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .combat
-        .garrison_review_ticks = 1;
+    set_review_ticks(&mut app, 1);
     {
         let mut timings = app.world_mut().resource_mut::<AcceptanceTimings>();
         timings.allocation.clear();
