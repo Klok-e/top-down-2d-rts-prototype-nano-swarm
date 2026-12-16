@@ -20,3 +20,17 @@ status: accepted
 ## Why Rejoin is cheap
 
 A group that Rejoin plans for stands in or beside live ground, so it is at most a cell away from live wire, and the path crosses only navigation cells of claimed cells the swarm holds. The search is the one Grow already runs, over a few navigation cells, and a group with no such path simply waits.
+
+## Measured
+
+One headless Standard match with the default opponent to 10 simulated minutes (198 s of wall-clock; no one played swarm 0, which held its start). Rejoin plans were counted by a temporary log line at each plan, since removed.
+
+| Minute | Swarm | Held Cells | Cut-off cells | Filaments | Rejoin plans laid (cumulative) |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 0 | 4 | 0 | 25 | 0 |
+| 5 | 1 | 19 | 0 | 154 | 0 |
+| 10 | 0 | 4 | 0 | 25 | 0 |
+| 10 | 1 | 39 | 0 | 317 | 0 |
+
+- **Growth kept every cell connected.** Neither swarm was ever cut off and no Rejoin plan was laid, because no wire was broken: the swarms did not fight within ten minutes, and each Grow path starts from live wire. Rejoin is covered by the behaviour tests, not by this match.
+
