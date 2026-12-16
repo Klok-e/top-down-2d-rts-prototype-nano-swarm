@@ -15,7 +15,7 @@ Haulers for a flow are its rate times `(2L/5 + 240) / 60 / 10`: `L` is the route
 A Production Facility is planned on live ground at the free site nearest a held deposit's Source Stockpile in any of these cases:
 
 - **Pay-off.** The Haulers it saves repay its Build Cost: the minerals those Haulers cost reach `facility_margin` (1.0) times its Build Cost. A Sink Stockpile is judged the same way, by the path to the facility plus `sink_break_even_margin` against the nearest Source's path; Sink Stockpiles keep their rule.
-- **Capacity.** Income has exceeded Spending Capacity over two measuring windows of 20 seconds. The signal is already measured.
+- **Capacity.** Income has exceeded Spending Capacity over two measuring windows of 20 seconds while Population Demand goes unmet. The signal is already measured. Without the second condition a swarm whose facilities idle on met demand, spending nothing, would plan facilities for as long as it gathered.
 - **Recovery.** No facility is operational.
 
 Of several qualifying deposits the one with the larger saving is used, ties by lower row and then lower column. A swarm has at most one unfinished expansion commitment, and capacity is reassessed after it completes or is lost. The 60-second funded streak and the placement of a facility at the first accepted hashed site are gone.
@@ -43,3 +43,18 @@ This replaces in part ADR 0041 (expansion on a streak of funded cycles and spare
 - **The measured Haul Quota capped by the estimate.** Rejected: two mechanisms to explain and tune, where one estimate with slack serves.
 - **A fixed builder crew, or one scaled by ground.** Rejected: the maintainer's point is that a Worker that completes several jobs in time needs no demand of its own.
 - **Workers unloading straight into a facility.** Deferred until Hauler counts are measured: it would remove Haulers on short routes but needs its own rules for room and queues.
+
+## Measured
+
+A headless Standard match with the Expand plan of `training/plans.py` playing the Opponent Swarm through `--outside-opponent` and no input for the player's swarm, run unbounded to fifteen simulated minutes in 296 s of wall-clock time on the debug build, with the statistics recorder switched on for the run. Swarm 0 is the idle player, swarm 1 the Opponent Swarm. Minerals gathered per second are the average of the minute before the mark.
+
+| Swarm | Minute | Held Cells | Workers / Haulers / Defenders | Production Facilities | Minerals gathered per second |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 5 | 4 | 5 / 4 / 16 | 2 | 0.00 |
+| 1 | 5 | 19 | 14 / 6 / 82 | 2 | 5.30 |
+| 0 | 10 | 4 | 5 / 4 / 16 | 2 | 0.00 |
+| 1 | 10 | 39 | 19 / 13 / 208 | 4 | 6.45 |
+| 0 | 15 | 4 | 4 / 5 / 16 | 2 | 3.47 |
+| 1 | 15 | 50 | 19 / 23 / 232 | 5 | 3.52 |
+
+Nobody was eliminated. The Opponent Swarm's Haulers grew with its flows and its facilities: 6 at minute 5, 13 at minute 10 and 23 at minute 15, against a target flow of 6 to 10 minerals a second, where the measured loop had run to 67 Haulers by minute 22 of an earlier match while the Defenders fell from 46 to 15. Its Defenders rose from 27 at minute 2 to 232 at minute 15, and its facilities spent minerals the whole match (`mineral_starved_facility_seconds` reached 3.6 seconds in all) while the stock above the Reserve Target went unspent, 1,186 minerals at minute 15. Haulers stayed in step with the flows: the quota asked for 5 to 7 whenever a flow was running and the swarm held 6 to 13, so the count was never the limit, and it stepped up when a new facility or deposit lengthened the routes. The Opponent Swarm held 50 cells with five facilities at minute 15, where one facility held 50 cells at minute 10 before (ADR 0071). The player's idle swarm planned its second facility in the first two minutes and no third: with demand met, income above Spending Capacity no longer plans one. Its gathering ended after minute 4 and resumed at minute 14.

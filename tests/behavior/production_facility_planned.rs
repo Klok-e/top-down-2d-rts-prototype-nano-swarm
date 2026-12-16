@@ -7,8 +7,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
         Cargo, GatherPlugin, HAUL_WINDOW_TICKS, HaulQuotas, InteractionRegion, NanobotType,
-        OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, SwarmId, SwarmMember,
-        completed_visual_color, planned_visual_color,
+        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility, SwarmId,
+        SwarmMember, completed_visual_color, planned_visual_color,
     },
     resources::Stockpile,
 };
@@ -464,6 +464,44 @@ fn income_above_spending_for_two_windows_plans_a_facility_and_for_one_does_not()
             "{windows} window(s) of income above spending"
         );
     }
+}
+
+#[test]
+fn income_above_spending_plans_no_facility_while_the_population_is_complete() {
+    let mut game = Expansion::new(&[IVec2::new(FACILITY_CELL + 1, 0)]);
+    let source = game.sources[0];
+    gather_beside(&mut game, source, 4);
+    for _ in 0..HAUL_WINDOW_TICKS as u32 * 4 {
+        // Bring every type up to what the swarm wants.
+        let wanted: Vec<(NanobotType, u32)> = {
+            let demand = game.app.world().resource::<PopulationDemand>();
+            NanobotType::ALL
+                .iter()
+                .map(|&kind| (kind, demand.desired_for(SwarmId::PLAYER, kind)))
+                .collect()
+        };
+        for (kind, wanted) in wanted {
+            let have = {
+                let world = game.app.world_mut();
+                world
+                    .query::<(&NanobotType, &SwarmMember)>()
+                    .iter(world)
+                    .filter(|(bot, member)| **bot == kind && member.0 == SwarmId::PLAYER)
+                    .count() as u32
+            };
+            for _ in have..wanted {
+                let at = Vec2::new(-3000.0, 3000.0);
+                match kind {
+                    NanobotType::Worker => common::spawn_worker_at(&mut game.app, at),
+                    NanobotType::Hauler => common::spawn_hauler_at(&mut game.app, at),
+                    NanobotType::Defender => common::spawn_defender_at(&mut game.app, at),
+                };
+            }
+        }
+        game.advance(1);
+    }
+    assert!(windows_over_capacity(&game) >= 2, "income outruns spending");
+    assert!(production_plans(&mut game.app).is_empty());
 }
 
 #[test]

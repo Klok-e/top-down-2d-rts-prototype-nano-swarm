@@ -293,7 +293,7 @@ pub fn count_swarm_nanobots_by_type(
 ///   flow, against the route to the nearest operational facility, cost
 ///   `facility_margin` times the facility's Build Cost or more.
 /// - **Capacity.** Income has exceeded Spending Capacity over two measuring
-///   windows.
+///   windows while Population Demand goes unmet.
 /// - **Recovery.** No facility is operational while Population Demand goes
 ///   unmet.
 ///
@@ -396,10 +396,16 @@ pub fn production_facility_auto_creation_system(
             pressure.set_ticks(*swarm_id, 0);
             false
         };
+        // Income that outruns the facilities' spending asks for another one
+        // only while there are Nanobots left to produce.
         let capacity = haul
             .as_deref()
             .and_then(|haul| haul.economy(*swarm_id))
-            .is_some_and(|economy| economy.windows_over_capacity >= 2);
+            .is_some_and(|economy| economy.windows_over_capacity >= 2)
+            && population_demand.has_shortage(
+                *swarm_id,
+                &count_swarm_nanobots_by_type(*swarm_id, &nanobots),
+            );
 
         // A site or route still being resolved defers the whole choice to a
         // later tick, so no Source is judged on a partial search.
