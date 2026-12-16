@@ -509,7 +509,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             cover = max(start - age / max(params.clock.w, 1e-3), 0.0);
         }
         let growing = f32(!cut_off && cover < 1.0);
-        let wither = select(0.0, 1.0 - cover, cut_off) * params.change.y;
+        // How far a cut-off cell has drawn back: it always reaches the end as
+        // its time runs down. The withering strength scales only how grey
+        // and faded it looks on the way.
+        let wither = select(0.0, 1.0 - cover, cut_off);
+        let faded = wither * params.change.y;
 
         // Distance inside held ground, and to another swarm's ground.
         let local = q - vec2<f32>(c) * CELL;
@@ -575,14 +579,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let meniscus = (vnoise(p / 70.0) - 0.5) * 50.0;
         let front = select(-1e4, reach - d1 + meniscus, has_trunk);
         // Ground that fills in or draws back ends softly, with no line.
-        let soft = max(px, 40.0 * max(growing, f32(cut_off)));
+        // The softness eases back to a pixel as the change completes.
+        let soft = max(px, 40.0 * min(4.0 * (1.0 - cover), 1.0));
         let inside = smoothstep(-soft, soft, front) * smoothstep(-px, px, edge)
             * smoothstep(6.0 - px, 6.0 + px, e_enemy);
 
         var base = colour_of(holder);
         let grey = vec3<f32>(dot(base, vec3<f32>(0.3, 0.55, 0.15))) * 0.75 + vec3<f32>(0.08);
-        base = mix(base, grey, smoothstep(0.0, 0.2, wither) * (0.55 + 0.45 * wither));
-        let decay = 1.0 - 0.6 * wither;
+        base = mix(base, grey, smoothstep(0.0, 0.2, faded) * (0.55 + 0.45 * faded));
+        let decay = 1.0 - 0.6 * faded;
 
         if inside > 0.0 {
             // Threads, filling in behind the front while the cell spreads.

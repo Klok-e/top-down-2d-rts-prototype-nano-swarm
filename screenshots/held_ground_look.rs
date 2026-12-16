@@ -412,8 +412,10 @@ fn front() -> Vec2 {
     ) * ZONE_BLOCK_SIZE
 }
 
-fn still_steps() -> Vec<Step> {
-    let grown = Tuning::default().growth.capture_seconds + 1.0;
+/// `capture_seconds` is the active tuning's, so every cell is grown before
+/// the first frame.
+fn still_steps(capture_seconds: f32) -> Vec<Step> {
+    let grown = capture_seconds + 1.0;
     let close = cell_centre(IVec2::new(7, 5)) + Vec2::new(256.0, 0.0);
     let mut steps = vec![
         Step::Act(lay_ground),
@@ -517,15 +519,31 @@ fn advance(world: &mut World, script: &mut Script) -> TestFlow {
 }
 
 pub fn still_ground(ctx: &mut TestContext) -> TestFlow {
-    drive(ctx, |_| Script {
+    drive(ctx, |world| Script {
         name: "still_ground".into(),
-        steps: still_steps(),
+        steps: still_steps(world.resource::<Tuning>().growth.capture_seconds),
         index: 0,
         settle: 0,
     })
 }
 
-/// Each pair of still-ground frames is identical.
+/// Share of a still-ground frame that must show held ground: pixels in a
+/// swarm's colour rather than the grey floor.
+const MIN_COLOURED_SHARE: f64 = 0.01;
+
+/// Pixels whose channels differ by more than the grey floor's do.
+fn coloured_share(frame: &image::RgbaImage) -> f64 {
+    let coloured = frame
+        .pixels()
+        .filter(|pixel| {
+            let [r, g, b, _] = pixel.0;
+            r.max(g).max(b) - r.min(g).min(b) > 30
+        })
+        .count();
+    coloured as f64 / (frame.width() * frame.height()) as f64
+}
+
+/// Each pair of still-ground frames shows held ground and is identical.
 pub fn validate_still_ground(_last: &Path) -> Result<(), String> {
     for view in ["close", "middle"] {
         let [first, second] = [0, 1].map(|frame| {
@@ -534,6 +552,13 @@ pub fn validate_still_ground(_last: &Path) -> Result<(), String> {
                 .map_err(|error| format!("{view} frame {frame}: {error}"))
         });
         let (first, second) = (first?, second?);
+        let shown = coloured_share(&first);
+        if shown < MIN_COLOURED_SHARE {
+            return Err(format!(
+                "the {view} view shows no held ground: {:.2}% coloured pixels",
+                shown * 100.0
+            ));
+        }
         let differing = first
             .pixels()
             .zip(second.pixels())
