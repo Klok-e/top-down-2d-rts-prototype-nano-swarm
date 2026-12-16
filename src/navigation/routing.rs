@@ -49,8 +49,6 @@ pub struct Navigation {
     revision: u64,
     /// Distinct for every bounds, obstacle set and clearing a hierarchy has held.
     clearance: u64,
-    instance: u64,
-    prospective_addition: Option<(u64, Vec<Obstacle>)>,
     chunks: std::sync::Arc<Mutex<HashMap<IVec2, Chunk>>>,
     connections: std::sync::Arc<Mutex<ComponentEdges>>,
     scheduler: Mutex<budget::Scheduler>,
@@ -233,8 +231,6 @@ impl Navigation {
             base: None,
             revision: 1,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: std::sync::Arc::new(Mutex::new(HashMap::default())),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -270,11 +266,7 @@ impl Navigation {
         self.max = replacement.max;
         self.obstacles = replacement.obstacles;
         self.obstacle_index = replacement.obstacle_index;
-        let previous = self.clearance;
         self.invalidate_clearance();
-        if !bounds_changed && removed.is_empty() {
-            self.prospective_addition = Some((previous, added));
-        }
         self.rebuild_clearing_layer();
         true
     }
@@ -300,8 +292,6 @@ impl Navigation {
             base: self.base.clone(),
             revision: self.revision,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: self.chunks.clone(),
             connections: self.connections.clone(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -331,8 +321,6 @@ impl Navigation {
             ))),
             revision: self.revision,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: Default::default(),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -340,17 +328,6 @@ impl Navigation {
             expansions: self.expansions.clone(),
         }
     }
-    pub(crate) fn with_prospective_obstacle(&self, shape: Obstacle) -> Navigation {
-        self.variant(
-            self.obstacles
-                .iter()
-                .chain(&self.clearing)
-                .copied()
-                .chain([shape])
-                .collect(),
-        )
-    }
-
     fn rebuild_clearing_layer(&mut self) {
         self.clearing_layer = (!self.clearing.is_empty()).then(|| {
             let obstacles = self
@@ -395,21 +372,9 @@ impl Navigation {
     pub(crate) fn clearance_identity(&self) -> u64 {
         self.clearance
     }
-    /// Request IDs belong to one scheduler even when its geometry changes.
-    pub(crate) fn instance_identity(&self) -> u64 {
-        self.instance
-    }
-    /// Added shapes for a prospective route, which treats clearing footprints as solid.
-    pub(crate) fn prospective_obstacles_added_since(&self, clearance: u64) -> Option<&[Obstacle]> {
-        self.prospective_addition
-            .as_ref()
-            .filter(|(previous, _)| *previous == clearance)
-            .map(|(_, added)| added.as_slice())
-    }
     fn invalidate_clearance(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.clearance = next_clearance();
-        self.prospective_addition = None;
     }
     pub fn point_clear(&self, p: Vec2) -> bool {
         p.is_finite()

@@ -121,8 +121,6 @@ impl Navigation {
             base: None,
             revision: self.revision,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: Arc::new(Mutex::new(HashMap::default())),
             connections: Default::default(),
             scheduler: Mutex::new(Scheduler::default()),
@@ -359,30 +357,6 @@ impl Navigation {
             }
         }
         RouteOutcome::Unreachable
-    }
-    async fn async_delivery_route(&self, start: Vec2, goal: RouteGoal) -> RouteOutcome {
-        let costs = RouteCosts::physical();
-        let RouteGoal::Interaction(destination) = goal else {
-            return self.async_solve(start, goal, costs).await;
-        };
-        let mut shortest = None::<Route>;
-        for dropoff in destination.candidates(start) {
-            WorkUnit::new().await;
-            // Candidates are ordered by straight-line distance, a lower bound for detours.
-            if shortest
-                .as_ref()
-                .is_some_and(|route| start.distance(dropoff) >= route.cost)
-            {
-                break;
-            }
-            if let RouteOutcome::Found(route) =
-                self.async_route_search(start, dropoff, costs, false).await
-                && shortest.as_ref().is_none_or(|best| route.cost < best.cost)
-            {
-                shortest = Some(route);
-            }
-        }
-        shortest.map_or(RouteOutcome::Unreachable, RouteOutcome::Found)
     }
 
     async fn async_connectivity(&self, start: Vec2, goal: RouteGoal) -> RouteOutcome {
@@ -775,7 +749,6 @@ enum SearchKind {
     Movement,
     Connectivity,
     PhysicalTravelEstimate,
-    ProspectiveDelivery(Obstacle),
     Construction(Arc<AccessCheck>, AccessPart),
 }
 
@@ -783,7 +756,7 @@ impl SearchKind {
     fn purpose(&self) -> RequestPurpose {
         match self {
             Self::Movement { .. } => RequestPurpose::Movement,
-            Self::Connectivity | Self::ProspectiveDelivery(_) => RequestPurpose::Connectivity,
+            Self::Connectivity => RequestPurpose::Connectivity,
             Self::PhysicalTravelEstimate => RequestPurpose::PhysicalRoute,
             Self::Construction(..) => RequestPurpose::Construction,
         }
@@ -907,26 +880,6 @@ impl Navigation {
             .lock()
             .expect("navigation scheduler poisoned");
         scheduler.request(self.revision, start, goal, SearchKind::Movement, priority)
-    }
-
-    /// Refine a delivery path after hypothetical completion on the background budget.
-    pub(crate) fn request_delivery_route(
-        &self,
-        start: Vec2,
-        goal: RouteGoal,
-        footprint: Obstacle,
-    ) -> RouteRequestId {
-        self.request_background_route(start, goal, SearchKind::ProspectiveDelivery(footprint))
-    }
-
-    fn request_background_route(
-        &self,
-        start: Vec2,
-        goal: RouteGoal,
-        kind: SearchKind,
-    ) -> RouteRequestId {
-        let mut scheduler = self.scheduler.lock().unwrap();
-        scheduler.request(self.revision, start, goal, kind, RoutePriority::Routine)
     }
 
     /// A committed route with diagnostic ownership and explicit cancellation by its caller.
@@ -1131,9 +1084,6 @@ impl Navigation {
                 let snapshot = match request.kind {
                     // Hypothetical construction geometry derives from the main hierarchy.
                     SearchKind::Construction(..) => Arc::new(self.shared_snapshot()),
-                    SearchKind::ProspectiveDelivery(footprint) => {
-                        Arc::new(self.with_prospective_obstacle(footprint))
-                    }
                     _ => self.request_geometry(request.start),
                 };
                 let (start, goal) = (request.start, request.goal);
@@ -1157,9 +1107,6 @@ impl Navigation {
                             snapshot
                                 .async_solve(start, goal, RouteCosts::physical())
                                 .await
-                        }
-                        SearchKind::ProspectiveDelivery(_) => {
-                            snapshot.async_delivery_route(start, goal).await
                         }
                         SearchKind::Construction(check, AccessPart::Passages) => {
                             snapshot.async_passages(&check).await
@@ -1448,39 +1395,19 @@ impl Navigation {
             return;
         }
 
-        let (previous, bounds) = (self.clearance, (self.min, self.max));
-        let added = self.added_prospective_obstacles(&obstacles, &clearing);
         self.clearing = clearing;
         self.invalidate_clearance();
         if !self.refresh(grid, obstacles) {
             self.rebuild_clearing_layer();
         }
-        self.prospective_addition = added
-            .filter(|_| bounds == (self.min, self.max))
-            .map(|added| (previous, added));
     }
 
     pub fn refresh_clearing(&mut self, clearing: Vec<Obstacle>) {
         if self.clearing != clearing {
-            let previous = self.clearance;
-            let added = self.added_prospective_obstacles(&self.obstacles, &clearing);
             self.clearing = clearing;
             self.invalidate_clearance();
-            self.prospective_addition = added.map(|added| (previous, added));
             self.rebuild_clearing_layer();
         }
-    }
-
-    fn added_prospective_obstacles(
-        &self,
-        obstacles: &[Obstacle],
-        clearing: &[Obstacle],
-    ) -> Option<Vec<Obstacle>> {
-        let (removed, added) = super::obstacle_changes(
-            self.obstacles.iter().chain(&self.clearing),
-            obstacles.iter().chain(clearing),
-        );
-        removed.is_empty().then_some(added)
     }
 
     /// The shared clearing layer, when the start lies outside every clearing footprint.

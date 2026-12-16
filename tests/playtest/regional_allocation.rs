@@ -194,6 +194,9 @@ impl SpareGatherFixture {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.logistics.material_work_ticks = 12;
         tuning.logistics.hauler_carry_capacity = tuning.logistics.worker_carry_capacity;
+        // These cases are about gathering, not about where a facility pays.
+        tuning.construction.production_facility_cost = 60;
+        tuning.production.facility_margin = f32::MAX;
         let owner = common::spawn_swarm_at(&mut app, center - Vec2::Y * 200.0);
         app.world_mut().entity_mut(owner).insert(swarm);
         let deposit = common::spawn_deposit(

@@ -16,7 +16,7 @@ mod consts;
 mod debug;
 mod elimination;
 mod engagement;
-mod expansion_supply;
+mod expansion;
 mod filament;
 mod filament_planning;
 mod gather;
@@ -222,7 +222,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<HeldGround>(world);
     reset_resource::<Objectives>(world);
     reset_resource::<GrowingCells>(world);
-    reset_resource::<expansion_supply::ExpansionHistory>(world);
+    reset_resource::<expansion::ExpansionHistory>(world);
     reset_resource::<FacilityClaimTimes>(world);
     reset_resource::<construction_access::CancelledSites>(world);
     allocation::reset_session(world);

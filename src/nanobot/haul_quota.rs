@@ -66,6 +66,17 @@ impl HaulQuotas {
             .iter()
             .filter_map(|(swarm, window)| Some((*swarm, window.economy?)))
     }
+
+    /// Count the windows in which income exceeds Spending Capacity afresh, as
+    /// after the swarm planned a facility for that excess.
+    pub(crate) fn restart_capacity_windows(&mut self, swarm: SwarmId) {
+        if let Some(window) = self.swarms.get_mut(&swarm) {
+            window.windows_over_capacity = 0;
+            if let Some(economy) = window.economy.as_mut() {
+                economy.windows_over_capacity = 0;
+            }
+        }
+    }
 }
 
 /// A swarm's ledger counters at one moment.
@@ -170,6 +181,34 @@ pub fn hauler_demand(
         .max(0.0) as u32
 }
 
+/// What is known of the route a Hauler takes from a Source Stockpile to a
+/// terminal.
+pub(super) enum RouteLength {
+    Known(f32),
+    /// The route is still being searched; the straight way is the least it is.
+    Pending(f32),
+    Unreachable,
+}
+
+pub(super) fn route_status(
+    navigation: Option<&Navigation>,
+    source: &Transform,
+    terminal: &Transform,
+) -> RouteLength {
+    let goal = InteractionRegion::structure(terminal);
+    let dropoff = goal.approach(source.translation.truncate());
+    let pickup = InteractionRegion::structure(source).approach(dropoff);
+    let straight = pickup.distance(dropoff);
+    let Some(navigation) = navigation else {
+        return RouteLength::Known(straight);
+    };
+    match navigation.query_physical_route(pickup, goal) {
+        PhysicalRouteStatus::Found { distance, .. } => RouteLength::Known(distance),
+        PhysicalRouteStatus::Pending => RouteLength::Pending(straight),
+        PhysicalRouteStatus::Unreachable => RouteLength::Unreachable,
+    }
+}
+
 /// The length of the route a Hauler takes from `source` to `terminal`; `None`
 /// when there is none. A route not yet known counts as the straight way.
 fn route_length(
@@ -177,17 +216,9 @@ fn route_length(
     source: &Transform,
     terminal: &Transform,
 ) -> Option<f32> {
-    let goal = InteractionRegion::structure(terminal);
-    let dropoff = goal.approach(source.translation.truncate());
-    let pickup = InteractionRegion::structure(source).approach(dropoff);
-    let straight = pickup.distance(dropoff);
-    let Some(navigation) = navigation else {
-        return Some(straight);
-    };
-    match navigation.query_physical_route(pickup, goal) {
-        PhysicalRouteStatus::Found { distance, .. } => Some(distance),
-        PhysicalRouteStatus::Pending => Some(straight),
-        PhysicalRouteStatus::Unreachable => None,
+    match route_status(navigation, source, terminal) {
+        RouteLength::Known(length) | RouteLength::Pending(length) => Some(length),
+        RouteLength::Unreachable => None,
     }
 }
 
@@ -222,7 +253,7 @@ fn flows(
         .collect()
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn haul_quota_system(
     tuning: Res<Tuning>,
     territory: Res<TerritorySnapshot>,

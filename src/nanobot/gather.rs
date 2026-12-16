@@ -1517,7 +1517,7 @@ pub fn worker_gather_delivery_system(
         Without<PlannedStructure>,
     >,
     mut sites: PlannedSites,
-    mut expansion: Option<ResMut<super::expansion_supply::ExpansionHistory>>,
+    mut expansion: Option<ResMut<super::expansion::ExpansionHistory>>,
     swarms: Query<&SwarmId, With<Swarm>>,
 ) {
     for (entity, transform, mut load, returning, mut reservation, swarm_member, nanobot_type) in

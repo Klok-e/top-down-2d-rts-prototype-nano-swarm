@@ -462,6 +462,45 @@ pub(crate) fn find_build_zone_placement_until(
     find_dense_build_zone_placement(build_cells, obstacles, half_extent, kind_seed, &mut accepts)
 }
 
+/// Visit the footprint-valid sites for a structure of `half_extent` inside
+/// `build_cells` nearest `origin` first, on the dense lattice of one cell's
+/// width, ties by lower row and then lower column, and return the first one
+/// `accepts` takes. `accepts` answers `None` to end the search without a site.
+pub(crate) fn find_nearest_build_zone_placement_until(
+    build_cells: &[IVec2],
+    obstacles: &[Obstacle],
+    half_extent: f32,
+    origin: Vec2,
+    mut accepts: impl FnMut(Vec2) -> Option<bool>,
+) -> Option<(IVec2, Vec2)> {
+    let side = dense_build_zone_side();
+    let mut sites = Vec::with_capacity(build_cells.len() * (side * side) as usize);
+    for &cell in build_cells {
+        let center = crate::ai::get_world_from_zone(cell);
+        for index in 0..side * side {
+            let pos = dense_build_zone_position(center, side, index);
+            if world_to_cell(pos) == cell {
+                sites.push((origin.distance_squared(pos), cell, pos));
+            }
+        }
+    }
+    sites.sort_unstable_by(|(a, cell_a, pos_a), (b, cell_b, pos_b)| {
+        a.total_cmp(b)
+            .then_with(|| (cell_a.y, cell_a.x).cmp(&(cell_b.y, cell_b.x)))
+            .then_with(|| pos_a.y.total_cmp(&pos_b.y))
+            .then_with(|| pos_a.x.total_cmp(&pos_b.x))
+    });
+    for (_, cell, pos) in sites {
+        if footprint_inside_zone(pos, half_extent, build_cells)
+            && !overlaps_any_obstacle(pos, half_extent, BUILDING_FOOTPRINT_PADDING, obstacles)
+            && accepts(pos)?
+        {
+            return Some((cell, pos));
+        }
+    }
+    None
+}
+
 /// Footprint-valid sites for a one-cell support structure inside a set of
 /// claim cells, such as a facility's Build cells for its Sink. It depends only on the cells and obstacles it was
 /// built from, so callers may keep it until either differs by value.

@@ -10,7 +10,7 @@
         gather_rate_fallback: 0.3,
         backlog_horizon_seconds: 60.0,
         backlog_travel_seconds: 2.0,
-        saturation_seconds: 60.0,
+        facility_margin: 1.0,
     ),
     construction: (
         work_ticks: 300,
