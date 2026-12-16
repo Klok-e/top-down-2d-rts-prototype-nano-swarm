@@ -156,7 +156,7 @@ A handoff for runtime/player-facing fixes must state the playtest coverage by fi
 
 Use `tests/playtest/*.rs` for flows that combine app wiring and player actions. Examples:
 
-- Select an intent layer, paint/erase, and assert the intended layer changed.
+- Left- and right-click a cell to claim and release it, and assert the Claim Grid changed.
 - Press camera controls, advance frames, and assert camera state changed.
 - Click UI controls by setting `Interaction::Pressed`, advance frames, and assert resources/components changed.
 - Run a near-runtime plugin stack long enough to catch missing startup resources or ordering failures.

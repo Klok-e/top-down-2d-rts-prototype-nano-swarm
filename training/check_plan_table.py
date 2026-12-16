@@ -12,11 +12,11 @@ import time
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
-from plans import BUILD, CELLS, DEFEND, GATHER, PLANS, SIDE, decode, edge_neighbours
+from plans import CELLS, PLANS, SIDE, decode, edge_neighbours
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
-          "OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor", "OwnHeld", "HostileHeld", "OwnCutOff"]
+          "OwnClaim", "OwnHeld", "HostileHeld", "OwnCutOff"]
 HOME, LINK, HOME_DEPOSIT, FLANK = (2, 2), (1, 2), (1, 1), (3, 2)
 STARTING_CELLS = {HOME, LINK, HOME_DEPOSIT}
 ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
@@ -197,7 +197,7 @@ def check_claim():
 
 class Board:
     """An observation built plane by plane, in board coordinates, as a match starts: each swarm holds its home cell,
-    its link cell and its home deposit's cell, and paints as the game's start does."""
+    its link cell and its home deposit's cell, and claims as the game's start does."""
 
     def __init__(self):
         self.raw = np.zeros(len(PLANES) * CELLS + 3, np.uint8)
@@ -212,10 +212,7 @@ class Board:
         for cell in ((2, 12), (12, 2), (26, 16)):
             self.mark("Deposit", cell)
         for cell in (HOME, LINK, HOME_DEPOSIT, FLANK):
-            self.mark("OwnDefend", cell)
-        for cell in (HOME, FLANK):
-            self.mark("OwnBuild", cell)
-        self.mark("OwnGather", HOME_DEPOSIT)
+            self.mark("OwnClaim", cell)
         for cell in STARTING_CELLS:
             self.mark("OwnHeld", cell)
         for cell in (ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT):
@@ -236,9 +233,7 @@ class Board:
 
     def apply(self, edits):
         for edit in edits:
-            kind, index = divmod(edit, CELLS)
-            plane = self.plane(("OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor")[kind])
-            plane[divmod(index, SIDE)] ^= 255
+            self.plane("OwnClaim")[divmod(edit, SIDE)] ^= 255
 
     def settle(self, plan):
         """Let `plan` edit until it stops, returning every edit it made."""
@@ -247,14 +242,14 @@ class Board:
             edits = plan.choose(self.raw[None])[0]
             if not edits:
                 return made
-            assert len(edits) <= 4, "a plan paints at a player's pace"
+            assert len(edits) <= 4, "a plan claims at a player's pace"
             made += edits
             self.apply(edits)
         raise AssertionError("the plan never stops editing")
 
 
-def painted(board, kind):
-    return {tuple(map(int, cell)) for cell in zip(*np.nonzero(board.plane(("OwnGather", "OwnBuild", "OwnDefend")[kind])))}
+def claimed(board):
+    return {tuple(map(int, cell)) for cell in zip(*np.nonzero(board.plane("OwnClaim")))}
 
 
 def is_line(cells, start, end):
@@ -270,14 +265,14 @@ def check_decoding():
     assert view.neutral_deposits == ((2, 12), (12, 2), (26, 16))
     assert {tuple(map(int, c)) for c in zip(*np.nonzero(view.own_ground))} == STARTING_CELLS
     assert view.live_ground.sum() == 3 and view.enemy_ground.sum() == 3 and view.enemy_ground[ENEMY_LINK]
-    # Held ground cut off from the Root is still held, but not live.
+    # Held ground that is cut off is still held, but not live.
     board.mark("OwnHeld", (1, 3))
     board.mark("OwnCutOff", (1, 3))
     view = board.view()
     assert view.own_ground[1, 3] and not view.live_ground[1, 3] and view.live_ground[LINK]
     assert not view.enemy_ground[1, 3]
-    # Painted ground the swarm does not hold is no ground; the cells it starts holding stay its home cells.
-    assert view.paint[DEFEND][FLANK] and not view.own_ground[FLANK] and FLANK not in view.home_cells
+    # A claim on ground the swarm does not hold is no ground; the cells it starts holding stay its home cells.
+    assert view.claimed[FLANK] and not view.own_ground[FLANK] and FLANK not in view.home_cells
     # With both cells beside home and deposit held, or neither, both are home cells.
     board.mark("OwnHeld", (2, 1))
     assert set(board.view().home_cells) == STARTING_CELLS | {(2, 1)}
@@ -290,30 +285,25 @@ def check_plans():
     board = Board()
     assert board.settle(PLANS["idle"](PLANES)) == []
 
-    # Every other plan keeps its starting cells claimed, building on them and gathering on its home deposit, and
-    # paints them again when that paint is gone.
+    # Every other plan keeps its starting cells claimed, and claims them again when the claims are gone.
     for name in ("turtle", "expand", "lance", "front", "cutter"):
         board = Board()
-        for kind in ("OwnGather", "OwnBuild", "OwnDefend"):
-            board.set(kind, np.zeros((SIDE, SIDE), bool))
+        board.set("OwnClaim", np.zeros((SIDE, SIDE), bool))
         board.settle(PLANS[name](PLANES))
-        assert STARTING_CELLS <= painted(board, DEFEND), name
-        assert painted(board, BUILD) == STARTING_CELLS, name
-        assert HOME_DEPOSIT in painted(board, GATHER), name
+        assert STARTING_CELLS <= claimed(board), name
 
     board = Board()
     edits = board.settle(PLANS["turtle"](PLANES))
     block = {(r, c) for r in (1, 2, 3) for c in (1, 2, 3)}
-    assert painted(board, DEFEND) == block and painted(board, GATHER) == {HOME_DEPOSIT}
-    assert painted(board, BUILD) == STARTING_CELLS | {FLANK}, "nothing is erased"
-    assert len(edits) == len(set(edits)) == 5 + 2
+    assert claimed(board) == block
+    assert len(edits) == len(set(edits)) == 5
 
     board = Board()
     lance = PLANS["lance"](PLANES)
     board.settle(lance)
     line = lance.claims(board.view())
     assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49
-    assert painted(board, DEFEND) == set(line) | STARTING_CELLS | {FLANK}
+    assert claimed(board) == set(line) | STARTING_CELLS | {FLANK}
 
     # A rock-filled cell is avoided when open ground costs no more steps.
     board = Board()
@@ -321,7 +311,7 @@ def check_plans():
     line = lance.claims(board.view())
     assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49 and (3, 2) not in line
 
-    # Unpaintable cells are never claimed.
+    # Unclaimable cells are never claimed.
     board = Board()
     board.plane("Reachable")[10, :28] = 0
     line = lance.claims(board.view())
@@ -333,7 +323,7 @@ def check_plans():
     spine = lance.claims(board.view())
     wide = {(r + dr, c + dc) for r, c in spine for dr in (-1, 0, 1) for dc in (-1, 0, 1)
             if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE}
-    assert painted(board, DEFEND) == wide | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
+    assert claimed(board) == wide | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
 
     # Expand: a one-cell-wide line to the nearest neutral deposit, then from there to the next once it holds the
     # first, then from the nearest of home and both deposits to the enemy home.
@@ -345,16 +335,14 @@ def check_plans():
     target = first[-1]
     other = ({(2, 12), (12, 2)} - {target}).pop()
     assert target in ((2, 12), (12, 2)) and is_line(first, HOME, target) and len(first) == distance(HOME, target) + 1
-    assert painted(board, DEFEND) == set(first) | STARTING_CELLS | {FLANK}
-    assert painted(board, GATHER) == {HOME_DEPOSIT, target}
+    assert claimed(board) == set(first) | STARTING_CELLS | {FLANK}
     board.mark("OwnHeld", target)
     board.settle(expand)
     claims = expand.claims(board.view())
     second = claims[len(first):]
     assert claims[:len(first)] == first and is_line(second, target, other), second
     assert len(second) == distance(target, other) + 1
-    assert painted(board, DEFEND) == set(claims) | STARTING_CELLS | {FLANK}
-    assert painted(board, GATHER) == {HOME_DEPOSIT, target, other}
+    assert claimed(board) == set(claims) | STARTING_CELLS | {FLANK}
     # Held ground that is cut off still counts as held.
     board.mark("OwnHeld", other)
     board.mark("OwnCutOff", other)
@@ -362,7 +350,7 @@ def check_plans():
     third = expand.claims(board.view())[len(claims):]
     assert is_line(third, (2, 12), ENEMY_HOME) and len(third) == distance((2, 12), ENEMY_HOME) + 1, \
         "the line to the enemy home starts at the deposit nearest it, ties by lower row"
-    assert ENEMY_HOME in painted(board, DEFEND)
+    assert ENEMY_HOME in claimed(board)
 
     # Cutter claims exactly the enemy Held Cells beside its live ground that at most two enemy Held Cells border.
     board = Board()

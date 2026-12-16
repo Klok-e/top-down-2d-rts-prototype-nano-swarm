@@ -120,6 +120,14 @@ impl StrategicController {
         }
     }
 
+    /// The scripted plan in control, if any.
+    pub fn plan(&self) -> Option<Plan> {
+        match &self.kind {
+            ControllerKind::Scripted(plan) => Some(*plan),
+            _ => None,
+        }
+    }
+
     /// Whether a driver outside the game chooses this swarm's edits.
     pub fn is_outside(&self) -> bool {
         matches!(self.kind, ControllerKind::Outside)

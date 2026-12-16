@@ -2,7 +2,7 @@
 
 The game must leave that swarm to an outside driver, as `--outside-opponent` does for a Standard
 match's Opponent Swarm. Each time the swarm decides, the driver reads the observation a trained
-model would read, lets the plan choose its edits from it as in the plan table, and paints them for
+model would read, lets the plan choose its edits from it as in the plan table, and claims them for
 the swarm: one decision every 30 simulated ticks, at most four edits each. It plays every match
 the game starts, and ends when the game closes.
 """
@@ -16,12 +16,11 @@ import time
 
 import numpy as np
 
-from plans import CELLS, PLANS, SIDE, decode
+from plans import PLANS, SIDE, decode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import nano_swarm_control  # noqa: E402
 
-INTENTS = ("gather", "build", "defend", "corridor")
 # Ticks to wait for the next decision when none is new, and after acting on one.
 POLL_TICKS, AFTER_DECISION_TICKS = 5, 20
 REQUEST_TIMEOUT = 60.0
@@ -37,7 +36,7 @@ class GameBusy(Exception):
 
 @dataclass(frozen=True)
 class Board:
-    """Maps the observation's board indices to Intent Grid cells, as `observation.get` describes them."""
+    """Maps the observation's board indices to Claim Grid cells, as `observation.get` describes them."""
 
     first_cell: tuple
     step: int
@@ -51,19 +50,16 @@ class Board:
 @dataclass(frozen=True)
 class Edit:
     action: str
-    intent: str
     cell: tuple
 
 
 def edits_for(plan, raw, planes, board):
-    """The paint and erase edits `plan` makes for one observation, as Intent Grid cells."""
+    """The claim and release edits `plan` makes for one observation, as Claim Grid cells."""
     view = decode(raw, planes)
-    out = []
-    for action in plan.edits(view):
-        kind, index = divmod(action, CELLS)
-        painted = view.paint[kind][divmod(index, SIDE)]
-        out.append(Edit("erase" if painted else "paint", INTENTS[kind], board.cell(index)))
-    return out
+    return [
+        Edit("release" if view.claimed[divmod(index, SIDE)] else "claim", board.cell(index))
+        for index in plan.edits(view)
+    ]
 
 
 def served(result):
@@ -114,9 +110,8 @@ class Driver:
         self.tick = result["tick"]
         raw, planes, board = served(result)
         for edit in edits_for(self.plan, raw, planes, board):
-            params = {"action": edit.action, "intent": edit.intent, "x": edit.cell[0], "y": edit.cell[1],
-                      "swarm": self.swarm}
-            response = self.request("map.apply", params)
+            params = {"x": edit.cell[0], "y": edit.cell[1], "swarm": self.swarm}
+            response = self.request(edit.action, params)
             if not response["ok"]:
                 self.log(f"tick {self.tick}: {edit} refused: {response['error']['code']}")
         self.wait(AFTER_DECISION_TICKS)

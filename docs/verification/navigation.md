@@ -4,7 +4,7 @@
 
 | Symptom | Where to check |
 | --- | --- |
-| A bot clips a wall or deposit, loses a valid route after an unrelated edit, or ignores an owned Corridor on its next trip | [Shared navigation playtests](../../tests/playtest/shared_navigation.rs) |
+| A bot clips a wall or deposit, loses a valid route after an unrelated edit, or crosses ground it should not | [Shared navigation playtests](../../tests/playtest/shared_navigation.rs) |
 | Route requests starve, use stale geometry, or consume too much work in one update | [Budget and scheduling](../../src/navigation/budget.rs) and [integration tests](../../tests/behavior/navigation_budget.rs) |
 | A Worker or Hauler enters a structure to perform work, drops cargo on a blocked route, or fails to resume after access reopens | [Exterior work flow](../../tests/playtest/exterior_work_flow.rs), [route recovery](../../tests/behavior/worker_route_recovery.rs), and [physical deliveries](../../tests/playtest/physical_logistics_flow.rs) |
 | Opposing traffic wedges in a passage or a queue at a work site stops making deliveries | [Local avoidance](../../tests/behavior/local_avoidance.rs), [single-file transit](../../tests/behavior/congestion.rs), and [sustained economy playtests](../../tests/playtest/congested_economy.rs) |
@@ -34,7 +34,7 @@ For each scene below, compare the `before`, `passing`, and final captures with t
 
 Check each `arrived` snapshot for receipts at the destination Production Facilities. At `activated`, the footprint is empty and the Source Stockpile is operational.
 
-For manual replay, set `NANO_SWARM_REPLAY_SCENE` to the scene name, `RUST_LOG` to `local_avoidance=info`, and `NANO_SWARM_REPLAY_TUNING` to a private copy of `config/balance.ron`. Launch `cargo run --example local_avoidance` with private configuration and runtime directories. Pass the matching control FIFO to the client to paint Corridor at `-3 -3` to start and at `-2 -3` after the `passing` log. [Client commands](../agents/agent-control.md#client)
+For manual replay, set `NANO_SWARM_REPLAY_SCENE` to the scene name, `RUST_LOG` to `local_avoidance=info`, and `NANO_SWARM_REPLAY_TUNING` to a private copy of `config/balance.ron`. Launch `cargo run --example local_avoidance` with private configuration and runtime directories. Pass the matching control FIFO to the client to claim `-3 -3` for swarm 0 to start and `-2 -3` after the `passing` log. [Client commands](../agents/agent-control.md#client)
 
 ## Compare crowded delivery across revisions
 

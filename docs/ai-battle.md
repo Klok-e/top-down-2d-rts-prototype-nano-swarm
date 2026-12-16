@@ -1,6 +1,6 @@
 # AI Battle
 
-Select **AI Battle** in the scenario menu to watch two automatically controlled swarms. Each swarm starts with the same Strategic Controller and owns its own intent layer, so painting and erasing are disabled. Camera controls, state inspection, screenshots, menu controls, and clean shutdown remain available through the [agent control interface](agents/agent-control.md).
+Select **AI Battle** in the scenario menu to watch two automatically controlled swarms. Each swarm starts with the same Strategic Controller, the scripted Expand plan, and owns its own claims, so claiming and releasing are disabled. Camera controls, state inspection, screenshots, menu controls, and clean shutdown remain available through the [agent control interface](agents/agent-control.md).
 
 ## Run a battle
 
@@ -64,7 +64,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 
 | Field | Measurement |
 | --- | --- |
-| `owned_deposits` | Distinct Resource Deposits that yielded minerals to the swarm while covered by its Gather paint during the window. |
+| `owned_deposits` | Distinct Resource Deposits that yielded minerals to the swarm while on a cell it held during the window. |
 | `deposit_extraction` | JSON array of minerals actually extracted by the swarm from each deposit since battle start, including zeroes. Each entry contains the grid `cell`, deposit `owner` (`null` for neutral deposits), and `minerals_extracted`. |
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
@@ -99,7 +99,7 @@ See the [battle statistics reference](agents/agent-control.md#battle-statistics)
 | `production_facilities` | Count of standing, completed Production Facilities at sample time. |
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
-| `claimed_cells`, `pending_cells` | The swarm's claimed cells, its cells under Defend paint, at sample time, and how many of them it does not hold. |
+| `claimed_cells`, `pending_cells` | The swarm's claimed cells at sample time, and how many of them it does not hold. |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
 | `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
 | `garrison_defenders`, `reserve_defenders`, `gathered_defenders`, `wave_defenders` | The swarm's living Defenders posted to Garrisons, in its Reserve, of the Reserve gathered in the Muster Cell, and out in a Wave, returning ones included, at sample time. |

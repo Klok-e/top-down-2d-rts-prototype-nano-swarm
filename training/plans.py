@@ -1,9 +1,9 @@
-"""Scripted plans: plain paint rules that play in place of a trained brain.
+"""Scripted plans: plain claim rules that play in place of a trained brain.
 
 A plan reads the observation a trained model reads and answers with the same
-paint and erase edits a player has. `decode` turns an observation into a
-`View`; the plan rules read only the `View`, so a change to what the
-observation shows changes `decode` alone.
+claim edits a player has. `src/brush_policy/plan.rs` plays Expand the same way.
+`decode` turns an observation into a `View`; the plan rules read only the
+`View`, so a change to what the observation shows changes `decode` alone.
 """
 
 from dataclasses import dataclass
@@ -13,9 +13,7 @@ import numpy as np
 
 SIDE = 29
 CELLS = SIDE * SIDE
-GATHER, BUILD, DEFEND = 0, 1, 2
-EDIT_PLANES = ("OwnGather", "OwnBuild", "OwnDefend", "OwnCorridor")
-# A player paints at a finite pace: a plan makes at most four edits per decision.
+# A player claims at a finite pace: a plan makes at most four edits per decision.
 EDITS_PER_DECISION = 4
 EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
 
@@ -24,9 +22,9 @@ EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
 class View:
     """What a plan knows of the board, in the acting swarm's board coordinates `(row, column)`."""
 
-    reachable: np.ndarray  # bool [SIDE, SIDE]: cells the write rules let the swarm paint
+    reachable: np.ndarray  # bool [SIDE, SIDE]: cells the write rules let the swarm claim
     open_ground: np.ndarray  # float [SIDE, SIDE]: share of each cell free of rock
-    paint: np.ndarray  # bool [kind, SIDE, SIDE]: the swarm's own paint, kinds in `EDIT_PLANES` order
+    claimed: np.ndarray  # bool [SIDE, SIDE]: the swarm's own claims
     own_ground: np.ndarray  # bool [SIDE, SIDE]: the swarm's Held Cells
     live_ground: np.ndarray  # bool [SIDE, SIDE]: the swarm's Held Cells that are not cut off
     enemy_ground: np.ndarray  # bool [SIDE, SIDE]: the enemy's Held Cells
@@ -63,7 +61,7 @@ def decode(raw, planes):
     return View(
         reachable=plane("Reachable") > 0,
         open_ground=plane("OpenGround") / 255,
-        paint=np.stack([plane(name) > 0 for name in EDIT_PLANES]),
+        claimed=plane("OwnClaim") > 0,
         own_ground=own_ground,
         live_ground=own_ground & (plane("OwnCutOff") == 0),
         enemy_ground=plane("HostileHeld") > 0,
@@ -84,13 +82,13 @@ def edge_neighbours(cell):
 
 
 class Paths:
-    """Cheapest four-connected paths over paintable cells, remembered per board."""
+    """Cheapest four-connected paths over claimable cells, remembered per board."""
 
     def __init__(self):
         self.memo = {}
 
     def costs(self, view, sources):
-        """Path cost from the nearest of `sources` to every paintable cell, and each cell's predecessor."""
+        """Path cost from the nearest of `sources` to every claimable cell, and each cell's predecessor."""
         key = (view.reachable.tobytes(), view.open_ground.tobytes(), tuple(sources))
         if key not in self.memo:
             self.memo[key] = self._search(view, sources)
@@ -133,10 +131,7 @@ def unique(cells):
 
 
 class Plan:
-    """A plan's rules: the cells it claims beside the cells it starts holding, which it keeps claimed.
-
-    Every plan but Idle also gathers on the deposits it claims and builds on the cells it starts holding.
-    """
+    """A plan's rules: the cells it claims beside the cells it starts holding, which it keeps claimed."""
 
     name = None
 
@@ -148,22 +143,15 @@ class Plan:
         raise NotImplementedError
 
     def wanted(self, view):
-        """The `(kind, cell)` paint the plan wants, most urgent first."""
-        claims = unique([*view.home_cells, *self.claims(view)])
-        deposits = set(view.deposits)
-        out = [(BUILD, cell) for cell in view.home_cells]
-        for cell in claims:
-            out.append((DEFEND, cell))
-            if cell in deposits:
-                out.append((GATHER, cell))
-        return out
+        """The cells the plan wants claimed, most urgent first."""
+        return unique([*view.home_cells, *self.claims(view)])
 
     def edits(self, view):
-        """Brush actions that paint the first wanted cells not yet painted."""
+        """Brush actions that claim the first wanted cells not yet claimed."""
         out = []
-        for kind, cell in unique(self.wanted(view)):
-            if inside(cell) and view.reachable[cell] and not view.paint[kind][cell]:
-                out.append(kind * CELLS + cell[0] * SIDE + cell[1])
+        for cell in self.wanted(view):
+            if inside(cell) and view.reachable[cell] and not view.claimed[cell]:
+                out.append(cell[0] * SIDE + cell[1])
                 if len(out) == EDITS_PER_DECISION:
                     break
         return out

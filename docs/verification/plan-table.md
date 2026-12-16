@@ -4,9 +4,9 @@ The plan table plays scripted plans against each other in the headless match wor
 
 ## Plans
 
-A plan is a set of plain paint rules in `training/plans.py`. It takes a trained model's place in `worker.play_matches`, reads the observation the model reads, and makes only the paint edits a player can make, at most four per decision. Plans add paint and never erase it.
+A plan is a set of plain claim rules in `training/plans.py`. It takes a trained model's place in `worker.play_matches`, reads the observation the model reads, and makes only the claim edits a player can make, at most four per decision. Plans add claims and never release them. `src/brush_policy/plan.rs` plays `expand` the same way inside the game, where it is the default Strategic Controller; the Python plans play through `--outside-opponent`.
 
-Every plan but Idle claims its home cells, the three cells it holds at the start of a match: its home cell, its home deposit's cell and the link cell between them. It paints Build on them and Gather on each Resource Deposit cell it claims. Since plans never erase, the paint a match starts with stays, the home flank cell's Build and Defend included.
+Every plan but Idle claims its home cells, the three cells it holds at the start of a match: its home cell, its home deposit's cell and the link cell between them. Since plans never release, the claims a match starts with stay, the home flank cell's included.
 
 | Plan | Claims |
 | --- | --- |
@@ -17,14 +17,14 @@ Every plan but Idle claims its home cells, the three cells it holds at the start
 | `front` | The `lance` line three cells wide. |
 | `cutter` | What `expand` claims, and every enemy Held Cell beside its live ground that at most two enemy Held Cells share an edge with. |
 
-A line is the cheapest four-connected path over cells the swarm may paint, where a cell costs more the more rock it holds.
+A line is the cheapest four-connected path over cells the swarm may claim, where a cell costs more the more rock it holds.
 
-A claim is Defend paint. `decode` reads the observation, by input name, into what the rules need:
+`decode` reads the observation, by input name, into what the rules need:
 
 | Rules read | From the planes |
 | --- | --- |
-| Where the swarm may paint, and how rocky each cell is | `Reachable`, `OpenGround` |
-| The swarm's own paint | `OwnGather`, `OwnBuild`, `OwnDefend`, `OwnCorridor` |
+| Where the swarm may claim, and how rocky each cell is | `Reachable`, `OpenGround` |
+| The swarm's own claims | `OwnClaim` |
 | The swarm's ground: its Held Cells | `OwnHeld` |
 | Its live ground: its Held Cells that are not cut off | `OwnHeld` without `OwnCutOff` |
 | The enemy's ground: its Held Cells, cut off or not | `HostileHeld` |

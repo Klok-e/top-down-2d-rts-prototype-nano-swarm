@@ -86,6 +86,8 @@ mod production_facility;
 mod production_facility_planned;
 #[path = "behavior/regional_allocation.rs"]
 mod regional_allocation;
+#[path = "behavior/scripted_opponent.rs"]
+mod scripted_opponent;
 #[path = "behavior/sink_placement.rs"]
 mod sink_placement;
 #[path = "behavior/sink_stockpile.rs"]
