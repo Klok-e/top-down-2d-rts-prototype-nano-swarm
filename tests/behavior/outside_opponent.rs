@@ -172,7 +172,7 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
     let (x, y) = (PLAYER_CELL.x, PLAYER_CELL.y);
     assert!(player.contains(&(x, y)));
 
-    // Painting over the player's paint adds the opponent's own and erasing removes only that.
+    // Claiming over the player's claim adds the opponent's own and releasing removes only that.
     let painted = apply(&mut app, &control, "claim", PLAYER_CELL, 1);
     assert_eq!(painted.result.unwrap()["changed"], true);
     let cell = app
@@ -222,7 +222,7 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
     assert_eq!(error_code(&off_map), "out_of_bounds");
     assert_eq!(claims(&app, SwarmId::PLAYER), player);
 
-    // Naming the player's swarm paints as the player does.
+    // Naming the player's swarm claims as the player does.
     let flank = IVec2::new(2, 0);
     let own = apply(&mut app, &control, "claim", flank, 0);
     assert_eq!(own.result.unwrap()["changed"], true);

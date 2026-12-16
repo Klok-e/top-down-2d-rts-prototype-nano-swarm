@@ -848,3 +848,30 @@ fn two_hauler_loads_wait_at_a_full_facility_and_drain_over_several_cycles() {
         "every carried mineral entered the hopper"
     );
 }
+
+#[test]
+fn an_idle_hauler_waits_at_its_stockpile_and_wanders_nowhere() {
+    let mut app = build_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let sink_pos = Vec2::new(900.0, 400.0);
+    let sink = common::spawn_sink_stockpile(&mut app, sink_pos, 0, 1000);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
+    let start = sink_pos + Vec2::new(-68.0, 0.0);
+    let hauler = common::spawn_hauler_at(&mut app, start);
+
+    for _ in 0..1800 {
+        app.update();
+    }
+
+    let at = app
+        .world()
+        .get::<Transform>(hauler)
+        .unwrap()
+        .translation
+        .truncate();
+    assert!(
+        at.distance(start) < 1.0,
+        "with nothing to haul the Hauler stays beside its Stockpile, not {at} from {start}"
+    );
+    assert!(app.world().get::<HaulerAssignment>(hauler).is_none());
+}
