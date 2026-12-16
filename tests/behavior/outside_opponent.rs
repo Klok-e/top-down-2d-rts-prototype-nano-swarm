@@ -320,7 +320,13 @@ fn the_outside_opponent_returns_with_standard_after_other_scenarios_ignore_it() 
         if scenario == Scenario::Standard {
             assert!(refused.ok && unserved.ok, "{scenario:?}");
         } else {
-            assert_eq!(error_code(&refused), "swarm_not_driven", "{scenario:?}");
+            // A spectator session refuses every edit; any other names the swarm.
+            let edit_error = if scenario == Scenario::AiBattle {
+                "spectator_only"
+            } else {
+                "swarm_not_driven"
+            };
+            assert_eq!(error_code(&refused), edit_error, "{scenario:?}");
             assert_eq!(error_code(&unserved), "swarm_not_driven", "{scenario:?}");
         }
     }

@@ -48,7 +48,7 @@ mkdir -p .tmp &&
 
 `--seeds` accepts seeds and inclusive ranges, such as `11,42` or `1-6`. Every run gets its own copy of the balance configuration as it was when the sweep started; `--tuning-file PATH` selects another one. `--policy PATH` gives both swarms that ONNX policy instead of the released one. `--output` must not exist yet. The script uses a release build and runs each battle simulation-only, with private runtime and configuration directories.
 
-The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Power Stations built, Filaments built, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
+The output directory holds `summary.csv` and `summary.md`, updated as runs finish, and a directory per run with its `stats.json`, `process.log`, and tuning copy. Each row has the termination reason, outcome, and each swarm's Swarm Elimination time, Filaments built, and Build Cost minerals spent. `stats.json` is the final `battle.stats` result with samples, hitches, and mineral starvation onsets collected throughout the run. A run that fails becomes a `failed` row with its error and log path; the remaining runs continue, and the script exits with status 1.
 
 ## Recorded results
 
@@ -76,7 +76,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `gathering_workers` | Workers travelling to, working at, or returning from a deposit, or holding gathered cargo, at sample time. Includes Spare Gathering. |
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
 | `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
-| `delivered_rate` | Minerals per second the swarm's Production Facilities and Power Stations consumed over that window. |
+| `delivered_rate` | Minerals per second the swarm's Production Facilities consumed over that window. |
 | `haul_rate` | Minerals consumed per busy-Hauler-second over that window. |
 | `haul_quota` | Haulers the swarm wants for `haul_target_flow` at `haul_rate`, limited by the growth guard; 0 before the first window. |
 | `haul_growing` | Whether the growth guard lets Hauler demand exceed the Haulers it counts as needed: those whose addition raised delivery, and every Hauler present when added Haulers failed in a window in which the swarm's Production Facilities lost a production cycle waiting for minerals in their hoppers and its stock ended above `reserve_target`. In each run of such windows, only the first failure is judged once more. False from any other failure of added Haulers to raise delivery on average until added Haulers raise it, a failure is judged once more, or `haul_growth_retry_ticks` pass without another failure. |
