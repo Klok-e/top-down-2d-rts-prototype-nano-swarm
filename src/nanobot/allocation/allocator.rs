@@ -250,7 +250,7 @@ impl CategoryEligibility {
 pub struct AllocationCandidate {
     pub entity_bits: u64,
     pub region: AllocationRegion,
-    /// Intent cell the bot stands in.
+    /// Claim cell the bot stands in.
     pub cell: IVec2,
     pub owner: Option<SwarmId>,
     pub eligibility: CategoryEligibility,

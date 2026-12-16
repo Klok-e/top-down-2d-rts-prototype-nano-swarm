@@ -43,17 +43,13 @@ use bevy::prelude::*;
 
 use crate::nanobot::InteractionRegion;
 
-use crate::intent::{IntentGrid, IntentKind};
-use crate::nanobot::autonomy::{Commitment, NanobotType, SoftWorkSlots, best_candidate};
-use crate::nanobot::components::SwarmMember;
+use crate::nanobot::autonomy::Commitment;
 // `StructureKind` is only used by the unit tests in this
 // module. Marked `allow(unused_imports)` so the lib build does
 // not warn; the tests do pick the import up via `use super::*`.
-use crate::ZONE_BLOCK_SIZE;
 #[allow(unused_imports)]
 use crate::nanobot::build::{Structure, StructureKind};
 use crate::nanobot::components::{DirectMovementComponent, Nanobot};
-use crate::nanobot::gather::world_to_cell;
 use crate::nanobot::{Filament, ProductionFacility};
 use crate::resources::{Stockpile, forget_held_minerals};
 
@@ -137,7 +133,7 @@ impl Structure {
 
     /// Whether this structure can currently perform its gameplay function.
     pub fn is_operational(&self) -> bool {
-        self.health >= SUPPORT_OPERATIONAL_HEALTH_THRESHOLD && !self.paint_suspended
+        self.health >= SUPPORT_OPERATIONAL_HEALTH_THRESHOLD && !self.suspended
     }
 
     /// Worker ticks its Maintenance takes: whole visits, enough to restore
@@ -238,112 +234,6 @@ pub fn structure_degradation_system(
             }
         }
     }
-}
-
-/// For each idle Worker with no in-flight build, repair, or
-/// maintenance work, pick a Build cell through the autonomy
-/// scorer and, if the cell contains a structure that needs
-/// maintenance, assign the worker to the nearest such
-/// structure. The (cell, Build) soft work slot is occupied so
-/// future assignees see the cell as busier.
-///
-/// The same Build soft work slot is reused for maintenance
-/// because the two are closely related: a build cell with no
-/// construction work is the natural place for upkeep. Workers
-/// doing build or repair in the same cell already release
-/// their slot, so the maintenance assignment can pick the cell
-/// back up. The capacity is shared, not duplicated.
-#[allow(clippy::type_complexity)]
-pub fn worker_maintenance_assignment_system(
-    tuning: Res<Tuning>,
-    mut commands: Commands,
-    grid: Res<IntentGrid>,
-    mut slots: ResMut<SoftWorkSlots>,
-    workers: Query<
-        (Entity, &Transform, &Commitment, &NanobotType, &SwarmMember),
-        (
-            With<Nanobot>,
-            Without<super::build::BuildAssignment>,
-            Without<super::build::BuildProgress>,
-            Without<MaintenanceAssignment>,
-            Without<MaintenanceProgress>,
-            Without<DirectMovementComponent>,
-        ),
-    >,
-    structures: Query<(Entity, &Transform, &Structure)>,
-) {
-    let slots_snapshot = slots.clone();
-    for (entity, transform, commitment, nanobot_type, swarm_member) in &workers {
-        if *nanobot_type != NanobotType::Worker {
-            continue;
-        }
-        if *commitment != Commitment::Idle {
-            continue;
-        }
-
-        let worker_pos = transform.translation.truncate();
-        let Some(candidate) = best_candidate(
-            &grid,
-            NanobotType::Worker,
-            *commitment,
-            worker_pos,
-            &slots_snapshot,
-            ZONE_BLOCK_SIZE,
-            &[IntentKind::Build],
-            swarm_member.0,
-        ) else {
-            continue;
-        };
-        if candidate.kind != IntentKind::Build {
-            continue;
-        }
-
-        // Find the nearest structure in the chosen cell that
-        // is asking for maintenance. If nothing in the cell
-        // needs maintenance, the worker stays idle -- the
-        // build assignment system will run next tick and may
-        // pick a build site or a damaged structure.
-        let Some((target_entity, _target_pos)) =
-            find_nearest_needy_structure(candidate.cell, worker_pos, &structures, &tuning)
-        else {
-            continue;
-        };
-
-        let Ok((_, target_transform, _)) = structures.get(target_entity) else {
-            continue;
-        };
-        slots.occupy(candidate.cell, IntentKind::Build);
-        commands.entity(entity).insert((
-            MaintenanceAssignment {
-                cell: candidate.cell,
-                target: target_entity,
-            },
-            InteractionRegion::structure(target_transform).movement_from(worker_pos),
-        ));
-    }
-}
-
-fn find_nearest_needy_structure(
-    cell: IVec2,
-    worker_pos: Vec2,
-    structures: &Query<(Entity, &Transform, &Structure)>,
-    tuning: &Tuning,
-) -> Option<(Entity, Vec2)> {
-    let mut best: Option<(f32, Entity, Vec2)> = None;
-    for (entity, transform, structure) in structures.iter() {
-        if world_to_cell(transform.translation.truncate()) != cell {
-            continue;
-        }
-        if !structure.needs_maintenance(tuning) {
-            continue;
-        }
-        let pos = transform.translation.truncate();
-        let d = worker_pos.distance(pos);
-        if best.is_none_or(|(bd, _, _)| d < bd) {
-            best = Some((d, entity, pos));
-        }
-    }
-    best.map(|(_, e, pos)| (e, pos))
 }
 
 /// Detect a worker that has arrived at its assigned maintenance
@@ -573,8 +463,7 @@ impl Plugin for MaintenancePlugin {
                 )
                     .chain()
                     .in_set(crate::nanobot::NanobotSimulationSet::Maintenance)
-                    .after(crate::nanobot::RegionalAllocationSet::Acquire)
-                    .after(super::build::worker_build_work_system),
+                    .after(crate::nanobot::RegionalAllocationSet::Acquire),
             );
     }
 }

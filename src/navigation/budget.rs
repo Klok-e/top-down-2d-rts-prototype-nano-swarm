@@ -361,8 +361,7 @@ impl Navigation {
         RouteOutcome::Unreachable
     }
     async fn async_delivery_route(&self, start: Vec2, goal: RouteGoal) -> RouteOutcome {
-        let paint = PaintCosts::default();
-        let costs = RouteCosts::physical(&paint);
+        let costs = RouteCosts::physical();
         let RouteGoal::Interaction(destination) = goal else {
             return self.async_solve(start, goal, costs).await;
         };
@@ -450,7 +449,6 @@ impl Navigation {
         start: Vec2,
         probes: impl IntoIterator<Item = impl Future<Output = Option<Vec2>>>,
     ) -> RouteOutcome {
-        let paint = PaintCosts::default();
         let mut probes = probes.into_iter();
         loop {
             WorkUnit::new().await;
@@ -461,7 +459,7 @@ impl Navigation {
                 continue;
             };
             if let result @ RouteOutcome::Found(_) = self
-                .async_route_search(start, endpoint, RouteCosts::physical(&paint), true)
+                .async_route_search(start, endpoint, RouteCosts::physical(), true)
                 .await
             {
                 return result;
@@ -480,28 +478,13 @@ impl Navigation {
         if !self.async_point_clear(start).await || !self.async_point_clear(end).await {
             return RouteOutcome::Unreachable;
         }
-        let RouteCosts {
-            paint: grid,
-            swarm,
-            hauler,
-            ..
-        } = route_costs;
-        let direct = if self.async_segment_clear(start, end).await {
-            let route = self.score_direct_route(start, end, route_costs).await;
-            if connectivity_only
-                || !route_costs.uses_corridors()
-                || start.distance_squared(end) < 0.0001
-            {
-                return RouteOutcome::Found(route);
-            }
-            Some(route)
-        } else {
-            None
-        };
+        if self.async_segment_clear(start, end).await {
+            return RouteOutcome::Found(self.score_direct_route(start, end, route_costs).await);
+        }
         let starts = self.async_connectors(start).await;
         let ends = self.async_connectors(end).await;
         if starts.is_empty() || ends.is_empty() {
-            return direct.map_or(RouteOutcome::Unreachable, RouteOutcome::Found);
+            return RouteOutcome::Unreachable;
         }
         let mut goals = HashSet::new();
         for &c in &ends {
@@ -512,17 +495,12 @@ impl Navigation {
         let mut open = BinaryHeap::new();
         let mut costs = HashMap::new();
         let mut previous = HashMap::new();
-        let scale = if hauler {
-            grid.corridor_cost_multiplier
-        } else {
-            1.0
-        };
         for &c in &starts {
             WorkUnit::new().await;
             if let Some(region) = self.async_region(c).await {
                 costs.insert(region, 0.0);
                 open.push(Visit {
-                    score: Self::center(region).distance(end) * scale,
+                    score: Self::center(region).distance(end),
                     cost: 0.0,
                     node: region,
                 });
@@ -554,7 +532,7 @@ impl Navigation {
             }
             if !reverse_connected {
                 let Some(reverse) = reverse_queue.pop_front() else {
-                    return direct.map_or(RouteOutcome::Unreachable, RouteOutcome::Found);
+                    return RouteOutcome::Unreachable;
                 };
                 self.expansions.coarse.fetch_add(1, AtomicOrdering::Relaxed);
                 if sources.contains(&reverse) {
@@ -569,16 +547,13 @@ impl Navigation {
                 }
             }
             let mut neighbors: HashMap<IVec2, f32> = HashMap::new();
-            for &(other, cell, next) in self.async_connections(node).await.iter() {
+            for &(other, _, _) in self.async_connections(node).await.iter() {
                 WorkUnit::new().await;
                 let distance = Self::center(node).distance(Self::center(other));
-                let weight = (Self::paint_multiplier(grid, swarm, hauler, cell)
-                    + Self::paint_multiplier(grid, swarm, hauler, next))
-                    * 0.5;
                 neighbors
                     .entry(other)
-                    .and_modify(|v| *v = v.min(distance * weight))
-                    .or_insert(distance * weight);
+                    .and_modify(|v| *v = v.min(distance))
+                    .or_insert(distance);
             }
             let mut neighbors: Vec<_> = neighbors.into_iter().collect();
             neighbors.sort_by_key(|(cell, _)| (cell.y, cell.x));
@@ -589,7 +564,7 @@ impl Navigation {
                     costs.insert(next, candidate);
                     previous.insert(next, node);
                     open.push(Visit {
-                        score: candidate + Self::center(next).distance(end) * scale,
+                        score: candidate + Self::center(next).distance(end),
                         cost: candidate,
                         node: next,
                     });
@@ -597,7 +572,7 @@ impl Navigation {
             }
         }
         let Some(mut node) = reached else {
-            return direct.map_or(RouteOutcome::Unreachable, RouteOutcome::Found);
+            return RouteOutcome::Unreachable;
         };
         let mut allowed = HashSet::from([node]);
         while let Some(&parent) = previous.get(&node) {
@@ -626,7 +601,7 @@ impl Navigation {
                 let cost = route_costs.segment_cost(start, Self::center(c)).await;
                 costs.insert(c, cost);
                 open.push(Visit {
-                    score: cost + Self::center(c).distance(end) * scale,
+                    score: cost + Self::center(c).distance(end),
                     cost,
                     node: c,
                 });
@@ -668,20 +643,15 @@ impl Navigation {
                     costs.insert(next, candidate);
                     previous.insert(next, node);
                     open.push(Visit {
-                        score: candidate + Self::center(next).distance(end) * scale,
+                        score: candidate + Self::center(next).distance(end),
                         cost: candidate,
                         node: next,
                     });
                 }
             }
         }
-        if let Some(route) = &direct
-            && route.cost <= best
-        {
-            return RouteOutcome::Found(route.clone());
-        }
         let Some(mut node) = finish else {
-            return direct.map_or(RouteOutcome::Unreachable, RouteOutcome::Found);
+            return RouteOutcome::Unreachable;
         };
         let mut waypoints = vec![end, Self::center(node)];
         while let Some(&parent) = previous.get(&node) {
@@ -724,7 +694,6 @@ pub(crate) enum MovementPlan {
 pub(crate) enum DirectRoutePolicy {
     Straight,
     NearbyBends,
-    CompareCorridors,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -798,13 +767,12 @@ struct Request {
     revision: u64,
     future: Option<Search>,
     traffic: Option<RouteTraffic>,
-    movement_paint: Option<Arc<PaintCosts>>,
     result: RouteStatus,
 }
 
 #[derive(Clone)]
 enum SearchKind {
-    Movement { swarm: SwarmId, hauler: bool },
+    Movement,
     Connectivity,
     PhysicalTravelEstimate,
     ProspectiveDelivery(Obstacle),
@@ -829,9 +797,6 @@ pub(super) struct Scheduler {
     work: NavigationWork,
     // Synchronous alternatives consume the allowance left after both lanes run.
     spare_movement: usize,
-    paint: Arc<PaintCosts>,
-    paint_revision: Option<u64>,
-    corridor_cost_multiplier: Option<f32>,
     access_cached: HashMap<AccessKey, (RouteRequestId, u64)>,
     connectivity_cached: HashMap<ConnectivityKey, (RouteRequestId, u64)>,
     physical_routes: HashMap<PhysicalRouteKey, (RouteRequestId, u64)>,
@@ -896,18 +861,6 @@ enum CacheEntry {
     Connectivity(ConnectivityKey),
     PhysicalRoute(PhysicalRouteKey),
 }
-#[derive(Default)]
-struct PaintCosts {
-    corridor_cost_multiplier: f32,
-    corridor_swarms: HashSet<SwarmId>,
-    cells: HashMap<IVec2, crate::intent::IntentCell>,
-}
-impl PaintCosts {
-    fn cell(&self, cell: IVec2) -> Option<&crate::intent::IntentCell> {
-        self.cells.get(&cell)
-    }
-}
-
 impl Scheduler {
     fn request(
         &mut self,
@@ -933,7 +886,6 @@ impl Scheduler {
                 revision,
                 future: None,
                 traffic: None,
-                movement_paint: None,
                 result: RouteStatus::Pending,
             },
         );
@@ -942,38 +894,19 @@ impl Scheduler {
 }
 
 impl Navigation {
-    pub fn set_corridor_cost_multiplier(&mut self, multiplier: f32) {
-        let mut scheduler = self
-            .scheduler
-            .lock()
-            .expect("navigation scheduler poisoned");
-        if scheduler.corridor_cost_multiplier == Some(multiplier) {
-            return;
-        }
-        scheduler.corridor_cost_multiplier = Some(multiplier);
-        scheduler.paint_revision = None;
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     pub fn request(
         &self,
         start: Vec2,
         goal: RouteGoal,
-        swarm: SwarmId,
-        hauler: bool,
+        _swarm: SwarmId,
+        _hauler: bool,
         priority: RoutePriority,
     ) -> RouteRequestId {
         let mut scheduler = self
             .scheduler
             .lock()
             .expect("navigation scheduler poisoned");
-        scheduler.request(
-            self.revision,
-            start,
-            goal,
-            SearchKind::Movement { swarm, hauler },
-            priority,
-        )
+        scheduler.request(self.revision, start, goal, SearchKind::Movement, priority)
     }
 
     /// Refine a delivery path after hypothetical completion on the background budget.
@@ -1010,11 +943,9 @@ impl Navigation {
     ) -> RouteRequestId {
         let id = self.request(start, goal, swarm, hauler, priority);
         let mut scheduler = self.scheduler.lock().unwrap();
-        let paint = scheduler.paint.clone();
         let request = scheduler.requests.get_mut(&id).unwrap();
         request.owner = Some(owner);
         request.traffic = traffic;
-        request.movement_paint = Some(paint);
         id
     }
     pub fn poll(&self, id: RouteRequestId) -> RouteStatus {
@@ -1058,31 +989,13 @@ impl Navigation {
 
     /// One unit resumes at most one graph edge, cell, or search iteration.
     /// Lazy hierarchy construction yields through this same allowance.
-    pub fn advance(&self, grid: &IntentGrid, budget: usize) -> NavigationWork {
+    pub fn advance(&self, _grid: &ClaimGrid, budget: usize) -> NavigationWork {
         let mut scheduler = self
             .scheduler
             .lock()
             .expect("navigation scheduler poisoned");
         scheduler.tick += 1;
         let tick = scheduler.tick;
-        if scheduler.paint_revision != Some(grid.revision()) {
-            scheduler.paint = Arc::new(PaintCosts {
-                corridor_cost_multiplier: scheduler.corridor_cost_multiplier.unwrap_or_else(|| {
-                    crate::tuning::Tuning::default()
-                        .logistics
-                        .corridor_cost_multiplier
-                }),
-                corridor_swarms: grid
-                    .iter_active_cells()
-                    .flat_map(|(_, cell)| cell.owners(IntentKind::Corridor))
-                    .collect(),
-                cells: grid
-                    .iter_active_cells()
-                    .map(|(p, c)| (p, c.clone()))
-                    .collect(),
-            });
-            scheduler.paint_revision = Some(grid.revision());
-        }
         let expiring = self.prune_stale(&mut scheduler, tick);
         let before = self.expansions.snapshot();
         let mut work = NavigationWork {
@@ -1215,11 +1128,6 @@ impl Navigation {
             };
             let request = scheduler.requests.get_mut(&id).unwrap();
             if request.future.is_none() {
-                let paint = request
-                    .movement_paint
-                    .as_ref()
-                    .unwrap_or(&scheduler.paint)
-                    .clone();
                 let snapshot = match request.kind {
                     // Hypothetical construction geometry derives from the main hierarchy.
                     SearchKind::Construction(..) => Arc::new(self.shared_snapshot()),
@@ -1233,15 +1141,12 @@ impl Navigation {
                 let kind = request.kind.clone();
                 request.future = Some(Box::pin(async move {
                     match kind {
-                        SearchKind::Movement { swarm, hauler } => {
+                        SearchKind::Movement => {
                             snapshot
                                 .async_solve(
                                     start,
                                     goal,
                                     RouteCosts {
-                                        paint: &paint,
-                                        swarm,
-                                        hauler,
                                         traffic: traffic.as_ref(),
                                     },
                                 )
@@ -1250,14 +1155,14 @@ impl Navigation {
                         SearchKind::Connectivity => snapshot.async_connectivity(start, goal).await,
                         SearchKind::PhysicalTravelEstimate => {
                             snapshot
-                                .async_solve(start, goal, RouteCosts::physical(&paint))
+                                .async_solve(start, goal, RouteCosts::physical())
                                 .await
                         }
                         SearchKind::ProspectiveDelivery(_) => {
                             snapshot.async_delivery_route(start, goal).await
                         }
                         SearchKind::Construction(check, AccessPart::Passages) => {
-                            snapshot.async_passages(&check, &paint).await
+                            snapshot.async_passages(&check).await
                         }
                         SearchKind::Construction(check, AccessPart::BuilderReach) => {
                             snapshot.async_builder_reach(&check).await
@@ -1296,29 +1201,16 @@ impl Navigation {
 
 #[derive(Clone, Copy)]
 struct RouteCosts<'a> {
-    paint: &'a PaintCosts,
-    swarm: SwarmId,
-    hauler: bool,
     traffic: Option<&'a RouteTraffic>,
 }
 
 impl<'a> RouteCosts<'a> {
-    fn physical(paint: &'a PaintCosts) -> Self {
-        Self {
-            paint,
-            swarm: SwarmId::PLAYER,
-            hauler: false,
-            traffic: None,
-        }
-    }
-
-    fn uses_corridors(self) -> bool {
-        self.hauler && self.paint.corridor_swarms.contains(&self.swarm)
+    fn physical() -> Self {
+        Self { traffic: None }
     }
 
     fn multiplier(self, cell: IVec2) -> f32 {
-        Navigation::paint_multiplier(self.paint, self.swarm, self.hauler, cell)
-            + self.traffic.map_or(0.0, |traffic| traffic.surcharge(cell))
+        1.0 + self.traffic.map_or(0.0, |traffic| traffic.surcharge(cell))
     }
 
     fn adjacent_cell_cost(self, from: IVec2, to: IVec2) -> f32 {
@@ -1329,7 +1221,7 @@ impl<'a> RouteCosts<'a> {
     }
 
     async fn segment_cost(self, start: Vec2, end: Vec2) -> f32 {
-        if self.traffic.is_none() && !self.uses_corridors() {
+        if self.traffic.is_none() {
             return start.distance(end);
         }
         let mut cost = 0.0;
@@ -1343,12 +1235,10 @@ impl<'a> RouteCosts<'a> {
 
 impl Navigation {
     /// Direct travel is available even when the tick's planning allowance is exhausted.
-    /// A Hauler with Corridor paint can still ask the planner to compare a longer path.
     pub(crate) fn direct_movement_route(
         &self,
         start: Vec2,
         end: Vec2,
-        swarm: SwarmId,
         hauler: bool,
         policy: DirectRoutePolicy,
         traffic: Option<&RouteTraffic>,
@@ -1366,17 +1256,7 @@ impl Navigation {
             return MovementPlan::Direct(straight());
         }
         let mut scheduler = self.scheduler.lock().unwrap();
-        let costs = RouteCosts {
-            paint: &scheduler.paint,
-            swarm,
-            hauler,
-            traffic,
-        };
-        if costs.uses_corridors() && matches!(policy, DirectRoutePolicy::CompareCorridors) {
-            return MovementPlan::Search {
-                clear_fallback: Some(end),
-            };
-        }
+        let costs = RouteCosts { traffic };
         let allowance = scheduler.spare_movement;
         if traffic.is_some() && allowance > 0 {
             let (result, used) = {
@@ -1401,7 +1281,7 @@ impl Navigation {
         let delta = end - start;
         if costs.traffic.is_none()
             || delta.length_squared() < 0.0001
-            || (!costs.uses_corridors() && best.cost <= delta.length() + 0.001)
+            || best.cost <= delta.length() + 0.001
         {
             return best;
         }
@@ -1426,20 +1306,6 @@ impl Navigation {
             }
         }
         best
-    }
-}
-
-impl Navigation {
-    fn paint_multiplier(grid: &PaintCosts, swarm: SwarmId, hauler: bool, cell: IVec2) -> f32 {
-        if hauler
-            && grid
-                .cell(world_to_cell(Self::center(cell)))
-                .is_some_and(|c| c.has_owned(IntentKind::Corridor, swarm))
-        {
-            grid.corridor_cost_multiplier
-        } else {
-            1.0
-        }
     }
 }
 
@@ -1538,44 +1404,12 @@ impl Navigation {
         &self,
         start: Vec2,
         goal: RouteGoal,
-        grid: &IntentGrid,
-        swarm: SwarmId,
-        hauler: bool,
+        _grid: &ClaimGrid,
+        _swarm: SwarmId,
+        _hauler: bool,
     ) -> RouteOutcome {
-        let paint = if hauler {
-            PaintCosts {
-                corridor_cost_multiplier: self
-                    .scheduler
-                    .lock()
-                    .unwrap()
-                    .corridor_cost_multiplier
-                    .unwrap_or_else(|| {
-                        crate::tuning::Tuning::default()
-                            .logistics
-                            .corridor_cost_multiplier
-                    }),
-                corridor_swarms: grid
-                    .iter_active_cells()
-                    .flat_map(|(_, cell)| cell.owners(IntentKind::Corridor))
-                    .collect(),
-                cells: grid
-                    .iter_active_cells()
-                    .map(|(p, c)| (p, c.clone()))
-                    .collect(),
-            }
-        } else {
-            PaintCosts::default()
-        };
-        let mut future = std::pin::pin!(self.async_solve(
-            start,
-            goal,
-            RouteCosts {
-                paint: &paint,
-                swarm,
-                hauler,
-                traffic: None
-            },
-        ));
+        let mut future =
+            std::pin::pin!(self.async_solve(start, goal, RouteCosts { traffic: None },));
         loop {
             if let (Poll::Ready(outcome), _) = poll_units(future.as_mut(), usize::MAX) {
                 return outcome;
@@ -1605,7 +1439,7 @@ impl Navigation {
     /// Adopt new clearing and geometry together, rebuilding the shared clearing layer once.
     pub(crate) fn refresh_with_clearing(
         &mut self,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         obstacles: Vec<Obstacle>,
         clearing: Vec<Obstacle>,
     ) {
@@ -2007,8 +1841,6 @@ impl Navigation {
         &self,
         a: crate::nanobot::InteractionRegion,
         b: crate::nanobot::InteractionRegion,
-        _paint: &PaintCosts,
-        _swarm: SwarmId,
     ) -> bool {
         for point in a.candidates(Vec2::ZERO) {
             WorkUnit::new().await;
@@ -2042,7 +1874,7 @@ impl Navigation {
         }
         RouteOutcome::Unreachable
     }
-    async fn async_passages(&self, check: &AccessCheck, paint: &PaintCosts) -> RouteOutcome {
+    async fn async_passages(&self, check: &AccessCheck) -> RouteOutcome {
         WorkUnit::new().await;
         let baseline = self.variant(check.baseline.clone());
         let completed = self.variant(check.completed.clone());
@@ -2057,14 +1889,8 @@ impl Navigation {
             let mut joined = false;
             for &representative in &representatives {
                 WorkUnit::new().await;
-                if baseline
-                    .async_connected(representative, endpoint, paint, check.swarm)
-                    .await
-                {
-                    if !completed
-                        .async_connected(representative, endpoint, paint, check.swarm)
-                        .await
-                    {
+                if baseline.async_connected(representative, endpoint).await {
+                    if !completed.async_connected(representative, endpoint).await {
                         return RouteOutcome::Unreachable;
                     }
                     joined = true;
@@ -2154,7 +1980,7 @@ mod tests {
     }
 
     #[test]
-    fn traffic_adds_to_corridor_cost_for_the_distance_inside_each_cell() {
+    fn traffic_adds_to_route_cost_for_the_distance_inside_each_cell() {
         use crate::navigation::TrafficSnapshot;
         let swarm = SwarmId::PLAYER;
         let owner = Entity::from_raw_u32(1).unwrap();
@@ -2189,17 +2015,7 @@ mod tests {
             |_, _| true,
         );
         let traffic = Arc::new(traffic).for_route(owner, swarm).unwrap();
-        let mut grid = IntentGrid::new(4, 4);
-        grid.paint(IVec2::ZERO, IntentKind::Corridor, swarm);
-        let paint = PaintCosts {
-            corridor_cost_multiplier: 0.60,
-            corridor_swarms: HashSet::from([swarm]),
-            cells: [(IVec2::ZERO, grid.cell(IVec2::ZERO).unwrap().clone())].into(),
-        };
         let costs = RouteCosts {
-            paint: &paint,
-            swarm,
-            hauler: true,
             traffic: Some(&traffic),
         };
         let score = poll_with_budget(
@@ -2208,7 +2024,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            (score - (12. * 0.65 + 28. * 0.75)).abs() < 0.0001,
+            (score - (12. * 1.05 + 28. * 1.15)).abs() < 0.0001,
             "{score}"
         );
     }
@@ -2216,7 +2032,7 @@ mod tests {
     #[test]
     fn busy_straight_route_stays_available_when_bends_enter_structure_clearing() {
         use crate::navigation::TrafficSnapshot;
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let mut navigation = Navigation::new(&grid, vec![]);
         let start = Vec2::new(180., 108.);
         let end = Vec2::new(830., 108.);
@@ -2238,7 +2054,6 @@ mod tests {
         let MovementPlan::Direct(open) = navigation.direct_movement_route(
             start,
             end,
-            swarm,
             false,
             DirectRoutePolicy::NearbyBends,
             Some(&traffic),
@@ -2263,7 +2078,6 @@ mod tests {
         let MovementPlan::Direct(route) = navigation.direct_movement_route(
             start,
             end,
-            swarm,
             false,
             DirectRoutePolicy::NearbyBends,
             Some(&traffic),
@@ -2278,7 +2092,7 @@ mod tests {
 
     #[test]
     fn clearance_identity_changes_exactly_when_clearance_inputs_change() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let rock = Obstacle::Circle {
             center: Vec2::new(100.0, 0.0),
             radius: 40.0,
@@ -2296,7 +2110,7 @@ mod tests {
         );
 
         // Each step: whether it changes bounds, obstacles or clearing.
-        type Change = fn(&mut Navigation, &IntentGrid, Obstacle, Obstacle);
+        type Change = fn(&mut Navigation, &ClaimGrid, Obstacle, Obstacle);
         let steps: [(&str, bool, Change); 8] = [
             ("same obstacles", false, |navigation, grid, rock, _| {
                 navigation.refresh(grid, vec![rock]);
@@ -2305,7 +2119,7 @@ mod tests {
                 navigation.refresh(grid, vec![rock, footprint]);
             }),
             ("larger bounds", true, |navigation, _, rock, footprint| {
-                navigation.refresh(&IntentGrid::new(10, 10), vec![rock, footprint]);
+                navigation.refresh(&ClaimGrid::new(10, 10), vec![rock, footprint]);
             }),
             ("same clearing", false, |navigation, _, _, _| {
                 navigation.refresh_clearing(Vec::new());
@@ -2318,7 +2132,7 @@ mod tests {
                 false,
                 |navigation, _, rock, footprint| {
                     navigation.refresh_with_clearing(
-                        &IntentGrid::new(10, 10),
+                        &ClaimGrid::new(10, 10),
                         vec![rock, footprint],
                         vec![footprint],
                     );
@@ -2329,14 +2143,14 @@ mod tests {
                 true,
                 |navigation, _, rock, footprint| {
                     navigation.refresh_with_clearing(
-                        &IntentGrid::new(10, 10),
+                        &ClaimGrid::new(10, 10),
                         vec![rock, footprint],
                         Vec::new(),
                     );
                 },
             ),
             ("fewer obstacles", true, |navigation, _, rock, _| {
-                navigation.refresh_with_clearing(&IntentGrid::new(10, 10), vec![rock], Vec::new());
+                navigation.refresh_with_clearing(&ClaimGrid::new(10, 10), vec![rock], Vec::new());
             }),
         ];
         for (step, changes, apply) in steps {
@@ -2348,7 +2162,7 @@ mod tests {
 
     #[test]
     fn moving_points_in_one_isolated_region_reuse_the_connectivity_answer() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -2369,7 +2183,7 @@ mod tests {
 
     #[test]
     fn connectivity_uses_exact_components_without_refining_routes() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let mut navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -2427,7 +2241,7 @@ mod tests {
 
     #[test]
     fn stale_entries_expire_oldest_first_and_at_most_sixty_four_per_tick() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let mut navigation = Navigation::new(&grid, vec![]);
         let query = |index: usize| {
             navigation
@@ -2472,9 +2286,8 @@ mod tests {
     }
 
     #[test]
-    fn hauler_without_owned_corridors_uses_clear_direct_route() {
-        let mut grid = IntentGrid::new(8, 8);
-        grid.paint(IVec2::ZERO, IntentKind::Corridor, SwarmId(7));
+    fn a_clear_hauler_route_needs_no_search() {
+        let grid = ClaimGrid::new(8, 8);
         let navigation = Navigation::new(&grid, vec![]);
         let id = navigation.request(
             Vec2::ZERO,
@@ -2486,14 +2299,14 @@ mod tests {
         let work = navigation.advance(&grid, 1);
         assert!(
             matches!(navigation.poll(id), RouteStatus::Found(_)),
-            "hostile paint must not delay a clear hauler route"
+            "a clear hauler route is found at once"
         );
         assert_eq!(work.coarse_expansions + work.fine_expansions, 0);
     }
 
     #[test]
     fn bounded_quanta_serve_short_routes_behind_long_routes() {
-        let grid = IntentGrid::new(40, 40);
+        let grid = ClaimGrid::new(40, 40);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -2521,7 +2334,7 @@ mod tests {
 
     #[test]
     fn cheap_movement_is_not_blocked_by_an_older_expensive_probe() {
-        let grid = IntentGrid::new(40, 40);
+        let grid = ClaimGrid::new(40, 40);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -2549,7 +2362,7 @@ mod tests {
 
     #[test]
     fn background_work_progresses_while_movement_is_expensive() {
-        let grid = IntentGrid::new(40, 40);
+        let grid = ClaimGrid::new(40, 40);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -2580,7 +2393,7 @@ mod tests {
 
     #[test]
     fn distant_rocks_do_not_consume_local_direct_route_allowance() {
-        let grid = IntentGrid::new(1000, 1000);
+        let grid = ClaimGrid::new(1000, 1000);
         let obstacles = (0..300)
             .map(|index| Obstacle::Rectangle {
                 center: Vec2::new(20_000.0 + index as f32 * 720.0, 20_000.0),
@@ -2604,7 +2417,7 @@ mod tests {
 
     #[test]
     fn indexed_geometry_keeps_bucket_edges_huge_shapes_and_long_segments_solid() {
-        let grid = IntentGrid::new(1000, 1000);
+        let grid = ClaimGrid::new(1000, 1000);
         let brute_point_clear = |navigation: &Navigation, point: Vec2| {
             point.is_finite()
                 && point.cmpge(navigation.min).all()
@@ -2688,7 +2501,7 @@ mod tests {
 
     #[test]
     fn hypothetical_construction_and_movement_share_the_same_allowance() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let navigation = Navigation::new(&grid, vec![]);
         let candidate = Transform::from_xyz(144.0, 0.0, 0.0);
         let builders = [Vec2::ZERO];
@@ -2735,7 +2548,7 @@ mod tests {
 
     #[test]
     fn clearing_precedes_routine_but_aged_routine_is_eventually_served() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let navigation = Navigation::new(&grid, vec![]);
         let routine = navigation.request(
             Vec2::ZERO,
@@ -2786,7 +2599,7 @@ mod tests {
 
     #[test]
     fn changed_obstacles_reject_finished_results_and_reopen_unreachable_requests() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let mut navigation = Navigation::new(&grid, vec![]);
         let request = navigation.request(
             Vec2::new(-100.0, 0.0),
@@ -2818,7 +2631,7 @@ mod tests {
 
     #[test]
     fn repeated_pending_queries_share_work_and_keep_their_result() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let navigation = Navigation::new(&grid, vec![]);
         let query =
             || navigation.query_connectivity(Vec2::ZERO, RouteGoal::Point(Vec2::splat(100.0)));
@@ -2838,7 +2651,7 @@ mod tests {
 
     #[test]
     fn simultaneous_replanning_shares_one_tick_allowance() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let mut navigation = Navigation::new(&grid, vec![]);
         let requests: Vec<_> = (0..24)
             .map(|_| {
@@ -2880,7 +2693,7 @@ mod tests {
 
     #[test]
     fn a_detour_stays_pending_until_its_bounded_work_finishes() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {

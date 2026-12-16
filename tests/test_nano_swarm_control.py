@@ -12,6 +12,27 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "nano_swarm_control.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import nano_swarm_control  # noqa: E402
+
+
+class ClaimCommandTests(unittest.TestCase):
+    def request(self, *argv):
+        args = nano_swarm_control.build_parser().parse_args(argv)
+        return nano_swarm_control.command_request(args)
+
+    def test_claim_and_release_name_their_swarm(self):
+        self.assertEqual(self.request("claim", "2", "-3", "--swarm", "1"), ("claim", {"x": 2, "y": -3, "swarm": 1}))
+        self.assertEqual(self.request("release", "2", "-3", "--swarm", "0"), ("release", {"x": 2, "y": -3, "swarm": 0}))
+
+    def test_an_edit_without_a_swarm_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.request("claim", "2", "-3")
+
+    def test_the_layer_commands_are_gone(self):
+        for argv in (("select", "defend"), ("paint", "defend", "0", "0"), ("erase", "defend", "0", "0")):
+            with self.assertRaises(SystemExit):
+                self.request(*argv)
 
 
 class ControlClientTests(unittest.TestCase):

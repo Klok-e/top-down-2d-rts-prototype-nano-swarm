@@ -229,7 +229,7 @@ struct BotSnapshot {
 #[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub struct AllocationInputs<'w, 's> {
-    grid: Res<'w, crate::intent::IntentGrid>,
+    grid: Res<'w, crate::claim::ClaimGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
@@ -1012,6 +1012,7 @@ pub fn regional_allocation_acquisition_system(
                                 cell,
                                 &deposits,
                                 &terminal.grid,
+                                terminal.gathering.access.held(),
                                 &navigation,
                                 rejected.map(|rejected| rejected.region),
                             )?;
@@ -1660,7 +1661,7 @@ fn assign_worker_work(
                 return false;
             };
             commands.entity(bot.entity).insert((
-                GatherAssignment::from_paint(approach.cell, deposit),
+                GatherAssignment::in_held_cell(approach.cell, deposit),
                 approach.region.movement_from(bot.position),
             ));
         }
@@ -1748,7 +1749,7 @@ pub fn reconcile_autonomy_tuning(
         }
     }
     let active_cells: Vec<_> = world
-        .get_resource::<crate::intent::IntentGrid>()
+        .get_resource::<crate::claim::ClaimGrid>()
         .map(|grid| grid.iter_active_cells().map(|(cell, _)| cell).collect())
         .unwrap_or_default();
     if let Some(mut projection) = world.get_resource_mut::<ActionableProjection>() {

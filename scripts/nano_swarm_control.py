@@ -14,7 +14,6 @@ import time
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_STATE_CELL_LIMIT = 10_000
-INTENTS = ("gather", "build", "defend", "corridor")
 
 
 def default_control_path() -> Path:
@@ -135,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     button = commands.add_parser("button")
     button.add_argument(
         "button",
-        choices=tuple(f"intent.{intent}" for intent in INTENTS) + ("menu.start", "menu.standard", "menu.sandbox", "menu.ai_battle", "menu.quit", "match.dismiss"),
+        choices=("menu.start", "menu.standard", "menu.sandbox", "menu.ai_battle", "menu.quit", "match.dismiss"),
     )
 
     commands.add_parser("menu")
@@ -146,14 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
     tuning_toggle = commands.add_parser("tuning-toggle")
     tuning_toggle.add_argument("--group", help="toggle a group and open the editor")
 
-    select = commands.add_parser("select")
-    select.add_argument("intent", choices=INTENTS)
-
-    for command in ("paint", "erase"):
+    for command in ("claim", "release"):
         edit = commands.add_parser(command)
-        edit.add_argument("intent", choices=INTENTS)
         edit.add_argument("x", type=int)
         edit.add_argument("y", type=int)
+        edit.add_argument("--swarm", type=int, required=True, help="the swarm whose claim changes")
 
     camera = commands.add_parser("camera")
     camera.add_argument("x", type=float)
@@ -226,15 +222,8 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "tuning.set", {"key": args.key, "value": args.value}
     if args.command == "tuning-toggle":
         return "tuning.toggle", {"group": args.group} if args.group else None
-    if args.command == "select":
-        return "intent.select", {"intent": args.intent}
-    if args.command in ("paint", "erase"):
-        return "map.apply", {
-            "action": args.command,
-            "intent": args.intent,
-            "x": args.x,
-            "y": args.y,
-        }
+    if args.command in ("claim", "release"):
+        return args.command, {"x": args.x, "y": args.y, "swarm": args.swarm}
     if args.command == "camera":
         params = {"x": args.x, "y": args.y}
         if args.zoom is not None:

@@ -4,13 +4,13 @@ use bevy::prelude::{IVec2, Vec2};
 
 use crate::{ZONE_BLOCK_SIZE, nanobot::world_to_cell};
 
-/// Intent cells along each side of the playable area.
+/// Claim cells along each side of the playable area.
 pub const SIDE: usize = 29;
 pub const CELLS: usize = SIDE * SIDE;
 
 const MIN_CELL: IVec2 = IVec2::splat(-2);
 
-/// Maps Intent Grid cells to board indices. The map is rotationally symmetric,
+/// Maps Claim Grid cells to board indices. The map is rotationally symmetric,
 /// so a swarm based in its upper half sees it rotated by half a turn and both
 /// sides learn from one orientation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ impl Board {
         })
     }
 
-    /// The Intent Grid cell at board `index`.
+    /// The Claim Grid cell at board `index`.
     pub fn cell(self, index: usize) -> IVec2 {
         let index = if self.rotated {
             CELLS - 1 - index

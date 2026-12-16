@@ -32,7 +32,7 @@ impl From<SwarmId> for Side {
         Self { swarm, wave: false }
     }
 }
-use crate::{intent::IntentGrid, reachability::SwarmReachabilityMap};
+use crate::{claim::ClaimGrid, reachability::SwarmReachabilityMap};
 
 /// One explicit pursuit claim on one hostile entity.
 #[derive(Debug, Clone, Copy, Component, PartialEq, Eq)]
@@ -432,7 +432,7 @@ fn assign_responses(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn reconcile_defender_responses_system(
     tuning: Res<crate::tuning::Tuning>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut commands: Commands,
     territory: Res<TerritorySnapshot>,

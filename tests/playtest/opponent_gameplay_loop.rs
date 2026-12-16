@@ -3,7 +3,7 @@ mod common;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, MatchOutcome, NanobotType, OwnerSwarm, ProductionFacility,
         SwarmEliminationPlugin, SwarmId, SwarmMember, nanobot_death_cleanup_system,
@@ -73,7 +73,6 @@ fn losing_both_last_cells_in_one_tick_shows_a_dismissible_draw() {
 
 fn app_with_hud() -> App {
     use bevy::diagnostic::FrameCountPlugin;
-    use top_down_2d_rts_prototype_nano_swarm::intent::BrushSelection;
 
     let mut app = common::minimal_app();
     app.add_plugins((
@@ -84,7 +83,6 @@ fn app_with_hud() -> App {
     .init_asset::<Font>()
     .init_asset_loader::<bevy::text::FontLoader>()
     .init_resource::<ButtonInput<KeyCode>>()
-    .init_resource::<BrushSelection>()
     .add_plugins(NanoswarmUiSetupPlugin);
     app
 }
@@ -157,11 +155,9 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
             Transform::from_translation((home + Vec2::Y * 256.0).extend(0.0)),
         ))
         .id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     common::hold_cells(&mut app, player, &[IVec2::ZERO, IVec2::Y]);
 
     app.update();

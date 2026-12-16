@@ -3,7 +3,7 @@
 use bevy::prelude::{IVec2, Vec2};
 
 use crate::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{DefenderRoles, HeldCell, NanobotType, Objective, SwarmId},
     navigation::Obstacle,
     reachability::SwarmReachabilityMap,
@@ -28,8 +28,6 @@ pub struct SwarmState {
     /// The cell the swarm is growing into, with its Muster Cell and whether it
     /// is contested.
     pub objective: Option<Objective>,
-    /// The Root's health as a share of `root_health`; zero without a Root.
-    pub root_health: f32,
     /// Living Defenders by role, as agent control reports them.
     pub defenders: DefenderRoles,
     /// While the Objective is contested, the gathered count that sets the
@@ -61,14 +59,6 @@ pub enum StructureKind {
 
 impl StructureKind {
     pub const COUNT: usize = 4;
-
-    /// The owned intent that must cover the whole Building Footprint.
-    pub fn placement_intent(self) -> IntentKind {
-        match self {
-            Self::Source => IntentKind::Gather,
-            Self::Facility | Self::Sink | Self::Filament => IntentKind::Build,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,7 +89,7 @@ pub struct DepositState {
 
 pub struct Observation<'a> {
     pub tick: u64,
-    pub grid: &'a IntentGrid,
+    pub grid: &'a ClaimGrid,
     pub reachability: &'a SwarmReachabilityMap,
     pub terrain: &'a [Obstacle],
     pub swarms: &'a [SwarmState],

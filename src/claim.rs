@@ -1,0 +1,330 @@
+//! Swarm-owned claims.
+//!
+//! The [`ClaimGrid`] resource is the simulation-side source of truth for the
+//! one thing a player paints: the claim on a cell. It is plain Rust data with
+//! no dependency on Bevy rendering or shader storage buffers. The GPU zone
+//! material reads from this resource via a mirror system; the resource itself
+//! never reads from rendering.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::prelude::{IVec2, Resource};
+
+use crate::nanobot::SwarmId;
+
+/// An edit to a claim: the only edit there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClaimAction {
+    Claim,
+    Release,
+}
+
+/// The swarms that claim one cell, in ascending swarm-ID order. Claims are
+/// independent: a swarm's claim never changes another swarm's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimCell {
+    owners: Vec<SwarmId>,
+}
+
+impl ClaimCell {
+    /// True when no swarm claims this cell.
+    pub fn is_empty(&self) -> bool {
+        self.owners.is_empty()
+    }
+
+    /// True when any swarm claims this cell.
+    pub fn is_claimed(&self) -> bool {
+        !self.is_empty()
+    }
+
+    /// True when `swarm` claims this cell.
+    pub fn is_claimed_by(&self, swarm: SwarmId) -> bool {
+        self.owners
+            .binary_search_by_key(&swarm.0, |owner| owner.0)
+            .is_ok()
+    }
+
+    /// The claiming swarms in ascending swarm-ID order.
+    pub fn owners(&self) -> impl Iterator<Item = SwarmId> + '_ {
+        self.owners.iter().copied()
+    }
+
+    fn claim(&mut self, swarm: SwarmId) -> bool {
+        match self.owners.binary_search_by_key(&swarm.0, |owner| owner.0) {
+            Ok(_) => false,
+            Err(index) => {
+                self.owners.insert(index, swarm);
+                true
+            }
+        }
+    }
+
+    fn release(&mut self, swarm: SwarmId) -> bool {
+        match self.owners.binary_search_by_key(&swarm.0, |owner| owner.0) {
+            Ok(index) => {
+                self.owners.remove(index);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Swarm-owned simulation state for claims. Plain Rust, no rendering
+/// dependencies. Inserted as a Bevy [`Resource`] so simulation systems can read
+/// and write it without going through any GPU buffer or zone material.
+#[derive(Debug, Clone, Resource)]
+pub struct ClaimGrid {
+    width: i32,
+    height: i32,
+    revision: u64,
+    /// The revision that made each current claim, which orders claims.
+    claims: HashMap<(SwarmId, IVec2), u64>,
+    cells: Vec<ClaimCell>,
+    /// Claimed cells in deterministic `(y, x)` order. Simulation systems use
+    /// this sparse index instead of scanning the million-cell map every tick.
+    active_cells: Vec<IVec2>,
+    /// Cells awaiting render-mirror consumption.
+    render_dirty: HashSet<IVec2>,
+    /// Cells awaiting actionable-projection consumption.
+    projection_dirty: HashSet<IVec2>,
+}
+
+impl ClaimGrid {
+    /// Build a new grid of `width` x `height` unclaimed cells.
+    pub fn new(width: i32, height: i32) -> Self {
+        let size = (width.max(0) as usize) * (height.max(0) as usize);
+        Self {
+            width: width.max(0),
+            height: height.max(0),
+            revision: 0,
+            claims: HashMap::new(),
+            cells: vec![ClaimCell::default(); size],
+            active_cells: Vec::new(),
+            render_dirty: HashSet::new(),
+            projection_dirty: HashSet::new(),
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Clear session claims while invalidating external snapshots and render mirrors.
+    pub(crate) fn reset_session(&mut self) {
+        let revision = self.revision.saturating_add(1);
+        let mut dirty = self.render_dirty.clone();
+        dirty.extend(self.active_cells.iter().copied());
+        *self = Self::new(self.width, self.height);
+        self.revision = revision;
+        self.render_dirty.extend(dirty);
+    }
+
+    /// Monotonic revision of externally visible cell state.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The order of a current claim. Claiming again leaves its place;
+    /// releasing and claiming again puts it at the end.
+    pub fn claim_order(&self, swarm: SwarmId, cell: IVec2) -> Option<u64> {
+        self.claims.get(&(swarm, cell)).copied()
+    }
+
+    /// True when `point` falls inside the grid bounds.
+    ///
+    /// Claim grid coordinates are world-aligned zone-cell coordinates, centered
+    /// around `(0, 0)`. For example, a `4 x 4` grid spans `x/y = -2..2`, and a
+    /// `3 x 3` grid spans `x/y = -1..2`.
+    pub fn in_bounds(&self, point: IVec2) -> bool {
+        let min = self.origin_min();
+        let max = IVec2::new(min.x + self.width, min.y + self.height);
+        point.x >= min.x && point.x < max.x && point.y >= min.y && point.y < max.y
+    }
+
+    /// Read the cell at `point`, or `None` if `point` is out of bounds.
+    pub fn cell(&self, point: IVec2) -> Option<&ClaimCell> {
+        if !self.in_bounds(point) {
+            None
+        } else {
+            Some(&self.cells[self.index(point)])
+        }
+    }
+
+    /// True when `swarm` claims `point`.
+    pub fn is_claimed_by(&self, point: IVec2, swarm: SwarmId) -> bool {
+        self.cell(point)
+            .is_some_and(|cell| cell.is_claimed_by(swarm))
+    }
+
+    /// Claim `point` for `swarm` without changing any other swarm's claim.
+    /// Returns whether `point` is in bounds; claiming a claimed cell is a no-op.
+    pub fn claim(&mut self, point: IVec2, swarm: SwarmId) -> bool {
+        if !self.in_bounds(point) {
+            return false;
+        }
+        let idx = self.index(point);
+        let was_empty = self.cells[idx].is_empty();
+        if self.cells[idx].claim(swarm) {
+            if was_empty {
+                self.insert_active(point);
+            }
+            self.mark_dirty(point);
+            self.claims.insert((swarm, point), self.revision);
+        }
+        true
+    }
+
+    /// Release only `swarm`'s claim at `point`.
+    /// Returns whether `point` is in bounds; releasing an unclaimed cell is a no-op.
+    pub fn release(&mut self, point: IVec2, swarm: SwarmId) -> bool {
+        if !self.in_bounds(point) {
+            return false;
+        }
+        let idx = self.index(point);
+        if self.cells[idx].release(swarm) {
+            if self.cells[idx].is_empty() {
+                self.remove_active(point);
+            }
+            self.mark_dirty(point);
+            self.claims.remove(&(swarm, point));
+        }
+        true
+    }
+
+    /// Number of changed cells awaiting the render mirror.
+    pub fn render_dirty_count(&self) -> usize {
+        self.render_dirty.len()
+    }
+
+    /// Number of changed cells awaiting actionable projection.
+    pub fn projection_dirty_count(&self) -> usize {
+        self.projection_dirty.len()
+    }
+
+    /// Drain changed cells for the render mirror in deterministic `(y, x)` order.
+    pub fn drain_render_dirty(&mut self) -> Vec<IVec2> {
+        drain_sorted(&mut self.render_dirty)
+    }
+
+    /// Drain changed cells for actionable projection in deterministic `(y, x)` order.
+    pub fn drain_projection_dirty(&mut self) -> Vec<IVec2> {
+        drain_sorted(&mut self.projection_dirty)
+    }
+
+    /// Iterate every cell in row-major order. Reserved for consumers that truly
+    /// need unclaimed cells too, such as full-grid serialization.
+    pub fn iter_cells(&self) -> impl Iterator<Item = (IVec2, &ClaimCell)> {
+        let w = self.width;
+        let min = self.origin_min();
+        self.cells.iter().enumerate().map(move |(i, cell)| {
+            let x = min.x + (i as i32) % w;
+            let y = min.y + (i as i32) / w;
+            (IVec2::new(x, y), cell)
+        })
+    }
+
+    /// Iterate only claimed cells in deterministic row-major order.
+    pub fn iter_active_cells(&self) -> impl Iterator<Item = (IVec2, &ClaimCell)> {
+        self.active_cells
+            .iter()
+            .copied()
+            .map(|point| (point, &self.cells[self.index(point)]))
+    }
+
+    /// The cells `swarm` claims in deterministic row-major order.
+    pub fn claimed_by(&self, swarm: SwarmId) -> impl Iterator<Item = IVec2> + '_ {
+        self.iter_active_cells()
+            .filter_map(move |(point, cell)| cell.is_claimed_by(swarm).then_some(point))
+    }
+
+    fn insert_active(&mut self, point: IVec2) {
+        let key = |candidate: &IVec2| (candidate.y, candidate.x);
+        if let Err(index) = self
+            .active_cells
+            .binary_search_by_key(&(point.y, point.x), key)
+        {
+            self.active_cells.insert(index, point);
+        }
+    }
+
+    fn remove_active(&mut self, point: IVec2) {
+        let key = |candidate: &IVec2| (candidate.y, candidate.x);
+        if let Ok(index) = self
+            .active_cells
+            .binary_search_by_key(&(point.y, point.x), key)
+        {
+            self.active_cells.remove(index);
+        }
+    }
+
+    fn mark_dirty(&mut self, point: IVec2) {
+        self.revision = self.revision.saturating_add(1);
+        self.render_dirty.insert(point);
+        self.projection_dirty.insert(point);
+    }
+
+    fn index(&self, point: IVec2) -> usize {
+        let min = self.origin_min();
+        let local = point - min;
+        (local.y as usize) * (self.width as usize) + (local.x as usize)
+    }
+
+    fn origin_min(&self) -> IVec2 {
+        IVec2::new(-(self.width / 2), -(self.height / 2))
+    }
+}
+
+fn drain_sorted(dirty: &mut HashSet<IVec2>) -> Vec<IVec2> {
+    let mut points: Vec<IVec2> = dirty.drain().collect();
+    points.sort_by_key(|point| (point.y, point.x));
+    points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: SwarmId = SwarmId(0);
+    const B: SwarmId = SwarmId(1);
+
+    #[test]
+    fn claims_are_independent_per_swarm_and_cell() {
+        let mut grid = ClaimGrid::new(4, 4);
+        let cell = IVec2::new(1, -1);
+        assert!(grid.claim(cell, A));
+        assert!(grid.claim(cell, B));
+        assert!(grid.is_claimed_by(cell, A) && grid.is_claimed_by(cell, B));
+        assert!(grid.release(cell, A));
+        assert!(!grid.is_claimed_by(cell, A) && grid.is_claimed_by(cell, B));
+        assert_eq!(grid.iter_active_cells().count(), 1);
+        assert!(grid.release(cell, B));
+        assert_eq!(grid.iter_active_cells().count(), 0);
+    }
+
+    #[test]
+    fn a_claim_keeps_its_place_until_released() {
+        let mut grid = ClaimGrid::new(4, 4);
+        let (first, second) = (IVec2::new(0, 0), IVec2::new(1, 0));
+        grid.claim(first, A);
+        grid.claim(second, A);
+        let before = grid.claim_order(A, first).unwrap();
+        grid.claim(first, A);
+        assert_eq!(grid.claim_order(A, first), Some(before));
+        grid.release(first, A);
+        grid.claim(first, A);
+        assert!(grid.claim_order(A, first) > grid.claim_order(A, second));
+    }
+
+    #[test]
+    fn cells_outside_the_grid_take_no_claim() {
+        let mut grid = ClaimGrid::new(2, 2);
+        assert!(!grid.claim(IVec2::new(5, 5), A));
+        assert!(!grid.release(IVec2::new(5, 5), A));
+        assert!(grid.cell(IVec2::new(5, 5)).is_none());
+    }
+}

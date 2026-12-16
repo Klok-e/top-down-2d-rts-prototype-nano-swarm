@@ -6,23 +6,16 @@ use std::{
 
 use bevy::time::TimeUpdateStrategy;
 use bevy::{
-    asset::AssetPlugin,
-    input::{
-        ButtonState, InputPlugin,
-        keyboard::{Key, KeyboardInput},
-    },
-    prelude::*,
-    render::storage::ShaderStorageBuffer,
-    ui::RelativeCursorPosition,
+    asset::AssetPlugin, input::InputPlugin, prelude::*, render::storage::ShaderStorageBuffer,
 };
 use top_down_2d_rts_prototype_nano_swarm::{
     DEFAULT_CAMERA_ZOOM, MAP_HEIGHT, MAP_WIDTH, MainCamera, ZONE_BLOCK_SIZE,
     ai_battle::{AiBattleConfig, AiBattleLayout},
     battle_statistics::{BattleRun, BattleStatisticsConfig, BattleStatisticsPlugin, RunStatus},
     building::ProcessingFacility,
+    claim::ClaimGrid,
     fly_camera::{CameraZoom2d, FlyCamera2d},
     growth::{Colour, GroundHistory, GrowthField, GrowthStatePlugin},
-    intent::{BrushSelection, IntentGrid, IntentKind, brush_selection_keyboard_system},
     nanobot::{
         HeldGround, HeldGroundPlugin, MaintenancePlugin, MatchOutcome, Nanobot,
         OpponentSwarmIdAlloc, StrategicController, StrategicControllerPlugin, Swarm,
@@ -37,15 +30,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     tuning::Tuning,
     ui::{
         FontsResource,
-        intent_layer_panel::{
-            IntentLayerButton, PaintingDisabledNotice, intent_layer_button_click_system,
-            setup_intent_layer_panel, update_intent_layer_panel_highlight,
-        },
         scenario_menu::{MenuAction, ScenarioMenu, ScenarioMenuPlugin},
     },
     zones::{
         ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData,
-        mirror_intent_to_zone_material_system,
+        mirror_claims_to_zone_material_system,
     },
 };
 
@@ -94,14 +83,13 @@ fn session_app(statistics_root: &Path) -> (App, Entity) {
 /// The session application before its first update starts the scenario.
 fn unstarted_session_app(statistics_root: &Path) -> (App, Entity) {
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+    app.insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .insert_resource(ScenarioSelection::load(
             statistics_root.join("scenario.json"),
         ))
         .insert_resource(BattleStatisticsConfig::default())
         .init_resource::<OpponentSwarmIdAlloc>()
         .init_resource::<SimulatedTicks>()
-        .init_resource::<BrushSelection>()
         .insert_resource(FontsResource { font: default() })
         .add_plugins(TaskPoolPlugin::default())
         .add_plugins(AssetPlugin::default())
@@ -112,16 +100,6 @@ fn unstarted_session_app(statistics_root: &Path) -> (App, Entity) {
         .add_plugins(StrategicControllerPlugin)
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(BattleStatisticsPlugin)
-        .add_systems(Startup, setup_intent_layer_panel)
-        .add_systems(
-            Update,
-            (
-                brush_selection_keyboard_system,
-                intent_layer_button_click_system,
-                update_intent_layer_panel_highlight,
-            )
-                .chain(),
-        )
         .add_systems(FixedUpdate, |mut ticks: ResMut<SimulatedTicks>| {
             ticks.0 += 1
         });
@@ -206,13 +184,6 @@ fn assert_standard_opponent_decides_within_one_second(app: &mut App) {
         "the normal Standard opponent did not decide within one simulated second in session {generation}: {:?}",
         profiles.get(&opponent.0)
     );
-}
-
-fn has_label(world: &mut World, label: &str) -> bool {
-    world
-        .query::<&Text>()
-        .iter(world)
-        .any(|text| text.0.contains(label))
 }
 
 fn click(app: &mut App, action: MenuAction) {
@@ -303,13 +274,13 @@ fn held_ground_follows_the_session_before_its_first_fixed_tick() {
     assert!(held_cells(&app, SwarmId::PLAYER).contains(&PLAYER_CELL));
 }
 
-/// The kinds of each row of paint at `cell` and whether each row's swarm
+/// Whether each row of claims is drawn at `cell` and whether each row's swarm
 /// holds it, as the zone shader decodes the word last uploaded there.
-fn paint_seen_by_the_shader(
+fn claims_seen_by_the_shader(
     app: &App,
     overlay: &Handle<ZoneMaterial>,
     cell: IVec2,
-) -> ((u32, u32), (bool, bool)) {
+) -> ((bool, bool), (bool, bool)) {
     let constant = |name: &str| -> u32 {
         let prefix = format!("const {name}: u32 = ");
         include_str!("../../assets/shaders/zone_shader.wgsl")
@@ -321,46 +292,45 @@ fn paint_seen_by_the_shader(
     let word = world
         .resource::<Assets<ZoneMaterial>>()
         .get(overlay)
-        .expect("the intent overlay material exists")
+        .expect("the claim overlay material exists")
         .uploaded_at(world.resource::<Assets<ShaderStorageBuffer>>(), cell)
         .expect("the cell is on the map");
-    let kinds = constant("KINDS");
+    let seen = |name: &str| word & constant(name) != 0;
     (
-        (word & kinds, word >> constant("SECOND_SHIFT") & kinds),
-        (
-            word & constant("FIRST_HOLDS") != 0,
-            word & constant("SECOND_HOLDS") != 0,
-        ),
+        (seen("FIRST_CLAIMS"), seen("SECOND_CLAIMS")),
+        (seen("FIRST_HOLDS"), seen("SECOND_HOLDS")),
     )
 }
 
 #[test]
-fn growth_and_paint_follow_the_session_before_its_first_fixed_tick() {
+fn growth_and_claims_follow_the_session_before_its_first_fixed_tick() {
     let output = TemporaryDirectory::new();
     let (mut app, _) = unstarted_session_app(output.path());
     app.add_plugins((HeldGroundPlugin, MaintenancePlugin, GrowthStatePlugin));
-    let overlay = add_intent_overlay(&mut app);
+    let overlay = add_claim_overlay(&mut app);
     let unheld = PLAYER_CELL + IVec2::new(0, -3);
 
     update_without_a_fixed_tick(&mut app);
     let field = app.world().resource::<GrowthField>();
     assert_eq!(field.shown_at(PLAYER_CELL), Some((Colour::Player, false)));
     assert_eq!(field.shown_at(OPPONENT_CELL), Some((Colour::Other, false)));
-    let ((kinds, _), held) = paint_seen_by_the_shader(&app, &overlay, PLAYER_CELL);
-    assert!(kinds & u32::from(IntentKind::Defend.bit()) != 0);
-    assert_eq!(held, (true, false), "the player's claim is drawn as held");
+    assert_eq!(
+        claims_seen_by_the_shader(&app, &overlay, PLAYER_CELL),
+        ((true, false), (true, false)),
+        "the player's claim is drawn as held"
+    );
 
     for _ in 0..3 {
         app.update();
     }
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(unheld, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(unheld, SwarmId::PLAYER);
     app.update();
     assert_eq!(
-        paint_seen_by_the_shader(&app, &overlay, unheld),
-        ((IntentKind::Gather.bit().into(), 0), (false, false)),
-        "Gather where the player holds nothing is drawn as switched off"
+        claims_seen_by_the_shader(&app, &overlay, unheld),
+        ((true, false), (false, false)),
+        "a claim where the player holds nothing is drawn as pending"
     );
 
     app.world_mut()
@@ -384,108 +354,34 @@ fn growth_and_paint_follow_the_session_before_its_first_fixed_tick() {
         "the new session's ground grows from bare"
     );
     assert_eq!(
-        paint_seen_by_the_shader(&app, &overlay, PLAYER_CELL).1,
+        claims_seen_by_the_shader(&app, &overlay, PLAYER_CELL).1,
         (true, false)
     );
 }
 
 #[test]
-fn intent_panel_tracks_the_scenario_and_disables_controls_when_the_match_ends() {
+fn claim_overlay_shows_enemy_claims_only_to_spectators() {
     let output = TemporaryDirectory::new();
     let (mut app, _) = session_app(output.path());
-    assert_eq!(
-        count::<IntentLayerButton>(app.world_mut()),
-        IntentKind::COUNT
-    );
-    assert!(!painting_disabled_notice_shown(app.world_mut()));
-    let buttons = app
-        .world_mut()
-        .query::<(Entity, &IntentLayerButton, &RelativeCursorPosition)>()
-        .iter(app.world())
-        .map(|(entity, button, _)| (button.kind, entity))
-        .collect::<std::collections::HashMap<_, _>>();
-
-    press_intent_button(&mut app, buttons[&IntentKind::Defend]);
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Defend
-    );
-
-    *app.world_mut().resource_mut::<MatchOutcome>() = MatchOutcome::Winner(SwarmId(1));
-    press_intent_button(&mut app, buttons[&IntentKind::Build]);
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Defend
-    );
-    app.world_mut().write_message(KeyboardInput {
-        key_code: KeyCode::Digit4,
-        logical_key: Key::Character("4".into()),
-        state: ButtonState::Pressed,
-        text: Some("4".into()),
-        repeat: false,
-        window: Entity::PLACEHOLDER,
-    });
+    let overlay = add_claim_overlay(&mut app);
     app.update();
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Defend
-    );
-    assert!(painting_disabled_notice_shown(app.world_mut()));
-    assert!(!has_label(app.world_mut(), "3: Defend"));
+    assert_claim_overlay(&app, &overlay, false);
 
     request_start(&mut app, Scenario::AiBattle);
-
-    assert_eq!(count::<IntentLayerButton>(app.world_mut()), 0);
-    assert!(!has_label(app.world_mut(), "Painting disabled"));
+    assert_claim_overlay(&app, &overlay, true);
 
     request_start(&mut app, Scenario::Standard);
-
-    assert_eq!(
-        count::<IntentLayerButton>(app.world_mut()),
-        IntentKind::COUNT
-    );
-    assert!(has_label(app.world_mut(), "3: Defend"));
-    assert!(!painting_disabled_notice_shown(app.world_mut()));
-}
-
-fn painting_disabled_notice_shown(world: &mut World) -> bool {
-    world
-        .query_filtered::<&Node, With<PaintingDisabledNotice>>()
-        .iter(world)
-        .any(|node| node.display != Display::None)
-}
-
-fn press_intent_button(app: &mut App, button: Entity) {
-    app.world_mut()
-        .entity_mut(button)
-        .insert(Interaction::Pressed);
-    app.update();
-    app.world_mut().entity_mut(button).insert(Interaction::None);
-}
-
-#[test]
-fn intent_overlay_shows_enemy_paint_only_to_spectators() {
-    let output = TemporaryDirectory::new();
-    let (mut app, _) = session_app(output.path());
-    let overlay = add_intent_overlay(&mut app);
-    app.update();
-    assert_intent_overlay(&app, &overlay, false);
-
-    request_start(&mut app, Scenario::AiBattle);
-    assert_intent_overlay(&app, &overlay, true);
-
-    request_start(&mut app, Scenario::Standard);
-    assert_intent_overlay(&app, &overlay, false);
+    assert_claim_overlay(&app, &overlay, false);
 
     *app.world_mut().resource_mut::<MatchOutcome>() = MatchOutcome::Winner(SwarmId::PLAYER);
     app.update();
-    assert_intent_overlay(&app, &overlay, false);
+    assert_claim_overlay(&app, &overlay, false);
 }
 
-fn add_intent_overlay(app: &mut App) -> Handle<ZoneMaterial> {
+fn add_claim_overlay(app: &mut App) -> Handle<ZoneMaterial> {
     app.init_asset::<ShaderStorageBuffer>()
         .init_asset::<ZoneMaterial>()
-        .add_systems(PostUpdate, mirror_intent_to_zone_material_system);
+        .add_systems(PostUpdate, mirror_claims_to_zone_material_system);
     let handle =
         app.world_mut()
             .resource_scope(|world, mut buffers: Mut<Assets<ShaderStorageBuffer>>| {
@@ -499,37 +395,32 @@ fn add_intent_overlay(app: &mut App) -> Handle<ZoneMaterial> {
     handle
 }
 
-/// Every map cell shows the player swarm's orders, and other swarms' orders
+/// Every map cell shows the player swarm's claims, and other swarms' claims
 /// only to a spectator.
-fn assert_intent_overlay(app: &App, overlay: &Handle<ZoneMaterial>, spectator: bool) {
+fn assert_claim_overlay(app: &App, overlay: &Handle<ZoneMaterial>, spectator: bool) {
     let world = app.world();
     let overlay = world
         .resource::<Assets<ZoneMaterial>>()
         .get(overlay)
-        .expect("the intent overlay material exists");
+        .expect("the claim overlay material exists");
     let mut enemy_cells = 0;
-    for (point, cell) in world.resource::<IntentGrid>().iter_cells() {
-        let owned_by = |player: bool| {
-            IntentKind::ALL
-                .into_iter()
-                .filter(|&kind| {
-                    cell.owners(kind)
-                        .any(|owner| (owner == SwarmId::PLAYER) == player)
-                })
-                .fold(0, |mask, kind| mask | kind.bit())
+    for (point, cell) in world.resource::<ClaimGrid>().iter_cells() {
+        let claimed_by = |player: bool| {
+            cell.owners()
+                .any(|owner| (owner == SwarmId::PLAYER) == player)
         };
-        let enemy = owned_by(false);
-        enemy_cells += usize::from(enemy != 0);
+        let enemy = claimed_by(false);
+        enemy_cells += usize::from(enemy);
         assert_eq!(
             overlay.shown_at(point),
             Some(ZonePointData {
-                first: owned_by(true),
-                second: if spectator { enemy } else { 0 },
+                first: claimed_by(true),
+                second: spectator && enemy,
             }),
             "overlay at {point}"
         );
     }
-    assert!(enemy_cells > 0, "the scenario must include enemy paint");
+    assert!(enemy_cells > 0, "the scenario must include enemy claims");
 }
 
 #[test]
@@ -585,11 +476,9 @@ fn restarting_clears_mutated_session_state_and_rebuilds_the_selected_scenario() 
     app.world_mut()
         .resource_mut::<ResourceLedger>()
         .add(ResourceKind::Minerals, 73);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(100, 100),
-        IntentKind::Corridor,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::new(100, 100), SwarmId::PLAYER);
     *app.world_mut().resource_mut::<MatchOutcome>() = MatchOutcome::Draw;
     {
         let mut entity = app.world_mut().entity_mut(camera);
@@ -619,10 +508,10 @@ fn restarting_clears_mutated_session_state_and_rebuilds_the_selected_scenario() 
     );
     assert!(
         !app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::new(100, 100))
             .unwrap()
-            .has(IntentKind::Corridor)
+            .is_claimed()
     );
     assert_eq!(
         *app.world().resource::<MatchOutcome>(),

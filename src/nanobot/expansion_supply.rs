@@ -1031,10 +1031,10 @@ impl Consumption {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intent::IntentGrid;
+    use crate::claim::ClaimGrid;
 
     struct DropoffForecast {
-        grid: IntentGrid,
+        grid: ClaimGrid,
         navigation: Navigation,
         paths: DeliveryPaths,
         start: Vec2,
@@ -1044,7 +1044,7 @@ mod tests {
 
     impl DropoffForecast {
         fn new(obstacles: Vec<Obstacle>, start: Vec2, destination: Vec2) -> Self {
-            let grid = IntentGrid::new(4, 4);
+            let grid = ClaimGrid::new(4, 4);
             let navigation = Navigation::new(&grid, obstacles);
             let site =
                 Transform::from_translation(destination.extend(0.0)).with_scale(Vec3::splat(1.125));
@@ -1312,7 +1312,7 @@ mod tests {
 
     #[test]
     fn a_failed_pickup_probe_does_not_rule_out_a_moved_haulers_route() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let rock = Obstacle::Rectangle {
             center: Vec2::new(36.0, 134.75),
             half: Vec2::new(108.0, 65.25),
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[test]
     fn a_moving_hauler_reuses_pickup_access_when_its_cell_center_is_blocked() {
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let navigation =
             Navigation::new(&grid, vec![Obstacle::deposit(Vec2::new(30.0, 36.0), 3.0)]);
         let footprint = Obstacle::deposit(Vec2::splat(400.0), 40.0);

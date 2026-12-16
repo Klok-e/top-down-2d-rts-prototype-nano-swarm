@@ -11,7 +11,7 @@ mod common;
 #[test]
 fn loaded_delivery_revalidation_keeps_commitments_without_materializing_routes() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid,
+        claim::ClaimGrid,
         nanobot::{
             HaulerAssignment, InteractionRegion, OwnerSwarm, hauler_reroute_system,
             worker_gather_reroute_system,
@@ -20,7 +20,7 @@ fn loaded_delivery_revalidation_keeps_commitments_without_materializing_routes()
     };
     for hauler in [false, true] {
         let mut app = App::new();
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         app.init_resource::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
         app.insert_resource(Navigation::new(
             &grid,

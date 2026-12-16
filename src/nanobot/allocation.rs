@@ -27,7 +27,7 @@ pub use runtime::*;
 pub use territory::*;
 pub use waves::{Wave, WaveCounts, WaveMember, Waves, wave_target};
 
-/// Intent cells per deterministic allocation region axis.
+/// Claim cells per deterministic allocation region axis.
 pub const ALLOCATION_REGION_CELLS: i32 = 8;
 
 fn reset_resource<T: Resource + Default>(world: &mut World) {

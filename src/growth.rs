@@ -181,7 +181,7 @@ fn rebuild_growth_field(
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct GrowthParams {
-    /// Intent Grid cells of `cells`: south-west corner in `xy`, size in `zw`.
+    /// Claim Grid cells of `cells`: south-west corner in `xy`, size in `zw`.
     cell_rect: IVec4,
     /// Navigation cells of `nav` and `near`, likewise.
     nav_rect: IVec4,

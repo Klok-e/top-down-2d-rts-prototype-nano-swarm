@@ -11,14 +11,15 @@ use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH,
     ai::AiPlugin,
     ai_battle::AiBattleLayout,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimAction,
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
         HeldGroundPlugin, MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc,
         PlannedStructurePlugin, PopulationDemandPlugin, ProductionPlugin, RegionalAllocationPlugin,
-        SwarmId, configure_structure_paint, world_to_cell,
+        SwarmId, configure_structure_lifecycle, world_to_cell,
     },
-    reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
+    reachability::{SwarmReachabilityMap, apply_reachable_claim},
     scenario::spawn_selected_scenario,
     scenario_selection::Scenario,
     tuning::{Tuning, TuningStore},
@@ -35,7 +36,7 @@ const SECONDS: u32 = 60;
 fn spawn_sandbox(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     ids: ResMut<OpponentSwarmIdAlloc>,
     tuning: Res<Tuning>,
 ) {
@@ -59,7 +60,7 @@ fn sandbox(wither_ticks: u32) -> App {
     let (_, mut tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
     tuning.filament.wither_ticks = wither_ticks;
     app.insert_resource(tuning)
-        .insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+        .insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .add_plugins(TaskPoolPlugin::default())
         .add_plugins(AssetPlugin::default())
         .init_asset::<Image>()
@@ -78,28 +79,21 @@ fn sandbox(wither_ticks: u32) -> App {
             AiPlugin,
         ))
         .add_systems(Startup, spawn_sandbox);
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app.update();
     app
 }
 
 /// The player's paint, through the same reachability check as the brush.
-fn paint(app: &mut App, cell: IVec2, action: IntentWriteAction) {
+fn paint(app: &mut App, cell: IVec2, action: ClaimAction) {
     let reachability = app.world().resource::<SwarmReachabilityMap>().clone();
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    apply_reachable_intent(
-        &mut grid,
-        &reachability,
-        SwarmId::PLAYER,
-        cell,
-        IntentKind::Defend,
-        action,
-    )
-    .expect("the player can paint the cell");
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    apply_reachable_claim(&mut grid, &reachability, SwarmId::PLAYER, cell, action)
+        .expect("the player can paint the cell");
 }
 
 fn claim(app: &mut App, cell: IVec2) {
-    paint(app, cell, IntentWriteAction::Paint);
+    paint(app, cell, ClaimAction::Claim);
 }
 
 fn held(app: &App, cell: IVec2) -> Option<HeldCell> {
@@ -273,7 +267,7 @@ fn an_erased_claim_withers_and_is_removed_unless_repainted_in_time() {
     let grown = filaments_in(&mut app, EAST);
     assert!(!grown.is_empty());
 
-    paint(&mut app, EAST, IntentWriteAction::Erase);
+    paint(&mut app, EAST, ClaimAction::Release);
     run_until(&mut app, 1, |_| false);
     assert_eq!(held(&app, EAST), live(true), "its Filaments wither at once");
     run_until(&mut app, 10, |_| false);
@@ -286,7 +280,7 @@ fn an_erased_claim_withers_and_is_removed_unless_repainted_in_time() {
     );
     assert_eq!(filaments_in(&mut app, EAST), grown);
 
-    paint(&mut app, EAST, IntentWriteAction::Erase);
+    paint(&mut app, EAST, ClaimAction::Release);
     run_until(&mut app, 19, |_| false);
     assert_eq!(held(&app, EAST), live(true));
     run_until(&mut app, 2, |_| false);

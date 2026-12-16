@@ -10,12 +10,10 @@ use bevy::{
     asset::AssetEventSystems,
     camera::CameraUpdateSystems,
     ecs::schedule::IntoScheduleConfigs,
-    prelude::{Plugin, PostUpdate, Startup, Update},
+    prelude::{Plugin, PostUpdate, Startup},
     sprite_render::Material2dPlugin,
     ui::UiSystems,
 };
-
-use crate::intent::{BrushSelection, brush_selection_keyboard_system};
 
 #[derive(Debug, Default)]
 pub struct ZonesPlugin {}
@@ -23,11 +21,9 @@ pub struct ZonesPlugin {}
 impl Plugin for ZonesPlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
         app.add_plugins(Material2dPlugin::<ZoneMaterial>::default())
-            .init_resource::<BrushSelection>()
             .init_resource::<BrushFeedback>()
             .init_resource::<crate::session::SessionRules>()
             .add_systems(Startup, brush_feedback::setup_brush_feedback)
-            .add_systems(Update, brush_selection_keyboard_system)
             .add_systems(
                 PostUpdate,
                 (
@@ -35,7 +31,7 @@ impl Plugin for ZonesPlugin {
                     (
                         brush_feedback::update_brush_feedback,
                         crate::materials::update_paint_grid,
-                        mirror_intent_to_zone_material_system,
+                        mirror_claims_to_zone_material_system,
                     ),
                 )
                     .chain()

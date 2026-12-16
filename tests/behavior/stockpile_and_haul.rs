@@ -7,7 +7,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, DirectMovementComponent, HaulerAssignment, HaulerLoad, LogisticsReservation,
         NanobotType, OwnerSwarm, ProductionFacility, Swarm, SwarmId,
@@ -41,8 +41,8 @@ fn stockpile_auto_emerges_in_gather_cell_with_demand() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     assert_eq!(
         stockpile_count(app.world_mut()),
         0,
@@ -71,8 +71,8 @@ fn stockpile_not_duplicated_when_one_already_exists() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     let cell_world_center = common::cell_world_center(cell);
 
     // Manually pre-place a stockpile in the same cell. The
@@ -98,8 +98,8 @@ fn stockpile_not_emerged_for_corridor_only_cell() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Corridor, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
 
     for _ in 0..60 {
         app.update();

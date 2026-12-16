@@ -4,12 +4,13 @@
 
 use bevy::{prelude::*, render::storage::ShaderStorageBuffer};
 use top_down_2d_rts_prototype_nano_swarm::{
+    claim::ClaimGrid,
     growth::{
         Colour, GroundHistory, GrowthField, GrowthLayerPlugin, GrowthMaterial, GrowthStatePlugin,
     },
-    intent::{IntentGrid, IntentKind},
     nanobot::{
-        HeldGroundPlugin, MaintenancePlugin, SwarmId, configure_structure_paint, nav_cell_center,
+        HeldGroundPlugin, MaintenancePlugin, SwarmId, configure_structure_lifecycle,
+        nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -18,12 +19,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 const OPPONENT: SwarmId = SwarmId(1);
-/// The player's Root stands in intent cell (0, 0); its Filaments run east
-/// into intent cell (1, 0).
+/// The player's Root stands in claim cell (0, 0); its Filaments run east
+/// into claim cell (1, 0).
 const PLAYER_ROOT: IVec2 = IVec2::new(5, 1);
 const PLAYER_LINK: IVec2 = IVec2::new(6, 1);
 const PLAYER_REACH: IVec2 = IVec2::new(7, 1);
-/// The opponent's Root and Filament stand in intent cell (1, 2).
+/// The opponent's Root and Filament stand in claim cell (1, 2).
 const OPPONENT_ROOT: IVec2 = IVec2::new(9, 15);
 const OPPONENT_REACH: IVec2 = IVec2::new(9, 14);
 const HOME: IVec2 = IVec2::ZERO;
@@ -52,9 +53,9 @@ fn layer_app() -> App {
 
 fn simulation_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app
 }
 
@@ -86,9 +87,9 @@ fn cover_drawn(app: &mut App, cell: IVec2) -> f32 {
 
 /// Claim `cells` for `swarm`: Filaments stand only on their swarm's claims.
 fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Defend, swarm);
+        grid.claim(cell, swarm);
     }
 }
 
@@ -103,8 +104,8 @@ fn both_swarms(app: &mut App) {
     assert_eq!(app.world().get::<SwarmId>(opponent), Some(&OPPONENT));
     claim(app, OPPONENT, [OPPONENT_HOME]);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(PAINTED_ONLY, IntentKind::Defend, OPPONENT);
+        .resource_mut::<ClaimGrid>()
+        .claim(PAINTED_ONLY, OPPONENT);
     common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_ROOT));
     common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_REACH));
 }
@@ -115,8 +116,8 @@ fn now(app: &App) -> f32 {
 
 fn release(app: &mut App, cell: IVec2) {
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
 }
 
 fn cover(app: &App, cell: IVec2) -> f32 {

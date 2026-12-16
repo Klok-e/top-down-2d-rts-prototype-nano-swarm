@@ -1,7 +1,7 @@
 //! The data the growth shader reads, built from held ground and the swarms'
 //! Filaments alone, never from paint.
 //!
-//! - `cells`: two words per Intent Grid cell of the map. Word 0 holds the
+//! - `cells`: two words per Claim Grid cell of the map. Word 0 holds the
 //!   holder slot in bits 0-1 (0 unheld, 1 [`SwarmId::PLAYER`], 2 any other
 //!   swarm), whether the cell is cut off in bit 2, and the cover at the last
 //!   change of state in bits 8-15. Word 1 holds the simulation time of that
@@ -28,7 +28,7 @@ use crate::{
 pub const SPREAD_SECONDS: f32 = 4.0;
 
 /// Chebyshev distance, in navigation cells, within which a trunk can grow
-/// threads into a navigation cell. Covers the corners of an Intent Grid cell
+/// threads into a navigation cell. Covers the corners of an Claim Grid cell
 /// from a Filament at its centre.
 const REACH: i32 = 5;
 /// How much farther than a swarm's nearest trunk segment, in navigation
@@ -310,7 +310,7 @@ impl GrowthField {
         refresh_near(self.nav_rect, &self.nav, &mut self.near, &reshaped);
     }
 
-    /// The colour and cut-off state the growth shows at Intent Grid `cell`.
+    /// The colour and cut-off state the growth shows at Claim Grid `cell`.
     pub fn shown_at(&self, cell: IVec2) -> Option<(Colour, bool)> {
         let word = self.cells[self.cell_rect.index(cell)? * 2];
         Some((Colour::from_slot(word & 3)?, word & CUT_OFF != 0))

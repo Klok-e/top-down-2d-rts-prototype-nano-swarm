@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use super::HeldGround;
 use super::components::SwarmId;
 use super::filament::EDGE_NEIGHBOURS;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 
 /// The cell a swarm is growing into, whether it is contested (a living
 /// hostile Defender stands in it or another swarm holds it), the living
@@ -139,10 +139,10 @@ impl GrowingCells {
 }
 
 /// `swarm`'s claimed cells, by row then column.
-pub fn claimed_cells(grid: &IntentGrid, swarm: SwarmId) -> Vec<IVec2> {
+pub fn claimed_cells(grid: &ClaimGrid, swarm: SwarmId) -> Vec<IVec2> {
     let mut cells = grid
         .iter_active_cells()
-        .filter(|(_, paint)| paint.has_owned(IntentKind::Defend, swarm))
+        .filter(|(_, paint)| paint.is_claimed_by(swarm))
         .map(|(cell, _)| cell)
         .collect::<Vec<_>>();
     cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
@@ -150,7 +150,7 @@ pub fn claimed_cells(grid: &IntentGrid, swarm: SwarmId) -> Vec<IVec2> {
 }
 
 /// `swarm`'s claimed cells that it does not hold, by row then column.
-pub fn pending_cells(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId) -> Vec<IVec2> {
+pub fn pending_cells(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId) -> Vec<IVec2> {
     let mut cells = claimed_cells(grid, swarm);
     cells.retain(|&cell| !ground.is_held_by(cell, swarm));
     cells

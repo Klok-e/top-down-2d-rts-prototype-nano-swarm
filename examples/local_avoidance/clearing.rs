@@ -78,14 +78,14 @@ fn prepare(world: &mut World) {
         ticks: 0,
     });
     world.resource_mut::<Time<Virtual>>().pause();
-    info!("CLEARING before: two occupants and one occupied exit; paint corridor -3 -3 to start");
+    info!("CLEARING before: two occupants and one occupied exit; claim -3 -3 to start");
 }
 
 fn release_phase(world: &mut World) {
     let scene = world.resource::<ClearingScene>();
     let plan = scene.plan;
     let phase = scene.phase;
-    let Some(next) = release_after_corridor(world, phase, None) else {
+    let Some(next) = advance_on_claim(world, phase, None) else {
         return;
     };
     if next == Phase::Approaching {
@@ -149,7 +149,7 @@ fn verify_tick(
         scene.phase = Phase::Passing;
         time.pause();
         info!(
-            "CLEARING passing: tick {}, positions {current:?}; paint corridor -2 -3 to resume",
+            "CLEARING passing: tick {}, positions {current:?}; claim -2 -3 to resume",
             scene.ticks
         );
     } else if scene.phase == Phase::Resuming && active {

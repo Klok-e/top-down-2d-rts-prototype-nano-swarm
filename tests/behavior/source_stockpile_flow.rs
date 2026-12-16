@@ -25,7 +25,7 @@
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, Commitment, ExtractProgress, GatherAssignment, Health, Nanobot, NanobotType,
         OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
@@ -66,8 +66,8 @@ fn build_app() -> App {
 }
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 fn spawn_swarm_and_worker(app: &mut App, worker_pos: Vec2) -> (Entity, Entity) {
@@ -123,8 +123,8 @@ fn opponent_gather_demand_creates_opponent_owned_source_plan() {
     let cell = IVec2::new(0, 0);
     let deposit_pos = common::cell_world_center(cell);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, opponent_id);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, opponent_id);
     let player_worker = common::spawn_worker_at(&mut app, deposit_pos + Vec2::new(0.0, -100.0));
     app.world_mut().spawn((
         Nanobot {},
@@ -526,7 +526,7 @@ fn source_stockpile_stays_in_gather_painted_cell() {
     // The PRD says "Source Stockpiles should be placed
     // inside the Gather Zone". The placement offset is
     // small enough that the planned structure's world
-    // position is inside the same intent grid cell as the
+    // position is inside the same claim grid cell as the
     // deposit, so the "inside the Gather Zone" contract
     // holds for v1 (the Gather Zone is the painted cell).
     let mut app = build_app();

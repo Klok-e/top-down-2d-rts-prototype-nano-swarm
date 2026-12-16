@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
         AllocationRegion, CandidateBounds, Cargo, CategoryEligibility, CategoryValues,
@@ -354,7 +354,7 @@ fn progress_renews_a_lease_and_no_progress_expires_it() {
 #[test]
 fn unsupported_opportunity_revokes_lease_in_the_same_app_update() {
     let mut app = App::new();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()
@@ -556,7 +556,7 @@ fn losing_a_deposit_clears_an_empty_gather_job_and_preserves_collected_minerals(
 
 fn run_construction_lease(working: bool, blocked: bool) -> (App, Entity, Entity) {
     let mut app = App::new();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, FundedProduction, GatherPlugin, HaulPlugin, HaulerAssignment, InteractionRegion,
         LogisticsReservation, Nanobot, OwnerSwarm, PlannedKind, PlannedStructure,
@@ -17,11 +17,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-fn paint(app: &mut App, cell: IVec2, kind: IntentKind) {
+fn paint(app: &mut App, cell: IVec2) {
     assert!(
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, kind, SwarmId::PLAYER)
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
     );
 }
 
@@ -46,10 +46,10 @@ fn zero_facilities_recovers_one_owned_plan_after_the_recovery_delay() {
     app.insert_resource(shipped);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
-    paint(&mut app, IVec2::ZERO, IntentKind::Build);
-    paint(&mut app, IVec2::X, IntentKind::Build);
+    paint(&mut app, IVec2::ZERO);
+    paint(&mut app, IVec2::X);
     // A claim asks for Defenders.
-    paint(&mut app, IVec2::ZERO, IntentKind::Defend);
+    paint(&mut app, IVec2::ZERO);
 
     for _ in 0..Tuning::default().production.pressure_ticks - 1 {
         app.update();
@@ -81,7 +81,7 @@ fn zero_facilities_recovers_one_owned_plan_after_the_recovery_delay() {
 fn demand_without_an_owned_build_zone_creates_no_facility_plan() {
     let mut app = common::sim_app_with_production_planned();
     common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint(&mut app, IVec2::ZERO, IntentKind::Gather);
+    paint(&mut app, IVec2::ZERO);
     common::spawn_deposit(
         &mut app,
         common::DepositFixture {
@@ -159,7 +159,7 @@ impl Expansion {
         let mut app = common::sim_app_with_production_planned();
         app.add_plugins((GatherPlugin, HaulPlugin));
         app.init_resource::<BattleCounters>();
-        app.insert_resource(IntentGrid::new(12, 12));
+        app.insert_resource(ClaimGrid::new(12, 12));
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.cost_per_bot = CYCLE_COST;
@@ -242,15 +242,15 @@ impl Expansion {
     }
 
     fn demand(&mut self) {
-        paint(&mut self.app, BUILD_CELL, IntentKind::Build);
+        paint(&mut self.app, BUILD_CELL);
         self.free_work_positions(SwarmId::PLAYER);
-        self.paint_defend(SwarmId::PLAYER, -2..=0);
+        self.claim_for_defenders(SwarmId::PLAYER, -2);
         self.start();
     }
 
     fn free_work_positions(&mut self, swarm: SwarmId) {
         let cell = if swarm.is_player() {
-            let grid = self.app.world().resource::<IntentGrid>();
+            let grid = self.app.world().resource::<ClaimGrid>();
             if grid.width() == 4 {
                 IVec2::new(-2, -2)
             } else {
@@ -262,8 +262,8 @@ impl Expansion {
         if !self
             .app
             .world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Gather, swarm)
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, swarm)
         {
             return;
         }
@@ -280,15 +280,21 @@ impl Expansion {
         );
     }
 
-    fn paint_defend(&mut self, swarm: SwarmId, rows: std::ops::RangeInclusive<i32>) {
-        for x in -4..=4 {
-            for y in rows.clone() {
-                self.app.world_mut().resource_mut::<IntentGrid>().paint(
-                    IVec2::new(x, y),
-                    IntentKind::Defend,
-                    swarm,
-                );
-            }
+    /// Claim four corner cells, in the rows from `row`, to ask for Defenders.
+    /// Rocks cover them, so that no facility can stand in them and the sites stay
+    /// those the test claims by hand.
+    fn claim_for_defenders(&mut self, swarm: SwarmId, row: i32) {
+        for cell in [(-2, row), (-1, row), (-2, row + 1), (-1, row + 1)] {
+            let cell = IVec2::from(cell);
+            common::spawn_rock_rectangle(
+                &mut self.app,
+                common::cell_world_center(cell),
+                Vec2::splat(256.0),
+            );
+            self.app
+                .world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, swarm);
         }
     }
 
@@ -362,12 +368,12 @@ impl Expansion {
         panic!("the funded facilities and supply did not authorize expansion: {facilities:?}");
     }
 
-    fn put(&mut self, cell: IVec2, kind: IntentKind, swarm: SwarmId, painted: bool) {
-        let mut grid = self.app.world_mut().resource_mut::<IntentGrid>();
+    fn put(&mut self, cell: IVec2, swarm: SwarmId, painted: bool) {
+        let mut grid = self.app.world_mut().resource_mut::<ClaimGrid>();
         assert!(if painted {
-            grid.paint(cell, kind, swarm)
+            grid.claim(cell, swarm)
         } else {
-            grid.erase(cell, kind, swarm)
+            grid.release(cell, swarm)
         });
     }
 
@@ -520,8 +526,8 @@ fn covered_demand_breaks_saturation_even_with_minerals() {
         .resource_mut::<Tuning>()
         .combat
         .garrison_size = 1;
-    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    paint(&mut game.app, BUILD_CELL, IntentKind::Defend);
+    paint(&mut game.app, BUILD_CELL);
+    paint(&mut game.app, BUILD_CELL);
     game.start();
     game.advance(3 * CYCLE_TICKS + 10);
     assert_eq!(game.births(), 1);
@@ -534,8 +540,8 @@ fn covered_demand_breaks_saturation_even_with_minerals() {
 fn saturated_production_with_supply_still_needs_free_work_positions_to_expand() {
     let mut game = Expansion::new(100);
     game.observe_supply(80);
-    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    game.paint_defend(SwarmId::PLAYER, -2..=0);
+    paint(&mut game.app, BUILD_CELL);
+    game.claim_for_defenders(SwarmId::PLAYER, -2);
     game.start();
     game.advance(4 * CYCLE_TICKS + 100);
     assert!(game.births() >= 4);
@@ -628,7 +634,7 @@ fn a_busy_hauler_still_counts_toward_expansion() {
 fn adequate_supply_elsewhere_cannot_replace_site_reachable_spare_replenishment() {
     let mut game = Expansion::new(100);
     game.set_cycle_ticks(120);
-    game.app.insert_resource(IntentGrid::new(12, 2));
+    game.app.insert_resource(ClaimGrid::new(12, 2));
     game.app
         .world_mut()
         .get_mut::<Transform>(game.facility)
@@ -680,15 +686,15 @@ fn a_long_haul_needs_both_travel_legs_and_the_search_tries_other_sites() {
     );
     game.observe_supply(80);
     game.empty_source(game.source);
-    game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
+    game.put(far, SwarmId::PLAYER, true);
     game.free_work_positions(SwarmId::PLAYER);
-    game.paint_defend(SwarmId::PLAYER, -2..=0);
+    game.claim_for_defenders(SwarmId::PLAYER, -2);
     game.start();
     game.advance(3 * CYCLE_TICKS + 30);
     assert_eq!(game.births(), 3);
     game.assert_no_plan();
 
-    game.put(BUILD_CELL, IntentKind::Build, SwarmId::PLAYER, true);
+    game.put(BUILD_CELL, SwarmId::PLAYER, true);
     let plan = game.place_one(game.owner);
     assert_eq!(
         game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
@@ -800,7 +806,7 @@ fn a_candidate_cannot_count_a_hauler_cut_off_by_the_completed_footprint() {
     };
 
     let mut game = Expansion::new(100);
-    game.app.insert_resource(IntentGrid::new(4, 4));
+    game.app.insert_resource(ClaimGrid::new(4, 4));
     game.app.insert_resource(NavigationBudget(98_304));
     let (_, first) = find_build_zone_placement(
         &[BUILD_CELL],
@@ -906,9 +912,9 @@ fn swarms_need_their_own_supply_and_each_hold_one_commitment() {
     game.observe_supply(80);
     game.demand();
     let enemy_cell = IVec2::new(-2, 2);
-    game.put(enemy_cell, IntentKind::Build, enemy, true);
+    game.put(enemy_cell, enemy, true);
     game.free_work_positions(enemy);
-    game.paint_defend(enemy, 2..=4);
+    game.claim_for_defenders(enemy, 3);
     game.advance(3 * CYCLE_TICKS);
     let player_plan = game.place_one(game.owner);
     assert_eq!(production_plans(&mut game.app), [player_plan]);
@@ -942,7 +948,7 @@ fn expansion_that_loses_supply_still_finishes_construction() {
     game.advance(3 * CYCLE_TICKS);
     let plan = game.place_one(game.owner);
     game.app.world_mut().despawn(game.source);
-    game.put(IVec2::new(5, 0), IntentKind::Gather, SwarmId::PLAYER, false);
+    game.put(IVec2::new(5, 0), SwarmId::PLAYER, false);
     for _ in 0..400 {
         game.advance(1);
         if game.app.world().get::<ProductionFacility>(plan).is_some() {
@@ -1103,7 +1109,7 @@ fn a_completed_expansion_requalifies_both_facilities_with_rolling_supply() {
     }
     assert!(game.app.world().get::<ProductionFacility>(first).is_some());
     common::fill_facility_input(&mut game.app, first);
-    game.put(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER, true);
+    game.put(IVec2::ZERO, SwarmId::PLAYER, true);
     game.app.insert_resource(
         top_down_2d_rts_prototype_nano_swarm::navigation_runtime::NavigationBudget(98_304),
     );
@@ -1137,9 +1143,9 @@ fn an_earlier_candidate_can_qualify_through_a_budgeted_detour() {
     ));
     game.observe_supply(80);
     game.free_work_positions(SwarmId::PLAYER);
-    game.paint_defend(SwarmId::PLAYER, -2..=0);
-    game.put(far, IntentKind::Build, SwarmId::PLAYER, true);
-    game.put(BUILD_CELL, IntentKind::Build, SwarmId::PLAYER, true);
+    game.claim_for_defenders(SwarmId::PLAYER, -2);
+    game.put(far, SwarmId::PLAYER, true);
+    game.put(BUILD_CELL, SwarmId::PLAYER, true);
     game.start();
     game.advance(3 * CYCLE_TICKS);
     let plan = game.place_one(game.owner);
@@ -1181,15 +1187,15 @@ fn gather_beside_the_source(game: &mut Expansion, per_pulse: u32) {
             radius: 32.0,
         },
     );
-    paint(&mut game.app, IVec2::ZERO, IntentKind::Gather);
+    paint(&mut game.app, IVec2::ZERO);
 }
 
 #[test]
 fn free_work_positions_supply_an_expansion_without_recent_gathering() {
     for gathered in [false, true] {
         let mut game = Expansion::new(100);
-        paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-        game.paint_defend(SwarmId::PLAYER, -2..=0);
+        paint(&mut game.app, BUILD_CELL);
+        game.claim_for_defenders(SwarmId::PLAYER, -2);
         if gathered {
             gather_beside_the_source(&mut game, 20);
         }
@@ -1198,9 +1204,10 @@ fn free_work_positions_supply_an_expansion_without_recent_gathering() {
         assert!(game.births() >= 4, "the facility is saturated");
         if gathered {
             let plan = game.place_one(game.owner);
-            assert_eq!(
-                game.app.world().get::<PlannedStructure>(plan).unwrap().cell,
-                BUILD_CELL
+            // The deposit's cell is claimed too, and is a site as well.
+            assert!(
+                [IVec2::ZERO, BUILD_CELL]
+                    .contains(&game.app.world().get::<PlannedStructure>(plan).unwrap().cell)
             );
         } else {
             game.advance(150);
@@ -1212,8 +1219,8 @@ fn free_work_positions_supply_an_expansion_without_recent_gathering() {
 #[test]
 fn deposits_too_slow_to_supply_a_facility_plan_none() {
     let mut game = Expansion::new(100);
-    paint(&mut game.app, BUILD_CELL, IntentKind::Build);
-    game.paint_defend(SwarmId::PLAYER, -2..=0);
+    paint(&mut game.app, BUILD_CELL);
+    game.claim_for_defenders(SwarmId::PLAYER, -2);
     // Two Work Positions at 0.3 minerals per Worker-second cannot feed both facilities.
     gather_beside_the_source(&mut game, 1);
     game.start();

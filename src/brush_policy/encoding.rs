@@ -1,18 +1,19 @@
-//! The policy's observation: byte planes over the board plus byte scalars,
-//! always from the acting swarm's perspective.
+//! The controller's observation: byte planes over the board plus byte
+//! scalars, always from the acting swarm's perspective.
+
+/// The version of the observation's layout and of the action space. A model or
+/// training tool built for another version cannot play.
+pub const SCHEMA_VERSION: u32 = 2;
 
 use std::collections::VecDeque;
 
 use bevy::prelude::{IVec2, Vec2};
 
-use super::{
-    Board, BotState, CELLS, IntentEdit, IntentEditAction, Observation, SIDE, StructureKind,
-    StructureState,
-};
+use super::{Board, BotState, CELLS, ClaimEdit, Observation, SIDE, StructureKind, StructureState};
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::IntentKind,
-    nanobot::{NanobotType, SwarmId, defender_strength_multiplier, footprint_intent_cells},
+    claim::ClaimAction,
+    nanobot::{NanobotType, SwarmId, defender_strength_multiplier, footprint_claim_cells},
 };
 
 /// Defender positions this many decisions ago show where forces are heading.
@@ -35,14 +36,11 @@ macro_rules! layout {
     };
 }
 
-// The first five planes decide which edits are legal.
+// The first two planes decide which edits are legal.
 layout!(
     PLANES,
     Plane {
-        OwnGather,
-        OwnBuild,
-        OwnDefend,
-        OwnCorridor,
+        OwnClaim,
         Reachable,
         OpenGround,
         Column,
@@ -55,24 +53,18 @@ layout!(
         OwnFacility,
         OwnSource,
         OwnSink,
-        OwnStation,
         OwnLine,
         OwnPlan,
         OwnMinerals,
         OwnCondition,
-        OwnUnpowered,
-        NeedsGather,
-        NeedsBuild,
-        NeedsDefend,
+        NeedsClaim,
         HostileFacility,
         HostileSource,
         HostileSink,
-        HostileStation,
         HostileLine,
         HostilePlan,
         HostileMinerals,
         HostileCondition,
-        HostileUnpowered,
         OwnWorkers,
         OwnHaulers,
         OwnDefenders,
@@ -82,8 +74,8 @@ layout!(
         HostileDefenders,
         PastOwnDefenders,
         PastHostileDefenders,
-        RecentPaint,
-        RecentErase,
+        RecentClaim,
+        RecentRelease,
         OwnHeld,
         HostileHeld,
         OwnCutOff,
@@ -106,11 +98,9 @@ layout!(
         OwnFacilities,
         OwnSources,
         OwnSinks,
-        OwnStations,
         OwnLines,
-        OwnPower,
         OwnPlans,
-        OwnTiles,
+        OwnClaims,
         HostileWorkers,
         HostileHaulers,
         HostileDefenders,
@@ -121,9 +111,7 @@ layout!(
         HostileFacilities,
         HostileSources,
         HostileSinks,
-        HostileStations,
         HostileLines,
-        HostilePower,
         HostilePlans,
         WorkerDemand,
         HaulerDemand,
@@ -133,26 +121,17 @@ layout!(
         ActsFirst,
         OwnHeld,
         HostileHeld,
-        OwnRoot,
-        HostileRoot,
         OwnContested,
-        OwnReserve,
         OwnGathered,
         OwnWaveReady,
         OwnWave,
     }
 );
 
-/// Planes a model may read that the game does not encode, fed as zeros: the
-/// Charger and Charge inputs, which no game structure has.
-pub const RETIRED_PLANES: &[&str] = &["OwnCharger", "OwnCharge", "HostileCharger", "HostileCharge"];
+/// Planes a model may read that the game does not encode, fed as zeros.
+pub const RETIRED_PLANES: &[&str] = &[];
 /// Scalars a model may read that the game does not encode, fed as zeros.
-pub const RETIRED_SCALARS: &[&str] = &[
-    "OwnCharge",
-    "OwnChargers",
-    "HostileCharge",
-    "HostileChargers",
-];
+pub const RETIRED_SCALARS: &[&str] = &[];
 
 /// The names of the inputs an observation encodes, in storage order, and of
 /// the retired inputs a model may still name.
@@ -203,8 +182,8 @@ struct Totals {
     available: f32,
     structures: [u32; StructureKind::COUNT],
     plans: u32,
-    /// Cells with the swarm's paint, counted only for the observing swarm.
-    tiles: u32,
+    /// Cells the swarm claims, counted only for the observing swarm.
+    claims: u32,
     held: u32,
 }
 
@@ -221,8 +200,8 @@ pub struct Encoder {
     board: Board,
     terrain: Vec<u8>,
     past: VecDeque<Forces>,
-    painted: Vec<f32>,
-    erased: Vec<f32>,
+    claimed: Vec<f32>,
+    released: Vec<f32>,
 }
 
 impl Encoder {
@@ -248,8 +227,8 @@ impl Encoder {
             board,
             terrain,
             past: VecDeque::with_capacity(HISTORY_DECISIONS + 1),
-            painted: vec![0.0; CELLS],
-            erased: vec![0.0; CELLS],
+            claimed: vec![0.0; CELLS],
+            released: vec![0.0; CELLS],
         })
     }
 
@@ -258,8 +237,8 @@ impl Encoder {
     }
 
     /// Remember accepted edits so later observations show recent activity.
-    pub fn note_edits(&mut self, edits: &[IntentEdit]) {
-        for mark in self.painted.iter_mut().chain(&mut self.erased) {
+    pub fn note_edits(&mut self, edits: &[ClaimEdit]) {
+        for mark in self.claimed.iter_mut().chain(&mut self.released) {
             *mark *= EDIT_DECAY;
         }
         for edit in edits {
@@ -267,8 +246,8 @@ impl Encoder {
                 continue;
             };
             let marks = match edit.action {
-                IntentEditAction::Paint => &mut self.painted,
-                IntentEditAction::Erase => &mut self.erased,
+                ClaimAction::Claim => &mut self.claimed,
+                ClaimAction::Release => &mut self.released,
             };
             marks[index] = 1.0;
         }
@@ -279,7 +258,7 @@ impl Encoder {
         let mut input = Input(vec![0; INPUT_BYTES]);
         let mut totals = [Totals::default(), Totals::default()];
         self.encode_terrain(owner, observation, &mut input);
-        self.encode_intent(owner, observation, &mut input, &mut totals);
+        self.encode_claims(owner, observation, &mut input, &mut totals);
         self.encode_structures(owner, observation, &mut input, &mut totals);
         let forces = self.encode_bots(owner, observation, &mut input, &mut totals);
         let past = self.past.front().unwrap_or(&forces);
@@ -294,8 +273,8 @@ impl Encoder {
                 index,
                 root(past.hostile[index], FULL_BOTS),
             );
-            input.set(Plane::RecentPaint, index, share(self.painted[index]));
-            input.set(Plane::RecentErase, index, share(self.erased[index]));
+            input.set(Plane::RecentClaim, index, share(self.claimed[index]));
+            input.set(Plane::RecentRelease, index, share(self.released[index]));
         }
         self.past.push_back(forces);
         if self.past.len() > HISTORY_DECISIONS {
@@ -390,32 +369,22 @@ impl Encoder {
         }
     }
 
-    fn encode_intent(
+    fn encode_claims(
         &self,
         owner: SwarmId,
         observation: &Observation<'_>,
         input: &mut Input,
         totals: &mut [Totals; 2],
     ) {
-        // A policy sees only its own paint, as a player does.
-        const OWN: [Plane; IntentKind::COUNT] = [
-            Plane::OwnGather,
-            Plane::OwnBuild,
-            Plane::OwnDefend,
-            Plane::OwnCorridor,
-        ];
-        for (cell, intent) in observation.grid.iter_active_cells() {
+        // A controller sees only its own claims, as a player does.
+        for (cell, claims) in observation.grid.iter_active_cells() {
             let Some(index) = self.board.index(cell) else {
                 continue;
             };
-            let mut painted = false;
-            for kind in IntentKind::ALL {
-                if intent.has_owned(kind, owner) {
-                    input.set(OWN[kind.index()], index, 255);
-                    painted = true;
-                }
+            if claims.is_claimed_by(owner) {
+                input.set(Plane::OwnClaim, index, 255);
+                totals[0].claims += 1;
             }
-            totals[0].tiles += u32::from(painted);
         }
     }
 
@@ -430,14 +399,9 @@ impl Encoder {
         for structure in observation.structures {
             let own = structure.owner == owner;
             if own {
-                let plane = match structure.kind.placement_intent() {
-                    IntentKind::Gather => Plane::NeedsGather,
-                    IntentKind::Build => Plane::NeedsBuild,
-                    _ => Plane::NeedsDefend,
-                };
-                for cell in footprint_intent_cells(structure.center, structure.half) {
+                for cell in footprint_claim_cells(structure.center, structure.half) {
                     if let Some(index) = self.board.index(cell) {
-                        input.set(plane, index, 255);
+                        input.set(Plane::NeedsClaim, index, 255);
                     }
                 }
             }
@@ -658,29 +622,20 @@ fn encode_scalars(
                 32.0,
             ),
             log(total.structures[StructureKind::Sink as usize] as f32, 32.0),
-            // Power Stations no longer exist; the retired input reads zero.
-            0,
             log(
                 total.structures[StructureKind::Filament as usize] as f32,
                 256.0,
             ),
-            // The retired power input reads zero.
-            0,
             log(total.plans as f32, 32.0),
         ];
         input.scalars_from(first, &values);
     }
-    input.scalar(Scalar::OwnTiles, log(totals[0].tiles as f32, CELLS as f32));
+    input.scalar(
+        Scalar::OwnClaims,
+        log(totals[0].claims as f32, CELLS as f32),
+    );
     for (total, scalar) in totals.iter().zip([Scalar::OwnHeld, Scalar::HostileHeld]) {
         input.scalar(scalar, log(total.held as f32, CELLS as f32));
-    }
-    for swarm in observation.swarms {
-        let scalar = if swarm.id == owner {
-            Scalar::OwnRoot
-        } else {
-            Scalar::HostileRoot
-        };
-        input.scalar(scalar, share(swarm.root_health));
     }
     // Shared systems resolve lower swarm IDs first, which can decide even fights.
     let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
@@ -690,7 +645,6 @@ fn encode_scalars(
         input.scalar(Scalar::OwnContested, share(f32::from(contested)));
         let roles = me.defenders;
         for (scalar, count) in [
-            (Scalar::OwnReserve, roles.reserve),
             (Scalar::OwnGathered, roles.gathered),
             (Scalar::OwnWaveReady, me.wave_ready),
             (Scalar::OwnWave, roles.wave),
@@ -739,7 +693,7 @@ mod tests {
     use crate::{
         ai::get_world_from_zone,
         brush_policy::SwarmState,
-        intent::IntentGrid,
+        claim::ClaimGrid,
         nanobot::{DefenderRoles, HeldCell, Objective},
         reachability::SwarmReachabilityMap,
         tuning::Tuning,
@@ -750,7 +704,7 @@ mod tests {
     const PLAYER_HOME: IVec2 = IVec2::new(0, 0);
     const OPPONENT_HOME: IVec2 = IVec2::new(24, 24);
 
-    fn swarm(id: SwarmId, home: IVec2, objective: IVec2, root_health: f32) -> SwarmState {
+    fn swarm(id: SwarmId, home: IVec2, objective: IVec2) -> SwarmState {
         SwarmState {
             id,
             home: get_world_from_zone(home),
@@ -765,7 +719,6 @@ mod tests {
                 hostile_defenders: 0,
                 muster: home,
             }),
-            root_health,
             defenders: DefenderRoles::default(),
             wave_ready: 0,
         }
@@ -809,8 +762,8 @@ mod tests {
     }
 
     #[test]
-    fn each_swarm_sees_both_swarms_ground_and_its_own_cut_off_cells_objective_and_root() {
-        let grid = IntentGrid::new(64, 64);
+    fn each_swarm_sees_both_swarms_ground_and_its_own_cut_off_cells_and_objective() {
+        let grid = ClaimGrid::new(64, 64);
         let reachability = SwarmReachabilityMap::new(
             &grid,
             [],
@@ -821,8 +774,8 @@ mod tests {
         )
         .unwrap();
         let swarms = [
-            swarm(PLAYER, PLAYER_HOME, IVec2::new(1, 0), 1.0),
-            swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 22), 0.5),
+            swarm(PLAYER, PLAYER_HOME, IVec2::new(1, 0)),
+            swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 22)),
         ];
         let player_ground = held(PLAYER, &[(0, 0, false), (0, 1, true)]);
         let opponent_ground = held(
@@ -844,11 +797,11 @@ mod tests {
             tuning: &tuning,
         };
         let sides = [
-            (PLAYER, &player_ground, &opponent_ground, 1.0, 0.5),
-            (OPPONENT, &opponent_ground, &player_ground, 0.5, 1.0),
+            (PLAYER, &player_ground, &opponent_ground),
+            (OPPONENT, &opponent_ground, &player_ground),
         ];
         let mut home_indices = Vec::new();
-        for (owner, own, hostile, own_root, hostile_root) in sides {
+        for (owner, own, hostile) in sides {
             let mut encoder = Encoder::new(owner, &observation).unwrap();
             let board = encoder.board();
             let input = encoder.encode(owner, &observation);
@@ -872,8 +825,6 @@ mod tests {
             let count = |ground: &[(IVec2, HeldCell)]| log(ground.len() as f32, CELLS as f32);
             assert_eq!(scalar(&input, "OwnHeld"), count(own));
             assert_eq!(scalar(&input, "HostileHeld"), count(hostile));
-            assert_eq!(scalar(&input, "OwnRoot"), share(own_root));
-            assert_eq!(scalar(&input, "HostileRoot"), share(hostile_root));
             home_indices.push(board.index(own[0].0).unwrap());
         }
         assert_eq!(
@@ -883,8 +834,8 @@ mod tests {
     }
 
     #[test]
-    fn each_swarm_sees_only_its_own_muster_cell_reserve_and_wave() {
-        let grid = IntentGrid::new(64, 64);
+    fn each_swarm_sees_only_its_own_muster_cell_and_wave() {
+        let grid = ClaimGrid::new(64, 64);
         let reachability = SwarmReachabilityMap::new(
             &grid,
             [],
@@ -894,7 +845,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let mut player = swarm(PLAYER, PLAYER_HOME, IVec2::new(2, 0), 1.0);
+        let mut player = swarm(PLAYER, PLAYER_HOME, IVec2::new(2, 0));
         player.objective.as_mut().unwrap().muster = IVec2::new(1, 0);
         player.defenders = DefenderRoles {
             garrison: 8,
@@ -902,7 +853,7 @@ mod tests {
             reserve: 5,
             gathered: 3,
         };
-        let mut opponent = swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 21), 1.0);
+        let mut opponent = swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 21));
         let objective = opponent.objective.as_mut().unwrap();
         objective.muster = IVec2::new(24, 22);
         objective.contested = true;
@@ -938,7 +889,6 @@ mod tests {
             );
             let count = |value: u32| log(value as f32, 200.0);
             let roles = own.defenders;
-            assert_eq!(scalar(&input, "OwnReserve"), count(roles.reserve));
             assert_eq!(scalar(&input, "OwnGathered"), count(roles.gathered));
             assert_eq!(scalar(&input, "OwnWaveReady"), count(own.wave_ready));
             assert_eq!(scalar(&input, "OwnWave"), count(roles.wave));

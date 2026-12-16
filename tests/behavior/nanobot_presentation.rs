@@ -6,7 +6,7 @@ use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, MAP_HEIGHT, MAP_WIDTH,
     ai_battle::AiBattleLayout,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         Commitment, Health, Nanobot, NanobotPresentationPlugin, NanobotSprites, NanobotType,
         NanobotVisual, OpponentSwarm, OpponentSwarmIdAlloc, Swarm, SwarmId, SwarmMember,
@@ -26,7 +26,7 @@ mod common;
 fn spawn_authored_scenarios(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     opponent_id_alloc: ResMut<OpponentSwarmIdAlloc>,
     tuning: Res<Tuning>,
 ) {
@@ -50,7 +50,7 @@ fn authored_nanobots_render_through_one_neutral_presentation_child() {
     app.add_plugins(TaskPoolPlugin::default())
         .add_plugins(AssetPlugin::default())
         .init_asset::<Image>()
-        .insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+        .insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .init_resource::<OpponentSwarmIdAlloc>()
         .add_plugins(NanobotPresentationPlugin)
         .add_systems(Startup, spawn_authored_scenarios);
@@ -212,7 +212,9 @@ fn authored_nanobots_render_through_one_neutral_presentation_child() {
 #[test]
 fn produced_nanobots_use_the_same_type_and_faction_visual_children() {
     let mut app = App::new();
-    app.insert_resource(top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid::new(8, 8));
+    app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
+        8, 8,
+    ));
     app.init_resource::<Tuning>();
     app.add_plugins(TaskPoolPlugin::default())
         .add_plugins(AssetPlugin::default())
@@ -264,7 +266,9 @@ fn produced_nanobots_use_the_same_type_and_faction_visual_children() {
 fn production_remains_asset_free_without_the_presentation_plugin() {
     let mut app = App::new();
     app.init_resource::<Tuning>();
-    app.insert_resource(top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid::new(8, 8));
+    app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
+        8, 8,
+    ));
     app.add_systems(Update, production_facility_work_system);
     let expected = common::spawn_completed_facilities_for_all_nanobot_types(&mut app, SwarmId(17));
 

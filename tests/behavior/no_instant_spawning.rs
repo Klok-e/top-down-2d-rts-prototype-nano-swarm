@@ -17,7 +17,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{PlannedStructure, ProductionFacility, SwarmId},
     resources::Stockpile,
 };
@@ -73,9 +73,9 @@ fn planned_count(world: &mut World) -> usize {
 /// Paint a cell with `kind` intent owned by the player swarm.
 /// The "owned" path mirrors the default scenario's per-swarm
 /// intent stamp.
-fn paint_owned(app: &mut App, cell: IVec2, kind: IntentKind) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, kind, SwarmId::PLAYER));
+fn paint_owned(app: &mut App, cell: IVec2) {
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn gather_paint_does_not_instant_spawn_any_support_structure() {
             radius: 32.0,
         },
     );
-    paint_owned(&mut app, cell, IntentKind::Gather);
+    paint_owned(&mut app, cell);
 
     for _ in 0..60 {
         app.update();
@@ -154,7 +154,7 @@ fn build_paint_does_not_instant_spawn_any_support_structure() {
     // auto-spawner for any kind fails here.
     let mut app = common::sim_app_with_planned();
     let cell = IVec2::new(0, 0);
-    paint_owned(&mut app, cell, IntentKind::Build);
+    paint_owned(&mut app, cell);
 
     for _ in 0..3 {
         app.update();
@@ -209,23 +209,12 @@ fn build_paint_with_swarm_does_not_spawn_legacy_buildsite() {
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
     let _swarm = common::spawn_swarm_at(&mut app, center);
-    paint_owned(&mut app, cell, IntentKind::Build);
+    paint_owned(&mut app, cell);
 
     for _ in 0..3 {
         app.update();
     }
 
-    // The legacy `BuildSite` component, if it still
-    // auto-spawned from Build paint, would be visible here.
-    let build_sites = {
-        let world = app.world_mut();
-        let mut q = world.query::<&top_down_2d_rts_prototype_nano_swarm::nanobot::BuildSite>();
-        q.iter(world).count()
-    };
-    assert_eq!(
-        build_sites, 0,
-        "Build paint must not spawn a legacy BuildSite; only PlannedStructures are allowed"
-    );
     // Issue #34: no plan emerges from Build paint alone.
     let plans = {
         let world = app.world_mut();
@@ -249,9 +238,9 @@ fn production_demand_does_not_instant_spawn_completed_facility() {
     common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
     let _swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(0, 0);
-    paint_owned(&mut app, cell, IntentKind::Build);
+    paint_owned(&mut app, cell);
     // The claim asks for Defenders.
-    paint_owned(&mut app, cell, IntentKind::Defend);
+    paint_owned(&mut app, cell);
 
     for _ in 0..Tuning::default().production.pressure_ticks + 100 {
         app.update();
@@ -324,21 +313,17 @@ fn all_demand_sources_share_zero_completed_structures() {
             radius: 32.0,
         },
     );
-    paint_owned(&mut app, gather_cell, IntentKind::Gather);
+    paint_owned(&mut app, gather_cell);
     let build_cell = IVec2::new(1, 0);
-    paint_owned(&mut app, build_cell, IntentKind::Build);
+    paint_owned(&mut app, build_cell);
     let defend_cell = IVec2::new(2, 0);
-    paint_owned(&mut app, defend_cell, IntentKind::Defend);
+    paint_owned(&mut app, defend_cell);
 
     for _ in 0..3 {
         app.update();
         let world = app.world_mut();
         let stockpiles = completed_stockpile_count(world);
         let facilities = completed_facility_count(world);
-        let legacy_sites = {
-            let mut q = world.query::<&top_down_2d_rts_prototype_nano_swarm::nanobot::BuildSite>();
-            q.iter(world).count()
-        };
         assert_eq!(
             stockpiles, 0,
             "any demand tick must not spawn a completed Stockpile; got {stockpiles}"
@@ -346,10 +331,6 @@ fn all_demand_sources_share_zero_completed_structures() {
         assert_eq!(
             facilities, 0,
             "any demand tick must not spawn a completed ProductionFacility; got {facilities}"
-        );
-        assert_eq!(
-            legacy_sites, 0,
-            "any demand tick must not spawn a legacy BuildSite; got {legacy_sites}"
         );
     }
 }
@@ -376,8 +357,8 @@ fn scenario_seed_facility_remains_a_completed_production_facility() {
     let mut app = common::sim_app_with_production();
     let swarm_center = Vec2::new(0.0, 0.0);
     let _swarm = common::spawn_swarm_at(&mut app, swarm_center);
-    paint_owned(&mut app, IVec2::ZERO, IntentKind::Build);
-    paint_owned(&mut app, IVec2::ZERO, IntentKind::Defend);
+    paint_owned(&mut app, IVec2::ZERO);
+    paint_owned(&mut app, IVec2::ZERO);
     let seed = common::spawn_facility_at(&mut app, _swarm, swarm_center);
     let _stockpile = common::spawn_stockpile(
         &mut app,

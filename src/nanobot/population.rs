@@ -6,7 +6,7 @@ use super::work_access::{WorkAccess, WorkReachability};
 use crate::resources::Stockpile;
 use bevy::prelude::*;
 
-use crate::intent::IntentGrid;
+use crate::claim::ClaimGrid;
 use crate::nanobot::{
     ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, Objectives,
     OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
@@ -159,7 +159,7 @@ pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
     projection: Res<ActionableProjection>,
     territory: Res<TerritorySnapshot>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     (ground, objectives, waves): (
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,

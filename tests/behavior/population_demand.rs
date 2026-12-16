@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, OwnerSwarm,
         PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember, gather_quota,
@@ -23,11 +23,9 @@ fn a_claim_asks_for_defenders_only_from_its_owner() {
     let opponent = SwarmId(7);
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     app.world_mut().spawn((Swarm {}, opponent));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
 
     app.update();
 
@@ -47,9 +45,9 @@ fn overlapping_claims_each_ask_their_owner_for_defenders_until_erased() {
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     app.world_mut().spawn((Swarm {}, opponent));
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, opponent);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, opponent);
     }
     app.update();
 
@@ -62,8 +60,8 @@ fn overlapping_claims_each_ask_their_owner_for_defenders_until_erased() {
     assert_eq!(demand.desired_for(opponent, NanobotType::Defender), size);
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
     app.update();
 
     let demand = app.world().resource::<PopulationDemand>();
@@ -118,14 +116,12 @@ fn gather_work_creates_worker_demand_not_generic_population() {
     let mut app = common::sim_app_with_population_demand();
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     app.world_mut().spawn((Swarm {}, SwarmId(7)));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Gather, SwarmId(7));
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId(7));
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -143,23 +139,14 @@ fn gather_work_creates_worker_demand_not_generic_population() {
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker), 1);
     assert_eq!(demand.desired_for(SwarmId(7), NanobotType::Worker), 1);
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler), 0);
-    for swarm in [SwarmId::PLAYER, SwarmId(7)] {
-        assert_eq!(
-            demand.desired_for(swarm, NanobotType::Defender),
-            0,
-            "Gather paint asks for no Defenders",
-        );
-    }
 }
 
 fn gather_quota_app() -> (App, Entity, Entity) {
     let mut app = common::sim_app_with_population_demand();
     let swarm = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -489,11 +476,11 @@ fn a_source_stockpile_beside_two_deposits_shares_its_room_between_them() {
         .get_mut::<Stockpile>(source)
         .unwrap()
         .capacity = 2 * tuning.logistics.worker_carry_capacity;
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(0, 1),
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(0, 1), SwarmId::PLAYER,)
+    );
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -521,11 +508,11 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
     let carry = tuning.logistics.worker_carry_capacity;
     let rate = tuning.production.gather_rate_fallback;
     // A second deposit with room for two Workers, one of them taken.
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(0, 1),
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(0, 1), SwarmId::PLAYER,)
+    );
     let scarce = app
         .world_mut()
         .spawn((
@@ -581,11 +568,9 @@ fn a_deposit_allocates_two_workers_even_with_room_for_more() {
     app.world_mut()
         .entity_mut(stockpile)
         .insert(OwnerSwarm(swarm));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let workers: Vec<_> = (0..8)
         .map(|i| common::spawn_worker_at(&mut app, center + Vec2::new(-200.0, 30.0 * i as f32)))
         .collect();
@@ -623,17 +608,13 @@ fn construction_is_staffed_before_spare_gathering() {
     app.world_mut()
         .entity_mut(stockpile)
         .insert(OwnerSwarm(swarm));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let build_cell = IVec2::new(1, 0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        build_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(build_cell, SwarmId::PLAYER);
     common::spawn_planned_structure_at_cell(&mut app, build_cell);
     let workers: Vec<_> = (0..3)
         .map(|i| common::spawn_worker_at(&mut app, center + Vec2::new(-200.0, 40.0 * i as f32)))
@@ -690,11 +671,9 @@ fn filament_route_app(cost: u32) -> (App, Entity) {
     let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
     for x in 0..12 {
         let cell = IVec2::new(x, 2);
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
         let plan =
             common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::Filament);
         let mut entity = app.world_mut().entity_mut(plan);
@@ -760,11 +739,11 @@ fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
 fn paint_defend_rows(app: &mut App) {
     for x in -4..4 {
         for y in 1..4 {
-            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::new(x, y),
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            ));
+            assert!(
+                app.world_mut()
+                    .resource_mut::<ClaimGrid>()
+                    .claim(IVec2::new(x, y), SwarmId::PLAYER,)
+            );
         }
     }
 }

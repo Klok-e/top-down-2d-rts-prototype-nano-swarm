@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         HaulerLoad, MaintenanceProgress, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
         PlannedStructure, ProductionFacility, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD,
@@ -145,9 +145,7 @@ fn spawn_focused_scene(world: &mut World) -> FillIndicatorTargets {
         (IVec2::ONE, SwarmId::PLAYER),
         (OPPONENT_PLAN_CELL, opponent_id),
     ] {
-        world
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Build, owner);
+        world.resource_mut::<ClaimGrid>().claim(cell, owner);
     }
     insert_fixture_art(
         world,

@@ -1,12 +1,13 @@
 use bevy::{ecs::message::MessageCursor, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimAction,
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, Health, HeldGroundPlugin, ResolvedCombatFact, Swarm, SwarmId,
         SwarmMember, nanobot_death_cleanup_system, world_to_cell,
     },
-    reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
+    reachability::{SwarmReachabilityMap, apply_reachable_claim},
     scenario::{LayoutSetup, cell_origin, default_rock_geometry},
     terrain::RockFormation,
 };
@@ -18,7 +19,7 @@ const OPPONENT: SwarmId = SwarmId(1);
 
 fn install_terrain(
     app: &mut App,
-    grid: IntentGrid,
+    grid: ClaimGrid,
     terrain: Vec<(RockFormation, Transform)>,
     homes: [(SwarmId, Vec2); 2],
 ) -> SwarmReachabilityMap {
@@ -59,7 +60,7 @@ fn a_hauler_on_held_flanks_edge_ground_is_killed() {
     let layout = LayoutSetup::for_layout(AiBattleLayout::Flanks);
     let ground = install_terrain(
         &mut app,
-        IntentGrid::new(1000, 1000),
+        ClaimGrid::new(1000, 1000),
         default_rock_geometry(),
         [
             (SwarmId::PLAYER, cell_origin(layout.home)),
@@ -77,13 +78,12 @@ fn a_hauler_on_held_flanks_edge_ground_is_killed() {
         .insert(SwarmMember(OPPONENT));
     let hauler = common::spawn_hauler_at(&mut app, target_position);
     assert_eq!(
-        apply_reachable_intent(
-            &mut app.world_mut().resource_mut::<IntentGrid>(),
+        apply_reachable_claim(
+            &mut app.world_mut().resource_mut::<ClaimGrid>(),
             &ground,
             OPPONENT,
             west_edge,
-            IntentKind::Defend,
-            IntentWriteAction::Paint,
+            ClaimAction::Claim,
         ),
         Ok(true)
     );
@@ -126,7 +126,7 @@ fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
     let target = Vec2::new(420.0, 160.0);
     let ground = install_terrain(
         &mut app,
-        IntentGrid::new(8, 8),
+        ClaimGrid::new(8, 8),
         vec![(
             RockFormation::Rectangle {
                 half: Vec2::new(48.0, 8_000.0),
@@ -145,13 +145,12 @@ fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
         .insert(SwarmMember(OPPONENT));
     let initial_health = app.world().get::<Health>(hauler).unwrap().current;
     assert_eq!(
-        apply_reachable_intent(
-            &mut app.world_mut().resource_mut::<IntentGrid>(),
+        apply_reachable_claim(
+            &mut app.world_mut().resource_mut::<ClaimGrid>(),
             &ground,
             SwarmId::PLAYER,
             cell,
-            IntentKind::Defend,
-            IntentWriteAction::Paint,
+            ClaimAction::Claim,
         ),
         Ok(true)
     );

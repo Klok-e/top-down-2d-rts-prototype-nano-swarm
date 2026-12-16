@@ -5,8 +5,8 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, Filament, Health, HeldGround, HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm,
         Structure, StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent, nav_cell_center,
@@ -17,7 +17,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::match_banner::MatchBannerRoot,
 };
 
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities};
 
 const CELL: IVec2 = IVec2::new(0, 5);
 const LIVE_CELL: IVec2 = IVec2::new(0, 5);
@@ -47,7 +47,7 @@ fn clear_scene(world: &mut World) {
     {
         world.despawn(entity);
     }
-    clear_intent(world);
+    clear_claims(world);
     let target = cell_center(CELL) + Vec2::X * 88.0;
     let mut camera = world
         .query_filtered::<(&mut Transform, &mut Projection, &mut CameraZoom2d), With<Camera2d>>();
@@ -85,8 +85,8 @@ fn setup_scene(world: &mut World) {
         .expect("default scenario must contain the player swarm");
     let tuning = world.resource::<Tuning>().clone();
     world
-        .resource_mut::<IntentGrid>()
-        .paint(LIVE_CELL, IntentKind::Defend, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(LIVE_CELL, SwarmId::PLAYER);
     let root_nav = IVec2::new(2, 37);
     assert_eq!(world_to_cell(nav_cell_center(root_nav)), LIVE_CELL);
     world.spawn((

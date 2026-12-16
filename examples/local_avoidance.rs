@@ -1,7 +1,7 @@
 //! Full-game headless replays of deliveries and Structure Clearing.
 //!
-//! The replay driver uses two Corridor paints to pause on friendly passage and
-//! the completed outcome. See docs/verification/navigation.md for the commands.
+//! The replay driver waits for a claim on one of two cells to pause on friendly
+//! passage and the completed outcome. See docs/verification/navigation.md for the commands.
 #[path = "local_avoidance/clearing.rs"]
 mod clearing;
 #[path = "local_avoidance/lane_choice.rs"]
@@ -11,8 +11,8 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
     agent_control::AgentControlConfig,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, Commitment, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
         LogisticsReservation, MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm,
@@ -37,7 +37,7 @@ enum Phase {
     Arrived,
 }
 
-fn release_after_corridor(
+fn advance_on_claim(
     world: &mut World,
     phase: Phase,
     consume_for_swarm: Option<SwarmId>,
@@ -47,15 +47,15 @@ fn release_after_corridor(
         Phase::Passing => (IVec2::new(-2, -3), Phase::Resuming),
         _ => return None,
     };
-    let mut grid = world.resource_mut::<IntentGrid>();
-    let painted = grid.cell(cell).is_some_and(|cell| match consume_for_swarm {
-        Some(swarm) => cell.has_owned(IntentKind::Corridor, swarm),
-        None => cell.has(IntentKind::Corridor),
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    let claimed = grid.cell(cell).is_some_and(|cell| match consume_for_swarm {
+        Some(swarm) => cell.is_claimed_by(swarm),
+        None => cell.is_claimed(),
     });
-    if painted && let Some(swarm) = consume_for_swarm {
-        grid.erase(cell, IntentKind::Corridor, swarm);
+    if claimed && let Some(swarm) = consume_for_swarm {
+        grid.release(cell, swarm);
     }
-    painted.then_some(next)
+    claimed.then_some(next)
 }
 
 struct Delivery {
@@ -109,7 +109,7 @@ fn main() {
 
 fn release_phase(world: &mut World) {
     let phase = world.resource::<TrafficScene>().phase;
-    let Some(next) = release_after_corridor(world, phase, None) else {
+    let Some(next) = advance_on_claim(world, phase, None) else {
         return;
     };
     if next == Phase::Approaching {
@@ -237,7 +237,7 @@ fn verify_tick(
         scene.phase = Phase::Passing;
         time.pause();
         info!(
-            "TRAFFIC passing: tick {}, positions {current:?}, loaded minerals {}, work ticks {}; paint corridor -2 -3 to resume",
+            "TRAFFIC passing: tick {}, positions {current:?}, loaded minerals {}, work ticks {}; claim -2 -3 to resume",
             scene.ticks, cargo.amount, material.ticks_elapsed
         );
     } else if scene.phase == Phase::Resuming && received == [SHIPMENT; 2] {
@@ -301,10 +301,9 @@ fn prepare_world(world: &mut World, camera: Vec2) -> Entity {
             world.despawn(entity);
         }
     }
-    let mut grid = IntentGrid::new(8, 8);
+    let mut grid = ClaimGrid::new(8, 8);
     for cell in [IVec2::ZERO, IVec2::X] {
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId::PLAYER);
     }
     let reachability = SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
         .expect("the traffic fixture has open terrain around the player's home");
@@ -388,9 +387,7 @@ fn prepare(world: &mut World) {
         ticks: 0,
     });
     world.resource_mut::<Time<Virtual>>().pause();
-    info!(
-        "TRAFFIC before: two opposing deliveries and one loading position; paint corridor -3 -3 to start"
-    );
+    info!("TRAFFIC before: two opposing deliveries and one loading position; claim -3 -3 to start");
 }
 
 fn spawn_hauler(world: &mut World, position: Vec2) -> Entity {

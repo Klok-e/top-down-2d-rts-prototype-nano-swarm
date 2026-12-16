@@ -3,7 +3,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         Filament, PlannedStructure, ProductionFacility, Structure, StructureClearing,
         StructurePassage, structure_passage,
@@ -17,7 +17,7 @@ use crate::{
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub struct PhysicalWorld<'w, 's> {
-    grid: Res<'w, IntentGrid>,
+    grid: Res<'w, ClaimGrid>,
     terrain: Option<Res<'w, TerrainIndex>>,
     objects: Query<
         'w,
@@ -125,7 +125,7 @@ impl PhysicalGeometry {
                 .all(|shape| !shape.admits_body(start) || shape.segment_clear(start, end))
     }
 
-    pub(crate) fn refresh_navigation(self, navigation: &mut Navigation, grid: &IntentGrid) {
+    pub(crate) fn refresh_navigation(self, navigation: &mut Navigation, grid: &ClaimGrid) {
         let obstacles = self.rocks.all().chain(self.solids).collect();
         navigation.refresh_with_clearing(grid, obstacles, self.entry_barriers);
     }

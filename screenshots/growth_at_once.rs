@@ -8,9 +8,9 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     growth::GroundHistory,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Filament, HeldGround, OwnerSwarm, PlannedKind, PlannedStructure, StrategicController,
         Structure, StructureKind, Swarm, SwarmId,
@@ -61,9 +61,9 @@ fn claim(world: &mut World) {
     {
         world.entity_mut(controller).remove::<StrategicController>();
     }
-    let mut grid = world.resource_mut::<IntentGrid>();
+    let mut grid = world.resource_mut::<ClaimGrid>();
     for cell in block() {
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId::PLAYER);
     }
 }
 

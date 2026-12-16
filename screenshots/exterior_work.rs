@@ -1,14 +1,14 @@
 //! Live gathering evidence at circular and scaled rectangular target surfaces.
 
 use crate::harness::{
-    TestContext, TestFlow, assert_logistics_operational, clear_intent,
+    TestContext, TestFlow, assert_logistics_operational, clear_claims,
     clear_nanobots_and_sprite_entities, hold_ground, paint_logistics_footprint,
 };
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, Health, Nanobot, NanobotType, OwnerSwarm, Swarm, SwarmId, SwarmMember,
         VelocityComponent,
@@ -40,10 +40,9 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
         for entity in nodes {
             let _ = ctx.world.despawn(entity);
         }
-        clear_intent(ctx.world);
-        ctx.world.resource_mut::<IntentGrid>().paint(
+        clear_claims(ctx.world);
+        ctx.world.resource_mut::<ClaimGrid>().claim(
             IVec2::ZERO,
-            IntentKind::Gather,
             top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
         );
         for (mut transform, mut projection, mut zoom) in ctx

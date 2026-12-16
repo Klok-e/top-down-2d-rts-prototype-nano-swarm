@@ -1,6 +1,6 @@
 //! Static-world snapshot shared by route consumers and final movement clearance.
 use crate::{
-    intent::IntentGrid, navigation::Navigation, physical_world::PhysicalWorld, tuning::Tuning,
+    claim::ClaimGrid, navigation::Navigation, physical_world::PhysicalWorld, tuning::Tuning,
 };
 use bevy::prelude::*;
 
@@ -24,14 +24,12 @@ pub(crate) fn reset_session(world: &mut World) {
 
 pub fn refresh_navigation(
     mut navigation: ResMut<Navigation>,
-    tuning: Res<Tuning>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     physical: PhysicalWorld,
 ) {
     physical
         .snapshot()
         .refresh_navigation(&mut navigation, &grid);
-    navigation.set_corridor_cost_multiplier(tuning.logistics.corridor_cost_multiplier);
 }
 
 /// Shared deterministic allowance for hierarchy maintenance and route searches.
@@ -44,7 +42,7 @@ impl Default for NavigationBudget {
 }
 fn advance_navigation(
     navigation: Res<Navigation>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     budget: Res<NavigationBudget>,
 ) {
     navigation.advance(&grid, budget.0);

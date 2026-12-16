@@ -8,7 +8,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH,
     ai::AiPlugin,
     ai_battle::AiBattleLayout,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, DefenderResponse, DirectMovementComponent, GatherPlugin, HaulPlugin, Health,
         HeldGroundPlugin, MaintenancePlugin, MatchOutcome, Nanobot, NanobotPlugin, NanobotType,
@@ -39,7 +39,7 @@ const MOVEMENT_DISTANCE_TOLERANCE: f32 = 1e-3;
 fn spawn_default_scenario_startup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     opponent_id_alloc: ResMut<OpponentSwarmIdAlloc>,
     tuning: Res<Tuning>,
 ) {
@@ -59,7 +59,7 @@ fn spawn_default_scenario_startup(
 fn default_headless_app() -> App {
     let mut app = common::minimal_app();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
-    app.insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+    app.insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .add_plugins(TaskPoolPlugin::default())
         .add_plugins(AssetPlugin::default())
         .init_asset::<Image>()
@@ -106,8 +106,7 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
     use top_down_2d_rts_prototype_nano_swarm::nanobot::ProductionFacility;
     use top_down_2d_rts_prototype_nano_swarm::scenario::{
-        OPPONENT_DEPOSIT_CELL, PLAYER_BUILD_FLANK_CELL, PLAYER_DEPOSIT_CELL,
-        STARTING_DEPOSIT_AMOUNT,
+        OPPONENT_DEPOSIT_CELL, PLAYER_DEPOSIT_CELL, PLAYER_FLANK_CELL, STARTING_DEPOSIT_AMOUNT,
     };
     let mut app = default_headless_app();
     let (_, tuning) = TuningStore::load(TuningStore::default_path())
@@ -118,25 +117,25 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     app.update();
 
     {
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         assert!(
             grid.cell(PLAYER_LINK_CELL)
-                .is_some_and(|cell| cell.has(IntentKind::Defend))
+                .is_some_and(|cell| cell.is_claimed())
         );
         assert!(
             grid.cell(OPPONENT_LINK_CELL)
-                .is_some_and(|cell| cell.has(IntentKind::Defend))
+                .is_some_and(|cell| cell.is_claimed())
         );
         assert!(
-            grid.cell(PLAYER_BUILD_FLANK_CELL)
-                .is_some_and(|cell| cell.has(IntentKind::Defend)),
+            grid.cell(PLAYER_FLANK_CELL)
+                .is_some_and(|cell| cell.is_claimed()),
             "the home flank cell starts pending"
         );
         assert!(
             !grid
                 .cell(PLAYER_LINK_CELL)
                 .unwrap()
-                .has_owned(IntentKind::Defend, SwarmId(1))
+                .is_claimed_by(SwarmId(1))
         );
     }
 
@@ -182,10 +181,10 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     }
     assert!(
         !app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(PLAYER_LINK_CELL)
             .unwrap()
-            .has_owned(IntentKind::Defend, SwarmId(1)),
+            .is_claimed_by(SwarmId(1)),
         "the opponent must approach through the map rather than start on the player's front"
     );
     assert_eq!(
@@ -467,9 +466,9 @@ fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm
             .expect("authored hostile has a position")
             .translation = common::cell_world_center(diagonal_halo).extend(0.0);
         {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            grid.erase(original_post, IntentKind::Defend, defending_swarm);
-            grid.paint(current_post, IntentKind::Defend, defending_swarm);
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+            grid.release(original_post, defending_swarm);
+            grid.claim(current_post, defending_swarm);
         }
         app.update();
         assert_eq!(
@@ -644,8 +643,8 @@ fn spawn_runtime_front() -> (App, IVec2) {
     // The opponent holds its home cell, which keeps it in the match.
     common::hold_cell(&mut app, opponent_swarm, OPPONENT_CELL);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(front, IntentKind::Defend, opponent_id);
+        .resource_mut::<ClaimGrid>()
+        .claim(front, opponent_id);
 
     {
         let ledger = &mut *app.world_mut().resource_mut::<ResourceLedger>();
@@ -769,8 +768,8 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{Filament, HeldGround, Objectives},
         scenario::{
-            OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEPOSIT_CELL,
-            PLAYER_BUILD_FLANK_CELL, PLAYER_CELL, PLAYER_DEPOSIT_CELL,
+            OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_FLANK_CELL, PLAYER_CELL,
+            PLAYER_DEPOSIT_CELL, PLAYER_FLANK_CELL,
         },
     };
     let mut app = default_headless_app();
@@ -785,13 +784,13 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
         (
             SwarmId::PLAYER,
             [PLAYER_CELL, PLAYER_LINK_CELL, PLAYER_DEPOSIT_CELL],
-            PLAYER_BUILD_FLANK_CELL,
+            PLAYER_FLANK_CELL,
             16,
         ),
         (
             opponent,
             [OPPONENT_CELL, OPPONENT_LINK_CELL, OPPONENT_DEPOSIT_CELL],
-            OPPONENT_BUILD_FLANK_CELL,
+            OPPONENT_FLANK_CELL,
             18,
         ),
     ];
@@ -820,22 +819,20 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
         );
         assert!(filaments.contains(&link) && filaments.contains(&deposit));
 
-        let grid = app.world().resource::<IntentGrid>();
-        let has = |cell, kind| {
+        let grid = app.world().resource::<ClaimGrid>();
+        let has = |cell| {
             grid.cell(cell)
-                .is_some_and(|paint| paint.has_owned(kind, swarm))
+                .is_some_and(|claims| claims.is_claimed_by(swarm))
         };
         for cell in [home, link, deposit, flank] {
-            assert!(has(cell, IntentKind::Defend), "{swarm:?} claims {cell}");
+            assert!(has(cell), "{swarm:?} claims {cell}");
         }
-        assert!(has(home, IntentKind::Build) && has(flank, IntentKind::Build));
-        assert!(has(deposit, IntentKind::Gather));
     }
 
     let held_flank = |app: &App| {
         app.world()
             .resource::<HeldGround>()
-            .is_live_ground(PLAYER_BUILD_FLANK_CELL, SwarmId::PLAYER)
+            .is_live_ground(PLAYER_FLANK_CELL, SwarmId::PLAYER)
     };
     for _ in 0..12 {
         app.update();
@@ -844,7 +841,7 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
         app.world()
             .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::GrowingCells>()
             .get(SwarmId::PLAYER),
-        [PLAYER_BUILD_FLANK_CELL],
+        [PLAYER_FLANK_CELL],
         "the home flank cell starts pending and grows"
     );
     assert!(
@@ -966,14 +963,11 @@ fn recovery_plan_has_the_starting_facility_footprint() {
         .find(|(_, owner, _)| world.get::<SwarmId>(owner.0) == Some(&SwarmId::PLAYER))
         .map(|(entity, owner, transform)| (entity, owner.0, Obstacle::structure(transform)))
         .expect("the player starts with a Production Facility");
-    world
-        .get_mut::<Structure>(facility)
-        .unwrap()
-        .paint_suspended = true;
+    world.get_mut::<Structure>(facility).unwrap().suspended = true;
     {
-        let mut grid = world.resource_mut::<IntentGrid>();
+        let mut grid = world.resource_mut::<ClaimGrid>();
         for x in 2..=5 {
-            assert!(grid.paint(IVec2::new(x, 1), IntentKind::Defend, SwarmId::PLAYER));
+            assert!(grid.claim(IVec2::new(x, 1), SwarmId::PLAYER));
         }
     }
 
@@ -1135,11 +1129,11 @@ fn ai_battle_starts_with_equal_symmetric_economies() {
             72_000
         );
     }
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     for side in [SwarmId::PLAYER, SwarmId(1)] {
         assert!(
             grid.iter_active_cells()
-                .any(|(_, cell)| cell.has_owned(IntentKind::Defend, side)),
+                .any(|(_, cell)| cell.is_claimed_by(side)),
             "each side starts with an independently owned Defend intent"
         );
     }

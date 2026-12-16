@@ -4,8 +4,8 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         ActiveFilaments, Filament, OwnerSwarm, PLANNED_LINE_ALPHA, PlannedKind, PlannedStructure,
         ProductionFacility, StrategicController, Structure, StructureKind, Swarm, SwarmId,
@@ -94,13 +94,13 @@ fn setup_scene(world: &mut World) {
         .expect("the default scenario has a player swarm");
     for cell in [IVec2::X, IVec2::ONE, IVec2::new(2, 0), IVec2::new(2, 1)] {
         world
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
     }
     for cell in [IVec2::X, IVec2::ONE] {
         world
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
     }
 
     // Lines east of the starting ground reach a Production Facility.

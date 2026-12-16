@@ -4,7 +4,7 @@ mod mineral_starvation;
 
 use crate::{
     ai_battle::AiBattleConfig,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
         Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm,
@@ -66,7 +66,6 @@ pub enum BattleEvent {
     Gathered {
         amount: u32,
         deposit: Entity,
-        painted: bool,
     },
     MineralStarvedFacilityTick,
     Consumed(u32),
@@ -117,24 +116,18 @@ impl BattleCounters {
                 total.construction_minerals_spent += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
             }
-            BattleEvent::Gathered {
-                amount,
-                deposit,
-                painted,
-            } => {
+            BattleEvent::Gathered { amount, deposit } => {
                 total.minerals_gathered += u64::from(amount);
                 if amount > 0 {
                     *self
                         .minerals_by_deposit
                         .entry((swarm, deposit))
                         .or_default() += u64::from(amount);
-                    if painted {
-                        self.economy_windows
-                            .entry(swarm.0)
-                            .or_default()
-                            .extracted_deposits
-                            .insert(deposit);
-                    }
+                    self.economy_windows
+                        .entry(swarm.0)
+                        .or_default()
+                        .extracted_deposits
+                        .insert(deposit);
                 }
             }
             BattleEvent::MineralStarvedFacilityTick => {
@@ -253,12 +246,12 @@ pub struct SwarmSample {
     pub claimed_cells: u64,
     #[serde(default)]
     pub pending_cells: u64,
-    /// The Objective's Intent Grid cell, if any.
+    /// The Objective's Claim Grid cell, if any.
     #[serde(default)]
     pub objective: Option<[i32; 2]>,
     #[serde(default)]
     pub objective_contested: bool,
-    /// The Muster Cell's Intent Grid cell, while there is an Objective.
+    /// The Muster Cell's Claim Grid cell, while there is an Objective.
     #[serde(default)]
     pub muster_cell: Option<[i32; 2]>,
     /// Living Defenders posted to Garrisons, in the Reserve, of the Reserve
@@ -437,7 +430,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 17,
+                schema_version: 18,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -581,7 +574,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "frame_p95_ms": frame.map(|f| f.p95_ms),
                 "frame_max_ms": frame.map(|f| f.max_ms),
                 "controller_reviews": controller.reviews,
-                "controller_intent_edits": controller.intent_edits,
+                "controller_claim_edits": controller.edits,
                 "controller_planning_micros": controller.planning_micros,
                 "owned_deposits": s.owned_deposits,
                 "mineral_income": s.mineral_income,
@@ -607,7 +600,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
                 "construction_minerals_spent": c.construction_minerals_spent,
-                "defend_erased": controller.defend_erased,
+                "claims_released": controller.claims_released,
                 "spending_capacity": s.spending_capacity,
                 "reserve_target": s.reserve_target,
                 "reserve_stock": s.reserve_stock,
@@ -779,7 +772,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
     }
     let held_ground = world.get_resource::<HeldGround>();
     let objectives = world.get_resource::<Objectives>();
-    let grid = world.get_resource::<IntentGrid>();
+    let grid = world.get_resource::<ClaimGrid>();
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
         let swarm_id = SwarmId(*id);

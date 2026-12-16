@@ -31,7 +31,7 @@ use super::GarrisonPost;
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         ClearingEvacuation, Commitment, DefenderResponse, DefenderRout, DirectMovementComponent,
         Health, HeldGround, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, WaveMember,
@@ -661,7 +661,7 @@ pub(super) struct RoamingSearch {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn reconcile_defender_staging_system(
     mut commands: Commands,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     navigation: Res<Navigation>,
     ground: Option<Res<HeldGround>>,
     (objectives, waves): (Option<Res<Objectives>>, Option<Res<Waves>>),
@@ -942,7 +942,7 @@ mod tests {
         use crate::navigation::Obstacle;
 
         let mut rng = StdRng::seed_from_u64(0x0A11_5EED);
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let mut skipped = 0;
         for layout in 0..20 {
             // Dense rocks leave few clear points, so many searches begin with misses.

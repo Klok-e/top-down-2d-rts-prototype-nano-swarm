@@ -2,11 +2,10 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Commitment, NanobotType, OpponentSwarm, PrepaintedIntent, ProductionFacility, SeedNanobots,
-        SoftWorkSlots, Swarm, SwarmId, SwarmMember, best_candidate, spawn_opponent_swarm,
+        NanobotType, OpponentSwarm, ProductionFacility, SeedNanobots, StartingClaim, Swarm,
+        SwarmId, SwarmMember, spawn_opponent_swarm,
     },
 };
 
@@ -20,7 +19,7 @@ fn opponent_initialization_prepaints_owned_intent_and_seeds_owned_bots() {
     let opponent = spawn_opponent_swarm(
         app.world_mut(),
         Vec2::new(2_000.0, 0.0),
-        &[PrepaintedIntent::new(cell, IntentKind::Gather)],
+        &[StartingClaim::new(cell)],
         &[SeedNanobots::new(NanobotType::Worker, 2)],
     );
     let id = *app.world().get::<SwarmId>(opponent).unwrap();
@@ -29,10 +28,10 @@ fn opponent_initialization_prepaints_owned_intent_and_seeds_owned_bots() {
     assert!(app.world().get::<Swarm>(opponent).is_some());
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(cell)
             .unwrap()
-            .has(IntentKind::Gather)
+            .is_claimed()
     );
     let world = app.world_mut();
     let workers = world
@@ -44,39 +43,13 @@ fn opponent_initialization_prepaints_owned_intent_and_seeds_owned_bots() {
 }
 
 #[test]
-fn opponent_bot_reads_its_prepainted_intent_through_shared_scoring() {
-    let mut app = common::sim_app_with_production();
-    let cell = IVec2::new(2, 0);
-    let opponent = spawn_opponent_swarm(
-        app.world_mut(),
-        Vec2::new(2_000.0, 0.0),
-        &[PrepaintedIntent::new(cell, IntentKind::Gather)],
-        &[SeedNanobots::new(NanobotType::Worker, 1)],
-    );
-    app.update();
-    let id = *app.world().get::<SwarmId>(opponent).unwrap();
-    let picked = best_candidate(
-        app.world().resource::<IntentGrid>(),
-        NanobotType::Worker,
-        Commitment::Idle,
-        Vec2::new(1.5 * ZONE_BLOCK_SIZE, 0.5 * ZONE_BLOCK_SIZE),
-        app.world().resource::<SoftWorkSlots>(),
-        ZONE_BLOCK_SIZE,
-        &IntentKind::ALL,
-        id,
-    )
-    .expect("opponent worker sees owned intent");
-    assert_eq!((picked.cell, picked.kind), (cell, IntentKind::Gather));
-}
-
-#[test]
 fn opponent_workload_demand_drives_opponent_owned_production() {
     let mut app = common::sim_app_with_production();
     let cell = IVec2::new(2, 0);
     let opponent = spawn_opponent_swarm(
         app.world_mut(),
         common::cell_world_center(cell),
-        &[PrepaintedIntent::new(cell, IntentKind::Gather)],
+        &[StartingClaim::new(cell)],
         &[],
     );
     let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();

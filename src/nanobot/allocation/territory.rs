@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use super::AllocationRegion;
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatIdentity, Health, HeldGround, Nanobot, NanobotType, Objectives, OwnerSwarm,
         Structure, Swarm, SwarmId, SwarmMember, Waves, combat_key, world_to_cell,
@@ -170,7 +170,7 @@ impl TerritorySnapshot {
 /// Threat to it.
 #[allow(clippy::type_complexity)]
 pub fn project_territory_snapshot_system(
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     (ground, objectives, waves): (
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,

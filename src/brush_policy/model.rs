@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 use rand::{RngExt, rngs::StdRng};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tract_onnx::prelude::*;
 
 use super::{BrushAction, CELLS, InputNames, SIDE};
-use crate::{intent::IntentKind, tuning::Tuning};
+use crate::tuning::Tuning;
 
 /// What a model was trained on, and how it got there.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,22 +131,6 @@ impl std::fmt::Debug for BrushModel {
 }
 
 impl BrushModel {
-    /// The released policy, which the game plays by default.
-    pub fn released() -> Arc<Self> {
-        static RELEASED: OnceLock<Arc<BrushModel>> = OnceLock::new();
-        RELEASED
-            .get_or_init(|| {
-                let model = Self::parse(
-                    include_bytes!("../../assets/policy/brush_policy.onnx"),
-                    include_bytes!("../../assets/policy/brush_policy.json"),
-                    Path::new("assets/policy/brush_policy.onnx"),
-                    InputNames::ENCODED,
-                );
-                Arc::new(model.expect("the released policy loads"))
-            })
-            .clone()
-    }
-
     /// Load the network at `path` and the manifest beside it, named like the
     /// network with a `json` extension, to read the game's observation.
     pub fn load(path: &Path) -> Result<Self, ModelError> {
@@ -266,11 +250,11 @@ fn load_network(mut contents: &[u8], feed: &Feed) -> TractResult<Arc<TypedRunnab
         .into_runnable()
 }
 
-/// Whether the write rules accept each edit: erasing own paint, or painting
-/// reachable ground.
+/// Whether the write rules accept each edit: releasing an own claim, or
+/// claiming reachable ground.
 fn legal(input: &[u8], action: usize) -> bool {
-    const REACHABLE: usize = IntentKind::COUNT * CELLS;
-    input[action] > 0 || input[REACHABLE + action % CELLS] > 0
+    // The claim plane comes first, then the reachable plane.
+    input[action] > 0 || input[CELLS + action] > 0
 }
 
 /// Draw edits one at a time until a stop. Every draw stops with the stop
@@ -313,15 +297,15 @@ mod tests {
 
     fn reachable_input() -> Vec<u8> {
         let mut input = vec![0; INPUT_BYTES];
-        // Two reachable cells, and own Gather paint outside the reachable map.
-        input[IntentKind::COUNT * CELLS + 3] = 255;
-        input[IntentKind::COUNT * CELLS + 4] = 255;
+        // Two reachable cells, and an own claim outside the reachable map.
+        input[CELLS + 3] = 255;
+        input[CELLS + 4] = 255;
         input[7] = 255;
         input
     }
 
-    /// Two reachable cells for every kind, and the own paint.
-    const LEGAL: usize = 2 * IntentKind::COUNT + 1;
+    /// Two reachable cells and the own claim.
+    const LEGAL: usize = 3;
 
     #[test]
     fn sampling_stays_legal_distinct_and_repeatable_with_no_cap() {
@@ -341,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn a_likely_stop_waits_and_an_even_one_averages_one_edit() {
+    fn a_likely_stop_waits_and_an_even_one_averages_under_one_edit() {
         let input = reachable_input();
         let edits = vec![0.0; BrushAction::COUNT];
         let mut rng = StdRng::seed_from_u64(1);
@@ -351,9 +335,9 @@ mod tests {
             .map(|_| sample(&input, &edits, 0.0, &mut rng).len())
             .sum();
         let mean = total as f64 / f64::from(draws);
-        // Geometric with an even stop: one edit on average, slightly fewer
-        // because only nine edits are legal.
-        assert!((0.9..1.05).contains(&mean), "{mean}");
+        // Geometric with an even stop, cut off at the three legal edits:
+        // 1/2 + 1/4 + 1/8 edits on average.
+        assert!((0.82..0.93).contains(&mean), "{mean}");
     }
 
     #[test]

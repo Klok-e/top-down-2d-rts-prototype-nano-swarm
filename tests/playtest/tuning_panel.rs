@@ -16,8 +16,8 @@ use bevy::{
     ui::RelativeCursorPosition,
 };
 use top_down_2d_rts_prototype_nano_swarm::{
+    claim::ClaimGrid,
     fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d},
-    intent::{BrushSelection, IntentGrid, IntentKind, brush_selection_keyboard_system},
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
     session::SessionRules,
@@ -76,13 +76,9 @@ fn editor_app(directory: &StoreDirectory) -> App {
     .insert_resource(store)
     .insert_resource(tuning)
     .init_resource::<TuningRevision>()
-    .init_resource::<BrushSelection>()
     .init_resource::<UiHandling>()
     .init_resource::<SimulatedTicks>()
-    .add_systems(
-        Update,
-        (brush_selection_keyboard_system, check_ui_interaction).chain(),
-    )
+    .add_systems(Update, check_ui_interaction)
     .add_systems(FixedUpdate, |mut ticks: ResMut<SimulatedTicks>| {
         ticks.0 += 1
     });
@@ -166,11 +162,6 @@ fn tuning_panel_commits_each_valid_text_event_and_steps_seconds_without_pausing(
     key(&mut app, KeyCode::Digit2, Some("2"));
     assert_eq!(live(&app, "production.cost_per_bot"), 52.0);
     assert_eq!(saved(&directory, "production.cost_per_bot"), 52.0);
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Gather,
-        "typing a number must not select an intent"
-    );
     key(&mut app, KeyCode::ArrowUp, None);
     assert_eq!(saved(&directory, "production.cost_per_bot"), 53.0);
     click_field(&mut app, "production.ticks_per_bot");
@@ -238,7 +229,7 @@ fn tuning_panel_retains_last_accepted_value_after_invalid_text_and_save_failure(
 fn tuning_panel_captures_world_input_and_escape_releases_focus_before_menu() {
     let directory = StoreDirectory::new();
     let mut app = editor_app(&directory);
-    let grid = IntentGrid::new(16, 16);
+    let grid = ClaimGrid::new(16, 16);
     let reachability =
         SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)]).unwrap();
     app.insert_resource(grid)
@@ -298,7 +289,7 @@ fn tuning_panel_captures_world_input_and_escape_releases_focus_before_menu() {
     app.update();
     assert_eq!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .iter_active_cells()
             .count(),
         0,
@@ -350,10 +341,10 @@ fn tuning_panel_captures_world_input_and_escape_releases_focus_before_menu() {
     assert!(app.world().resource::<TuningEditor>().focused.is_none());
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::ZERO)
             .unwrap()
-            .has_owned(IntentKind::Gather, SwarmId::PLAYER),
+            .is_claimed_by(SwarmId::PLAYER),
         "the first world click after editing must clear focus and paint"
     );
     app.world_mut()

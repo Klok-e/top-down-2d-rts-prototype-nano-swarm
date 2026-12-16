@@ -220,7 +220,6 @@ pub fn move_velocity_system(
     mut routes: Local<std::collections::HashMap<Entity, ActiveRoute>>,
     generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
     mut previous_generation: Local<Option<u64>>,
-    mut previous_corridor_multiplier: Local<Option<f32>>,
     mut bots: Query<(
         Entity,
         &DirectMovementComponent,
@@ -264,15 +263,6 @@ pub fn move_velocity_system(
         approaches.entries.clear();
         routes.clear();
         *previous_generation = Some(generation);
-    }
-    if *previous_corridor_multiplier != Some(tuning.logistics.corridor_cost_multiplier) {
-        for route in routes.values() {
-            if let Some(request) = route.pending {
-                navigation.cancel(request.id);
-            }
-        }
-        routes.clear();
-        *previous_corridor_multiplier = Some(tuning.logistics.corridor_cost_multiplier);
     }
     routes.retain(|entity, route| {
         if bots.contains(*entity) && !is_engaged(*entity) {
@@ -582,11 +572,7 @@ pub fn move_velocity_system(
                                 remaining_seconds: 1.0,
                             },
                         ))
-                        .remove::<(
-                            super::BuildAssignment,
-                            super::BuildProgress,
-                            super::ReturningToStockpile,
-                        )>()
+                        .remove::<super::ReturningToStockpile>()
                         .remove::<(
                             DirectMovementComponent,
                             super::RegionalLease,
@@ -757,10 +743,8 @@ pub fn move_velocity_system(
             };
             let policy = if immediate_approach {
                 DirectRoutePolicy::Straight
-            } else if nearby_hauler {
-                DirectRoutePolicy::NearbyBends
             } else {
-                DirectRoutePolicy::CompareCorridors
+                DirectRoutePolicy::NearbyBends
             };
             let plan = goal.direct_endpoint(position).map_or(
                 MovementPlan::Search {
@@ -770,7 +754,6 @@ pub fn move_velocity_system(
                     navigation.direct_movement_route(
                         position,
                         end,
-                        swarm,
                         hauler,
                         policy,
                         route_traffic.as_ref(),

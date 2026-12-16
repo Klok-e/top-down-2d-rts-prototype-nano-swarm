@@ -7,7 +7,7 @@ use approx::assert_abs_diff_eq;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::battle_statistics::BattleCounters;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         CombatAppearance, CombatPlugin, DefenderAttackCooldown, DefenderResponse,
         DirectMovementComponent, Health, HeldGroundBuff, HeldGroundPlugin, NanobotBundle,
@@ -500,9 +500,9 @@ fn simultaneous_lethal_hits_still_resolve_for_both_defenders() {
     app.add_systems(FixedLast, nanobot_death_cleanup_system);
     let cell = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Build, SwarmId(11));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId(11));
     }
     let center = common::cell_world_center(cell);
     let player = common::spawn_defender_at(&mut app, center - Vec2::X * 16.0);
@@ -675,9 +675,9 @@ fn defender_presence_never_captures_paint_in_any_duty() {
         app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 0.0;
         let cell = IVec2::ZERO;
         {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-            grid.paint(cell, IntentKind::Defend, SwarmId(11));
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+            grid.claim(cell, SwarmId::PLAYER);
+            grid.claim(cell, SwarmId(11));
         }
         let center = common::cell_world_center(cell);
         let challenger = common::spawn_defender_at(&mut app, center);
@@ -698,11 +698,9 @@ fn defender_presence_never_captures_paint_in_any_duty() {
                     });
             }
             DefenderDuty::Pursuit | DefenderDuty::Combat => {
-                app.world_mut().resource_mut::<IntentGrid>().paint(
-                    cell,
-                    IntentKind::Build,
-                    SwarmId(11),
-                );
+                app.world_mut()
+                    .resource_mut::<ClaimGrid>()
+                    .claim(cell, SwarmId(11));
                 let offset = if matches!(duty, DefenderDuty::Combat) {
                     16.0
                 } else {
@@ -724,9 +722,9 @@ fn defender_presence_never_captures_paint_in_any_duty() {
 
         assert_eq!(
             app.world()
-                .resource::<IntentGrid>()
+                .resource::<ClaimGrid>()
                 .cell(cell)
-                .map(|intent| intent.owners(IntentKind::Defend).collect::<Vec<_>>()),
+                .map(|intent| intent.owners().collect::<Vec<_>>()),
             Some(vec![SwarmId::PLAYER, SwarmId(11)]),
             "paint ownership must survive {duty:?} duty",
         );
@@ -740,9 +738,9 @@ fn combat_death_preserves_both_swarms_paint() {
     app.world_mut().spawn((Swarm {}, SwarmId(11)));
     let cell = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, SwarmId(11));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId(11));
     }
     let player = common::spawn_defender_at(&mut app, common::cell_world_center(cell) - Vec2::Y);
     let opponent = common::spawn_defender_at(&mut app, common::cell_world_center(cell) + Vec2::Y);
@@ -752,10 +750,10 @@ fn combat_death_preserves_both_swarms_paint() {
     app.update();
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(cell)
             .unwrap()
-            .has_owned(IntentKind::Defend, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
 
     app.world_mut()
@@ -765,10 +763,10 @@ fn combat_death_preserves_both_swarms_paint() {
         .current = 0;
     app.update();
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     assert_eq!(
         grid.cell(cell)
-            .map(|intent| intent.owners(IntentKind::Defend).collect::<Vec<_>>()),
+            .map(|intent| intent.owners().collect::<Vec<_>>()),
         Some(vec![SwarmId::PLAYER, SwarmId(11)]),
     );
 }

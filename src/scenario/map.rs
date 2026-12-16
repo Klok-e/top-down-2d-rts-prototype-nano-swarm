@@ -1,4 +1,4 @@
-//! Open basins, sheltered clearings, and rounded landforms in intent-cell units.
+//! Open basins, sheltered clearings, and rounded landforms in claim-cell units.
 
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 

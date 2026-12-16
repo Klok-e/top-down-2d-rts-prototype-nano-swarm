@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
         ProductionFacility, Swarm, SwarmId, SwarmMember,
@@ -13,11 +13,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-/// Claim a cell away from the Build paint for each of `swarms`, so each asks
-/// for Defenders.
+/// Claim a rocky cell for each of `swarms`, so each asks for Defenders and no
+/// facility can stand in the cell.
 fn claim_for_defender_demand(app: &mut App, swarms: &[SwarmId]) {
+    let cell = IVec2::new(0, 3);
+    common::spawn_rock_rectangle(app, common::cell_world_center(cell), Vec2::splat(256.0));
     for &swarm in swarms {
-        common::claim_cells(app, swarm, [IVec2::new(0, 3)]);
+        common::claim_cells(app, swarm, [cell]);
     }
 }
 
@@ -39,8 +41,8 @@ fn overlapping_build_orders_construct_separate_owned_facilities() {
     for cell in [IVec2::new(2, 0), IVec2::new(3, 0)] {
         for swarm in [SwarmId::PLAYER, SwarmId(7)] {
             app.world_mut()
-                .resource_mut::<IntentGrid>()
-                .paint(cell, IntentKind::Build, swarm);
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, swarm);
         }
     }
 
@@ -118,8 +120,8 @@ fn enemy_only_build_does_not_supply_player_construction() {
     claim_for_defender_demand(&mut app, &[SwarmId::PLAYER, SwarmId(7)]);
     let cell = IVec2::new(2, 0);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId(7));
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId(7));
 
     for _ in 0..Tuning::default().production.pressure_ticks + 100 {
         app.update();
@@ -133,8 +135,8 @@ fn enemy_only_build_does_not_supply_player_construction() {
     );
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     for _ in 0..100 {
         app.update();
     }
@@ -152,10 +154,10 @@ fn enemy_only_build_does_not_supply_player_construction() {
     );
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(cell)
             .unwrap()
-            .has_owned(IntentKind::Build, SwarmId(7))
+            .is_claimed_by(SwarmId(7))
     );
 }
 
@@ -173,8 +175,8 @@ fn enemy_facility_blocks_its_footprint_but_not_the_rest_of_shared_build_zone() {
     for shared in [cell, IVec2::new(3, 0)] {
         for swarm in [SwarmId::PLAYER, SwarmId(7)] {
             app.world_mut()
-                .resource_mut::<IntentGrid>()
-                .paint(shared, IntentKind::Build, swarm);
+                .resource_mut::<ClaimGrid>()
+                .claim(shared, swarm);
         }
     }
     let enemy_facility =

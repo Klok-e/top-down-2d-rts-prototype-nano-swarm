@@ -2,11 +2,11 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Filament, HeldCell, HeldGround, HeldGroundPlugin, MaintenanceAssignment, MaintenancePlugin,
         MaintenanceProgress, OwnerSwarm, PlannedKind, PlannedStructure, Structure,
-        StructureClearing, StructureKind, SwarmId, configure_structure_paint, nav_cell_center,
+        StructureClearing, StructureKind, SwarmId, configure_structure_lifecycle, nav_cell_center,
     },
     tuning::Tuning,
 };
@@ -15,13 +15,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 const OPPONENT: SwarmId = SwarmId(1);
-/// The player's first Filament stands on navigation cell (5, 1) in intent cell (0, 0);
-/// its Filaments run east through (6, 1) to (7, 1) in intent cell (1, 0).
+/// The player's first Filament stands on navigation cell (5, 1) in claim cell (0, 0);
+/// its Filaments run east through (6, 1) to (7, 1) in claim cell (1, 0).
 const PLAYER_HOME_LINE: IVec2 = IVec2::new(5, 1);
 const PLAYER_LINK: IVec2 = IVec2::new(6, 1);
 const PLAYER_REACH: IVec2 = IVec2::new(7, 1);
-/// The opponent's first Filament stands on navigation cell (9, 8) in intent cell (1, 1);
-/// its Filaments run south through (9, 7) to (9, 6) in intent cell (1, 0).
+/// The opponent's first Filament stands on navigation cell (9, 8) in claim cell (1, 1);
+/// its Filaments run south through (9, 7) to (9, 6) in claim cell (1, 0).
 const OPPONENT_HOME_LINE: IVec2 = IVec2::new(9, 8);
 const OPPONENT_LINK: IVec2 = IVec2::new(9, 7);
 const OPPONENT_REACH: IVec2 = IVec2::new(9, 6);
@@ -159,24 +159,24 @@ fn touching_live_ground_again_resets_withering() {
 
 fn ground_app() -> App {
     let mut app = common::sim_app_with_logistics_planned();
-    app.insert_resource(IntentGrid::new(16, 16))
+    app.insert_resource(ClaimGrid::new(16, 16))
         .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     app
 }
 
 fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
     for cell in cells {
-        grid.paint(cell, IntentKind::Defend, swarm);
+        grid.claim(cell, swarm);
     }
 }
 
 fn erase_claim(app: &mut App, swarm: SwarmId, cell: IVec2) {
     assert!(
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .erase(cell, IntentKind::Defend, swarm)
+            .resource_mut::<ClaimGrid>()
+            .release(cell, swarm)
     );
 }
 

@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActionableOpportunity, ActionableProjection, AllocationRegion, OpportunityCategory,
         OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
@@ -15,11 +15,9 @@ mod common;
 #[test]
 fn gather_paint_projects_only_live_overlapping_deposit_work() {
     let mut app = common::minimal_app_with_actionable_projection();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -60,9 +58,9 @@ fn unclaimed_planned_structure_projects_remaining_build_work() {
 fn stale_structure_projects_maintenance_without_defend_work() {
     let mut app = common::minimal_app_with_actionable_projection();
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
-        grid.paint(IVec2::ZERO, IntentKind::Defend, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(IVec2::ZERO, SwarmId::PLAYER);
+        grid.claim(IVec2::ZERO, SwarmId::PLAYER);
     }
     let mut structure = Structure::new(StructureKind::Basic);
     structure.ticks_since_maintained =
@@ -337,9 +335,9 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     let first = IVec2::ZERO;
     let second = IVec2::new(9, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(first, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(second, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(first, SwarmId::PLAYER);
+        grid.claim(second, SwarmId::PLAYER);
     }
     for cell in [first, second] {
         app.world_mut().spawn((
@@ -357,8 +355,8 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     app.update();
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(first, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(first, SwarmId::PLAYER);
     app.update();
 
     let projection = app.world().resource::<ActionableProjection>();
@@ -370,7 +368,7 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     let untouched = projection.opportunities(AllocationRegion::for_cell(second));
     assert_eq!(untouched.len(), 1);
     assert_eq!(
-        app.world().resource::<IntentGrid>().render_dirty_count(),
+        app.world().resource::<ClaimGrid>().render_dirty_count(),
         2,
         "projection consumption must not drain render changes"
     );
@@ -390,9 +388,9 @@ fn deposit_projects_once_across_overlapping_allocation_regions() {
     let left = IVec2::new(7, 0);
     let right = IVec2::new(8, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(left, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(right, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(left, SwarmId::PLAYER);
+        grid.claim(right, SwarmId::PLAYER);
     }
     let deposit = app
         .world_mut()
@@ -413,8 +411,8 @@ fn deposit_projects_once_across_overlapping_allocation_regions() {
     assert_eq!(opportunities[0].cell, left);
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(left, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(left, SwarmId::PLAYER);
     app.update();
     let opportunities = gather_opportunities(app.world().resource::<ActionableProjection>());
     assert_eq!(opportunities.len(), 1);
@@ -437,9 +435,9 @@ fn unowned_deposit_projects_once_for_each_distinct_painted_owner() {
     let left = IVec2::ZERO;
     let right = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(left, IntentKind::Gather, first_owner));
-        assert!(grid.paint(right, IntentKind::Gather, second_owner));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(left, first_owner));
+        assert!(grid.claim(right, second_owner));
     }
     app.world_mut().spawn((
         ResourceDeposit {
@@ -476,9 +474,9 @@ fn erasing_one_gather_owner_reprojects_only_that_owners_opportunity() {
     let mut app = common::minimal_app_with_actionable_projection();
     let cell = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Gather, SwarmId(7));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId(7));
     }
     let deposit = app
         .world_mut()
@@ -499,8 +497,8 @@ fn erasing_one_gather_owner_reprojects_only_that_owners_opportunity() {
     );
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
     app.update();
 
     let opportunities = gather_opportunities(app.world().resource::<ActionableProjection>());
@@ -523,10 +521,10 @@ fn deposit_owner_changes_and_removal_reproject_gather_opportunity() {
     let shared = IVec2::ZERO;
     let first_owned = IVec2::X;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(shared, IntentKind::Gather, SwarmId::PLAYER));
-        assert!(grid.paint(shared, IntentKind::Gather, second_id));
-        assert!(grid.paint(first_owned, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(shared, SwarmId::PLAYER));
+        assert!(grid.claim(shared, second_id));
+        assert!(grid.claim(first_owned, SwarmId::PLAYER));
     }
     let deposit = app
         .world_mut()

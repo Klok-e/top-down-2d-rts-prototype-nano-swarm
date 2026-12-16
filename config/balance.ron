@@ -31,7 +31,6 @@
         sink_capacity: 150,
         source_proximity_radius: 384.0,
         bot_speed: 5.0,
-        corridor_cost_multiplier: 0.35,
         haul_urgency_cost: 50.0,
         haul_growth_step: 0.25,
         haul_growth_threshold: 0.5,

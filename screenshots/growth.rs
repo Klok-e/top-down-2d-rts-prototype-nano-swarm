@@ -11,9 +11,9 @@ use bevy::prelude::*;
 use image::{GenericImage, RgbaImage};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     growth::GroundHistory,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Filament, HeldCell, HeldGround, OwnerSwarm, PlannedKind, ProductionFacility,
         StrategicController, Structure, StructureKind, Swarm, SwarmId, footprint_cells,
@@ -45,14 +45,11 @@ const OPPONENT_CELLS: [IVec2; 6] = [
     IVec2::new(3, 4),
 ];
 
-/// Paint the swarms hold nothing under: a pending claim and Gather and Build
-/// paint that is switched off.
-const UNHELD_PAINT: [(SwarmId, IVec2, IntentKind); 5] = [
-    (SwarmId::PLAYER, IVec2::new(1, -1), IntentKind::Gather),
-    (SwarmId::PLAYER, IVec2::new(2, -1), IntentKind::Build),
-    (SwarmId::PLAYER, IVec2::new(3, -1), IntentKind::Defend),
-    (OPPONENT, IVec2::new(5, 3), IntentKind::Defend),
-    (OPPONENT, IVec2::new(4, 5), IntentKind::Build),
+/// Claims the swarms hold nothing under: pending claims.
+const PENDING_CLAIMS: [(SwarmId, IVec2); 3] = [
+    (SwarmId::PLAYER, IVec2::new(1, -1)),
+    (SwarmId::PLAYER, IVec2::new(3, -1)),
+    (OPPONENT, IVec2::new(5, 3)),
 ];
 
 /// Simulation seconds of each event.
@@ -105,11 +102,9 @@ impl Layer<'_> {
         if self.occupied(cell) {
             return;
         }
-        self.world.resource_mut::<IntentGrid>().paint(
-            world_to_cell(nav_cell_center(cell)),
-            PlannedKind::Filament.placement_intent(),
-            self.swarm,
-        );
+        self.world
+            .resource_mut::<ClaimGrid>()
+            .claim(world_to_cell(nav_cell_center(cell)), self.swarm);
         self.world.spawn((
             Filament,
             OwnerSwarm(self.owner),
@@ -223,9 +218,9 @@ fn setup_scene(world: &mut World) {
     ] {
         opponent.path(&path);
     }
-    let mut grid = world.resource_mut::<IntentGrid>();
-    for (swarm, cell, kind) in UNHELD_PAINT {
-        grid.paint(cell, kind, swarm);
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    for (swarm, cell) in PENDING_CLAIMS {
+        grid.claim(cell, swarm);
     }
 }
 
@@ -233,14 +228,12 @@ fn set_viewer(world: &mut World, viewer: Option<SwarmId>) {
     world.resource_mut::<SessionRules>().player_swarm = viewer;
 }
 
-/// Erase the paint under the player's Filaments in `cell`, so they stop
+/// Release the claim under the player's Filaments in `cell`, so they stop
 /// being operational and the line beyond is cut off from the rest.
 fn cut(world: &mut World, cell: IVec2) {
-    world.resource_mut::<IntentGrid>().erase(
-        cell,
-        PlannedKind::Filament.placement_intent(),
-        SwarmId::PLAYER,
-    );
+    world
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
 }
 
 fn join(world: &mut World) {
@@ -293,18 +286,14 @@ fn assert_scene(world: &mut World) {
         .resource::<Assets<ZoneMaterial>>()
         .get(&handle)
         .unwrap();
-    for (cell, kind, held) in [
-        (IVec2::new(0, 2), IntentKind::Defend, true),
-        (IVec2::new(-1, -1), IntentKind::Gather, true),
-        (IVec2::ZERO, IntentKind::Build, true),
-        (IVec2::new(3, -1), IntentKind::Defend, false),
-        (IVec2::new(1, -1), IntentKind::Gather, false),
-        (IVec2::new(2, -1), IntentKind::Build, false),
+    for (cell, held) in [
+        (IVec2::new(0, 2), true),
+        (IVec2::new(-1, -1), true),
+        (IVec2::ZERO, true),
+        (IVec2::new(3, -1), false),
+        (IVec2::new(1, -1), false),
     ] {
-        assert!(
-            paint.shown_at(cell).unwrap().first & kind.bit() != 0,
-            "{kind:?} at {cell}"
-        );
+        assert!(paint.shown_at(cell).unwrap().first, "claim at {cell}");
         assert_eq!(paint.rows_held_at(cell), Some((held, false)), "{cell}");
     }
 }

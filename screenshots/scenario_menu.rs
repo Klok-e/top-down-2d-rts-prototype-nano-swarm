@@ -70,7 +70,7 @@ pub fn scenario_menu(ctx: &mut TestContext) -> TestFlow {
 pub fn ai_battle_spectator(ctx: &mut TestContext) -> TestFlow {
     use top_down_2d_rts_prototype_nano_swarm::{
         MainCamera,
-        intent::IntentGrid,
+        claim::ClaimGrid,
         nanobot::{StrategicController, SwarmId},
         scenario::{OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, cell_origin},
     };
@@ -102,15 +102,15 @@ pub fn ai_battle_spectator(ctx: &mut TestContext) -> TestFlow {
         5 => {
             let painted = ctx
                 .world
-                .resource::<IntentGrid>()
+                .resource::<ClaimGrid>()
                 .iter_active_cells()
                 .map(|(cell, _)| cell)
                 .collect::<Vec<_>>();
             assert!(
                 painted
                     .into_iter()
-                    .any(|cell| rendered_zone(ctx.world, cell).second != 0),
-                "a spectator must see Swarm 1's orders"
+                    .any(|cell| rendered_zone(ctx.world, cell).second),
+                "a spectator must see Swarm 1's claims"
             );
             TestFlow::Screenshot("ai_battle_spectator_swarm_1".into())
         }

@@ -90,11 +90,9 @@ Each `mineral_starvation_onsets` entry records the first fixed tick of a continu
 
 See the [battle statistics reference](agents/agent-control.md#battle-statistics) for onset retention and polling.
 
-Power fields are recorded for each swarm.
-
 | Field | Measurement |
 | --- | --- |
-| `defend_erased` | Cumulative Defend cells successfully erased by the swarm's Strategic Controller. |
+| `claims_released` | Cumulative claims successfully released by the swarm's Strategic Controller. |
 | `filaments_built` | Cumulative Filaments completed through construction, excluding scenario starting structures. |
 | `filaments_lost` | Cumulative Filaments destroyed. Filaments are excluded from `structures_built` and `structures_lost`. |
 | `construction_minerals_spent` | Cumulative Build Cost minerals used up by structures completed through construction. Minerals lost with cancelled or destroyed Planned Structures are not counted. The total is included in `minerals_consumed`. |
@@ -111,9 +109,9 @@ Strategic Controller fields are recorded for each swarm.
 
 | Field | Measurement |
 | --- | --- |
-| `controller_reviews`, `controller_intent_edits` | Cumulative decisions and the paint and erase edits they applied. |
+| `controller_reviews`, `controller_claim_edits` | Cumulative decisions and the claim and release edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 17. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 18. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

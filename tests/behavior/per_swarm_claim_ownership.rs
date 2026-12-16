@@ -2,10 +2,10 @@
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Commitment, GatherAssignment, Health, Nanobot, NanobotType, OwnerSwarm,
-        PlannedStructureClaim, PrepaintedIntent, SeedNanobots, SwarmId, SwarmMember,
+        PlannedStructureClaim, SeedNanobots, StartingClaim, SwarmId, SwarmMember,
         VelocityComponent, spawn_opponent_swarm,
     },
     resources::ResourceDeposit,
@@ -25,8 +25,8 @@ fn player_painted_gather_drives_player_worker() {
     let mut app = common::sim_app_with_gather();
     let cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(cell, SwarmId::PLAYER));
     }
     let cell_center = common::cell_world_center(cell);
     let _deposit = common::spawn_deposit(
@@ -60,7 +60,7 @@ fn opponent_prepainted_intent_is_owned_by_opponent_swarm() {
     let opponent = spawn_opponent_swarm(
         app.world_mut(),
         opponent_pos,
-        &[PrepaintedIntent::new(gather_cell, IntentKind::Gather)],
+        &[StartingClaim::new(gather_cell)],
         &[],
     );
     let opponent_id = app
@@ -70,13 +70,13 @@ fn opponent_prepainted_intent_is_owned_by_opponent_swarm() {
         .copied()
         .expect("opponent swarm must carry a SwarmId");
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let cell = grid.cell(gather_cell).unwrap();
-    assert!(cell.has(IntentKind::Gather));
+    assert!(cell.is_claimed());
     assert_eq!(
-        cell.owners(IntentKind::Gather).collect::<Vec<_>>(),
+        cell.owners().collect::<Vec<_>>(),
         vec![opponent_id],
-        "opponent prepainted intent must be owned by the opponent SwarmId"
+        "opponent starting claims must be owned by the opponent SwarmId"
     );
 }
 
@@ -94,7 +94,7 @@ fn opponent_prepainted_gather_drives_opponent_worker() {
     let opponent = spawn_opponent_swarm(
         app.world_mut(),
         opponent_pos,
-        &[PrepaintedIntent::new(gather_cell, IntentKind::Gather)],
+        &[StartingClaim::new(gather_cell)],
         &[SeedNanobots::new(NanobotType::Worker, 1)],
     );
     // Place a deposit in the cell so the assignment has a
@@ -146,8 +146,8 @@ fn player_worker_ignores_opponent_gather_zone() {
     let mut app = common::sim_app_with_gather();
     let opponent_cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(opponent_cell, IntentKind::Gather, SwarmId(7)));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(opponent_cell, SwarmId(7)));
     }
     let cell_center = common::cell_world_center(opponent_cell);
     let _deposit = common::spawn_deposit(
@@ -193,9 +193,9 @@ fn opponent_worker_ignores_player_gather_zone() {
     let opponent_id = SwarmId(9);
     let cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
         // Player-painted cell (owner is `SwarmId::PLAYER`).
-        assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+        assert!(grid.claim(cell, SwarmId::PLAYER));
     }
     let cell_center = common::cell_world_center(cell);
     let _deposit = common::spawn_deposit(
@@ -248,9 +248,9 @@ fn overlapping_swarms_extract_from_one_finite_deposit() {
     let player = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(7))).id();
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Gather, SwarmId(7));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId(7));
     }
     let deposit = common::spawn_deposit(
         &mut app,

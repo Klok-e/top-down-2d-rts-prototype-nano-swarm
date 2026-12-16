@@ -9,7 +9,7 @@ mod common;
 #[test]
 fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
+        claim::ClaimGrid,
         nanobot::{Commitment, SwarmId},
         resources::{ResourceKind, ResourceLedger},
     };
@@ -20,11 +20,9 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
         .combat
         .garrison_size = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(2, 2),
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::new(2, 2), SwarmId::PLAYER);
     let retained = app
         .world_mut()
         .spawn((ProductionFacility::new(), Transform::from_xyz(36., 36., 0.)))

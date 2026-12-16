@@ -1,9 +1,5 @@
 use super::{BODY_RADIUS, CELL_WIDTH, Obstacle, RouteTraffic, traffic::segment_cells};
-use crate::{
-    ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
-    nanobot::{SwarmId, world_to_cell},
-};
+use crate::{ZONE_BLOCK_SIZE, claim::ClaimGrid, nanobot::SwarmId};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use std::{
@@ -220,11 +216,11 @@ fn next_clearance() -> u64 {
 }
 impl Default for Navigation {
     fn default() -> Self {
-        Self::new(&IntentGrid::new(0, 0), vec![])
+        Self::new(&ClaimGrid::new(0, 0), vec![])
     }
 }
 impl Navigation {
-    pub fn new(grid: &IntentGrid, obstacles: Vec<Obstacle>) -> Self {
+    pub fn new(grid: &ClaimGrid, obstacles: Vec<Obstacle>) -> Self {
         let min = IVec2::new(-(grid.width() / 2), -(grid.height() / 2)).as_vec2() * ZONE_BLOCK_SIZE;
         let clearance = next_clearance();
         Self {
@@ -248,7 +244,7 @@ impl Navigation {
     }
     /// Replace physical geometry and invalidate cached connectivity when it changes.
     /// Paint changes affect future costs without discarding physical connectivity.
-    pub fn refresh(&mut self, grid: &IntentGrid, obstacles: Vec<Obstacle>) -> bool {
+    pub fn refresh(&mut self, grid: &ClaimGrid, obstacles: Vec<Obstacle>) -> bool {
         let min = IVec2::new(-(grid.width() / 2), -(grid.height() / 2)).as_vec2() * ZONE_BLOCK_SIZE;
         let max = min + Vec2::new(grid.width() as f32, grid.height() as f32) * ZONE_BLOCK_SIZE;
         if min == self.min && max == self.max && obstacles == *self.obstacles {
@@ -457,7 +453,7 @@ impl Navigation {
         &self,
         start: Vec2,
         end: Vec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -467,7 +463,7 @@ impl Navigation {
         &self,
         start: Vec2,
         region: crate::nanobot::InteractionRegion,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -478,7 +474,7 @@ impl Navigation {
         start: Vec2,
         center: Vec2,
         radius: f32,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -494,7 +490,7 @@ impl Navigation {
         &self,
         start: Vec2,
         end: Vec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> Option<f32> {

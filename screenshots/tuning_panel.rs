@@ -1,11 +1,7 @@
 use bevy::{prelude::*, ui::UiGlobalTransform};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentKind,
     tuning::Tuning,
-    ui::{
-        intent_layer_panel::IntentLayerButton,
-        tuning_panel::{TuningEditor, TuningPanelRoot, edit_value},
-    },
+    ui::tuning_panel::{TuningEditor, TuningPanelRoot, edit_value},
 };
 
 use crate::harness::{TestContext, TestFlow};
@@ -21,18 +17,6 @@ pub fn tuning_panel(ctx: &mut TestContext) -> TestFlow {
             .single(ctx.world)
             .unwrap();
         let panel = Rect::from_center_size(panel.1.translation, panel.0.size());
-        let mut buttons = ctx
-            .world
-            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<IntentLayerButton>>();
-        assert_eq!(buttons.iter(ctx.world).count(), IntentKind::COUNT);
-        for (button, transform) in buttons.iter(ctx.world) {
-            let button = Rect::from_center_size(transform.translation, button.size());
-            let overlap = panel.intersect(button);
-            assert!(
-                overlap.is_empty(),
-                "the tuning panel covers a brush button at 800×600: {overlap:?}"
-            );
-        }
         assert!(
             panel.max.y < 600.0,
             "the collapsed panel must end before the bottom of the viewport"

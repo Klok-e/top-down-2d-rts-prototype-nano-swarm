@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use super::structure_lifecycle::*;
 
 use crate::GAMEPLAY_SPRITE_Z;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::SupportCondition;
 use crate::nanobot::components::{Swarm, SwarmId};
 use crate::nanobot::gather::world_to_cell;
@@ -74,34 +74,6 @@ impl PlannedKind {
         PlannedKind::Filament,
     ];
 
-    pub const fn placement_intent(self) -> IntentKind {
-        match self {
-            Self::SourceStockpile => IntentKind::Gather,
-            Self::SinkStockpile | Self::ProductionFacility => IntentKind::Build,
-            Self::Filament => IntentKind::Defend,
-        }
-    }
-
-    /// Whether `swarm`'s paint lets this kind stand with its Building
-    /// Footprint at `center ± half`: a Filament needs the paint on the cell it
-    /// stands in, every other kind under its whole footprint.
-    pub(crate) fn painted(
-        self,
-        grid: &IntentGrid,
-        swarm: SwarmId,
-        center: Vec2,
-        half: Vec2,
-    ) -> bool {
-        let owned = |cell| {
-            grid.cell(cell)
-                .is_some_and(|paint| paint.has_owned(self.placement_intent(), swarm))
-        };
-        match self {
-            Self::Filament => owned(world_to_cell(center)),
-            _ => super::placement::footprint_covered_by(center, half, owned),
-        }
-    }
-
     /// Minerals that must be delivered before Workers start building this kind.
     pub fn mineral_cost(self, tuning: &crate::tuning::Tuning) -> u32 {
         let construction = &tuning.construction;
@@ -160,9 +132,12 @@ pub const fn completed_visual_color() -> Color {
     Color::srgb(0.86, 0.86, 0.86)
 }
 
-/// Build-painted cells where a consumer may place its local Sink Stockpile.
+/// The cells `swarm` holds, cut off or not, among the 3x3 cells around
+/// `consumer_cell` where a consumer may place its local Sink Stockpile; none
+/// when it does not hold the consumer's own cell.
 pub(crate) fn sink_stockpile_zone_cells(
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
+    held: &super::HeldGroundRules,
     consumer_cell: IVec2,
     consumer_owner: Entity,
     swarm_by_id: &HashMap<SwarmId, Entity>,
@@ -173,20 +148,14 @@ pub(crate) fn sink_stockpile_zone_cells(
     else {
         return Vec::new();
     };
-    if !grid
-        .cell(consumer_cell)
-        .is_some_and(|intent| intent.has_owned(IntentKind::Build, swarm))
-    {
+    if !held.holds(grid, consumer_cell, swarm) {
         return Vec::new();
     }
     let mut zone_cells = Vec::new();
     for dx in -1..=1 {
         for dy in -1..=1 {
             let cell = consumer_cell + IVec2::new(dx, dy);
-            if grid
-                .cell(cell)
-                .is_some_and(|intent| intent.has_owned(IntentKind::Build, swarm))
-            {
+            if grid.in_bounds(cell) && held.holds(grid, cell, swarm) {
                 zone_cells.push(cell);
             }
         }
@@ -221,7 +190,7 @@ pub fn sink_stockpile_demand_system(
     mut commands: Commands,
     access: super::construction_access::ConstructionAccess,
     mut payoff: super::SinkPayoff,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     structure_sprites: Res<StructureSprites>,
     tuning: Res<crate::tuning::Tuning>,
     planned: Query<(Entity, &PlannedStructure, &Transform, Option<&OwnerSwarm>)>,
@@ -316,7 +285,8 @@ pub fn sink_stockpile_demand_system(
                 .is_ok_and(|(_, id)| *id == placement_swarm),
             None => false,
         };
-        let zone_cells = sink_stockpile_zone_cells(&grid, site.cell, site.owner, &swarm_by_id);
+        let zone_cells =
+            sink_stockpile_zone_cells(&grid, &held, site.cell, site.owner, &swarm_by_id);
         if zone_cells.is_empty() {
             continue;
         }

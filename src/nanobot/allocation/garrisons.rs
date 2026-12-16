@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use super::waves::{WaveNeeds, Waves};
 use crate::{
     ai::get_world_from_zone,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         CombatIdentity, Health, HeldGround, Nanobot, NanobotType, Objective, SwarmId, SwarmMember,
         claimed_cells, combat_key, world_to_cell,
@@ -83,7 +83,7 @@ pub struct DefenderTargets {
 
 impl DefenderTargets {
     pub fn of(
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         ground: Option<&HeldGround>,
         objective: Option<Objective>,
         waves: Option<&Waves>,
@@ -154,7 +154,7 @@ impl DefenderRoles {
 
 /// `swarm`'s claimed cells that it holds and so owes a Garrison, by row then
 /// column.
-pub fn garrisoned_cells(grid: &IntentGrid, ground: &HeldGround, swarm: SwarmId) -> Vec<IVec2> {
+pub fn garrisoned_cells(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId) -> Vec<IVec2> {
     let mut cells = claimed_cells(grid, swarm);
     cells.retain(|&cell| ground.is_held_by(cell, swarm));
     cells
@@ -337,7 +337,7 @@ pub(super) fn review_garrison_posts_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     (ground, objectives): (
         Option<Res<HeldGround>>,
         Option<Res<super::super::Objectives>>,
@@ -479,9 +479,9 @@ mod tests {
         let enemy = SwarmId(1);
         let held = [IVec2::new(0, 0), IVec2::new(1, 0)];
         let taken = [0, 1, 2, 3].map(|x| IVec2::new(x, 3));
-        let mut grid = IntentGrid::new(16, 16);
+        let mut grid = ClaimGrid::new(16, 16);
         for cell in held.into_iter().chain([IVec2::new(2, 0)]).chain(taken) {
-            grid.paint(cell, crate::intent::IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(cell, SwarmId::PLAYER);
         }
         let objective = |contested| Objective {
             cell: taken[0],

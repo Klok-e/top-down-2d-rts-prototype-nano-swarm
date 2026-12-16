@@ -11,7 +11,7 @@ use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Commitment, Health, OwnerSwarm, PlannedStructure, PlannedStructureClaim,
         PlannedStructureProgress, Swarm, SwarmId, completed_visual_color,
@@ -37,9 +37,8 @@ fn build_app() -> App {
 fn build_paint_alone_stays_empty_across_repeated_ticks() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
+    app.world_mut().resource_mut::<ClaimGrid>().claim(
         cell,
-        IntentKind::Build,
         top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
     );
 
@@ -59,9 +58,8 @@ fn planned_structure_not_emerged_for_gather_only_cell() {
     // construction demand, so no PlannedStructure emerges.
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
+    app.world_mut().resource_mut::<ClaimGrid>().claim(
         cell,
-        IntentKind::Gather,
         top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
     );
 
@@ -689,11 +687,9 @@ fn a_worker_takes_the_filaments_of_the_earliest_claimed_cell_first_however_far()
         let mut app = build_app();
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         for cell in claims {
-            app.world_mut().resource_mut::<IntentGrid>().paint(
-                cell,
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            );
+            app.world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, SwarmId::PLAYER);
         }
         let mut plan_in = |cell| {
             let plan = common::spawn_planned_structure_of_kind_at_cell(

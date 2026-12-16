@@ -1,45 +1,31 @@
-//! Offscreen evidence for binary zone presence, colours, overlap, and which
-//! swarms' orders a player and a spectator see, on ground nobody holds and on
-//! ground each painting swarm holds.
+//! Offscreen evidence for the claim overlay: a claim's presence, a pending claim
+//! against a held one, overlap, and which swarms' claims a player and a
+//! spectator see, on ground nobody holds and on ground each claiming swarm
+//! holds. A held claim is told from a pending one by its fill and hatching, not
+//! by text.
 
 use std::path::Path;
 
 use bevy::{prelude::*, render::storage::ShaderStorageBuffer};
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{Nanobot, NanobotVisual, SwarmId},
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
 use crate::harness::{TestContext, TestFlow};
 
-const PRESENT_CELLS: [IVec2; 4] = [
-    IVec2::new(-3, 5),
-    IVec2::new(-2, 5),
-    IVec2::new(-1, 5),
-    IVec2::new(0, 5),
-];
-const OVERLAP_CELL: IVec2 = IVec2::new(2, 5);
+// Whether the player and the enemy claim each display cell, from left to
+// right: neither, the player, the enemy, both.
+const DISPLAY_CELLS: [(bool, bool); 4] =
+    [(false, false), (true, false), (false, true), (true, true)];
+const PLAYER_CELL: IVec2 = IVec2::new(-3, 5);
+const OVERLAP_CELL: IVec2 = IVec2::new(-1, 5);
 const ABSENT_CELL: IVec2 = IVec2::new(4, 5);
 const ENEMY_CELL: IVec2 = IVec2::new(6, 5);
 const ENEMY: SwarmId = SwarmId(9);
-// Player and enemy orders in each display cell, from left to right: absent,
-// player Gather, enemy Build, both swarms' Defend, player Corridor, all four
-// player layers, and player Gather beside enemy Gather, Build, and Defend.
-const DISPLAY_CELLS: [(&[IntentKind], &[IntentKind]); 7] = [
-    (&[], &[]),
-    (&[IntentKind::Gather], &[]),
-    (&[], &[IntentKind::Build]),
-    (&[IntentKind::Defend], &[IntentKind::Defend]),
-    (&[IntentKind::Corridor], &[]),
-    (&IntentKind::ALL, &[]),
-    (
-        &[IntentKind::Gather],
-        &[IntentKind::Gather, IntentKind::Build, IntentKind::Defend],
-    ),
-];
 // Strips from top to bottom: a player and a spectator where nobody holds
 // ground, then both where each painted cell is held.
 const PLAYER_VIEW: f32 = 0.0;
@@ -60,7 +46,7 @@ pub fn zone_binary_overlay(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 2 {
         focus_camera(ctx.world);
         hide_existing_scene(ctx.world);
-        paint_examples(ctx.world);
+        claim_examples(ctx.world);
         for (row, viewer, held) in [
             (PLAYER_VIEW, Some(SwarmId::PLAYER), false),
             (SPECTATOR_VIEW, None, false),
@@ -104,77 +90,48 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
         [r, g, b]
     };
 
-    // Where nobody holds ground: Gather and Build are switched off, a claim
-    // waits hatched, and a Corridor keeps its fill.
-    let inactive_gather = [60, 40, 41];
-    let inactive_build = [58, 43, 55];
-    let corridor = [83, 71, 34];
+    // Where nobody holds ground a claim waits, hatched.
     let pending = ([29, 43, 65], [49, 84, 128]);
     for (row, viewer) in [(PLAYER_VIEW, "player"), (SPECTATOR_VIEW, "spectator")] {
         require_solid_patch(
             &image,
             position(row, 0.0, 0.5, 0.5),
             BACKGROUND,
-            &format!("{viewer}: absent zone"),
+            &format!("{viewer}: absent claim"),
         )?;
-        require_solid_patch(
+        require_striped_patch(
             &image,
             position(row, 1.0, 0.5, 0.5),
-            inactive_gather,
-            &format!("{viewer}: switched-off Gather"),
+            pending.0,
+            pending.1,
+            &format!("{viewer}: the player's pending claim"),
         )?;
-        require_solid_patch(
-            &image,
-            position(row, 4.0, 0.5, 0.5),
-            corridor,
-            &format!("{viewer}: Corridor"),
-        )?;
-        for (kind, label) in ["Gather", "Build", "Defend", "Corridor"]
-            .into_iter()
-            .enumerate()
-        {
-            let at = position(row, 5.0, (kind as f32 + 0.5) / 4.0, 0.5);
-            let label = format!("{viewer}: {label} beside every other kind");
-            match kind {
-                0 => require_solid_patch(&image, at, inactive_gather, &label)?,
-                1 => require_solid_patch(&image, at, inactive_build, &label)?,
-                2 => require_striped_patch(&image, at, pending.0, pending.1, &label)?,
-                _ => require_solid_patch(&image, at, corridor, &label)?,
-            }
-        }
     }
-
-    require_solid_patch(
-        &image,
-        position(PLAYER_VIEW, 2.0, 0.5, 0.5),
-        BACKGROUND,
-        "enemy Build is hidden from the player",
-    )?;
     for v in [0.25, 0.5, 0.75] {
         require_striped_patch(
             &image,
             position(PLAYER_VIEW, 3.0, 0.5, v),
             pending.0,
             pending.1,
-            "the player sees only their own pending claim",
-        )?;
-        require_solid_patch(
-            &image,
-            position(PLAYER_VIEW, 6.0, 0.5, v),
-            inactive_gather,
-            "the player sees only their own Gather",
+            "the player sees only their own pending claim, over the whole cell",
         )?;
     }
-
     require_solid_patch(
         &image,
+        position(PLAYER_VIEW, 2.0, 0.5, 0.5),
+        BACKGROUND,
+        "the enemy's claim is hidden from the player",
+    )?;
+    require_striped_patch(
+        &image,
         position(SPECTATOR_VIEW, 2.0, 0.5, 0.5),
-        inactive_build,
-        "the spectator sees enemy Build",
+        pending.0,
+        pending.1,
+        "the spectator sees the enemy's pending claim",
     )?;
     for (v, label) in [
-        (0.25, "shared pending claim, player"),
-        (0.75, "shared pending claim, enemy"),
+        (0.25, "shared claim, player"),
+        (0.75, "shared claim, enemy"),
     ] {
         require_striped_patch(
             &image,
@@ -184,29 +141,11 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
             label,
         )?;
     }
-    require_solid_patch(
-        &image,
-        position(SPECTATOR_VIEW, 6.0, 0.5, 0.25),
-        inactive_gather,
-        "player Gather keeps its row under overlap",
-    )?;
-    for (kind, label) in ["enemy Gather", "enemy Build"].into_iter().enumerate() {
-        let expected = [inactive_gather, inactive_build][kind];
-        let at = position(SPECTATOR_VIEW, 6.0, (kind as f32 + 0.5) / 3.0, 0.75);
-        require_solid_patch(&image, at, expected, label)?;
-    }
-    require_striped_patch(
-        &image,
-        position(SPECTATOR_VIEW, 6.0, 2.5 / 3.0, 0.75),
-        pending.0,
-        pending.1,
-        "enemy pending claim",
-    )?;
 
-    let separator = pixel(position(SPECTATOR_VIEW, 6.0, 0.5, 0.5));
+    let separator = pixel(position(SPECTATOR_VIEW, 3.0, 0.5, 0.5));
     if separator[1] < 85 || separator[0].abs_diff(separator[2]) > 12 {
         return Err(format!(
-            "overlapping orders need a visible neutral separator: {separator:?}"
+            "overlapping claims need a visible neutral separator: {separator:?}"
         ));
     }
 
@@ -221,45 +160,19 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
         return Err("spectator swarms must have equal hatch contrast".into());
     }
 
-    let fill = rgb(position(PLAYER_VIEW, 1.0, 0.5, 0.5));
-    let border = (6..15)
-        .map(|v| rgb(position(PLAYER_VIEW, 1.0, 0.004, v as f32 / 20.0)))
-        .collect::<Vec<_>>();
-    let dashes = border
-        .iter()
-        .filter(|pixel| pixel[0] >= fill[0] + 35)
-        .count();
-    if dashes == 0 || dashes == border.len() {
-        return Err(format!(
-            "switched-off Gather needs a dashed border: border={border:?}, fill={fill:?}"
-        ));
-    }
-
-    // Where each painted cell is held, paint leaves the ground untinted.
+    // Where each claimed cell is held, a claim leaves the ground untinted and
+    // keeps only a faint outline.
     for (row, viewer) in [
         (PLAYER_HELD_VIEW, "player"),
         (SPECTATOR_HELD_VIEW, "spectator"),
     ] {
-        for (cell, label) in [
-            (1.0, "held Gather"),
-            (2.0, "enemy Build"),
-            (4.0, "held Corridor"),
-            (5.0, "every held kind"),
-        ] {
-            require_solid_patch(
-                &image,
-                position(row, cell, 0.5, 0.5),
-                BACKGROUND,
-                &format!("{viewer}: {label} has no fill"),
-            )?;
-        }
         require_solid_patch(
             &image,
-            position(row, 3.0, 0.5, 0.25),
+            position(row, 1.0, 0.5, 0.5),
             BACKGROUND,
-            &format!("{viewer}: held claim has no fill"),
+            &format!("{viewer}: a held claim has no fill"),
         )?;
-        let claim_border = rgb(position(row, 3.0, 0.004, 0.25));
+        let claim_border = rgb(position(row, 1.0, 0.004, 0.5));
         if claim_border
             .iter()
             .zip(BACKGROUND)
@@ -269,56 +182,34 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
                 "{viewer}: a held claim must all but disappear: border={claim_border:?}"
             ));
         }
-        let gather_border = rgb(position(row, 1.0, 0.004, 0.5));
-        if gather_border[0] < BACKGROUND[0] + 100 {
-            return Err(format!(
-                "{viewer}: held Gather keeps its outline: border={gather_border:?}"
-            ));
-        }
-        for (cell, label) in [
-            (1.0, "Gather"),
-            (4.0, "Corridor"),
-            (5.0, "Gather among all kinds"),
-        ] {
-            let mark = rgb(position(row, cell, 0.09, 0.09));
-            if mark[0] < 150 {
-                return Err(format!("{viewer}: held {label} needs its mark: {mark:?}"));
-            }
-        }
     }
-    let enemy_mark = rgb(position(PLAYER_HELD_VIEW, 2.0, 0.09, 0.09));
-    if enemy_mark != BACKGROUND {
-        return Err(format!(
-            "the player must see no mark of enemy Build: {enemy_mark:?}"
-        ));
-    }
-    let build_mark = rgb(position(SPECTATOR_HELD_VIEW, 2.0, 0.09, 0.09));
-    if build_mark[2] < 130 || build_mark[0] < 150 {
-        return Err(format!(
-            "the spectator sees the mark of the enemy's held Build: {build_mark:?}"
-        ));
-    }
+    require_solid_patch(
+        &image,
+        position(PLAYER_HELD_VIEW, 2.0, 0.5, 0.5),
+        BACKGROUND,
+        "the enemy's held claim is hidden from the player",
+    )?;
+    require_solid_patch(
+        &image,
+        position(SPECTATOR_HELD_VIEW, 2.0, 0.5, 0.5),
+        BACKGROUND,
+        "the enemy's held claim has no fill",
+    )?;
 
-    // Each swarm's paint is judged against its own ground: the player holds
-    // the shared cells, so only the enemy's row there still waits.
+    // Each swarm's claim is judged against its own ground: the player holds
+    // the shared cell, so only the enemy's row there still waits.
+    require_solid_patch(
+        &image,
+        position(SPECTATOR_HELD_VIEW, 3.0, 0.5, 0.25),
+        BACKGROUND,
+        "the player's claim on its own ground is held",
+    )?;
     require_striped_patch(
         &image,
         position(SPECTATOR_HELD_VIEW, 3.0, 0.5, 0.75),
         pending.0,
         pending.1,
         "the enemy's claim on the player's ground is pending",
-    )?;
-    require_solid_patch(
-        &image,
-        position(SPECTATOR_HELD_VIEW, 6.0, 0.5, 0.25),
-        BACKGROUND,
-        "player Gather on the player's ground",
-    )?;
-    require_solid_patch(
-        &image,
-        position(SPECTATOR_HELD_VIEW, 6.0, 0.5 / 3.0, 0.75),
-        inactive_gather,
-        "enemy Gather on the player's ground is switched off",
     )?;
     Ok(())
 }
@@ -384,36 +275,31 @@ fn matching_pixels(pixels: &[[u8; 3]], expected: [u8; 3]) -> usize {
         .count()
 }
 
-fn paint_examples(world: &mut World) {
-    let mut grid = world.resource_mut::<IntentGrid>();
-    for (cell, kind) in PRESENT_CELLS.into_iter().zip(IntentKind::ALL) {
-        grid.paint(cell, kind, SwarmId::PLAYER);
-    }
-    for kind in IntentKind::ALL {
-        grid.paint(OVERLAP_CELL, kind, SwarmId::PLAYER);
-        grid.paint(OVERLAP_CELL, kind, ENEMY);
-        grid.paint(ENEMY_CELL, kind, ENEMY);
-    }
+fn claim_examples(world: &mut World) {
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    grid.claim(PLAYER_CELL, SwarmId::PLAYER);
+    grid.claim(OVERLAP_CELL, SwarmId::PLAYER);
+    grid.claim(OVERLAP_CELL, ENEMY);
+    grid.claim(ENEMY_CELL, ENEMY);
 }
 
 /// Show the display cells to `viewer`, the player swarm as in Standard or a
 /// spectator (`None`) as in AI Battle. With `held`, the player holds every
-/// cell they paint and the enemy every other painted cell.
+/// cell they claim and the enemy every other claimed cell.
 fn spawn_binary_display(world: &mut World, y: f32, viewer: Option<SwarmId>, held: bool) {
-    let mut grid = IntentGrid::new(DISPLAY_CELLS.len() as i32, 1);
+    let mut grid = ClaimGrid::new(DISPLAY_CELLS.len() as i32, 1);
     let mut holders = Vec::new();
     for (x, (player, enemy)) in (-(DISPLAY_CELLS.len() as i32) / 2..).zip(DISPLAY_CELLS) {
         let cell = IVec2::new(x, 0);
-        for &kind in player {
-            grid.paint(cell, kind, SwarmId::PLAYER);
-        }
-        for &kind in enemy {
-            grid.paint(cell, kind, ENEMY);
-        }
-        if !player.is_empty() {
+        if player {
+            grid.claim(cell, SwarmId::PLAYER);
             holders.push((cell, SwarmId::PLAYER));
-        } else if !enemy.is_empty() {
-            holders.push((cell, ENEMY));
+        }
+        if enemy {
+            grid.claim(cell, ENEMY);
+            if !player {
+                holders.push((cell, ENEMY));
+            }
         }
     }
     let material = {
@@ -443,7 +329,7 @@ fn spawn_binary_display(world: &mut World, y: f32, viewer: Option<SwarmId>, held
     ));
 }
 
-/// Standard's own overlay shows the player only their own orders.
+/// Standard's own overlay shows the player only their own claims.
 fn assert_mirror(world: &mut World) {
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
@@ -454,19 +340,17 @@ fn assert_mirror(world: &mut World) {
         .clone();
     let materials = world.resource::<Assets<ZoneMaterial>>();
     let material = materials.get(&handle).expect("zone material must exist");
-    let own = |kinds: &[IntentKind]| {
+    let own = |claimed: bool| {
         Some(ZonePointData {
-            first: kinds.iter().fold(0, |mask, kind| mask | kind.bit()),
-            second: 0,
+            first: claimed,
+            second: false,
         })
     };
 
-    for (cell, kind) in PRESENT_CELLS.into_iter().zip(IntentKind::ALL) {
-        assert_eq!(material.shown_at(cell), own(&[kind]));
-    }
-    assert_eq!(material.shown_at(OVERLAP_CELL), own(&IntentKind::ALL));
-    assert_eq!(material.shown_at(ENEMY_CELL), own(&[]));
-    assert_eq!(material.shown_at(ABSENT_CELL), own(&[]));
+    assert_eq!(material.shown_at(PLAYER_CELL), own(true));
+    assert_eq!(material.shown_at(OVERLAP_CELL), own(true));
+    assert_eq!(material.shown_at(ENEMY_CELL), own(false));
+    assert_eq!(material.shown_at(ABSENT_CELL), own(false));
 }
 
 fn focus_camera(world: &mut World) {

@@ -206,8 +206,8 @@ fn snap_candidate(pos: Vec2) -> Vec2 {
         .truncate()
 }
 
-/// Intent cells intersecting the interior of a rectangular footprint.
-pub fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
+/// Claim cells intersecting the interior of a rectangular footprint.
+pub fn footprint_claim_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
     let min = world_to_cell(center - half);
     let max = world_to_cell(center + half - Vec2::splat(0.001));
     (min.x..=max.x).flat_map(move |x| (min.y..=max.y).map(move |y| IVec2::new(x, y)))
@@ -222,7 +222,7 @@ pub(super) fn footprint_covered_by(
     half: Vec2,
     covers: impl FnMut(IVec2) -> bool,
 ) -> bool {
-    footprint_intent_cells(center, half).all(covers)
+    footprint_claim_cells(center, half).all(covers)
 }
 
 /// Score a candidate for the haul-direction bias. The
@@ -463,7 +463,7 @@ pub(crate) fn find_build_zone_placement_until(
 }
 
 /// Footprint-valid sites for a one-cell support structure inside a set of
-/// intent cells, such as a facility's Build cells for its Sink. It depends only on the cells and obstacles it was
+/// claim cells, such as a facility's Build cells for its Sink. It depends only on the cells and obstacles it was
 /// built from, so callers may keep it until either differs by value.
 pub struct SiteLattice {
     cells: Vec<IVec2>,

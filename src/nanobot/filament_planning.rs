@@ -28,7 +28,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     navigation::{CELL_WIDTH, Obstacle},
     resources::{ResourceDeposit, Stockpile},
     terrain::RockFormation,
@@ -100,7 +100,7 @@ struct Line {
     cells: Vec<IVec2>,
 }
 
-/// The Intent Grid cell a navigation cell stands in.
+/// The Claim Grid cell a navigation cell stands in.
 fn stands_in(cell: IVec2) -> IVec2 {
     world_to_cell(nav_cell_center(cell))
 }
@@ -117,7 +117,7 @@ struct CellMap<'a> {
     terrain: &'a [Obstacle],
 }
 
-/// The Intent Grid cells a path of Filaments may use.
+/// The Claim Grid cells a path of Filaments may use.
 struct PathRule<'r> {
     /// Cells a new Filament may stand in.
     new: &'r dyn Fn(IVec2) -> bool,
@@ -141,7 +141,7 @@ impl CellMap<'_> {
         })
     }
 
-    /// The share of Intent Grid cell `cell`'s navigation cells clear of
+    /// The share of Claim Grid cell `cell`'s navigation cells clear of
     /// terrain: the room a Reserve has to gather in it.
     fn room(&self, cell: IVec2) -> f32 {
         let lower = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
@@ -391,7 +391,7 @@ pub(crate) fn starting_filaments(
     Some(filaments)
 }
 
-/// The Intent Grid cells in which the swarm's own built or planned Filaments
+/// The Claim Grid cells in which the swarm's own built or planned Filaments
 /// joined to `start` stand.
 fn reached_cells(map: &CellMap, start: &[IVec2]) -> HashSet<IVec2> {
     let mut seen = start.iter().copied().collect::<HashSet<_>>();
@@ -461,7 +461,7 @@ fn candidates(
 pub fn filament_planning_system(
     mut commands: Commands,
     inputs: FilamentPlanningInputs,
-    (grid, time, tuning): (Res<IntentGrid>, Res<Time<Fixed>>, Res<Tuning>),
+    (grid, time, tuning): (Res<ClaimGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
     (mut objectives, mut growing_cells): (Option<ResMut<Objectives>>, Option<ResMut<GrowingCells>>),
     mut planning: Local<FilamentPlanning>,
@@ -544,11 +544,10 @@ pub fn filament_planning_system(
             }
             continue;
         };
-        let owned = |cell: IVec2, kind| {
+        let claimed = |cell: IVec2| {
             grid.cell(cell)
-                .is_some_and(|paint| paint.has_owned(kind, swarm))
+                .is_some_and(|claims| claims.is_claimed_by(swarm))
         };
-        let claimed = |cell| owned(cell, IntentKind::Defend);
         let claim_order = |cell: IVec2| {
             (
                 grid.claim_order(swarm, cell).unwrap_or(u64::MAX),
@@ -753,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_filament_needs_only_the_cell_it_stands_in() {
-        // Navigation cell (7, 2) straddles intent cells (0, 0) and (1, 0) and
+        // Navigation cell (7, 2) straddles claim cells (0, 0) and (1, 0) and
         // stands in (1, 0).
         let cell = IVec2::new(7, 2);
         let occupied = HashSet::new();

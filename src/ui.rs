@@ -1,7 +1,6 @@
 pub mod button_bg_interaction;
 pub mod consts;
 mod fps_count;
-pub mod intent_layer_panel;
 pub mod match_banner;
 pub mod scenario_menu;
 mod status_panel;
@@ -20,10 +19,6 @@ use bevy::{
 use self::{
     button_bg_interaction::button_background_system,
     fps_count::fps_ui_system,
-    intent_layer_panel::{
-        intent_layer_button_click_system, setup_intent_layer_panel,
-        update_intent_layer_panel_highlight,
-    },
     match_banner::{setup_match_banner, update_match_banner_system},
     status_panel::{setup_status_panel, update_status_panel_system},
 };
@@ -39,20 +34,12 @@ impl Plugin for NanoswarmUiSetupPlugin {
             .add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(
                 Startup,
-                (
-                    setup_ui_system,
-                    setup_status_panel,
-                    setup_intent_layer_panel,
-                    setup_match_banner,
-                )
-                    .chain(),
+                (setup_ui_system, setup_status_panel, setup_match_banner).chain(),
             )
             .add_systems(Update, check_ui_interaction)
             .add_systems(Update, fps_ui_system)
             .add_systems(Update, update_status_panel_system)
             .add_systems(Update, update_match_banner_system)
-            .add_systems(Update, button_background_system)
-            .add_systems(Update, intent_layer_button_click_system)
-            .add_systems(Update, update_intent_layer_panel_highlight);
+            .add_systems(Update, button_background_system);
     }
 }

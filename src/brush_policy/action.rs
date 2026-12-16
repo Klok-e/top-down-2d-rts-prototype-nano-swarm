@@ -1,39 +1,32 @@
-//! The edits a policy can choose, under the player's intent write rules.
+//! The edits a controller can choose, under the player's claim write rules.
 
 use bevy::prelude::IVec2;
 
 use super::{Board, CELLS};
 use crate::{
-    intent::{IntentGrid, IntentKind},
+    claim::{ClaimAction, ClaimGrid},
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntentEditAction {
-    Paint,
-    Erase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IntentEdit {
+pub struct ClaimEdit {
     pub cell: IVec2,
-    pub kind: IntentKind,
-    pub action: IntentEditAction,
+    pub action: ClaimAction,
 }
 
-/// One intent kind at one board cell. Choosing it flips the acting swarm's own
-/// paint there: a painted layer is erased and an unpainted one is painted, so
-/// every legal action changes the Intent Grid.
+/// One board cell. Choosing it flips the acting swarm's own claim there: a
+/// claimed cell is released and an unclaimed one is claimed, so every legal
+/// action changes the Claim Grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BrushAction(u16);
 
 impl BrushAction {
-    pub const COUNT: usize = IntentKind::COUNT * CELLS;
+    pub const COUNT: usize = CELLS;
 
-    pub fn new(kind: IntentKind, index: usize) -> Self {
+    pub fn new(index: usize) -> Self {
         debug_assert!(index < CELLS);
-        Self((kind.index() * CELLS + index) as u16)
+        Self(index as u16)
     }
 
     pub fn from_index(index: usize) -> Option<Self> {
@@ -44,27 +37,22 @@ impl BrushAction {
         usize::from(self.0)
     }
 
-    fn kind(self) -> IntentKind {
-        IntentKind::ALL[self.index() / CELLS]
-    }
-
     /// The edit this action makes now, or `None` when the write rules reject it.
     pub fn edit(
         self,
         board: Board,
         owner: SwarmId,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         reachability: &SwarmReachabilityMap,
-    ) -> Option<IntentEdit> {
-        let cell = board.cell(self.index() % CELLS);
-        let kind = self.kind();
-        let action = if grid.cell(cell)?.has_owned(kind, owner) {
-            IntentEditAction::Erase
+    ) -> Option<ClaimEdit> {
+        let cell = board.cell(self.index());
+        let action = if grid.cell(cell)?.is_claimed_by(owner) {
+            ClaimAction::Release
         } else if reachability.contains(owner, cell, grid) {
-            IntentEditAction::Paint
+            ClaimAction::Claim
         } else {
             return None;
         };
-        Some(IntentEdit { cell, kind, action })
+        Some(ClaimEdit { cell, action })
     }
 }

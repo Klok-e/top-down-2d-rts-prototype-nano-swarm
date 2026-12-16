@@ -1,7 +1,7 @@
 //! Automatic placement uses the same access and retry policy as completion.
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         OwnerSwarm, PlannedKind, PlannedStructure, Structure, StructureKind, Swarm, SwarmId,
         construction_access::{CancelledSites, ConstructionAccess},
@@ -40,7 +40,7 @@ fn spawn_solid(app: &mut App, owner: Entity, center: Vec2, half: Vec2) -> Transf
 /// Stockpile exists, so the planner's own payoff never vetoes a site.
 fn sink_demand_app(facility: Vec2, worker: Vec2, fillers: &[Vec2]) -> (App, Entity) {
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2))
+    app.insert_resource(ClaimGrid::new(2, 2))
         .add_systems(Update, sink_stockpile_demand_system);
     let friendly = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, worker);
@@ -56,11 +56,9 @@ fn sink_demand_app(facility: Vec2, worker: Vec2, fillers: &[Vec2]) -> (App, Enti
             },
         );
     }
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     (app, friendly)
 }
 
@@ -99,15 +97,13 @@ fn automatic_construction_does_not_require_disconnected_friendly_networks_to_joi
 #[test]
 fn construction_access_allows_closing_an_enemy_only_connection() {
     let mut app = common::minimal_app();
-    app.insert_resource(IntentGrid::new(2, 2));
+    app.insert_resource(ClaimGrid::new(2, 2));
     common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let enemy = app.world_mut().spawn((Swarm {}, SwarmId(2))).id();
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 108.0));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     // The sole passage connects enemy Stockpiles; no friendly endpoint depends on it.
     for (center, half) in [
         (Vec2::new(252.0, -166.0), Vec2::new(36.0, 346.0)),
@@ -125,7 +121,7 @@ fn construction_access_allows_closing_an_enemy_only_connection() {
         app.update();
         match app
             .world_mut()
-            .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+            .run_system_once(|access: ConstructionAccess, grid: Res<ClaimGrid>| {
                 access.placement_status(
                     &access.snapshot(),
                     &grid,
@@ -158,7 +154,7 @@ fn one_swarms_pending_site_does_not_mask_another_swarms_rejected_site() {
     app.update();
     let (pending, rejected) = app
         .world_mut()
-        .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+        .run_system_once(|access: ConstructionAccess, grid: Res<ClaimGrid>| {
             let layout = access.snapshot();
             let status = |swarm, position| {
                 access.placement_status(&layout, &grid, swarm, PlannedKind::SinkStockpile, position)
@@ -181,7 +177,7 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
     };
     for swarm in [SwarmId::PLAYER, SwarmId(2)] {
         let mut app = common::sim_app();
-        app.insert_resource(IntentGrid::new(2, 2));
+        app.insert_resource(ClaimGrid::new(2, 2));
         let owner = common::spawn_swarm_at(&mut app, Vec2::new(108.0, 108.0));
         app.world_mut().entity_mut(owner).insert(swarm);
         let worker = common::spawn_worker_at(&mut app, Vec2::new(-180.0, 108.0));
@@ -194,13 +190,9 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             Transform::from_xyz(-36.0, 0.0, 0.0).with_scale(Vec3::new(1.125, 16.0, 1.0)),
             OwnerSwarm(wall_owner),
         ));
-        let intent = match kind {
-            PlannedKind::SourceStockpile => IntentKind::Gather,
-            _ => IntentKind::Build,
-        };
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(IVec2::ZERO, intent, swarm);
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::ZERO, swarm);
         match kind {
             PlannedKind::SourceStockpile => {
                 let deposit = common::spawn_deposit(
@@ -223,11 +215,9 @@ fn assert_planner_waits_for_builder(kind: PlannedKind) {
             }
             PlannedKind::ProductionFacility => {
                 // The claim asks for Defenders.
-                app.world_mut().resource_mut::<IntentGrid>().paint(
-                    IVec2::ZERO,
-                    IntentKind::Defend,
-                    swarm,
-                );
+                app.world_mut()
+                    .resource_mut::<ClaimGrid>()
+                    .claim(IVec2::ZERO, swarm);
                 app.add_plugins(PopulationDemandPlugin)
                     .init_resource::<ProductionPressure>()
                     .add_systems(Update, production_facility_auto_creation_system);
@@ -442,14 +432,14 @@ fn automatic_sink_chooses_an_alternate_site_preserving_the_literal_wall_passage(
         "nearest placement would seal the only friendly passage"
     );
     shapes.push(Obstacle::structure(&chosen));
-    let navigation = Navigation::new(app.world().resource::<IntentGrid>(), shapes);
+    let navigation = Navigation::new(app.world().resource::<ClaimGrid>(), shapes);
     let target = Transform::from_xyz(468.0, 252.0, 0.0).with_scale(Vec3::new(1.125, 1.125, 1.0));
     assert!(
         matches!(
             navigation.route_to_interaction(
                 PASSAGE_WORKER,
                 InteractionRegion::structure(&target),
-                app.world().resource::<IntentGrid>(),
+                app.world().resource::<ClaimGrid>(),
                 SwarmId::PLAYER,
                 false
             ),

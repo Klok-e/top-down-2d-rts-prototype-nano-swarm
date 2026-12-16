@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{BrushSelection, IntentGrid},
+    claim::ClaimGrid,
     nanobot::{SwarmId, Waves},
     session::SessionRules,
     tuning::Tuning,
@@ -36,9 +36,8 @@ fn scene(contested: bool) -> App {
     .init_asset::<Font>()
     .init_asset_loader::<bevy::text::FontLoader>()
     .init_resource::<ButtonInput<KeyCode>>()
-    .init_resource::<BrushSelection>()
     .add_plugins(NanoswarmUiSetupPlugin);
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat

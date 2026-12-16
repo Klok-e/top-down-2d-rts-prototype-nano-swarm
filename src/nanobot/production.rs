@@ -37,7 +37,7 @@ use bevy::prelude::*;
 
 use crate::ai::AiStateComponent;
 use crate::battle_statistics::{BattleCounters, BattleEvent, MineralStarvationObservation};
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::maintenance::SupportCondition;
@@ -69,7 +69,7 @@ impl ProductionPressure {
 }
 
 /// Marker for a [`crate::nanobot::Swarm`] that is driven by
-/// prepainted intent. Opponent nanobots still run
+/// starting claims. Opponent nanobots still run
 /// through the same scoring, logistics, and production systems
 /// as the player swarm; the marker only lets callers query
 /// opponents separately.
@@ -330,7 +330,7 @@ pub fn count_swarm_nanobots_by_type(
 pub fn production_facility_auto_creation_system(
     mut commands: Commands,
     access: super::construction_access::ConstructionAccess,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     structure_sprites: Res<StructureSprites>,
     tuning: Res<Tuning>,
     population_demand: Res<crate::nanobot::PopulationDemand>,
@@ -427,12 +427,8 @@ pub fn production_facility_auto_creation_system(
                 )
             }));
             let mut build_cells_by_swarm = HashMap::<SwarmId, Vec<IVec2>>::new();
-            for (cell, intent_cell) in grid.iter_active_cells() {
-                for owner in intent_cell.owners(IntentKind::Build) {
-                    if held.is_live_ground(cell, owner) {
-                        build_cells_by_swarm.entry(owner).or_default().push(cell);
-                    }
-                }
+            for (_, swarm) in &swarms {
+                build_cells_by_swarm.insert(*swarm, held.live_cells(&grid, *swarm));
             }
             (access.snapshot(), obstacles, build_cells_by_swarm)
         });

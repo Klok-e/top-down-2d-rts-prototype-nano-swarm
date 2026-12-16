@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{NanobotType, PopulationDemand, SwarmId},
     navigation_runtime::NavigationBudget,
 };
@@ -10,7 +10,7 @@ mod common;
 #[test]
 fn unreachable_work_stops_population_demand_and_reopening_restores_it() {
     let mut app = common::sim_app_with_population_demand();
-    app.insert_resource(IntentGrid::new(2, 2));
+    app.insert_resource(ClaimGrid::new(2, 2));
     common::spawn_swarm_at(&mut app, Vec2::new(-200.0, 100.0));
     common::spawn_worker_at(&mut app, Vec2::new(-200.0, 100.0));
     common::spawn_deposit(
@@ -24,11 +24,9 @@ fn unreachable_work_stops_population_demand_and_reopening_restores_it() {
     );
     let wall = common::spawn_structure_at(&mut app, Vec2::ZERO);
     app.world_mut().get_mut::<Transform>(wall).unwrap().scale = Vec3::new(1.0, 40.0, 1.0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().resource_mut::<NavigationBudget>().0 = 0;
     for _ in 0..5 {
         app.update();
@@ -71,7 +69,7 @@ fn reachable_haul_is_assigned_while_another_destination_search_is_pending() {
         navigation::{ConnectivityStatus, Navigation, RouteGoal},
     };
     let mut app = common::sim_app_with_gather_haul();
-    app.insert_resource(IntentGrid::new(2, 2));
+    app.insert_resource(ClaimGrid::new(2, 2));
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
@@ -88,7 +86,7 @@ fn reachable_haul_is_assigned_while_another_destination_search_is_pending() {
     let source_region = InteractionRegion::structure(app.world().get::<Transform>(source).unwrap());
     let ready_region = InteractionRegion::structure(app.world().get::<Transform>(ready).unwrap());
     let navigation = app.world().resource::<Navigation>();
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let mut pickup = None;
     for _ in 0..40 {
         if let ConnectivityStatus::Connected { endpoint } =
@@ -132,7 +130,7 @@ fn blocked_empty_hauler_releases_pickup_reservation() {
         HaulerAssignment, LogisticsReservation, OwnerSwarm, ProductionFacility,
     };
     let mut app = common::sim_app_with_gather_haul();
-    app.insert_resource(IntentGrid::new(2, 2));
+    app.insert_resource(ClaimGrid::new(2, 2));
     let swarm = common::spawn_swarm_at(&mut app, Vec2::new(-300.0, 0.0));
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(150.0, 0.0), 100, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(swarm));
@@ -179,8 +177,9 @@ fn blocked_empty_hauler_releases_pickup_reservation() {
 #[test]
 fn gather_requires_contact_ground_in_an_owned_painted_tile() {
     use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimAction,
         nanobot::{GatherAssignment, OwnerSwarm, world_to_cell},
-        reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
+        reachability::{SwarmReachabilityMap, apply_reachable_claim},
         resources::{ResourceDeposit, StockpileRole},
         terrain::RockFormation,
         tuning::Tuning,
@@ -223,7 +222,7 @@ fn gather_requires_contact_ground_in_an_owned_painted_tile() {
         },
     );
     let map = SwarmReachabilityMap::new(
-        app.world().resource::<IntentGrid>(),
+        app.world().resource::<ClaimGrid>(),
         terrain,
         [(SwarmId::PLAYER, home)],
     )
@@ -235,13 +234,12 @@ fn gather_requires_contact_ground_in_an_owned_painted_tile() {
         .material_work_ticks = 2;
     let paint = |app: &mut App, cell| {
         assert!(
-            apply_reachable_intent(
-                &mut app.world_mut().resource_mut::<IntentGrid>(),
+            apply_reachable_claim(
+                &mut app.world_mut().resource_mut::<ClaimGrid>(),
                 &map,
                 SwarmId::PLAYER,
                 cell,
-                IntentKind::Gather,
-                IntentWriteAction::Paint
+                ClaimAction::Claim
             )
             .unwrap()
         );
@@ -305,10 +303,11 @@ fn gather_requires_contact_ground_in_an_owned_painted_tile() {
 #[test]
 fn worker_extracts_through_narrow_contact_ground_at_tile_edges() {
     use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimAction,
         nanobot::{
             DirectMovementComponent, GatherAssignment, InteractionRegion, OwnerSwarm, world_to_cell,
         },
-        reachability::{IntentWriteAction, SwarmReachabilityMap, apply_reachable_intent},
+        reachability::{SwarmReachabilityMap, apply_reachable_claim},
         resources::{ResourceDeposit, StockpileRole},
         terrain::RockFormation,
         tuning::Tuning,
@@ -386,7 +385,7 @@ fn worker_extracts_through_narrow_contact_ground_at_tile_edges() {
             })
             .collect();
         let map = SwarmReachabilityMap::new(
-            app.world().resource::<IntentGrid>(),
+            app.world().resource::<ClaimGrid>(),
             terrain,
             [(SwarmId::PLAYER, home)],
         )
@@ -405,13 +404,12 @@ fn worker_extracts_through_narrow_contact_ground_at_tile_edges() {
             tuning.logistics.bot_speed = 10.0;
         }
         assert!(
-            apply_reachable_intent(
-                &mut app.world_mut().resource_mut::<IntentGrid>(),
+            apply_reachable_claim(
+                &mut app.world_mut().resource_mut::<ClaimGrid>(),
                 &map,
                 SwarmId::PLAYER,
                 IVec2::ZERO,
-                IntentKind::Gather,
-                IntentWriteAction::Paint,
+                ClaimAction::Claim,
             )
             .unwrap()
         );

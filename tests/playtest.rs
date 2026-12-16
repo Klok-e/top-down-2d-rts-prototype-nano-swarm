@@ -18,8 +18,6 @@ mod defender_feel;
 mod defender_reachable_ground;
 #[path = "playtest/exterior_work_flow.rs"]
 mod exterior_work_flow;
-#[path = "playtest/intent_layer_flow.rs"]
-mod intent_layer_flow;
 #[path = "playtest/mouse_zone_painting.rs"]
 mod mouse_zone_painting;
 #[path = "playtest/offscreen_presentation.rs"]

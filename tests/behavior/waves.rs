@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         CombatPlugin, DefenderResponse, DefenderRout, GarrisonPost, GrowingCells, NanobotType,
         Objectives, PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin,
@@ -45,7 +45,7 @@ fn scene(enemy_cells: &[IVec2], claimed: &[IVec2]) -> Scene {
 /// [`scene`], with Defenders that fight and rout if `combat`.
 fn scene_with(enemy_cells: &[IVec2], claimed: &[IVec2], combat: bool) -> Scene {
     let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
     if combat {
         app.add_plugins(CombatPlugin);
     }
@@ -436,11 +436,9 @@ fn a_wave_whose_claim_is_erased_fights_on_until_the_cell_is_clear_and_lays_no_fi
     app.update();
     let wave = out(&mut app);
     assert_eq!(wave.len(), 4);
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        OBJECTIVE,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(OBJECTIVE, SwarmId::PLAYER);
     for member in &wave {
         app.world_mut()
             .entity_mut(*member)
@@ -756,11 +754,9 @@ fn when_the_objective_ends_the_reserve_returns_to_the_emptiest_garrisons() {
     assert_eq!(reserve(&mut app).len(), 4);
     assert!(members(&mut app).is_empty());
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        OBJECTIVE,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(OBJECTIVE, SwarmId::PLAYER);
     advance(&mut app, 12);
     assert_eq!(objective(&app), None);
     // MIDDLE and MUSTER, the emptiest, first, then WEST and MIDDLE by the

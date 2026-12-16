@@ -12,7 +12,7 @@ use super::{
     move_system::{BODY_DIAMETER, TransitBody},
 };
 use crate::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     navigation::{CELL_WIDTH, Navigation, Obstacle},
     spatial::PackedSpatialBuckets,
     structure_sprites::{StructureSprites, StructureVisualState},
@@ -31,15 +31,15 @@ pub enum StructureLifecycleSet {
     Commit,
 }
 
-/// Paint coverage of completed structures is current after this set.
+/// The ground coverage of completed structures is current after this set.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StructurePaintSet;
+pub struct StructureGroundSet;
 
-pub fn configure_structure_paint(app: &mut App) {
+pub fn configure_structure_lifecycle(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        reconcile_structure_paint_system
-            .in_set(StructurePaintSet)
+        reconcile_structure_ground_system
+            .in_set(StructureGroundSet)
             .after(super::NanobotSimulationSet::Movement)
             .after(crate::strategic_runtime::StrategicControllerSet)
             .before(super::RegionalAllocationSet::Project)
@@ -48,9 +48,9 @@ pub fn configure_structure_paint(app: &mut App) {
 }
 
 #[allow(clippy::type_complexity)]
-fn reconcile_structure_paint_system(
+fn reconcile_structure_ground_system(
     mut commands: Commands,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     held: HeldGroundRules,
     swarms: Query<&SwarmId>,
     mut structures: Query<
@@ -94,16 +94,22 @@ fn reconcile_structure_paint_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        let covered = kind.painted(&grid, swarm, center, half);
-        // A plan other than a Filament's stands only on ground its swarm holds.
+        // A structure is covered while its swarm claims every cell under its
+        // footprint; a plan other than a Filament's also stands only on ground
+        // its swarm holds.
+        let covered = if kind == PlannedKind::Filament {
+            grid.is_claimed_by(super::world_to_cell(center), swarm)
+        } else {
+            super::footprint_claim_cells(center, half).all(|cell| grid.is_claimed_by(cell, swarm))
+        };
         let held_ground = kind == PlannedKind::Filament || held.footprint_is_held(transform, swarm);
         if plan.is_some() && !(covered && held_ground) {
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if let Some(mut condition) = condition
-            && condition.paint_suspended == covered
+            && condition.suspended == covered
         {
-            condition.paint_suspended = !covered;
+            condition.suspended = !covered;
         }
     }
 
@@ -280,7 +286,7 @@ pub fn clear_finished_structures_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     mut access: ParamSet<(ConstructionAccess, ResMut<CancelledSites>)>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     navigation: Res<Navigation>,
     sprites: Res<StructureSprites>,
     mut world: ParamSet<(

@@ -8,15 +8,14 @@ use combat_scenes::{Scene, Variant, headless_scene};
 use criterion::{Criterion, Throughput};
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     growth::GrowthStatePlugin,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
         HeldGround, HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet,
         NanobotType, Objectives, OwnerSwarm, PlannedKind, RegionalAllocationPlugin,
         RegionalAllocationSet, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
-        SwarmMember, idle_spread_system, move_velocity_system, nav_cell_center, separation_system,
-        world_to_cell,
+        SwarmMember, move_velocity_system, nav_cell_center, separation_system, world_to_cell,
     },
     navigation::CELL_WIDTH,
     resources::ResourceLedger,
@@ -170,8 +169,7 @@ fn add_acceptance_timing(app: &mut App) {
             FixedUpdate,
             finish_separation_timing
                 .in_set(NanobotSimulationSet::Movement)
-                .after(separation_system)
-                .before(idle_spread_system),
+                .after(separation_system),
         );
 }
 
@@ -182,7 +180,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
             16_667,
         )))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(IntentGrid::new(1000, 1000))
+        .insert_resource(ClaimGrid::new(1000, 1000))
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
         .insert_resource(StructureSprites::from_single_handle(Handle::default()))
@@ -197,10 +195,10 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         // Reserve would leave for it.
         AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap => {}
         AcceptanceScenario::ExhaustedGather => {
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
             for y in -8..8 {
                 for x in -8..8 {
-                    grid.paint(IVec2::new(x, y), IntentKind::Gather, SwarmId::PLAYER);
+                    grid.claim(IVec2::new(x, y), SwarmId::PLAYER);
                 }
             }
         }
@@ -211,9 +209,9 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
                 .resource_mut::<Tuning>()
                 .combat
                 .garrison_size = 0;
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
             for cell in [IVec2::NEG_X, IVec2::ZERO] {
-                grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
+                grid.claim(cell, SwarmId::PLAYER);
             }
         }
     }
@@ -379,8 +377,8 @@ fn warmed_app(scenario: AcceptanceScenario) -> App {
 
 fn warmed_sparse_stranded_app() -> App {
     let mut app = app_with_bots(AcceptanceScenario::ExhaustedGather);
-    let mut grid = IntentGrid::new(1000, 1000);
-    grid.paint(IVec2::new(400, 400), IntentKind::Gather, SwarmId::PLAYER);
+    let mut grid = ClaimGrid::new(1000, 1000);
+    grid.claim(IVec2::new(400, 400), SwarmId::PLAYER);
     app.insert_resource(grid);
     for _ in 0..WARMUP_FRAMES {
         app.update();
@@ -516,11 +514,9 @@ fn unengaged_staging_edit_proof() {
         Some(IVec2::ZERO),
         "the Reserve gathers in the Muster Cell before the edit"
     );
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::NEG_X,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::NEG_X, SwarmId::PLAYER);
     // The Objective ends at the next Filament planning review, after that
     // tick's staging; on the following tick the Reserve stages evenly over
     // the player's Held Cells.

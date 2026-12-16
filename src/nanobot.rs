@@ -170,7 +170,6 @@ impl Plugin for NanobotPlugin {
                     defender_retreat_system,
                     move_velocity_system,
                     separation_system,
-                    idle_spread_system,
                     velocity_system,
                     work_standing_system,
                 )
@@ -215,7 +214,6 @@ fn reset_resource<T: Resource + Default>(world: &mut World) {
 pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<combat_identity::NextCombatIdentity>(world);
     reset_resource::<DefenderEngagements>(world);
-    reset_resource::<SoftWorkSlots>(world);
     reset_resource::<OpponentSwarmIdAlloc>(world);
     reset_resource::<PopulationDemand>(world);
     reset_resource::<GatherQuotas>(world);

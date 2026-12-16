@@ -7,12 +7,12 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, ExtractProgress, HeldGround, HeldGroundPlugin, LogisticsReservation,
         MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, OwnerSwarm, PlannedKind,
         PlannedStructure, PopulationDemandPlugin, ProductionPlugin, Structure, SwarmId,
-        configure_structure_paint, footprint_intent_cells, nav_cell_center,
+        configure_structure_lifecycle, footprint_claim_cells, nav_cell_center,
     },
     navigation::Obstacle,
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, StockpileRole},
@@ -22,8 +22,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-/// The player's Root stands on navigation cell (5, 1) in intent cell (0, 0);
-/// its Filaments run east through (6, 1) to (7, 1) in intent cell (1, 0).
+/// The player's Root stands on navigation cell (5, 1) in claim cell (0, 0);
+/// its Filaments run east through (6, 1) to (7, 1) in claim cell (1, 0).
 const ROOT: IVec2 = IVec2::new(5, 1);
 const LINK: IVec2 = IVec2::new(6, 1);
 const REACH: IVec2 = IVec2::new(7, 1);
@@ -52,21 +52,19 @@ struct Fixture {
 impl Fixture {
     fn new(ground: Ground) -> Self {
         let mut app = common::sim_app_with_logistics_planned();
-        app.insert_resource(IntentGrid::new(16, 16))
+        app.insert_resource(ClaimGrid::new(16, 16))
             .add_plugins((HeldGroundPlugin, MaintenancePlugin));
-        configure_structure_paint(&mut app);
+        configure_structure_lifecycle(&mut app);
         Self::standing(app, ground)
     }
 
     fn standing(mut app: App, ground: Ground) -> Self {
         let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         {
-            // A Filament needs the paint of its swarm under it to operate.
-            let mut grid = app.world_mut().resource_mut::<IntentGrid>();
+            // A Filament needs its swarm's claim under it to operate.
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
             for cell in [IVec2::ZERO, GROUND] {
-                for kind in [IntentKind::Build, IntentKind::Defend] {
-                    assert!(grid.paint(cell, kind, SwarmId::PLAYER));
-                }
+                assert!(grid.claim(cell, SwarmId::PLAYER));
             }
         }
         // The cell of the Root and its Filaments is painted, but no structure can
@@ -89,13 +87,24 @@ impl Fixture {
         fixture
     }
 
-    /// Release the claim; `GROUND` is still held, but cut off.
+    /// Split `GROUND` from the swarm's larger group of claims: it is still held
+    /// and claimed, but cut off.
     fn cut_off(&mut self) {
-        self.app.world_mut().resource_mut::<IntentGrid>().erase(
-            GROUND,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
+        let west = [IVec2::NEG_X, IVec2::new(-2, 0)];
+        self.claim(west);
+        // No structure can be planned in the larger group.
+        common::spawn_rock_rectangle(
+            &mut self.app,
+            Vec2::new(-512.0, 256.0),
+            Vec2::new(512.0, 256.0),
         );
+        for nav in [IVec2::new(-3, 1), IVec2::new(-10, 1)] {
+            common::spawn_filament(&mut self.app, self.swarm, nav_cell_center(nav));
+        }
+        self.app
+            .world_mut()
+            .resource_mut::<ClaimGrid>()
+            .release(IVec2::ZERO, SwarmId::PLAYER);
         self.app.update();
         assert!(self.held(GROUND, true), "the cell is held and cut off");
     }
@@ -122,7 +131,7 @@ impl Fixture {
     /// Lay Filaments east from `GROUND` so that `EAST` is held too, and return
     /// the one that holds it.
     fn hold_east(&mut self) -> Entity {
-        self.paint(IntentKind::Defend, [EAST]);
+        self.claim([EAST]);
         let tail = common::spawn_filament(
             &mut self.app,
             self.swarm,
@@ -141,10 +150,10 @@ impl Fixture {
             .is_some_and(|held| held.holder == SwarmId::PLAYER && held.cut_off == cut_off)
     }
 
-    fn paint(&mut self, kind: IntentKind, cells: impl IntoIterator<Item = IVec2>) {
-        let mut grid = self.app.world_mut().resource_mut::<IntentGrid>();
+    fn claim(&mut self, cells: impl IntoIterator<Item = IVec2>) {
+        let mut grid = self.app.world_mut().resource_mut::<ClaimGrid>();
         for cell in cells {
-            assert!(grid.paint(cell, kind, SwarmId::PLAYER));
+            assert!(grid.claim(cell, SwarmId::PLAYER));
         }
     }
 
@@ -202,7 +211,6 @@ const PLANNING_TICKS: u32 = 900;
 fn a_production_facility_is_planned_only_on_live_ground() {
     for ground in GROUNDS {
         let mut fixture = Fixture::new(ground).with_production();
-        fixture.paint(IntentKind::Build, [GROUND]);
         fixture.spawn_site_worker();
 
         let planned = fixture.run_until_planned(PlannedKind::ProductionFacility, PLANNING_TICKS);
@@ -215,7 +223,6 @@ fn a_production_facility_is_planned_only_on_live_ground() {
 fn a_sink_stockpile_is_planned_only_on_live_ground() {
     for ground in GROUNDS {
         let mut fixture = Fixture::new(ground);
-        fixture.paint(IntentKind::Build, [GROUND]);
         fixture.spawn_site_worker();
         let center = fixture.spawn_facility_in_ground();
         common::spawn_owned_source(
@@ -236,7 +243,6 @@ fn a_sink_stockpile_is_planned_only_on_live_ground() {
 fn a_source_stockpile_is_planned_only_on_live_ground() {
     for ground in GROUNDS {
         let mut fixture = Fixture::new(ground);
-        fixture.paint(IntentKind::Gather, [GROUND]);
         let center = common::cell_world_center(GROUND);
         common::spawn_deposit(
             &mut fixture.app,
@@ -255,14 +261,6 @@ fn a_source_stockpile_is_planned_only_on_live_ground() {
     }
 }
 
-/// The cell `kind`'s plan stands in and the paint it needs.
-fn paint_for(kind: PlannedKind) -> IntentKind {
-    match kind {
-        PlannedKind::SourceStockpile => IntentKind::Gather,
-        _ => IntentKind::Build,
-    }
-}
-
 const NON_FILAMENT_KINDS: [PlannedKind; 3] = [
     PlannedKind::SourceStockpile,
     PlannedKind::SinkStockpile,
@@ -273,7 +271,6 @@ const NON_FILAMENT_KINDS: [PlannedKind; 3] = [
 fn a_plan_is_cancelled_with_its_delivered_cost_when_a_cell_under_it_stops_being_held() {
     for kind in NON_FILAMENT_KINDS {
         let mut fixture = Fixture::new(Ground::Live);
-        fixture.paint(paint_for(kind), [GROUND]);
         let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
         let mut entity = fixture.app.world_mut().entity_mut(plan);
         entity.insert(OwnerSwarm(fixture.swarm));
@@ -394,8 +391,6 @@ fn a_completed_structure_is_maintained_only_while_every_cell_under_it_is_held() 
     for kind in NON_FILAMENT_KINDS {
         for ground in GROUNDS {
             let mut fixture = Fixture::new(ground);
-            fixture.paint(paint_for(kind), [GROUND]);
-            fixture.paint(IntentKind::Build, [GROUND]);
             let structure = spawn_completed(&mut fixture, kind);
             // Some Workers may be busy laying Filaments to a new facility.
             let workers = (0..3)
@@ -440,8 +435,6 @@ fn a_completed_structure_is_maintained_only_while_every_cell_under_it_is_held() 
 fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
     for kind in NON_FILAMENT_KINDS {
         let mut fixture = Fixture::new(Ground::Unheld);
-        fixture.paint(paint_for(kind), [GROUND]);
-        fixture.paint(IntentKind::Build, [GROUND]);
         let structure = spawn_completed(&mut fixture, kind);
         let maintenance = Tuning::default().maintenance;
         {
@@ -471,14 +464,13 @@ fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
 /// painted for Gather and a Worker at hand.
 fn gathering_fixture(ground: Ground) -> (Fixture, Entity) {
     let mut app = common::sim_app_with_gather();
-    app.insert_resource(IntentGrid::new(16, 16)).add_plugins((
+    app.insert_resource(ClaimGrid::new(16, 16)).add_plugins((
         HeldGroundPlugin,
         MaintenancePlugin,
         PopulationDemandPlugin,
     ));
-    configure_structure_paint(&mut app);
+    configure_structure_lifecycle(&mut app);
     let mut fixture = Fixture::standing(app, ground);
-    fixture.paint(IntentKind::Gather, [GROUND]);
     let center = common::cell_world_center(GROUND);
     let deposit = common::spawn_deposit(
         &mut fixture.app,
@@ -574,7 +566,7 @@ fn a_production_facility_is_not_planned_across_a_held_and_an_unheld_cell() {
             Vec2::new(740.0, 256.0),
             Vec2::new(140.0, 256.0),
         );
-        fixture.paint(IntentKind::Build, [GROUND, EAST]);
+        fixture.claim([EAST]);
         if east_held {
             fixture.hold_east();
         }
@@ -598,7 +590,7 @@ fn spawn_straddling_plan(fixture: &mut Fixture) -> Entity {
     let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
         unreachable!("a facility footprint is a rectangle");
     };
-    let cells = footprint_intent_cells(center, half).collect::<Vec<_>>();
+    let cells = footprint_claim_cells(center, half).collect::<Vec<_>>();
     assert!(
         cells.contains(&GROUND) && cells.contains(&EAST),
         "the plan straddles two cells: {cells:?}"
@@ -611,7 +603,7 @@ fn spawn_straddling_plan(fixture: &mut Fixture) -> Entity {
 #[test]
 fn a_plan_across_two_cells_is_cancelled_when_the_second_cell_stops_being_held() {
     let mut fixture = Fixture::new(Ground::Live);
-    fixture.paint(IntentKind::Build, [GROUND, EAST]);
+    fixture.claim([EAST]);
     let tail = fixture.hold_east();
     let plan = spawn_straddling_plan(&mut fixture);
     fixture.run(5);
@@ -644,7 +636,7 @@ fn spawn_straddling_facility(fixture: &mut Fixture) -> Entity {
     let Obstacle::Rectangle { center, half } = Obstacle::structure(&footprint) else {
         unreachable!("a facility footprint is a rectangle");
     };
-    let cells = footprint_intent_cells(center, half).collect::<Vec<_>>();
+    let cells = footprint_claim_cells(center, half).collect::<Vec<_>>();
     assert!(
         cells.contains(&GROUND) && cells.contains(&EAST),
         "the facility footprint straddles two cells: {cells:?}"
@@ -667,7 +659,7 @@ fn spawn_straddling_facility(fixture: &mut Fixture) -> Entity {
 fn a_straddling_facility_is_maintained_only_while_every_cell_under_it_is_held() {
     for east_held in [false, true] {
         let mut fixture = Fixture::new(Ground::Live);
-        fixture.paint(IntentKind::Build, [GROUND, EAST]);
+        fixture.claim([EAST]);
         if east_held {
             fixture.hold_east();
         }
@@ -735,7 +727,6 @@ fn a_straddling_facility_is_maintained_only_while_every_cell_under_it_is_held() 
 /// A Worker on its way to a stale Source Stockpile, or at its work.
 fn maintenance_fixture() -> (Fixture, Entity, Entity) {
     let mut fixture = Fixture::new(Ground::Live);
-    fixture.paint(IntentKind::Gather, [GROUND]);
     let structure = spawn_completed(&mut fixture, PlannedKind::SourceStockpile);
     fixture
         .app

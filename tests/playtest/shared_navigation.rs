@@ -7,99 +7,6 @@ use top_down_2d_rts_prototype_nano_swarm::nanobot::{
 mod common;
 
 #[test]
-fn idle_bots_cross_the_diagonal_join_between_work_zones() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
-        nanobot::Commitment,
-    };
-    for swarm in [SwarmId::PLAYER, SwarmId(1)] {
-        for kind in [NanobotType::Worker, NanobotType::Hauler] {
-            let mut app = common::sim_app_with_movement();
-            for (cell, intent) in [
-                (IVec2::new(-1, -1), IntentKind::Gather),
-                (IVec2::new(-1, -1), IntentKind::Corridor),
-                (IVec2::ZERO, IntentKind::Build),
-                (IVec2::ZERO, IntentKind::Corridor),
-            ] {
-                app.world_mut()
-                    .resource_mut::<IntentGrid>()
-                    .paint(cell, intent, swarm);
-            }
-            let bot = common::spawn_worker_at(&mut app, Vec2::new(72.0, 240.0));
-            app.world_mut()
-                .entity_mut(bot)
-                .insert((kind, SwarmMember(swarm)));
-            let mut crossed = false;
-            let mut returned = false;
-            for _ in 0..1200 {
-                app.update();
-                assert_eq!(app.world().get::<Commitment>(bot), Some(&Commitment::Idle));
-                assert!(app.world().get::<DirectMovementComponent>(bot).is_none());
-                let position = app.world().get::<Transform>(bot).unwrap().translation;
-                crossed |= position.x < -72.0 && position.y < -72.0;
-                if crossed && position.x > 72.0 && position.y > 72.0 {
-                    returned = true;
-                    break;
-                }
-            }
-            let position = app.world().get::<Transform>(bot).unwrap().translation;
-            assert!(
-                crossed && returned,
-                "{swarm:?}/{kind:?} must keep crossing between the interiors of the two diagonal work zones, stopped at {position:?}; crossed={crossed}, returned={returned}"
-            );
-        }
-    }
-}
-
-#[test]
-fn idle_bot_reconsiders_a_destination_blocked_by_a_deposit() {
-    use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
-    let mut app = common::sim_app_with_movement();
-    for cell in [IVec2::ZERO, IVec2::X] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Gather,
-            SwarmId::PLAYER,
-        );
-    }
-    common::spawn_deposit(
-        &mut app,
-        common::DepositFixture {
-            world_pos: Vec2::new(768.0, 256.0),
-            amount: 1,
-            capacity: 1,
-            radius: 160.0,
-        },
-    );
-    let bot = common::spawn_worker_at(&mut app, Vec2::splat(256.0));
-    let mut approached = false;
-    let mut returned = false;
-    for _ in 0..1200 {
-        app.update();
-        let position = app
-            .world()
-            .get::<Transform>(bot)
-            .unwrap()
-            .translation
-            .truncate();
-        assert!(
-            position.distance(Vec2::new(768.0, 256.0)) >= 193.99,
-            "idle steering must preserve body clearance around the deposit: {position:?}"
-        );
-        approached |= position.x > 540.0;
-        if approached && position.x < 384.0 {
-            returned = true;
-            break;
-        }
-    }
-    assert!(
-        approached && returned,
-        "idle bot must leave a blocked approach instead of retaining it forever: {:?}",
-        app.world().get::<Transform>(bot).unwrap().translation
-    );
-}
-
-#[test]
 fn both_swarms_and_all_types_detour_around_completed_structure() {
     for swarm in [SwarmId::PLAYER, SwarmId(42)] {
         for kind in [
@@ -195,9 +102,9 @@ fn both_swarms_and_all_types_detour_around_completed_structure() {
 
 #[test]
 fn existing_deposit_blocks_after_depletion_and_removal_wakes_waiting_route() {
-    use top_down_2d_rts_prototype_nano_swarm::{intent::IntentGrid, resources::ResourceDeposit};
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, resources::ResourceDeposit};
     let mut app = common::sim_app_with_movement();
-    app.world_mut().insert_resource(IntentGrid::new(2, 2));
+    app.world_mut().insert_resource(ClaimGrid::new(2, 2));
     // A circular deposit covers the entire map height, separating left and right.
     let deposit = common::spawn_deposit(
         &mut app,
@@ -263,14 +170,10 @@ fn existing_deposit_blocks_after_depletion_and_removal_wakes_waiting_route() {
 
 #[test]
 fn worker_gathers_from_reachable_side_when_nearest_deposit_face_is_blocked() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
-        resources::ResourceDeposit,
-    };
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, resources::ResourceDeposit};
     let mut app = common::sim_app_with_gather();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
+    app.world_mut().resource_mut::<ClaimGrid>().claim(
         IVec2::ZERO,
-        IntentKind::Gather,
         top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
     );
     let deposit = common::spawn_deposit(
@@ -441,13 +344,11 @@ fn ranged_pursuit_uses_an_accessible_side_of_the_attack_region() {
 
 #[test]
 fn staging_keeps_roaming_through_free_edge_cells_around_an_occupied_center() {
-    use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
     let mut app = common::sim_app();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let solid = common::spawn_structure_at(&mut app, Vec2::splat(256.0));
     app.world_mut().get_mut::<Transform>(solid).unwrap().scale = Vec3::new(5.625, 5.625, 1.0);
     let defender = common::spawn_defender_at(&mut app, Vec2::splat(20.0));
@@ -487,96 +388,6 @@ fn staging_keeps_roaming_through_free_edge_cells_around_an_occupied_center() {
 }
 
 #[test]
-fn corridor_edits_preserve_active_travel_and_guide_the_next_leg() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
-        navigation_runtime::NavigationBudget,
-    };
-    let mut app = common::sim_app_with_movement();
-    app.world_mut().insert_resource(IntentGrid::new(6, 6));
-    let bot = common::spawn_worker_at(&mut app, Vec2::new(-900.0, 400.0));
-    app.world_mut().entity_mut(bot).insert((
-        NanobotType::Hauler,
-        SwarmMember::new(SwarmId::PLAYER),
-        DirectMovementComponent {
-            xy: Vec2::new(900.0, 400.0),
-            stop_radius: 0.0,
-            interaction: None,
-            speed: Some(10.0),
-        },
-    ));
-    for _ in 0..1000 {
-        app.update();
-        if app.world().get::<Transform>(bot).unwrap().translation.x > -890.0 {
-            break;
-        }
-    }
-    let before = app.world().get::<Transform>(bot).unwrap().translation;
-    assert!(before.x > -890.0 && before.x < 0.0);
-    for x in -2..=1 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 1),
-            IntentKind::Corridor,
-            SwarmId::PLAYER,
-        );
-    }
-    app.world_mut().resource_mut::<NavigationBudget>().0 = 0;
-    for _ in 0..500 {
-        app.update();
-        let position = app.world().get::<Transform>(bot).unwrap().translation;
-        if app.world().get::<DirectMovementComponent>(bot).is_none() {
-            break;
-        }
-        assert!(
-            (position.y - 400.0).abs() < 0.001,
-            "paint changed the active leg: {position:?}"
-        );
-    }
-    let arrived = app
-        .world()
-        .get::<Transform>(bot)
-        .unwrap()
-        .translation
-        .truncate();
-    assert!(
-        arrived.distance(Vec2::new(900.0, 400.0)) < 3.0,
-        "first leg stopped at {arrived:?}"
-    );
-    app.world_mut()
-        .entity_mut(bot)
-        .insert(DirectMovementComponent {
-            xy: Vec2::new(-900.0, 400.0),
-            stop_radius: 0.0,
-            interaction: None,
-            speed: Some(10.0),
-        });
-    app.world_mut().resource_mut::<NavigationBudget>().0 = 32_768;
-    let mut used_corridor = false;
-    for _ in 0..1000 {
-        app.update();
-        let position = app.world().get::<Transform>(bot).unwrap().translation;
-        used_corridor |= position.y >= 512.0;
-        if app.world().get::<DirectMovementComponent>(bot).is_none() {
-            break;
-        }
-    }
-    assert!(
-        used_corridor,
-        "the next leg ignored new owned Corridor paint"
-    );
-    let returned = app
-        .world()
-        .get::<Transform>(bot)
-        .unwrap()
-        .translation
-        .truncate();
-    assert!(
-        returned.distance(Vec2::new(-900.0, 400.0)) < 3.0,
-        "return leg stopped at {returned:?}"
-    );
-}
-
-#[test]
 fn unrelated_obstacle_removal_preserves_travel_with_search_budget_stopped() {
     use top_down_2d_rts_prototype_nano_swarm::navigation_runtime::NavigationBudget;
     let mut app = common::sim_app_with_movement();
@@ -610,7 +421,7 @@ fn unrelated_obstacle_removal_preserves_travel_with_search_budget_stopped() {
 #[test]
 fn searched_traffic_uses_the_quieter_opening_and_keeps_a_sole_opening_passable() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid,
+        claim::ClaimGrid,
         nanobot::Cargo,
         navigation::{ConnectivityStatus, Navigation, RouteGoal},
         navigation_runtime::NavigationBudget,
@@ -625,7 +436,7 @@ fn searched_traffic_uses_the_quieter_opening_and_keeps_a_sole_opening_passable()
         [(false, true, 180.), (true, true, 324.), (true, false, 180.)]
     {
         let mut app = common::sim_app_with_movement();
-        app.insert_resource(IntentGrid::new(4, 4));
+        app.insert_resource(ClaimGrid::new(4, 4));
         app.world_mut().resource_mut::<NavigationBudget>().0 = budget;
         // Both ends of the barrier extend beyond the 2,048-unit map.
         for (bottom, top) in [(-1080., 144.), (216., 288.), (360., 1080.)]

@@ -112,63 +112,6 @@ fn live_material_duration_preserves_fraction_until_the_next_physical_pulse() {
 }
 
 #[test]
-fn live_corridor_cost_reopens_completed_requests_with_the_new_route_cost() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
-        navigation::{Navigation, RouteGoal, RoutePriority, RouteStatus},
-    };
-    let mut grid = IntentGrid::new(2, 2);
-    grid.paint(IVec2::ZERO, IntentKind::Corridor, SwarmId::PLAYER);
-    let mut app = common::minimal_app();
-    app.insert_resource(grid.clone());
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .logistics
-        .corridor_cost_multiplier = 0.2;
-    app.update();
-    let navigation = app.world().resource::<Navigation>();
-    let request = navigation.request(
-        Vec2::new(72.0, 72.0),
-        RouteGoal::Point(Vec2::new(216.0, 72.0)),
-        SwarmId::PLAYER,
-        true,
-        RoutePriority::Routine,
-    );
-    for _ in 0..200 {
-        navigation.advance(&grid, 2048);
-        if matches!(navigation.poll(request), RouteStatus::Found(_)) {
-            break;
-        }
-    }
-    let RouteStatus::Found(discounted) = navigation.poll(request) else {
-        panic!("initial Corridor route did not complete");
-    };
-    assert!((discounted.cost - 28.8).abs() < 0.01);
-
-    let old = app.world().resource::<Tuning>().clone();
-    let mut new = old.clone();
-    new.logistics.corridor_cost_multiplier = 1.0;
-    app.insert_resource(new.clone());
-    reconcile_logistics_tuning(app.world_mut(), &old, &new);
-    let navigation = app.world().resource::<Navigation>();
-
-    assert!(
-        matches!(navigation.poll(request), RouteStatus::Pending),
-        "completed results using the old cost must be invalidated"
-    );
-    for _ in 0..200 {
-        navigation.advance(&grid, 2048);
-        if matches!(navigation.poll(request), RouteStatus::Found(_)) {
-            break;
-        }
-    }
-    let RouteStatus::Found(updated) = navigation.poll(request) else {
-        panic!("updated Corridor route did not complete");
-    };
-    assert!((updated.cost - 144.0).abs() < 0.01);
-}
-
-#[test]
 fn live_smaller_stockpiles_accept_existing_worker_and_hauler_loads_in_segments() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::ReturningToStockpile;
     for (is_hauler, initial_load) in [(false, 4_u32), (true, 20_u32)] {
