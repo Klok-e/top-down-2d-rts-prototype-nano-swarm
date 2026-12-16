@@ -41,6 +41,7 @@ mod growth;
 mod growth_at_once;
 mod harness;
 mod held_ground_buff;
+mod held_ground_look;
 mod held_ground_network;
 mod local_avoidance;
 mod match_banner;
@@ -255,6 +256,25 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
             .with_ignored_flag(true),
+        Trial::test("still_ground", || {
+            run_with_validation(
+                held_ground_look::still_ground,
+                held_ground_look::validate_still_ground,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_quiet", || {
+            run(held_ground_look::look_quiet)
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_middle", || {
+            run(held_ground_look::look_middle)
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_strong", || {
+            run(held_ground_look::look_strong)
+        })
+        .with_ignored_flag(true),
         Trial::test("smoke", || run(smoke::smoke)).with_ignored_flag(true),
         Trial::test("physical_logistics", || {
             run(physical_logistics::physical_logistics)
