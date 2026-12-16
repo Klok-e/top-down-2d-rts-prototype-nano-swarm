@@ -455,7 +455,11 @@ fn a_completed_structure_is_maintained_only_while_every_cell_under_it_is_held() 
             let held = ground != Ground::Unheld;
             assert_eq!(attended, held, "{kind:?} on {ground:?}");
             let condition = fixture.app.world().get::<Structure>(structure).unwrap();
-            assert!(condition.is_operational(), "{kind:?} keeps operating");
+            assert_eq!(
+                condition.is_operational(),
+                held,
+                "{kind:?} on {ground:?} works only while its cells are held"
+            );
             if !held {
                 assert!(
                     condition.ticks_since_maintained
@@ -468,7 +472,7 @@ fn a_completed_structure_is_maintained_only_while_every_cell_under_it_is_held() 
 }
 
 #[test]
-fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
+fn a_structure_off_held_ground_is_suspended_and_ages_until_it_collapses() {
     for kind in NON_FILAMENT_KINDS {
         let mut fixture = Fixture::new(Ground::Unheld);
         let structure = spawn_completed(&mut fixture, kind);
@@ -485,8 +489,8 @@ fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
 
         fixture.run(maintenance.degradation_interval_ticks);
         let condition = fixture.app.world().get::<Structure>(structure).unwrap();
-        assert!(condition.is_operational(), "{kind:?} still operates");
-        assert!(condition.health < 3, "{kind:?} decays without Maintenance");
+        assert!(!condition.is_operational(), "{kind:?} is suspended");
+        assert!(condition.health < 3, "{kind:?} ages without Maintenance");
 
         fixture.run(maintenance.degradation_interval_ticks * 3);
         assert!(
@@ -494,6 +498,108 @@ fn a_structure_off_held_ground_keeps_operating_until_it_collapses() {
             "{kind:?} collapses"
         );
     }
+}
+
+#[test]
+fn a_production_facility_on_a_cell_its_swarm_lost_stops_ages_and_works_again_once_it_is_held() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Cargo, HaulerAssignment, NanobotType, ProductionFacility,
+    };
+    let mut fixture = Fixture::new(Ground::Live).with_production();
+    let center = common::cell_world_center(GROUND);
+    let facility = common::spawn_facility_at(&mut fixture.app, fixture.swarm, center);
+    {
+        let mut entity = fixture.app.world_mut().entity_mut(facility);
+        entity.insert(PlannedKind::ProductionFacility.footprint_transform(center.extend(0.0)));
+        let mut state = entity.get_mut::<ProductionFacility>().unwrap();
+        state.current_target = Some(NanobotType::Worker);
+        state.input_amount = 0;
+    }
+    // Stock a Hauler could bring, if the facility took deliveries.
+    common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        center + Vec2::new(0.0, 600.0),
+        100,
+        100,
+    );
+    let hauler = common::spawn_hauler_at(&mut fixture.app, center + Vec2::new(0.0, 450.0));
+    // While the cell is held the facility works.
+    let progress = |fixture: &Fixture| {
+        fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .progress
+    };
+    fixture.run(30);
+    assert!(progress(&fixture) > 0, "the facility works on held ground");
+
+    fixture.drop_ground();
+    fixture.run(2);
+    let frozen = progress(&fixture);
+    let (aged, input) = {
+        let world = fixture.app.world();
+        (
+            world
+                .get::<Structure>(facility)
+                .unwrap()
+                .ticks_since_maintained,
+            world
+                .get::<ProductionFacility>(facility)
+                .unwrap()
+                .input_amount,
+        )
+    };
+    assert!(
+        !fixture
+            .app
+            .world()
+            .get::<Structure>(facility)
+            .unwrap()
+            .is_operational(),
+        "the facility is suspended"
+    );
+    fixture.run(300);
+    let world = fixture.app.world();
+    assert_eq!(progress(&fixture), frozen, "it produces nothing");
+    assert_eq!(
+        world
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .input_amount,
+        input,
+        "it takes no minerals"
+    );
+    assert!(
+        world
+            .get::<HaulerAssignment>(hauler)
+            .is_none_or(|job| job.sink != facility),
+        "no Hauler is sent to it"
+    );
+    assert!(
+        world
+            .get::<Cargo>(hauler)
+            .is_none_or(|cargo| cargo.amount == 0)
+    );
+    assert!(
+        world
+            .get::<Structure>(facility)
+            .unwrap()
+            .ticks_since_maintained
+            >= aged + 300,
+        "it ages"
+    );
+
+    // The swarm holds the cell again.
+    let reach = common::spawn_filament(&mut fixture.app, fixture.swarm, nav_cell_center(REACH));
+    fixture.reach = Some(reach);
+    fixture.run(5);
+    assert!(fixture.held(GROUND, false), "the cell is held again");
+    let resumed = progress(&fixture);
+    fixture.run(30);
+    assert!(progress(&fixture) > resumed, "it produces again");
 }
 
 /// A swarm's Source Stockpile beside a deposit in `GROUND`, with the deposit
@@ -766,7 +872,7 @@ fn a_straddling_facility_is_maintained_only_while_every_cell_under_it_is_held() 
             );
         } else {
             let condition = fixture.app.world().get::<Structure>(facility).unwrap();
-            assert!(condition.is_operational());
+            assert!(!condition.is_operational(), "the facility is suspended");
             assert!(
                 condition.ticks_since_maintained >= maintenance.needs_threshold + 180,
                 "no Worker maintains a structure whose footprint leaves held ground"
@@ -782,7 +888,6 @@ fn a_straddling_facility_is_maintained_only_while_every_cell_under_it_is_held() 
             }
             fixture.run(maintenance.degradation_interval_ticks);
             let condition = fixture.app.world().get::<Structure>(facility).unwrap();
-            assert!(condition.is_operational());
             assert!(condition.health < 3, "the unmaintained facility decays");
             fixture.run(maintenance.degradation_interval_ticks * 3);
             assert!(
@@ -886,11 +991,14 @@ fn a_loaded_extracting_worker_stops_when_its_deposit_cell_stops_being_held() {
         .get::<Cargo>(worker)
         .expect("the Worker keeps its cargo");
     assert!(cargo.amount > 0);
-    let reservation = world
-        .get::<LogisticsReservation>(worker)
-        .expect("the Worker keeps its load claim");
-    assert_eq!(reservation.source_remaining, 0);
-    assert_eq!(reservation.destination_remaining, cargo.amount);
+    // The Source Stockpile on the lost cell is suspended too, so the load has
+    // no destination to claim.
+    assert!(
+        world
+            .get::<LogisticsReservation>(worker)
+            .is_none_or(|reservation| reservation.source_remaining == 0),
+        "the Worker claims no more minerals from the deposit"
+    );
     let stock = deposit_amount(&fixture, deposit);
     fixture.run(Tuning::default().logistics.material_work_ticks * 2 + 10);
     assert_eq!(

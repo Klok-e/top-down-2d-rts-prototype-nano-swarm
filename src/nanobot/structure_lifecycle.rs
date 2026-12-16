@@ -103,18 +103,18 @@ fn reconcile_structure_ground_system(
         } else {
             super::footprint_claim_cells(center, half).all(|cell| grid.is_claimed_by(cell, swarm))
         };
-        let plan_stands = if kind == PlannedKind::Filament {
+        let stands = if kind == PlannedKind::Filament {
             covered
         } else {
             held.footprint_is_held(transform, swarm)
         };
-        if plan.is_some() && !plan_stands {
+        if plan.is_some() && !stands {
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if let Some(mut condition) = condition
-            && condition.suspended == covered
+            && condition.suspended == stands
         {
-            condition.suspended = !covered;
+            condition.suspended = !stands;
         }
     }
 

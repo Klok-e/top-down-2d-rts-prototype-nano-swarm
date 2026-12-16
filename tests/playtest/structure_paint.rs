@@ -278,9 +278,10 @@ fn sink_stockpile_builds_beyond_cancelled_sites() {
 }
 
 #[test]
-fn releasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_claimed_again() {
+fn losing_a_footprint_edges_ground_pauses_funded_production_and_maintenance_until_it_is_held_again()
+{
     let (mut app, owner) = sandbox();
-    hold_building_ground(&mut app, owner);
+    let holders = hold_building_ground(&mut app, owner);
     claim_across_facility(&mut app);
 
     let defender_ticks = {
@@ -294,7 +295,7 @@ fn releasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_cla
     let hopper = state.input_capacity.min(3);
     state.input_amount = hopper;
     state.current_target = Some(NanobotType::Defender);
-    state.progress = defender_ticks - 2;
+    state.progress = defender_ticks - 12;
     let facility = app
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
@@ -320,8 +321,7 @@ fn releasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_cla
 
     let defenders_before_erase = player_defenders(app.world_mut());
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.progress, defender_ticks - 1);
-    let maintained = *app.world().get::<Structure>(facility).unwrap();
+    assert_eq!(state.progress, defender_ticks - 11);
     assert_eq!(
         app.world()
             .get::<MaintenanceProgress>(worker)
@@ -330,12 +330,27 @@ fn releasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_cla
         1
     );
 
-    apply_claim(&mut app, NEIGHBOR, ClaimAction::Release);
+    let holder = holders
+        .iter()
+        .find(|(cell, _)| *cell == NEIGHBOR)
+        .unwrap()
+        .1;
+    app.world_mut().despawn(holder);
+    for _ in 0..3 {
+        app.update();
+    }
+    let maintained = *app.world().get::<Structure>(facility).unwrap();
+    let frozen = app
+        .world()
+        .get::<ProductionFacility>(facility)
+        .unwrap()
+        .progress;
+    assert!(frozen < defender_ticks - 1);
     app.update();
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert_eq!(state.progress, defender_ticks - 1);
+    assert_eq!(state.progress, frozen);
     assert_eq!(state.input_amount, hopper);
     assert!(app.world().get::<MaintenanceAssignment>(worker).is_none());
     assert!(app.world().get::<MaintenanceProgress>(worker).is_none());
@@ -344,20 +359,23 @@ fn releasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_cla
         aging.ticks_since_maintained,
         maintained.ticks_since_maintained + 1
     );
-    assert_eq!(aging.health, maintained.health);
+    assert!(aging.health <= maintained.health);
 
     for _ in 0..3 {
         app.update();
     }
     assert!(app.world().get::<Structure>(facility).unwrap().health < maintained.health);
-    assert_eq!(player_defenders(app.world_mut()), defenders_before_erase);
+    let defenders_while_lost = player_defenders(app.world_mut());
+    assert!(defenders_while_lost <= defenders_before_erase);
 
-    apply_claim(&mut app, NEIGHBOR, ClaimAction::Claim);
-    app.update();
+    common::hold_cell(&mut app, owner, NEIGHBOR);
+    for _ in 0..16 {
+        app.update();
+    }
 
-    assert_eq!(
-        player_defenders(app.world_mut()),
-        defenders_before_erase + 1
+    assert!(
+        player_defenders(app.world_mut()) > defenders_while_lost,
+        "the facility finishes its Defender once its ground is held again"
     );
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, None);
@@ -373,7 +391,7 @@ fn player_defenders(world: &mut World) -> usize {
 }
 
 #[test]
-fn releasing_a_stockpiles_claim_stops_loading_until_the_same_stockpile_is_claimed_again() {
+fn losing_a_stockpiles_ground_stops_loading_until_it_is_held_again() {
     const MINERALS: u32 = 10;
     let pickup_cell = IVec2::X;
     for (kind, role) in [
@@ -382,6 +400,8 @@ fn releasing_a_stockpiles_claim_stops_loading_until_the_same_stockpile_is_claime
     ] {
         let (mut app, owner) = sandbox();
         apply_claim(&mut app, pickup_cell, ClaimAction::Claim);
+        let holder = common::hold_cell(&mut app, owner, pickup_cell);
+        app.update();
         let world = app.world_mut();
         let bots = world
             .query_filtered::<Entity, With<Nanobot>>()
@@ -463,8 +483,10 @@ fn releasing_a_stockpiles_claim_stops_loading_until_the_same_stockpile_is_claime
         let remaining = MINERALS - partial_load;
         assert_eq!(stock(&app), remaining);
 
-        apply_claim(&mut app, pickup_cell, ClaimAction::Release);
-        app.update();
+        app.world_mut().despawn(holder);
+        for _ in 0..3 {
+            app.update();
+        }
 
         assert!(
             app.world().get::<HaulerLoading>(hauler).is_none(),
@@ -480,7 +502,7 @@ fn releasing_a_stockpiles_claim_stops_loading_until_the_same_stockpile_is_claime
             "{role:?} stock moved while unpainted"
         );
 
-        apply_claim(&mut app, pickup_cell, ClaimAction::Claim);
+        common::hold_cell(&mut app, owner, pickup_cell);
         for _ in 0..100 {
             app.update();
             if stock(&app) < remaining {

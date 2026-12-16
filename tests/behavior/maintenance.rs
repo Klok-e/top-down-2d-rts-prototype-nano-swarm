@@ -15,7 +15,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         Cargo, MaintenanceAssignment, MaintenanceProgress, NanobotBundle, OwnerSwarm,
         ReturningToStockpile, SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind,
-        SwarmId, configure_structure_lifecycle, worker_gather_delivery_system,
+        SwarmId, worker_gather_delivery_system,
     },
     resources::{ResourceKind, ResourceLedger, Stockpile},
 };
@@ -433,67 +433,6 @@ fn real_structure_requests_maintenance_without_build_paint() {
         worker.get::<MaintenanceAssignment>().is_some()
             || worker.get::<MaintenanceProgress>().is_some(),
         "maintenance originates from the real structure, not Build paint",
-    );
-}
-
-#[test]
-fn a_structure_suspended_by_erased_build_paint_is_inactive_and_degrades() {
-    let mut app = build_app();
-    configure_structure_lifecycle(&mut app);
-    let cell = IVec2::ZERO;
-    let center = common::cell_world_center(cell);
-    let swarm = common::spawn_swarm_at(&mut app, center);
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .claim(cell, SwarmId::PLAYER);
-    let stockpile = common::spawn_sink_stockpile(&mut app, center, 0, 100);
-    app.world_mut()
-        .entity_mut(stockpile)
-        .insert(OwnerSwarm(swarm));
-    app.update();
-    assert!(
-        app.world()
-            .get::<Structure>(stockpile)
-            .expect("the stockpile has a shared condition")
-            .is_operational(),
-        "the structure operates under its owner's Build paint",
-    );
-
-    // Erasing the paint under its footprint suspends a completed structure.
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(cell, SwarmId::PLAYER);
-    app.world_mut()
-        .get_mut::<Structure>(stockpile)
-        .unwrap()
-        .ticks_since_maintained = Tuning::default().maintenance.buffer_ticks
-        + Tuning::default().maintenance.degradation_interval_ticks
-        - 1;
-    let worker = common::spawn_worker_at(&mut app, center + Vec2::new(-100.0, 0.0));
-
-    for _ in 0..120 {
-        app.update();
-        let worker = app.world().entity(worker);
-        assert!(
-            worker.get::<MaintenanceAssignment>().is_none()
-                && worker.get::<MaintenanceProgress>().is_none(),
-            "a structure outside owned Build paint must not receive Worker upkeep",
-        );
-    }
-
-    let world = app.world();
-    assert!(
-        world.get_entity(stockpile).is_ok(),
-        "paint suspension must not despawn the completed structure",
-    );
-    let condition = world.entity(stockpile).get::<Structure>().unwrap();
-    assert!(
-        !condition.is_operational(),
-        "a structure outside owned Build paint is inactive",
-    );
-    assert!(
-        condition.health < Tuning::default().construction.max_health,
-        "an unmaintained structure must degrade through the existing condition rules",
     );
 }
 
