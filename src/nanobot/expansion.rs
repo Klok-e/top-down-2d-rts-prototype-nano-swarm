@@ -68,13 +68,17 @@ pub(crate) struct FlowSource {
     pub rate: f32,
     /// The Haulers' route to the nearest operational facility, if any.
     pub route_to_facility: Option<f32>,
+    /// Facilities operate but no route joins this Source to any of them.
+    pub cut_off: bool,
 }
 
 impl FlowSource {
     /// Haulers a facility `route` from this Source would save, with slack.
     pub fn saved_haulers(&self, route: f32, logistics: &LogisticsTuning) -> f32 {
         let Some(current) = self.route_to_facility else {
-            return 0.0;
+            // A flow no route carries to a facility is wholly saved by one
+            // beside it, which outranks any finite saving.
+            return if self.cut_off { f32::INFINITY } else { 0.0 };
         };
         (haulers_for_flow(logistics, self.rate, current)
             - haulers_for_flow(logistics, self.rate, route))

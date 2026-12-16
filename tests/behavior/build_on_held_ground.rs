@@ -368,6 +368,34 @@ fn releasing_the_claim_cancels_a_planned_filament_but_no_other_plan_under_way() 
     }
 }
 
+#[test]
+fn a_plan_under_way_on_cut_off_ground_is_finished() {
+    for kind in NON_FILAMENT_KINDS {
+        let mut fixture = Fixture::new(Ground::CutOff);
+        let plan = common::spawn_planned_structure_of_kind_at_cell(&mut fixture.app, GROUND, kind);
+        fixture
+            .app
+            .world_mut()
+            .entity_mut(plan)
+            .insert(OwnerSwarm(fixture.swarm));
+        common::spawn_worker_at(
+            &mut fixture.app,
+            common::cell_world_center(GROUND) + Vec2::X * 72.0,
+        );
+        let work_ticks = Tuning::default().construction.work_ticks;
+        fixture.run(work_ticks + 300);
+        let entity = fixture
+            .app
+            .world()
+            .get_entity(plan)
+            .unwrap_or_else(|_| panic!("{kind:?} was cancelled on cut-off ground"));
+        assert!(
+            entity.get::<PlannedStructure>().is_none(),
+            "{kind:?} is completed on cut-off ground"
+        );
+    }
+}
+
 /// A completed structure of `kind` centred in `GROUND`.
 fn spawn_completed(fixture: &mut Fixture, kind: PlannedKind) -> Entity {
     let center = common::cell_world_center(GROUND);

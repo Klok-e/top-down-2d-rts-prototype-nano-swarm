@@ -347,7 +347,7 @@ pub fn production_facility_auto_creation_system(
         Query<(&PlannedStructure, &OwnerSwarm)>,
         Query<(&ResourceDeposit, &Transform)>,
     ),
-    swarms: Query<(Entity, &SwarmId, Option<&Transform>), With<Swarm>>,
+    swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     held: crate::nanobot::HeldGroundRules,
     navigation: Option<Res<crate::navigation::Navigation>>,
 ) {
@@ -357,7 +357,7 @@ pub fn production_facility_auto_creation_system(
     let navigation = navigation.as_deref();
     let mut placement = None;
     let kind = PlannedKind::ProductionFacility;
-    for (swarm_entity, swarm_id, swarm_home) in &swarms {
+    for (swarm_entity, swarm_id) in &swarms {
         let pending = planned_facilities
             .iter()
             .any(|(planned, owner)| planned.kind == kind && owner.0 == swarm_entity);
@@ -440,9 +440,11 @@ pub fn production_facility_auto_creation_system(
                 continue;
             }
             let mut route_to_facility = None::<f32>;
+            let mut cut_off = !operational.is_empty();
             for (facility, _) in &operational {
                 match route_status(navigation, transform, facility) {
                     RouteLength::Known(length) => {
+                        cut_off = false;
                         route_to_facility =
                             Some(route_to_facility.map_or(length, |it| it.min(length)));
                     }
@@ -454,10 +456,11 @@ pub fn production_facility_auto_creation_system(
                 transform: *transform,
                 rate,
                 route_to_facility,
+                cut_off,
             });
         }
         // Pay-off needs a flow whose saving could reach the margin even beside
-        // the Source; the other cases take any Source, or the swarm's home.
+        // the Source; the other cases take any Source.
         let candidates: Vec<FlowSource> = if recovery || capacity {
             flows
         } else {
@@ -468,8 +471,8 @@ pub fn production_facility_auto_creation_system(
                 })
                 .collect()
         };
-        let home_only = candidates.is_empty() && (recovery || capacity);
-        if candidates.is_empty() && !home_only {
+        let fallback = candidates.is_empty() && (recovery || capacity);
+        if candidates.is_empty() && !fallback {
             continue;
         }
 
@@ -487,7 +490,7 @@ pub fn production_facility_auto_creation_system(
                 )
             }));
             let mut build_cells_by_swarm = HashMap::<SwarmId, Vec<IVec2>>::new();
-            for (_, swarm, _) in &swarms {
+            for (_, swarm) in &swarms {
                 build_cells_by_swarm.insert(*swarm, held.live_cells(&grid, *swarm));
             }
             (access.snapshot(), obstacles, build_cells_by_swarm)
@@ -522,9 +525,40 @@ pub fn production_facility_auto_creation_system(
         // larger saving wins, ties by the lower row and then lower column of
         // the Source's cell.
         let mut best: Option<(f32, (i32, i32), IVec2, Vec2)> = None;
-        if home_only {
-            let origin = swarm_home.map_or(Vec2::ZERO, |home| home.translation.truncate());
-            if let Some((cell, position)) = site_near(origin) {
+        if fallback {
+            // No Source carries a flow: beside the Source Stockpile on live
+            // ground holding the most minerals, ties by lower row and then
+            // lower column; with none, at the earliest-claimed live cell.
+            let live = |position: Vec2| {
+                held.is_live_ground(crate::nanobot::world_to_cell(position), *swarm_id)
+            };
+            let origin = sources
+                .iter()
+                .filter(|(_, stockpile, transform, owner, role, condition)| {
+                    owned(owner)
+                        && stockpile.kind == ResourceKind::Minerals
+                        && role.is_none_or(|role| *role == crate::resources::StockpileRole::Source)
+                        && condition.is_none_or(SupportCondition::is_operational)
+                        && live(transform.translation.truncate())
+                })
+                .min_by_key(|(_, stockpile, transform, ..)| {
+                    let cell = crate::nanobot::world_to_cell(transform.translation.truncate());
+                    (std::cmp::Reverse(stockpile.amount), cell.y, cell.x)
+                })
+                .map(|(_, _, transform, ..)| transform.translation.truncate())
+                .or_else(|| {
+                    build_cells
+                        .iter()
+                        .min_by_key(|&&cell| {
+                            (
+                                grid.claim_order(*swarm_id, cell).unwrap_or(u64::MAX),
+                                cell.y,
+                                cell.x,
+                            )
+                        })
+                        .map(|&cell| crate::ai::get_world_from_zone(cell))
+                });
+            if let Some((cell, position)) = origin.and_then(site_near) {
                 best = Some((0.0, (0, 0), cell, position));
             }
         }

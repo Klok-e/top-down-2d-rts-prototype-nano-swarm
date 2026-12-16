@@ -513,3 +513,129 @@ fn a_swarm_holds_one_expansion_commitment_at_a_time() {
     game.advance(300);
     assert_eq!(production_plans(&mut game.app).len(), 1);
 }
+
+#[test]
+fn a_window_in_progress_when_an_expansion_completes_is_not_counted_toward_the_capacity_rule() {
+    let mut game = Expansion::new(&[IVec2::new(FACILITY_CELL + 1, 0)]);
+    let source = game.sources[0];
+    gather_beside(&mut game, source, 4);
+    while windows_over_capacity(&game) < 1 {
+        game.advance(1);
+        assert!(game.app.world().resource::<Time<Fixed>>().elapsed_secs() < 120.0);
+    }
+    // The next window is half over when the swarm's expansion completes.
+    game.advance(HAUL_WINDOW_TICKS as u32 / 2);
+    game.app
+        .world_mut()
+        .resource_mut::<HaulQuotas>()
+        .restart_capacity_windows(SwarmId::PLAYER);
+    game.advance(12);
+    assert_eq!(windows_over_capacity(&game), 0);
+
+    // The window that was in progress ends here; it counts for nothing.
+    game.advance(HAUL_WINDOW_TICKS as u32 / 2);
+    assert_eq!(windows_over_capacity(&game), 0, "the straddling window");
+    assert!(production_plans(&mut game.app).is_empty());
+
+    // The first window counted is a whole one after the completion.
+    game.advance(HAUL_WINDOW_TICKS as u32 / 2 + 12);
+    assert_eq!(windows_over_capacity(&game), 1);
+}
+
+/// A swarm with no operational facility, claiming `cells` in order, with
+/// Source Stockpiles holding `stocks` at `sources`, and a Worker.
+fn recovering_swarm(cells: &[IVec2], sources: &[(IVec2, u32)]) -> App {
+    let mut app = common::sim_app_with_production_planned();
+    app.insert_resource(ClaimGrid::new(48, 48));
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    for &cell in cells {
+        paint(&mut app, cell);
+    }
+    for &(cell, stock) in sources {
+        common::spawn_owned_source(&mut app, swarm, common::cell_world_center(cell), stock, 100);
+    }
+    common::spawn_worker_at(&mut app, Vec2::new(-1024.0, -1024.0));
+    app
+}
+
+fn first_plan_at(app: &mut App) -> Vec2 {
+    for _ in 0..Tuning::default().production.pressure_ticks + 400 {
+        app.update();
+        if let Some(&plan) = production_plans(app).first() {
+            return app
+                .world()
+                .get::<Transform>(plan)
+                .unwrap()
+                .translation
+                .truncate();
+        }
+    }
+    panic!("no facility was planned");
+}
+
+#[test]
+fn recovery_plans_beside_the_richest_source_stockpile_on_live_ground() {
+    let (poor, rich) = (IVec2::new(1, 0), IVec2::new(1, 3));
+    let mut cells = Vec::new();
+    for center in [poor, rich] {
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                cells.push(center + IVec2::new(dx, dy));
+            }
+        }
+    }
+    for order in [[(poor, 10), (rich, 50)], [(rich, 50), (poor, 10)]] {
+        let mut app = recovering_swarm(&cells, &order);
+        let at = first_plan_at(&mut app);
+        assert!(
+            at.distance(common::cell_world_center(rich))
+                < at.distance(common::cell_world_center(poor)),
+            "beside the Source Stockpile holding 50, not the one holding 10 ({order:?})"
+        );
+    }
+}
+
+#[test]
+fn recovery_without_a_source_stockpile_plans_at_the_earliest_claimed_live_cell() {
+    let (first, second) = (IVec2::new(3, 3), IVec2::new(-3, -3));
+    for order in [[first, second], [second, first]] {
+        let mut cells = Vec::new();
+        for center in order {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    cells.push(center + IVec2::new(dx, dy));
+                }
+            }
+        }
+        let mut app = recovering_swarm(&cells, &[]);
+        let at = first_plan_at(&mut app);
+        let earliest = order[0];
+        let other = order[1];
+        assert!(
+            at.distance(common::cell_world_center(earliest))
+                < at.distance(common::cell_world_center(other)),
+            "in the cell claimed first ({order:?})"
+        );
+    }
+}
+
+#[test]
+fn a_deposit_no_route_joins_to_a_facility_gets_one_beside_its_source() {
+    let mut game = Expansion::new(&[IVec2::new(8, 0)]);
+    // The Source stands in a ring of rock: no route leaves it.
+    let center = common::cell_world_center(IVec2::new(8, 0));
+    for (offset, half) in [
+        (Vec2::new(0.0, 1_000.0), Vec2::new(1_100.0, 60.0)),
+        (Vec2::new(0.0, -1_000.0), Vec2::new(1_100.0, 60.0)),
+        (Vec2::new(1_000.0, 0.0), Vec2::new(60.0, 1_100.0)),
+        (Vec2::new(-1_000.0, 0.0), Vec2::new(60.0, 1_100.0)),
+    ] {
+        common::spawn_rock_rectangle(&mut game.app, center + offset, half);
+    }
+    let source = game.sources[0];
+    game.flow_at(source);
+    let plan = game
+        .plan_within(600)
+        .expect("a flow no route carries is wholly saved by a facility beside it");
+    assert!(game.distance_to(plan, source) < 2.0 * 512.0);
+}

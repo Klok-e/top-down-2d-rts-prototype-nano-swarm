@@ -4,7 +4,7 @@
 //! nearest Source Stockpile by route, and a Hauler's round trip over that
 //! route, divided by its load, says how many Haulers the share needs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 
@@ -53,6 +53,9 @@ pub struct HaulEconomy {
 pub struct HaulQuotas {
     tick: u64,
     swarms: BTreeMap<SwarmId, HaulWindow>,
+    /// Swarms whose window clock and capacity count restart at the next
+    /// sample.
+    restarts: BTreeSet<SwarmId>,
 }
 
 impl HaulQuotas {
@@ -67,15 +70,12 @@ impl HaulQuotas {
             .filter_map(|(swarm, window)| Some((*swarm, window.economy?)))
     }
 
-    /// Count the windows in which income exceeds Spending Capacity afresh, as
-    /// after the swarm planned a facility for that excess.
-    pub(crate) fn restart_capacity_windows(&mut self, swarm: SwarmId) {
-        if let Some(window) = self.swarms.get_mut(&swarm) {
-            window.windows_over_capacity = 0;
-            if let Some(economy) = window.economy.as_mut() {
-                economy.windows_over_capacity = 0;
-            }
-        }
+    /// Count the windows in which income exceeds Spending Capacity afresh,
+    /// as after the swarm planned a facility for that excess: the window in
+    /// progress is dropped, so the first one counted begins at the next
+    /// sample after the last call.
+    pub fn restart_capacity_windows(&mut self, swarm: SwarmId) {
+        self.restarts.insert(swarm);
     }
 }
 
@@ -231,15 +231,8 @@ fn flows(
     sources: &[(SwarmId, Transform)],
     navigation: Option<&Navigation>,
 ) -> Vec<(f32, f32)> {
-    let spending = terminals
-        .iter()
-        .filter(|(owner, ..)| *owner == swarm)
-        .map(|(_, _, spending)| spending)
-        .sum::<f32>();
-    if spending <= 0.0 {
-        return Vec::new();
-    }
-    terminals
+    // A terminal no route joins to a Source takes no share of the flow.
+    let reached = terminals
         .iter()
         .filter(|(owner, ..)| *owner == swarm)
         .filter_map(|(_, terminal, share)| {
@@ -248,8 +241,16 @@ fn flows(
                 .filter(|(owner, _)| *owner == swarm)
                 .filter_map(|(_, source)| route_length(navigation, source, terminal))
                 .min_by(f32::total_cmp)?;
-            Some((target_flow * share / spending, route))
+            Some((*share, route))
         })
+        .collect::<Vec<_>>();
+    let spending = reached.iter().map(|(share, _)| share).sum::<f32>();
+    if spending <= 0.0 {
+        return Vec::new();
+    }
+    reached
+        .into_iter()
+        .map(|(share, route)| (target_flow * share / spending, route))
         .collect()
 }
 
@@ -325,6 +326,7 @@ pub fn haul_quota_system(
         }
     }
 
+    let quotas = &mut *quotas;
     for swarm in live_swarms {
         let Some(window) = quotas.swarms.get_mut(&swarm) else {
             // Samples cover the span after them, so a new window counts from
@@ -334,6 +336,14 @@ pub fn haul_quota_system(
                 .insert(swarm, HaulWindow::new(tick, LedgerMarks::of(ledger, swarm)));
             continue;
         };
+        if quotas.restarts.remove(&swarm) {
+            window.reopen(tick, LedgerMarks::of(ledger, swarm));
+            window.windows_over_capacity = 0;
+            if let Some(economy) = window.economy.as_mut() {
+                economy.windows_over_capacity = 0;
+            }
+            continue;
+        }
         let economy = gather.economy(swarm).unwrap_or_default();
         window.spending_capacity_ticks += economy.spending_capacity * SAMPLE_TICKS as f32;
         let elapsed = tick - window.started;
@@ -416,6 +426,7 @@ mod tests {
         world.insert_resource(HaulQuotas {
             tick: 9_000,
             swarms: BTreeMap::from([(SwarmId::PLAYER, window)]),
+            restarts: BTreeSet::new(),
         });
         crate::nanobot::reset_session(&mut world);
         let quotas = world.resource::<HaulQuotas>();

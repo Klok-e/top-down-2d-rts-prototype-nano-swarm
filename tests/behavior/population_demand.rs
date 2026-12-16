@@ -830,6 +830,30 @@ fn a_flow_of_three_point_six_minerals_a_second_asks_for_haulers_by_its_route() {
 }
 
 #[test]
+fn a_terminal_no_route_reaches_takes_no_share_of_the_flow() {
+    let mut app = flow_app(10.0, 1.0);
+    let swarm = app
+        .world_mut()
+        .query_filtered::<Entity, With<Swarm>>()
+        .single(app.world())
+        .unwrap();
+    // A second facility outside the map: no route joins it to the Source.
+    let mut facility = ProductionFacility::with_tuning(app.world().resource::<Tuning>());
+    facility.current_target = Some(NanobotType::Worker);
+    app.world_mut().spawn((
+        facility,
+        OwnerSwarm(swarm),
+        Transform::from_xyz(1_000_000.0, 0.0, 0.0),
+    ));
+    let (economy, demand) = hauler_demand_after_a_window(&mut app);
+    // Both facilities count toward Spending Capacity, and the reachable one
+    // carries the whole target flow: 7.2 over ten cells, twice 3.6.
+    assert!((economy.target_flow - 7.2).abs() < 0.01, "{economy:?}");
+    assert_eq!(economy.haul_quota, 28, "{economy:?}");
+    assert_eq!(demand, 28);
+}
+
+#[test]
 fn slack_adds_to_the_haulers_a_flow_needs() {
     let mut app = flow_app(10.0, 1.2);
     let (economy, demand) = hauler_demand_after_a_window(&mut app);
