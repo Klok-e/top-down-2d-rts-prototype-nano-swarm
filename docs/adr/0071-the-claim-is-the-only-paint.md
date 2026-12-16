@@ -35,3 +35,16 @@ This replaces in part ADR 0010 (paint kinds), ADR 0018 (every kind establishing 
 ## Consequences
 
 The released policy is gone until a retrain. A model trained later reads one claim plane and one action head. The plan table's plans paint nothing but claims, so its measurements stay comparable between plans.
+
+## Measured
+
+A headless Standard match with the default Strategic Controller, the Expand plan written in Rust, playing the Opponent Swarm, and no input for the player's swarm, run unbounded to ten simulated minutes in 173 s of wall-clock time on the debug build, with the statistics recorder switched on for the run. Swarm 0 is the idle player, swarm 1 the Opponent Swarm. Minerals gathered per second are the average of the minute before the mark.
+
+| Swarm | Minute | Held Cells | Workers / Haulers / Defenders | Production Facilities | Minerals gathered per second |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 5 | 4 | 4 / 4 / 16 | 1 | 0.92 |
+| 1 | 5 | 41 | 13 / 8 / 44 | 1 | 3.03 |
+| 0 | 10 | 4 | 4 / 4 / 16 | 1 | 0.00 |
+| 1 | 10 | 50 | 14 / 12 / 88 | 1 | 1.13 |
+
+Nobody was eliminated, and no ground was cut off. The Expand plan holds 41 cells at minute 5 and 50 at minute 10, the figures the Python plan reached through `--outside-opponent` in [ADR 0072](0072-live-ground-is-the-largest-group-of-cells.md); it still builds no second Production Facility, and no Wave sets out. The idle player stops gathering after minute 4 with 520 minerals unspent and its demand met.

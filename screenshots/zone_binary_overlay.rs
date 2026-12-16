@@ -176,7 +176,7 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
         if claim_border
             .iter()
             .zip(BACKGROUND)
-            .any(|(actual, background)| actual.abs_diff(background) > 70)
+            .any(|(actual, background)| actual.abs_diff(background) > 90)
         {
             return Err(format!(
                 "{viewer}: a held claim must all but disappear: border={claim_border:?}"

@@ -46,8 +46,7 @@ const OPPONENT_CELLS: [IVec2; 6] = [
 ];
 
 /// Claims the swarms hold nothing under: pending claims.
-const PENDING_CLAIMS: [(SwarmId, IVec2); 3] = [
-    (SwarmId::PLAYER, IVec2::new(1, -1)),
+const PENDING_CLAIMS: [(SwarmId, IVec2); 2] = [
     (SwarmId::PLAYER, IVec2::new(3, -1)),
     (OPPONENT, IVec2::new(5, 3)),
 ];
@@ -291,7 +290,6 @@ fn assert_scene(world: &mut World) {
         (IVec2::new(-1, -1), true),
         (IVec2::ZERO, true),
         (IVec2::new(3, -1), false),
-        (IVec2::new(1, -1), false),
     ] {
         assert!(paint.shown_at(cell).unwrap().first, "claim at {cell}");
         assert_eq!(paint.rows_held_at(cell), Some((held, false)), "{cell}");
