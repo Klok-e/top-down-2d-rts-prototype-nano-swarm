@@ -133,7 +133,7 @@ tuning_schema! {
         pressure_ticks: u32 = 60 => ("Expansion delay", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         reserve_seconds: f32 = 10.0 => ("Reserve target", "s of spending", 1.0, 1.0, 0.0, 3600.0);
         gather_rate_fallback: f32 = 0.3 => ("Gather rate per Worker before measurement", "/s", 1.0, 0.05, 0.01, 1_000.0);
-        backlog_horizon_seconds: f32 = 30.0 => ("Work Backlog horizon", "s", 1.0, 1.0, 1.0, 3600.0);
+        backlog_horizon_seconds: f32 = 60.0 => ("Work Backlog horizon", "s", 1.0, 1.0, 1.0, 3600.0);
         backlog_travel_seconds: f32 = 2.0 => ("Work Backlog walk per item", "s", 1.0, 0.5, 0.0, 600.0);
         saturation_seconds: f32 = 60.0 => ("Saturation before expansion", "s", 1.0, 1.0, 1.0, 3600.0);
     }
@@ -149,7 +149,7 @@ tuning_schema! {
     }
     => ignore [power_station_cost] => added [source_stockpile_cost, sink_stockpile_cost, production_facility_cost, filament_cost]
     logistics: LogisticsTuning {
-        deposit_work_positions: u32 = 2 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
+        deposit_work_positions: u32 = 6 => ("Work Positions per deposit", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_carry_capacity: u32 = 4 => ("Worker carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         hauler_carry_capacity: u32 = 20 => ("Hauler carry capacity", "", 1.0, 1.0, 1.0, 1_000_000.0);
         worker_extract_per_pulse: u32 = 1 => ("Worker extract per pulse", "", 1.0, 1.0, 1.0, 1_000_000.0);

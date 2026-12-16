@@ -626,6 +626,12 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .get_mut::<ResourceDeposit>(mine.deposit)
         .unwrap()
         .radius = radius;
+    // A ring of two positions fills with one required Worker and one spare.
+    mine.app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 2;
     let workers = [mine.required, mine.spare_worker];
     mine.start_spare_worker();
     mine.advance(12);

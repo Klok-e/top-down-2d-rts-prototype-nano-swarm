@@ -392,7 +392,10 @@ mod tests {
     fn a_backlog_asks_for_the_workers_that_clear_it_within_the_horizon() {
         let tuning = crate::tuning::Tuning::default();
         // Twelve Filaments of 2 s each, plus a 2 s walk to each: 48 s.
-        assert_eq!(backlog_workers(12 * 120, 12, &tuning), 2);
+        assert_eq!(backlog_workers(12 * 120, 12, &tuning), 1);
+        // Fifty of them take 200 s: a Worker takes job after job, so the
+        // 60 s horizon asks for four, not twenty.
+        assert_eq!(backlog_workers(50 * 120, 50, &tuning), 4);
         // Four Maintenance visits of half a second, plus the walks: 10 s.
         assert_eq!(backlog_workers(4 * 30, 4, &tuning), 1);
         assert_eq!(backlog_workers(0, 0, &tuning), 0);
@@ -407,8 +410,8 @@ mod tests {
             2,
             "unmeasured: a full load per Hauler"
         );
-        // 0.6 minerals per busy second over 30 s is 18 minerals each.
-        assert_eq!(backlog_haulers(40, Some(0.6), &tuning), 3);
+        // 0.6 minerals per busy second over 60 s is 36 minerals each.
+        assert_eq!(backlog_haulers(40, Some(0.6), &tuning), 2);
         assert_eq!(backlog_haulers(40, Some(0.05), &tuning), 4);
         assert_eq!(backlog_haulers(0, Some(0.6), &tuning), 0);
     }

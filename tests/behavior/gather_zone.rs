@@ -39,8 +39,12 @@ fn build_app() -> App {
 }
 
 #[test]
-fn arrivals_cannot_start_a_third_worker_on_a_deposit() {
+fn arrivals_cannot_start_a_worker_beyond_the_work_positions() {
     let mut app = build_app();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 2;
     let center = common::cell_world_center(IVec2::ZERO);
     let deposit = common::spawn_deposit(
         &mut app,

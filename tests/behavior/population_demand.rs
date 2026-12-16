@@ -221,7 +221,7 @@ fn spending_capacity_raises_the_gather_quota() {
         1,
         tuning.logistics.deposit_work_positions,
     );
-    assert_eq!(expected, 2, "the deposit's two Work Positions bound quota");
+    assert_eq!(expected, 6, "the deposit's six Work Positions bound quota");
     let economy = app
         .world()
         .resource::<GatherQuotas>()
@@ -551,7 +551,7 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
 }
 
 #[test]
-fn a_deposit_allocates_two_workers_even_with_room_for_more() {
+fn a_deposit_allocates_as_many_workers_as_it_has_work_positions_with_room_for_more() {
     let mut app = common::sim_app_with_gather();
     let center = common::cell_world_center(IVec2::ZERO);
     let swarm = common::spawn_swarm_at(&mut app, center);
@@ -582,7 +582,7 @@ fn a_deposit_allocates_two_workers_even_with_room_for_more() {
         .iter()
         .filter(|worker| app.world().get::<GatherAssignment>(**worker).is_some())
         .count();
-    assert_eq!(gathering, 2);
+    assert_eq!(gathering, 6);
     assert!(gathering < workers.len());
 }
 
@@ -660,16 +660,22 @@ fn construction_is_staffed_before_spare_gathering() {
     );
 }
 
-/// A swarm with a twelve-line Filament route planned on Build paint, each
-/// line costing `cost` minerals and two seconds of building.
+/// A swarm with a twelve-line Filament route, each line costing `cost`
+/// minerals and two seconds of building.
 fn filament_route_app(cost: u32) -> (App, Entity) {
+    filament_lines_app(12, cost)
+}
+
+/// A swarm with `lines` Filament plans in a row, each costing `cost` minerals
+/// and two seconds of building.
+fn filament_lines_app(lines: i32, cost: u32) -> (App, Entity) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         PlannedKind, PlannedStructure, PopulationDemandPlugin,
     };
     let mut app = common::sim_app_with_gather_planned();
     app.add_plugins(PopulationDemandPlugin);
     let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
-    for x in 0..12 {
+    for x in 0..lines {
         let cell = IVec2::new(x, 2);
         app.world_mut()
             .resource_mut::<ClaimGrid>()
@@ -702,9 +708,26 @@ fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() 
         .resource::<GatherQuotas>()
         .economy(SwarmId::PLAYER)
         .map_or(0, |economy| economy.gather_quota);
-    // Twelve 2 s lines plus a 2 s walk to each take 48 s: two Workers clear
-    // them within the 30 s horizon.
-    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 2);
+    // Twelve 2 s lines plus a 2 s walk to each take 48 s: one Worker clears
+    // them within the 60 s horizon.
+    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 1);
+}
+
+#[test]
+fn fifty_filament_plans_ask_for_four_workers_beyond_the_gather_quota() {
+    let (mut app, _) = filament_lines_app(50, 0);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let gather_quota = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .map_or(0, |economy| economy.gather_quota);
+    // Fifty 2 s lines plus a 2 s walk to each take 200 s, which four Workers
+    // clear within the 60 s horizon.
+    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 4);
 }
 
 #[test]
