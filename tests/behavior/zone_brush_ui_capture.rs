@@ -119,7 +119,7 @@ fn brush_skips_paint_when_ui_capture_is_set_in_current_frame() {
 
 #[test]
 fn brush_paints_when_only_no_pointer_capture_root_is_over() {
-    // The intent-layer panel root spans the full window width and
+    // A full-width panel root spans the full window width and
     // would otherwise be flagged as "cursor over" for any cursor
     // position. With `NoPointerCapture` the capture system must
     // ignore it, so the brush paints as normal. This is the actual

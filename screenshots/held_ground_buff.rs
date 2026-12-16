@@ -156,7 +156,7 @@ fn assert_buff_state(world: &mut World) {
     let ground = world.resource::<HeldGround>();
     assert!(
         ground.is_live_ground(LIVE_CELL, SwarmId::PLAYER),
-        "the Root holds its cell"
+        "the home Filament holds its cell"
     );
     assert!(!ground.is_live_ground(LIVE_CELL + IVec2::X, SwarmId::PLAYER));
     let mut buffed = 0;

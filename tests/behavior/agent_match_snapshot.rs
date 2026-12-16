@@ -660,7 +660,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     for cell in [IVec2::ZERO, IVec2::X] {
         claim(&mut app, cell);
     }
-    // The Root in claim cell (0, 0) and Filaments reaching into (1, 0).
+    // The home Filament in claim cell (0, 0) and Filaments reaching into (1, 0).
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(7, 1)));

@@ -1,4 +1,4 @@
-//! Claims: a swarm's Defend paint asks it to grow into a cell and keep it.
+//! Claims: a swarm's claim asks it to grow into a cell and keep it.
 //!
 //! A claimed cell is pending until the swarm holds it. The swarm grows into
 //! every candidate no other swarm holds at once, published in

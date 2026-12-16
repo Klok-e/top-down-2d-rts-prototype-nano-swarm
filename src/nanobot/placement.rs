@@ -867,7 +867,7 @@ mod tests {
         // No obstacles means no overlap. The "no valid
         // placement" path goes through the gather-zone
         // filter, not the obstacle filter, so this case is
-        // reachable only when a swarm has no gather paint.
+        // reachable only when a swarm holds no ground.
         assert!(!overlaps_any_obstacle(Vec2::new(0.0, 0.0), 32.0, 16.0, &[]));
     }
 

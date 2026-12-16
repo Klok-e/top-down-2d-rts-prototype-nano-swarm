@@ -173,10 +173,10 @@ struct SinkDemandSite {
 }
 
 /// Plan Sink Stockpiles only where one would repay its Maintenance, and record
-/// on every Sink whether it still does. Raw Build paint is only a placement
+/// on every Sink whether it still does. A claim is only a placement
 /// constraint: it does not create construction demand by itself. A pending or
-/// completed Production Facility in a Build cell may get one Sink in its
-/// same-owner local 3x3 Build zone, at the valid spot nearest the facility,
+/// completed Production Facility on live ground may get one Sink in its
+/// same-owner local 3x3 zone, at the valid spot nearest the facility,
 /// without overlapping deposits or other support structures. Terminals also
 /// draw directly from Source Stockpiles, so the Sink is planned only when its
 /// delivery path to the facility beats the nearest own Source's by

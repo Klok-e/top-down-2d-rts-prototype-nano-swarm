@@ -19,7 +19,7 @@ const HOME: IVec2 = IVec2::ZERO;
 const LIVE: IVec2 = IVec2::X;
 const UNHELD: IVec2 = IVec2::Y;
 const ENEMY: IVec2 = IVec2::new(2, 0);
-const ROOT: IVec2 = IVec2::new(5, 1);
+const HOME_FILAMENT: IVec2 = IVec2::new(5, 1);
 const LINK: IVec2 = IVec2::new(6, 1);
 const REACH: IVec2 = IVec2::new(7, 1);
 
@@ -42,7 +42,7 @@ fn ground_app(with_filaments: bool) -> Ground {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = app.world_mut().spawn((Swarm {}, OPPONENT)).id();
     claim(&mut app, SwarmId::PLAYER, [HOME, LIVE]);
-    common::spawn_filament(&mut app, player, nav_cell_center(ROOT));
+    common::spawn_filament(&mut app, player, nav_cell_center(HOME_FILAMENT));
     if with_filaments {
         common::spawn_filament(&mut app, player, nav_cell_center(LINK));
         common::spawn_filament(&mut app, player, nav_cell_center(REACH));

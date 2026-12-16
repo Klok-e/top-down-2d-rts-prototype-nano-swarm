@@ -1,6 +1,6 @@
-//! The growth is drawn from held ground and Power Network members alone, for
-//! both swarms, on the simulation clock, and its data is rebuilt and uploaded
-//! only when ground or the members change.
+//! The growth is drawn from held ground alone, for both swarms, on the
+//! simulation clock, and its data is rebuilt and uploaded only when ground
+//! changes.
 
 use bevy::{prelude::*, render::storage::ShaderStorageBuffer};
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -19,13 +19,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 const OPPONENT: SwarmId = SwarmId(1);
-/// The player's Root stands in claim cell (0, 0); its Filaments run east
+/// The player's home Filament stands in claim cell (0, 0); its Filaments run east
 /// into claim cell (1, 0).
-const PLAYER_ROOT: IVec2 = IVec2::new(5, 1);
+const PLAYER_HOME_FILAMENT: IVec2 = IVec2::new(5, 1);
 const PLAYER_LINK: IVec2 = IVec2::new(6, 1);
 const PLAYER_REACH: IVec2 = IVec2::new(7, 1);
-/// The opponent's Root and Filament stand in claim cell (1, 2).
-const OPPONENT_ROOT: IVec2 = IVec2::new(9, 15);
+/// The opponent's home Filament and Filament stand in claim cell (1, 2).
+const OPPONENT_HOME_FILAMENT: IVec2 = IVec2::new(9, 15);
 const OPPONENT_REACH: IVec2 = IVec2::new(9, 14);
 const HOME: IVec2 = IVec2::ZERO;
 const REACH_CELL: IVec2 = IVec2::X;
@@ -96,7 +96,7 @@ fn claim(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) 
 fn both_swarms(app: &mut App) {
     let player = common::spawn_swarm_at(app, Vec2::ZERO);
     claim(app, SwarmId::PLAYER, [HOME, REACH_CELL]);
-    common::spawn_filament(app, player, nav_cell_center(PLAYER_ROOT));
+    common::spawn_filament(app, player, nav_cell_center(PLAYER_HOME_FILAMENT));
     common::spawn_filament(app, player, nav_cell_center(PLAYER_LINK));
     common::spawn_filament(app, player, nav_cell_center(PLAYER_REACH));
 
@@ -106,7 +106,7 @@ fn both_swarms(app: &mut App) {
     app.world_mut()
         .resource_mut::<ClaimGrid>()
         .claim(PAINTED_ONLY, OPPONENT);
-    common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_ROOT));
+    common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_HOME_FILAMENT));
     common::spawn_filament(app, opponent, nav_cell_center(OPPONENT_REACH));
 }
 
@@ -143,7 +143,7 @@ fn the_growth_shows_both_swarms_ground_from_held_ground_and_never_from_paint() {
         None,
         "paint alone grows nothing"
     );
-    assert!(field.trunk_at(PLAYER_ROOT).unwrap().live);
+    assert!(field.trunk_at(PLAYER_HOME_FILAMENT).unwrap().live);
     let reach = field
         .trunk_at(PLAYER_REACH)
         .expect("a live Filament is a trunk");

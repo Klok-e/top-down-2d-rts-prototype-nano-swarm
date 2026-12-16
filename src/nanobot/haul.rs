@@ -812,10 +812,10 @@ pub fn hauler_delivery_system(
 /// Build-painted cell plans a `PlannedKind::SinkStockpile` that
 /// a Worker builds into a completed `Stockpile` stamped with
 /// [`crate::resources::StockpileRole::Sink`]. Source Stockpiles
-/// follow the same lifecycle but live in Gather cells (see
+/// follow the same lifecycle but live in held cells (see
 /// [`crate::nanobot::gather::source_stockpile_demand_system`]).
 /// There is no longer a path that spawns a completed `Stockpile`
-/// directly from Build paint.
+/// directly from a claim.
 pub struct HaulPlugin;
 
 impl Plugin for HaulPlugin {

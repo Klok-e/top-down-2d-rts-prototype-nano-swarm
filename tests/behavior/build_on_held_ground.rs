@@ -22,9 +22,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-/// The player's Root stands on navigation cell (5, 1) in claim cell (0, 0);
+/// The player's home Filament stands on navigation cell (5, 1) in claim cell (0, 0);
 /// its Filaments run east through (6, 1) to (7, 1) in claim cell (1, 0).
-const ROOT: IVec2 = IVec2::new(5, 1);
+const HOME_FILAMENT: IVec2 = IVec2::new(5, 1);
 const LINK: IVec2 = IVec2::new(6, 1);
 const REACH: IVec2 = IVec2::new(7, 1);
 /// The cell the Filament at `REACH` holds.
@@ -37,7 +37,7 @@ const EAST: IVec2 = IVec2::new(2, 0);
 enum Ground {
     /// A live Filament stands in the cell.
     Live,
-    /// A Filament that was live stands in the cell, cut off from the Root.
+    /// A Filament that was live stands in the cell, cut off from the home Filament.
     CutOff,
     /// No Filament of the swarm stands in the cell.
     Unheld,
@@ -67,10 +67,10 @@ impl Fixture {
                 assert!(grid.claim(cell, SwarmId::PLAYER));
             }
         }
-        // The cell of the Root and its Filaments is painted, but no structure can
+        // The cell of the home Filament and its Filaments is claimed, but no structure can
         // be planned in it, so plans can only stand in `GROUND`.
         common::spawn_rock_rectangle(&mut app, Vec2::splat(256.0), Vec2::splat(256.0));
-        common::spawn_filament(&mut app, swarm, nav_cell_center(ROOT));
+        common::spawn_filament(&mut app, swarm, nav_cell_center(HOME_FILAMENT));
         common::spawn_filament(&mut app, swarm, nav_cell_center(LINK));
         let reach = common::spawn_filament(&mut app, swarm, nav_cell_center(REACH));
         app.update();

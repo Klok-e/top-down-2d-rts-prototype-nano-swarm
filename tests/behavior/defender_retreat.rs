@@ -43,7 +43,7 @@ fn out_in_a_wave(app: &mut App, hostile: Entity) {
     );
 }
 
-/// An app in which the player holds `cells`, the first with its Root.
+/// An app in which the player holds `cells`, the first with its home Filament.
 fn held_app(cells: &[IVec2]) -> App {
     let mut app = common::sim_app_with_held_ground();
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);

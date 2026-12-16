@@ -419,7 +419,7 @@ fn a_cell_barred_after_its_wave_broke_is_no_objective_but_keeps_growing() {
 
 #[test]
 fn a_wave_whose_claim_is_erased_fights_on_until_the_cell_is_clear_and_lays_no_filaments() {
-    // Only the opponent's Filaments hold the Objective; its Root stands beyond.
+    // Only the opponent's Filaments hold the Objective; its home Filament stands beyond.
     let Scene {
         mut app,
         enemy,
@@ -601,14 +601,14 @@ fn hostiles_in_a_contested_objective_are_threats_to_its_wave_only() {
     let wave = out(&mut app);
     assert_eq!(wave.len(), 4);
     let reserve = stationary_in(&mut app, MUSTER, 1)[0];
-    // Every Wave member answers the opponent's Root in the Objective.
+    // Every Wave member answers the opponent's home Filament in the Objective.
     advance(&mut app, 2);
-    let root_responses = wave
+    let home_responses = wave
         .iter()
         .filter(|member| app.world().get::<DefenderResponse>(**member).is_some())
         .count();
     assert_eq!(
-        root_responses, 4,
+        home_responses, 4,
         "a hostile structure accepts the whole Wave"
     );
     assert!(
@@ -1440,7 +1440,7 @@ fn mobile_in(app: &mut App, swarm: SwarmId, cell: IVec2, count: usize) -> Vec<En
         .collect()
 }
 
-/// The opponent's Root stands in FAR and its Filaments reach OBJECTIVE; it
+/// The opponent's home Filament stands in FAR and its Filaments reach OBJECTIVE; it
 /// claims MUSTER, so each swarm's Objective is the other's Muster Cell.
 fn facing_reserves() -> (Scene, IVec2) {
     const FAR: IVec2 = IVec2::new(4, 1);
@@ -1601,7 +1601,7 @@ fn of_two_cells_beside_the_objective_the_one_with_room_is_the_muster_cell() {
         ..
     } = one_enemy_cell();
     // The player also holds (3, 2), beside OBJECTIVE but farther from the
-    // Root than MUSTER.
+    // home Filament than MUSTER.
     let open = OBJECTIVE + IVec2::Y;
     player.extend(&mut app, MUSTER, MUSTER + IVec2::Y);
     player.extend(&mut app, MUSTER + IVec2::Y, open);
@@ -1653,7 +1653,7 @@ fn a_reserve_crowded_out_of_a_rocky_muster_cell_still_gathers_and_sets_out() {
 
 #[test]
 fn a_wave_at_exactly_the_shipped_odds_takes_a_garrisoned_cell_unbroken() {
-    // The opponent's Root stands in FAR, beyond OBJECTIVE.
+    // The opponent's home Filament stands in FAR, beyond OBJECTIVE.
     let Scene {
         mut app,
         mut player,

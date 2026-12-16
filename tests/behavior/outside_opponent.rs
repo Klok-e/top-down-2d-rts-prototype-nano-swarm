@@ -230,6 +230,54 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
 }
 
 #[test]
+fn claims_made_in_one_tick_keep_the_order_they_arrived_in() {
+    let (mut app, control) = standard(true);
+    let line = |id: u32, swarm: u32, cell: IVec2| {
+        format!(
+            r#"{{"id":{id},"method":"claim","params":{{"x":{},"y":{},"swarm":{swarm}}}}}"#,
+            cell.x, cell.y
+        )
+    };
+    // Cells in no row-major or id order, one swarm's claims interleaved with
+    // another's.
+    let edits = [
+        (1, IVec2::new(3, 2)),
+        (0, IVec2::new(5, 4)),
+        (1, IVec2::new(1, 3)),
+        (1, IVec2::new(2, 1)),
+        (0, IVec2::new(4, 4)),
+    ];
+    let responses = edits
+        .iter()
+        .enumerate()
+        .map(|(id, &(swarm, cell))| {
+            let request = line(id as u32 + 10, swarm, cell);
+            control
+                .submit(parse_request_line(request.as_bytes()).unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    app.update();
+    for response in responses {
+        assert_eq!(response.recv().unwrap().result.unwrap()["changed"], true);
+    }
+
+    let grid = app.world().resource::<ClaimGrid>();
+    for swarm in [0, 1] {
+        let swarm = SwarmId(swarm);
+        let arrived = edits
+            .iter()
+            .filter(|(by, _)| SwarmId(*by) == swarm)
+            .map(|&(_, cell)| grid.claim_order(swarm, cell).unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            arrived.windows(2).all(|pair| pair[0] < pair[1]),
+            "{swarm:?}'s claims are ordered as they arrived: {arrived:?}"
+        );
+    }
+}
+
+#[test]
 fn without_the_outside_opponent_an_edit_for_the_opponent_is_refused_and_its_controller_plays() {
     let (mut app, control) = standard(false);
     assert_eq!(outside_controllers(&mut app), [false]);

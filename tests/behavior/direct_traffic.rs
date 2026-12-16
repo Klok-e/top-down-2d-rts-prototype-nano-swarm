@@ -109,7 +109,7 @@ fn new_worker_follows_a_quieter_bend_past_counterflow_and_keeps_its_work_goal() 
 }
 
 #[test]
-fn painted_hauler_uses_the_only_clear_lane_without_waiting_for_corridor_optimization() {
+fn hauler_uses_the_only_clear_lane_without_waiting_for_route_optimization() {
     for budget in [0, NavigationBudget::default().0] {
         let mut app = common::sim_app_with_movement();
         app.insert_resource(NavigationBudget(budget));

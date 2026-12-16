@@ -67,16 +67,16 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
 }
 
 /// Give the swarm `owner` the ground a match gives it: a Filament stands on
-/// navigation cell `root`, and Filaments run from it through the navigation
+/// navigation cell `start`, and Filaments run from it through the navigation
 /// cells that lead to each of `waypoints` in turn, along columns first. Every
-/// cell a Filament stands in gets the swarm's Defend paint, which a Filament
-/// needs to operate. Held ground is published by the next fixed tick. Call it
-/// after clearing the scene's structures and intent.
-pub fn hold_ground(world: &mut World, owner: Entity, root: IVec2, waypoints: &[IVec2]) {
+/// cell a Filament stands in gets the swarm's claim, which a Filament needs to
+/// operate. Held ground is published by the next fixed tick. Call it after
+/// clearing the scene's structures and claims.
+pub fn hold_ground(world: &mut World, owner: Entity, start: IVec2, waypoints: &[IVec2]) {
     let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
     let tuning = world.resource::<Tuning>().clone();
-    let mut at = root;
-    let mut path = vec![root];
+    let mut at = start;
+    let mut path = vec![start];
     for &waypoint in waypoints {
         while at != waypoint {
             if at.x != waypoint.x {

@@ -62,9 +62,14 @@ fn setup_scene(world: &mut World) {
         .entity_mut(swarms[1].0)
         .remove::<StrategicController>();
     for ((owner, swarm), (cell, side)) in swarms.into_iter().zip([(WEST, -1.0), (EAST, 1.0)]) {
-        // Each Root stands in the far half of its cell, holding the cell.
-        let root = Vec2::new(border_x() + side * 384.0, row_y() - 128.0);
-        hold_ground(world, owner, (root / CELL_WIDTH).floor().as_ivec2(), &[]);
+        // Each home Filament stands in the far half of its cell, holding the cell.
+        let home_filament = Vec2::new(border_x() + side * 384.0, row_y() - 128.0);
+        hold_ground(
+            world,
+            owner,
+            (home_filament / CELL_WIDTH).floor().as_ivec2(),
+            &[],
+        );
         world.resource_mut::<ClaimGrid>().claim(cell, swarm);
         for dy in [-96.0, -32.0, 32.0, 96.0] {
             let start = Vec2::new(border_x() + side * 48.0, row_y() + dy);

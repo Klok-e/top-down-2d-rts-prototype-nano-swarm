@@ -174,7 +174,7 @@ fn ticks_from_first_hit_to_destruction(app: &mut App, tick_limit: u32) -> Option
     None
 }
 
-/// A combat app in which the player's Root holds the cell at the origin, with
+/// A combat app in which the player's home Filament holds the cell at the origin, with
 /// the player's Defender standing at the centre of it. Returns the app and
 /// that centre.
 fn defender_on_live_ground() -> (App, Vec2) {

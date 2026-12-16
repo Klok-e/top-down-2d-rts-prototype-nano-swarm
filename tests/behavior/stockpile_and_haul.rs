@@ -91,10 +91,9 @@ fn stockpile_not_duplicated_when_one_already_exists() {
 }
 
 #[test]
-fn stockpile_not_emerged_for_corridor_only_cell() {
-    // The glossary says corridor is "hauler path guidance rather
-    // than a work-producing intent". A corridor-only cell has no
-    // demand in the gather/build sense, so no stockpile emerges.
+fn a_claimed_cell_alone_grows_no_stockpile() {
+    // A claim with no deposit, facility or Sink demand in it asks for no
+    // stockpile.
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     app.world_mut()
@@ -108,7 +107,7 @@ fn stockpile_not_emerged_for_corridor_only_cell() {
     assert_eq!(
         stockpile_count(app.world_mut()),
         0,
-        "corridor-only cells do not create stockpiles"
+        "a claim alone does not create stockpiles"
     );
 }
 

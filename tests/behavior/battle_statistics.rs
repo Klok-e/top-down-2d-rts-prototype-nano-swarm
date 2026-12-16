@@ -1409,8 +1409,8 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500., &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    // The player's Root in claim cell (0, 0) with Filaments into (1, 0), and
-    // the opponent's lone Root in (1, 1).
+    // The player's home Filament in claim cell (0, 0) with Filaments into (1, 0), and
+    // the opponent's lone home Filament in (1, 1).
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(5, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(6, 1)));
     common::spawn_filament(&mut app, player, nav_cell_center(IVec2::new(7, 1)));

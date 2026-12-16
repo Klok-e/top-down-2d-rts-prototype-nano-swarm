@@ -661,12 +661,12 @@ pub(crate) fn find_deposit_source_stockpile_placement(
 /// resumes extraction.
 ///
 /// The demand system is "demand-driven" rather than
-/// "intent-driven": a Planned Source Stockpile is only created
+/// "claim-driven": a Planned Source Stockpile is only created
 /// when a Worker is actually assigned to the deposit, not
-/// when Gather paint is applied. This matches the acceptance
+/// when a cell is claimed. This matches the acceptance
 /// criterion "no completed Source Stockpile appears
-/// instantly from Gather paint alone" -- the visible result
-/// of painting Gather intent is a planned structure, not a
+/// instantly from a claim alone" -- the visible result
+/// of claiming a deposit's cell is a planned structure, not a
 /// completed stockpile, and it only appears once a Worker has
 /// been routed to the deposit.
 ///

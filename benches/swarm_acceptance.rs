@@ -203,16 +203,18 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
             }
         }
         AcceptanceScenario::UnengagedStaging => {
-            // The claim on (-1, 0) makes it the Objective, so the Reserve
-            // gathers in the Muster Cell (0, 0). No Garrison is owed.
-            app.world_mut()
-                .resource_mut::<Tuning>()
-                .combat
-                .garrison_size = 0;
+            // The opponent holds the cell (-1, 0) the player claims, which
+            // makes it the Objective, so the Reserve gathers in the Muster
+            // Cell (0, 0). No Garrison is owed.
+            // No Wave can ever be big enough to set out.
+            let combat = &mut app.world_mut().resource_mut::<Tuning>().combat;
+            combat.garrison_size = 0;
+            combat.wave_min = 1_000_000;
+            combat.wave_cap = 1_000_000;
             let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
-            for cell in [IVec2::NEG_X, IVec2::ZERO] {
-                grid.claim(cell, SwarmId::PLAYER);
-            }
+            grid.claim(IVec2::NEG_X, SwarmId::PLAYER);
+            grid.claim(IVec2::ZERO, SwarmId::PLAYER);
+            hold_one_cell(&mut app, OPPONENT, IVec2::NEG_X);
         }
     }
 
@@ -255,7 +257,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
-/// Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// Claims and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
 /// from `corner`: one line along each row of cells, joined at alternate ends.
 fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
     let owner = app
@@ -290,6 +292,12 @@ fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
             x += step;
         }
     }
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    for dy in 0..HELD_CELLS_SIDE {
+        for dx in 0..HELD_CELLS_SIDE {
+            grid.claim(corner + IVec2::new(dx, dy), swarm);
+        }
+    }
     for cell in path {
         app.world_mut().spawn((
             Filament,
@@ -300,10 +308,36 @@ fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
     }
 }
 
+/// A lone Filament that holds `cell` for `swarm`, with the claim it needs.
+fn hold_one_cell(app: &mut App, swarm: SwarmId, cell: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, swarm);
+    app.world_mut().spawn((
+        Filament,
+        OwnerSwarm(owner),
+        Structure::new(StructureKind::Filament),
+        PlannedKind::Filament.footprint_transform(
+            nav_cell_center(
+                ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+                    .floor()
+                    .as_ivec2(),
+            )
+            .extend(0.0),
+        ),
+    ));
+}
+
 fn holds_no_opponent_ground(scenario: AcceptanceScenario) -> bool {
     matches!(
         scenario,
-        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap
+        AcceptanceScenario::ThreatResponse
+            | AcceptanceScenario::ThreatResponseOnRockMap
+            | AcceptanceScenario::UnengagedStaging
     )
 }
 
@@ -356,13 +390,6 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
             claims.values().all(|&responders| responders <= capacity),
             "warmed responses must stay within each hostile Defender's capacity",
         );
-    } else if scenario == AcceptanceScenario::UnengagedStaging {
-        let responses = app
-            .world_mut()
-            .query::<&DefenderResponse>()
-            .iter(app.world())
-            .count();
-        assert_eq!(responses, 0, "same-swarm Defenders must remain unengaged");
     }
 }
 
@@ -531,6 +558,15 @@ fn unengaged_staging_edit_proof() {
         app.update();
         reviewed += 1;
     }
+    let responses = app
+        .world_mut()
+        .query::<&DefenderResponse>()
+        .iter(app.world())
+        .count();
+    assert_eq!(
+        responses, 0,
+        "with no Objective no Defender answers the opponent's Filament, which stands on ground nobody holds"
+    );
     let started = Instant::now();
     app.update();
     let frame = started.elapsed();

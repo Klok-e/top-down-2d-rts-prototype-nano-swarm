@@ -103,6 +103,45 @@ fn an_equal_split_keeps_the_part_with_more_completed_structures() {
     assert_eq!(held(&app, IVec2::NEG_X), holding(SwarmId::PLAYER, true));
 }
 
+/// Hold `bridge` and the two cells beside it, then cut the bridge: the two
+/// halves are equal in size, standing and structures. Returns which of
+/// `first` and `second` stays live.
+fn live_half_after_an_equal_split(bridge: IVec2, first: IVec2, second: IVec2) -> IVec2 {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let lines = hold_with_one_filament_each(&mut app, swarm, &[first, bridge, second]);
+    app.update();
+    app.world_mut().despawn(lines[1]);
+    app.update();
+    let live = [first, second]
+        .into_iter()
+        .filter(|&cell| held(&app, cell) == holding(SwarmId::PLAYER, false))
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1, "exactly one half stays live: {live:?}");
+    live[0]
+}
+
+#[test]
+fn an_equal_split_keeps_the_part_holding_the_lowest_row_then_the_lowest_column() {
+    // The lowest row wins even when the other part holds a lower column.
+    let bridge = IVec2::new(0, 1);
+    let (low_row, low_column) = (IVec2::new(0, 0), IVec2::new(-1, 1));
+    assert_eq!(
+        live_half_after_an_equal_split(bridge, low_row, low_column),
+        low_row
+    );
+    assert_eq!(
+        live_half_after_an_equal_split(bridge, low_column, low_row),
+        low_row
+    );
+
+    // On one row the lowest column wins.
+    let bridge = IVec2::ZERO;
+    let (west, east) = (IVec2::NEG_X, IVec2::X);
+    assert_eq!(live_half_after_an_equal_split(bridge, west, east), west);
+    assert_eq!(live_half_after_an_equal_split(bridge, east, west), west);
+}
+
 #[test]
 fn cells_touching_only_at_a_corner_are_separate_groups() {
     let mut app = ground_app();
