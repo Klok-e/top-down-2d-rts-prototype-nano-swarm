@@ -19,9 +19,9 @@ pub use allocator::*;
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{
-    BorderCell, DefenderRoles, DefenderStanding, GarrisonPost, MusterMember, border_cells,
-    enemy_held_claims, garrisoned_cells, muster_call, owed_garrisons, reported_wave_ready,
-    wave_ready,
+    BorderCell, DefenderRoles, DefenderStanding, GarrisonPost, MusterCalls, MusterMember,
+    border_cells, enemy_held_claims, garrisoned_cells, muster_call, owed_garrisons,
+    reported_wave_ready, wave_ready,
 };
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
@@ -43,6 +43,7 @@ pub(super) fn reset_session(world: &mut World) {
     reset_resource::<TerritorySnapshot>(world);
     reset_resource::<DefenderStagingAssignments>(world);
     reset_resource::<garrisons::GarrisonReview>(world);
+    reset_resource::<garrisons::MusterCalls>(world);
     reset_resource::<waves::Waves>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);

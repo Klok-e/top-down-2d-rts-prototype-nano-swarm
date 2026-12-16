@@ -134,6 +134,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::TerritorySnapshot>()
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
+            .init_resource::<super::garrisons::MusterCalls>()
             .init_resource::<super::waves::Waves>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()

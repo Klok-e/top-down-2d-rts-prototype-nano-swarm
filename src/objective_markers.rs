@@ -316,7 +316,6 @@ mod tests {
         let wave_against = |cell| {
             let wave = Wave {
                 objective: cell,
-                ready: 9,
                 set_out: 9,
             };
             Waves::with_out(SwarmId::PLAYER, wave, 9)

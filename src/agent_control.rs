@@ -1224,12 +1224,10 @@ fn collect_agent_state(
         }
         let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
         let wave_ready = tuning.map_or(0, |tuning| {
-            reported_wave_ready(
-                objective,
-                waves.and_then(|waves| waves.out(id)),
-                roles.muster,
-                tuning,
-            )
+            let called = world
+                .get_resource::<crate::nanobot::MusterCalls>()
+                .map_or(0, |calls| calls.get(id));
+            reported_wave_ready(objective, called, tuning)
         });
         serde_json::json!({
             "held_cells": held(false),

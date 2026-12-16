@@ -280,6 +280,7 @@ fn a_wave_member_acts_on_a_hostile_structure_in_its_objective() {
     }
     // The player claims ACROSS, so its Muster gathers in BORDER.
     common::claim_cells(&mut app, SwarmId::PLAYER, [ACROSS]);
+    advance(&mut app, 12);
     let members = [-60.0, -20.0, 20.0, 60.0].map(|dy| {
         let member = defender(
             &mut app,
@@ -291,6 +292,9 @@ fn a_wave_member_acts_on_a_hostile_structure_in_its_objective() {
             .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
         member
     });
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::MusterCalls>()
+        .set(SwarmId::PLAYER, 4);
     advance(&mut app, 2);
     assert!(
         members
@@ -319,6 +323,7 @@ fn a_wave_out_for_one_cell_leaves_a_hostile_structure_in_another_alone() {
     }
     // The player claims ACROSS, cell A, so its Muster gathers in BORDER.
     common::claim_cells(&mut app, SwarmId::PLAYER, [ACROSS]);
+    advance(&mut app, 12);
     let members = [-60.0, -20.0, 20.0, 60.0].map(|dy| {
         let member = defender(
             &mut app,
@@ -330,6 +335,9 @@ fn a_wave_out_for_one_cell_leaves_a_hostile_structure_in_another_alone() {
             .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
         member
     });
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::MusterCalls>()
+        .set(SwarmId::PLAYER, 4);
     advance(&mut app, 2);
     let wave = app
         .world()

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy::{math::FloatOrd, prelude::*};
 
-use super::garrisons::wave_ready;
+use super::garrisons::{MusterCalls, wave_ready};
 use crate::{
     ai::get_world_from_zone,
     nanobot::{
@@ -32,12 +32,11 @@ pub struct WaveMember {
     pub returning_to: Option<IVec2>,
 }
 
-/// A swarm's Wave that is out: its Objective, the gathered count that sets
-/// each group out, and how many Defenders have set out in it.
+/// A swarm's Wave that is out: its Objective and how many Defenders have set
+/// out in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wave {
     pub objective: IVec2,
-    pub ready: u32,
     pub set_out: u32,
 }
 
@@ -163,7 +162,7 @@ struct OutDefender {
 #[derive(Default)]
 struct SwarmDefenders {
     /// Defenders in the Muster, gathered or not.
-    muster: u32,
+    muster: Vec<Entity>,
     gathered: Vec<Entity>,
     wave: Vec<OutDefender>,
     returning: Vec<OutDefender>,
@@ -176,6 +175,7 @@ pub(super) fn wave_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
+    calls: Res<MusterCalls>,
     ground: Option<Res<HeldGround>>,
     mut objectives: Option<ResMut<Objectives>>,
     mut waves: ResMut<Waves>,
@@ -222,7 +222,9 @@ pub(super) fn wave_system(
                 }
             }
             None => {
-                defenders.muster += u32::from(mustering);
+                if mustering {
+                    defenders.muster.push(entity);
+                }
                 let standing = DefenderStanding {
                     mustering,
                     out: false,
@@ -294,22 +296,26 @@ pub(super) fn wave_system(
             }
         });
 
-        let gathered = defenders.gathered.len() as u32;
-        let ready = objective.and_then(|objective| match waves.out.get(&swarm) {
-            Some(wave) if wave.objective == objective.cell => Some(wave.ready),
-            Some(_) => None,
-            None if objective.contested
-                && !waves.is_barred(swarm, objective.cell, tick)
-                && !ground.is_held_by(objective.cell, swarm) =>
-            {
-                Some(wave_ready(
-                    defenders.muster,
-                    objective.hostile_defenders,
-                    &tuning,
-                ))
+        // An Objective the swarm holds has ended, though it stays published
+        // until the next Filament planning review: its Muster is released.
+        let objective = objective.filter(|objective| !ground.is_held_by(objective.cell, swarm));
+        if objective.is_none() {
+            for entity in defenders.muster.drain(..) {
+                commands.entity(entity).remove::<MusterMember>();
             }
-            None => None,
-        });
+            defenders.gathered.clear();
+        }
+
+        let gathered = defenders.gathered.len() as u32;
+        let ready = objective
+            .filter(|objective| objective.contested)
+            .and_then(|objective| {
+                let joins = match waves.out.get(&swarm) {
+                    Some(wave) => wave.objective == objective.cell,
+                    None => !waves.is_barred(swarm, objective.cell, tick),
+                };
+                joins.then(|| wave_ready(calls.get(swarm), objective.hostile_defenders, &tuning))
+            });
         if let (Some(objective), Some(ready)) = (objective, ready)
             && gathered >= ready
         {
@@ -325,7 +331,6 @@ pub(super) fn wave_system(
             }
             let wave = waves.out.entry(swarm).or_insert(Wave {
                 objective: objective.cell,
-                ready,
                 set_out: 0,
             });
             if wave.set_out == 0 {

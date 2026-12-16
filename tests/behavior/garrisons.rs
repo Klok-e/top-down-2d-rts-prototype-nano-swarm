@@ -556,14 +556,15 @@ impl Muster {
             .resource_mut::<Tuning>()
             .combat
             .garrison_review_ticks = 1;
-        for _ in 0..4 {
-            self.app.update();
-        }
+        self.app.update();
         self.app
             .world_mut()
             .resource_mut::<Tuning>()
             .combat
             .garrison_review_ticks = u32::MAX;
+        for _ in 0..3 {
+            self.app.update();
+        }
     }
 }
 

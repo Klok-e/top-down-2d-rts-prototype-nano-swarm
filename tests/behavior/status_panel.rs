@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
-    nanobot::{MusterMember, SwarmId, Waves},
+    nanobot::{MusterCalls, MusterMember, SwarmId, Waves},
     session::SessionRules,
     tuning::Tuning,
     ui::NanoswarmUiSetupPlugin,
@@ -75,6 +75,13 @@ fn stationary_in(app: &mut App, cell: IVec2, count: usize, mustering: bool) {
     }
 }
 
+/// Set the size of the player's Muster as its review called it.
+fn call(app: &mut App, size: u32) {
+    app.world_mut()
+        .resource_mut::<MusterCalls>()
+        .set(SwarmId::PLAYER, size);
+}
+
 /// The text of each panel shown, its spans included.
 fn shown_panels(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
@@ -123,17 +130,17 @@ fn a_clear_objective_shows_the_garrisons_and_no_muster_and_no_wave() {
 #[test]
 fn a_contested_objective_shows_the_muster_the_share_it_is_called_and_what_the_wave_lacks() {
     let mut app = scene(true);
-    // A Muster of five, two of them gathered, among seven Defenders: one claim
-    // on an enemy-held cell calls a tenth of them, and the Wave needs three
-    // quarters of the five.
+    // A Muster of five, two of them gathered, among seven Defenders; the
+    // review called four, and the Wave needs three quarters of the four.
     stationary_in(&mut app, MUSTER, 2, true);
     stationary_in(&mut app, WEST, 3, true);
     stationary_in(&mut app, MIDDLE, 2, false);
+    call(&mut app, 4);
     advance(&mut app, 2);
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Garrisons: 2 / 12\n  Muster: 5 / 1 (10%)\n  Wave: gathering 2 / 4\n  lacks 2 to set out\n"),
+        panel.contains("\n  Garrisons: 2 / 12\n  Muster: 5 / 4 (10%)\n  Wave: gathering 2 / 3\n  lacks 1 to set out\n"),
         "{panel}"
     );
 }
@@ -142,6 +149,7 @@ fn a_contested_objective_shows_the_muster_the_share_it_is_called_and_what_the_wa
 fn a_wave_out_shows_how_many_of_it_are_alive() {
     let mut app = scene(true);
     stationary_in(&mut app, MUSTER, 9, true);
+    call(&mut app, 9);
     advance(&mut app, 2);
     assert!(
         app.world()

@@ -7,9 +7,9 @@ use crate::{
     claim::ClaimGrid,
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, Filament, Health, HeldGround, MatchOutcome,
-        MusterMember, Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, ProductionFacility, ResolvedCombatFact, SupportCondition, Swarm, SwarmId,
-        SwarmMember, TerritorySnapshot, WaveMember, Waves, enemy_held_claims, muster_call,
+        MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact, SupportCondition,
+        Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves, enemy_held_claims,
         owed_garrisons, reported_wave_ready, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
@@ -293,11 +293,12 @@ pub(super) fn update_status_panel_system(
         ),
         With<Nanobot>,
     >,
-    (grid, ground, objectives, waves, tuning): (
+    (grid, ground, objectives, waves, calls, tuning): (
         Option<Res<ClaimGrid>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
         Option<Res<Waves>>,
+        Option<Res<MusterCalls>>,
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
@@ -406,20 +407,18 @@ pub(super) fn update_status_panel_system(
             }
         }
 
-        if let (Some(grid), Some(ground)) = (grid.as_deref(), ground.as_deref()) {
-            let claims = enemy_held_claims(grid, ground, id).len() as u32;
-            state.muster_share = (claims as f32 * tuning.combat.muster_share_per_claim).min(1.0);
-            if objective.is_some() {
-                let army = state.roles.garrison + state.roles.muster;
-                state.muster_called = muster_call(claims, army, tuning);
-            }
+        let claims = grid
+            .as_deref()
+            .zip(ground.as_deref())
+            .map_or(0, |(grid, ground)| {
+                enemy_held_claims(grid, ground, id).len() as u32
+            });
+        let called = calls.as_deref().map_or(0, |calls| calls.get(id));
+        state.muster_share = (claims as f32 * tuning.combat.muster_share_per_claim).min(1.0);
+        if objective.is_some() {
+            state.muster_called = called;
         }
-        state.wave_ready = reported_wave_ready(
-            objective,
-            waves.as_deref().and_then(|waves| waves.out(id)),
-            state.roles.muster,
-            tuning,
-        );
+        state.wave_ready = reported_wave_ready(objective, called, tuning);
         for owner in &filaments {
             state.filaments += u32::from(owner.0 == swarm);
         }
@@ -715,10 +714,12 @@ mod tests {
             .resource_mut::<Objectives>()
             .set(SwarmId::PLAYER, Some(objective));
         app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+        let mut calls = MusterCalls::default();
+        calls.set(SwarmId::PLAYER, 2);
+        app.insert_resource(calls);
         if wave_out {
             let wave = crate::nanobot::Wave {
                 objective: objective.cell,
-                ready: 9,
                 set_out: 9,
             };
             app.insert_resource(Waves::with_out(SwarmId::PLAYER, wave, 2));
@@ -768,7 +769,7 @@ mod tests {
     fn the_panel_shows_the_garrisons_the_muster_and_the_share_the_claims_call() {
         let text = panel_with_objective(false, false);
         assert!(
-            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 1 (10%)\n\n"),
+            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 2 (10%)\n\n"),
             "one claim on an enemy-held cell calls a tenth of the army: {text}"
         );
         assert!(
@@ -781,7 +782,7 @@ mod tests {
     fn a_contested_objective_shows_the_gathered_muster_and_what_the_wave_lacks() {
         let text = panel_with_objective(true, false);
         assert!(
-            text.contains("  Muster: 2 / 1 (10%)\n  Wave: gathering 1 / 2\n  lacks 1 to set out\n"),
+            text.contains("  Muster: 2 / 2 (10%)\n  Wave: gathering 1 / 2\n  lacks 1 to set out\n"),
             "{text}"
         );
     }
@@ -791,7 +792,7 @@ mod tests {
         let text = panel_with_objective(true, true);
         assert!(
             text.contains(
-                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 1 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 9\n  lacks 8 to set out\n"
+                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
             ),
             "{text}"
         );

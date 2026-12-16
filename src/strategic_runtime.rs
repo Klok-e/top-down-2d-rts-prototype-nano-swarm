@@ -19,9 +19,10 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, Filament, GatherQuotas, Health, HeldGround,
-        HeldGroundBuff, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm,
-        PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet,
-        Structure, Swarm, SwarmId, SwarmMember, WaveMember, Waves, reported_wave_ready,
+        HeldGroundBuff, MatchOutcome, MusterCalls, MusterMember, Nanobot, NanobotType, Objectives,
+        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
+        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember, WaveMember,
+        reported_wave_ready,
     },
     navigation::Obstacle,
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
@@ -288,7 +289,7 @@ fn strategic_claim_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, ground, objectives, waves): (
+    (ledger, gather_quotas, demand, outcome, driver, ground, objectives, calls): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
@@ -296,7 +297,7 @@ fn strategic_claim_system(
         Option<Res<BrushDriver>>,
         Option<Res<HeldGround>>,
         Option<Res<Objectives>>,
-        Option<Res<Waves>>,
+        Option<Res<MusterCalls>>,
     ),
     mut grid: ResMut<ClaimGrid>,
     reachability: Res<SwarmReachabilityMap>,
@@ -432,8 +433,7 @@ fn strategic_claim_system(
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
             wave_ready: reported_wave_ready(
                 objective_of(*id),
-                waves.as_deref().and_then(|waves| waves.out(*id)),
-                defender_roles.get(id).map_or(0, |roles| roles.muster),
+                calls.as_deref().map_or(0, |calls| calls.get(*id)),
                 &tuning,
             ),
         })

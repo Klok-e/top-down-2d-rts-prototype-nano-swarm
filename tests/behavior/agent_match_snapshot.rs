@@ -766,6 +766,9 @@ fn state_get_reports_each_swarms_waves_and_wave_members() {
             .entity_mut(defender)
             .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
     }
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::MusterCalls>()
+        .set(SwarmId::PLAYER, 5);
     app.update();
 
     let state = state_get(&mut app, &control, 1, 0, None, false);
