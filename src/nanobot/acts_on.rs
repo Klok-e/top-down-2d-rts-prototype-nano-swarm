@@ -1,6 +1,6 @@
 //! Which hostiles a Defender acts on: fires at, engages and counts toward a
 //! Rout. A Defender ignores every other hostile, so two Garrisons do not fight
-//! across a border and Workers are safe beside one, while two Reserves
+//! across a border and Workers are safe beside one, while two Musters
 //! mustering for each other fight when they meet.
 
 use bevy::prelude::*;
@@ -17,7 +17,7 @@ pub(crate) struct Actor {
     pub objective: Option<IVec2>,
     /// The Threat it is answering.
     pub answering: Option<Entity>,
-    /// Mustering: in the Reserve of a swarm whose Objective is contested.
+    /// Mustering: in the Muster of a swarm whose Objective is contested.
     pub mustering: bool,
 }
 
@@ -64,16 +64,15 @@ pub(crate) fn acts_on(actor: Actor, hostile: Hostile) -> bool {
         || (actor.mustering && hostile.mustering)
 }
 
-/// Whether a Defender of `swarm`, posted to a Garrison or not and out in a
-/// Wave or not, is mustering: in the Reserve while its swarm's Objective is
-/// contested, wherever it stands.
+/// Whether a Defender of `swarm` is mustering: in the Muster, not out in a
+/// Wave, while its swarm's Objective is contested, wherever it stands.
 pub(crate) fn is_mustering(
     objectives: Option<&Objectives>,
     swarm: SwarmId,
-    posted: bool,
+    in_muster: bool,
     wave: bool,
 ) -> bool {
-    !posted
+    in_muster
         && !wave
         && objectives
             .and_then(|objectives| objectives.get(swarm))
@@ -149,7 +148,7 @@ mod tests {
         // Both mustering: each acts on the other, on whosever ground.
         assert!(acts_on(defender(true), mustering(1, Some(OTHER))));
         assert!(acts_on(defender(true), mustering(2, None)));
-        // A Garrison, or a Reserve with a clear Objective, does not.
+        // A Garrison, or a Muster with a clear Objective, does not.
         assert!(!acts_on(defender(false), mustering(3, Some(OTHER))));
         // Nor does a mustering Defender act on any other hostile off its
         // swarm's ground: a Garrison, a Worker or a structure.

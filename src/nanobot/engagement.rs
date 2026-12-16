@@ -1,9 +1,9 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, GarrisonPost, Health,
-    HeldGround, HeldGroundBuff, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember, WaveMember,
-    Waves,
+    ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health, HeldGround,
+    HeldGroundBuff, MusterMember, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember,
+    WaveMember, Waves,
     acts_on::{Actor, Hostile, acts_on, is_mustering},
     combat::combat_hash,
     combat_key, defender_strength_multiplier,
@@ -212,7 +212,7 @@ pub fn defender_engagement_system(
             (
                 Option<&WaveMember>,
                 Option<&DefenderResponse>,
-                Has<GarrisonPost>,
+                Has<MusterMember>,
             ),
         ),
         With<Nanobot>,

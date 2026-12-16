@@ -352,13 +352,6 @@ fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_the
     let mut app = unfinished_match_app(Scenario::AiBattle, 1, model());
     app.insert_resource(DefaultController(ControllerKind::Driven))
         .insert_resource(BrushDriver::new(Recorder(latest.clone())));
-    // Without Garrisons every Defender is in the Reserve and gathers in its
-    // swarm's Muster Cell, and three gathered Defenders are a Wave.
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.combat.garrison_size = 0;
-        tuning.combat.wave_min = 2;
-    }
     let (control, plugin) = AgentControlCorePlugin::channel(8);
     app.add_plugins(plugin);
     app.finish();
@@ -375,7 +368,7 @@ fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_the
             .unwrap()
     };
     // Two hostile Defenders hold out in the player's growing flank: its
-    // Objective, which its smaller Reserve gathers for and cannot yet attack.
+    // Objective, whose odds its Muster cannot yet meet.
     while app
         .world()
         .resource::<GrowingCells>()
@@ -391,8 +384,6 @@ fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_the
     let homes = [PLAYER_CELL, OPPONENT_CELL];
     let mut compared = 0;
     let mut contested = 0;
-    let mut gathered = 0;
-    let mut out = 0;
     let state = |app: &mut App| {
         let response = control
             .submit(
@@ -482,8 +473,6 @@ fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_the
             contested += usize::from(
                 is_contested && swarm == 1 && defenders["wave_ready"].as_u64() > Some(0),
             );
-            gathered += usize::from(defenders["gathered"].as_u64() > Some(0));
-            out += usize::from(defenders["wave"].as_u64() > Some(0));
         }
         compared += 1;
     }
@@ -492,8 +481,6 @@ fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_the
         contested >= 1,
         "the opponent's Objective was contested and a Wave readied"
     );
-    assert!(gathered >= 1, "a Reserve gathered in its Muster Cell");
-    assert!(out >= 1, "a Wave set out");
 }
 
 #[test]

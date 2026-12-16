@@ -1,12 +1,12 @@
 //! The status panel's Defender figures in a simulated match: Garrisons and
-//! the Reserve against their targets, and the Wave line, for a clear
+//! the Muster against what is asked of them, and the Wave line, for a clear
 //! Objective, a contested one being gathered for and one a Wave is out
 //! against, as the player sees them and as a spectator does.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
-    nanobot::{SwarmId, Waves},
+    nanobot::{MusterMember, SwarmId, Waves},
     session::SessionRules,
     tuning::Tuning,
     ui::NanoswarmUiSetupPlugin,
@@ -24,7 +24,7 @@ const OBJECTIVE: IVec2 = IVec2::new(3, 1);
 
 /// The player holds and claims WEST, MIDDLE and MUSTER, and claims
 /// OBJECTIVE, which the opponent holds if `contested`. Posts are never
-/// reviewed, so every Defender is in the Reserve or a Wave. The game's HUD
+/// reviewed, so every Defender is as the test makes it. The game's HUD
 /// shows the panel.
 fn scene(contested: bool) -> App {
     let mut app = common::sim_app_with_held_ground();
@@ -59,15 +59,19 @@ fn advance(app: &mut App, ticks: usize) {
     }
 }
 
-/// `count` player Defenders that never move, standing in `cell`.
-fn stationary_in(app: &mut App, cell: IVec2, count: usize) {
+/// `count` player Defenders that never move, standing in `cell`; those of
+/// the Muster are called from their posts.
+fn stationary_in(app: &mut App, cell: IVec2, count: usize, mustering: bool) {
     for index in 0..count {
         let offset = Vec2::new((index % 8) as f32 * 24.0 - 84.0, (index / 8) as f32 * 24.0);
-        common::spawn_stationary_defender_at(
+        let defender = common::spawn_stationary_defender_at(
             app,
             common::cell_world_center(cell) + offset,
             SwarmId::PLAYER,
         );
+        if mustering {
+            app.world_mut().entity_mut(defender).insert(MusterMember);
+        }
     }
 }
 
@@ -103,38 +107,41 @@ fn player_panel(app: &mut App) -> String {
 }
 
 #[test]
-fn a_clear_objective_shows_garrisons_and_the_reserve_and_no_wave() {
+fn a_clear_objective_shows_the_garrisons_and_no_muster_and_no_wave() {
     let mut app = scene(false);
-    stationary_in(&mut app, MIDDLE, 3);
+    stationary_in(&mut app, MIDDLE, 3, false);
     advance(&mut app, 2);
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Garrisons: 0 / 12\n  Reserve: 3 / 4\n"),
-        "a Garrison of four for each of three held claims, four for the pending one: {panel}"
+        panel.contains("\n  Garrisons: 3 / 12\n  Muster: 0 / 0 (0%)\n"),
+        "a Garrison of four for each of three held claims, none for the pending one: {panel}"
     );
     assert!(!panel.contains("Wave"), "{panel}");
 }
 
 #[test]
-fn a_contested_objective_shows_the_reserve_gathering_for_its_wave() {
+fn a_contested_objective_shows_the_muster_the_share_it_is_called_and_what_the_wave_lacks() {
     let mut app = scene(true);
-    stationary_in(&mut app, MUSTER, 5);
-    stationary_in(&mut app, MIDDLE, 2);
+    // A Muster of five, two of them gathered, among seven Defenders: one claim
+    // on an enemy-held cell calls a tenth of them, and the Wave needs three
+    // quarters of the five.
+    stationary_in(&mut app, MUSTER, 2, true);
+    stationary_in(&mut app, WEST, 3, true);
+    stationary_in(&mut app, MIDDLE, 2, false);
     advance(&mut app, 2);
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Reserve: 7 / 12\n  Wave: gathering 5 / 9\n"),
-        "the Reserve target is the Wave target, twelve; five of the nine that set it out \
-         have gathered: {panel}"
+        panel.contains("\n  Garrisons: 2 / 12\n  Muster: 5 / 1 (10%)\n  Wave: gathering 2 / 4\n  lacks 2 to set out\n"),
+        "{panel}"
     );
 }
 
 #[test]
 fn a_wave_out_shows_how_many_of_it_are_alive() {
     let mut app = scene(true);
-    stationary_in(&mut app, MUSTER, 9);
+    stationary_in(&mut app, MUSTER, 9, true);
     advance(&mut app, 2);
     assert!(
         app.world()
@@ -145,15 +152,17 @@ fn a_wave_out_shows_how_many_of_it_are_alive() {
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Reserve: 0 / 12\n  Wave: out, 9 alive, gathering 0 / 9\n"),
-        "the Wave line shows its living members and the next group's gathered Reserve: {panel}"
+        panel.contains(
+            "\n  Wave: out, 9 alive\n  Next group: gathering 0 / 7\n  lacks 7 to set out\n"
+        ),
+        "the Wave line shows its living members and the next group's gathered Muster: {panel}"
     );
 }
 
 #[test]
 fn a_spectator_sees_each_swarms_figures_under_its_name() {
     let mut app = scene(true);
-    stationary_in(&mut app, MUSTER, 5);
+    stationary_in(&mut app, MUSTER, 5, true);
     app.world_mut().resource_mut::<SessionRules>().player_swarm = None;
     advance(&mut app, 2);
 
@@ -164,7 +173,7 @@ fn a_spectator_sees_each_swarms_figures_under_its_name() {
         .find(|panel| panel.starts_with("Swarm 0\n"))
         .expect("the player's swarm has a panel");
     assert!(
-        player.contains("\n  Reserve: 5 / 12\n  Wave: gathering 5 / 9\n"),
+        player.contains("\n  Muster: 0 / 0 (10%)\n  Wave: out, 5 alive\n"),
         "{player}"
     );
     let opponent = panels
@@ -172,7 +181,7 @@ fn a_spectator_sees_each_swarms_figures_under_its_name() {
         .find(|panel| !panel.starts_with("Swarm 0\n"))
         .unwrap();
     assert!(
-        opponent.contains("\n  Garrisons: 0 / 0\n  Reserve: 0 / 0\n"),
+        opponent.contains("\n  Garrisons: 0 / 0\n  Muster: 0 / 0 (0%)\n"),
         "the opponent claims nothing and has no Defenders: {opponent}"
     );
     assert!(!opponent.contains("Wave"), "{opponent}");

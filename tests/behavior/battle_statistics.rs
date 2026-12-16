@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 19);
+    assert_eq!(payload["summary"]["schema_version"], 20);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 19);
+    assert_eq!(payload["summary"]["schema_version"], 20);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1044,7 +1044,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 19);
+    assert_eq!(payload["summary"]["schema_version"], 20);
 }
 
 #[test]
@@ -1400,7 +1400,7 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
 fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
         claim::ClaimGrid,
-        nanobot::{GarrisonPost, HeldGroundPlugin, nav_cell_center},
+        nanobot::{GarrisonPost, HeldGroundPlugin, MusterMember, nav_cell_center},
     };
 
     let mut app = common::minimal_app();
@@ -1442,12 +1442,14 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     app.world_mut()
         .entity_mut(posted)
         .insert(GarrisonPost { cell: IVec2::ZERO });
-    common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::X));
-    common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    for cell in [IVec2::X, IVec2::ZERO] {
+        let called = common::spawn_defender_at(&mut app, common::cell_world_center(cell));
+        app.world_mut().entity_mut(called).insert(MusterMember);
+    }
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["garrison_defenders"], 1);
-    assert_eq!(row["reserve_defenders"], 2);
+    assert_eq!(row["muster_defenders"], 2);
     assert_eq!(
         row["gathered_defenders"], 0,
         "without a Muster Cell nobody is gathered"
@@ -1481,7 +1483,6 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
             .world_mut()
             .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
         tuning.combat.garrison_review_ticks = u32::MAX;
-        tuning.combat.wave_min = 4;
         tuning.combat.wave_ready_fraction = 1.0;
     }
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -1497,11 +1498,15 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
     advance(&mut app, 12);
     let wave = (0..4)
         .map(|index| {
-            common::spawn_stationary_defender_at(
+            let defender = common::spawn_stationary_defender_at(
                 &mut app,
                 common::cell_world_center(muster) + Vec2::X * (index as f32 * 20.0 - 30.0),
                 SwarmId::PLAYER,
-            )
+            );
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
+            defender
         })
         .collect::<Vec<_>>();
     advance(&mut app, 60);
@@ -1509,7 +1514,7 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["waves_set_out"], 1);
     assert_eq!(row["wave_defenders"], 4);
-    assert_eq!(row["reserve_defenders"], 0);
+    assert_eq!(row["muster_defenders"], 0);
     assert_eq!(
         row["gathered_defenders"], 0,
         "a Wave member is not gathered"
@@ -1534,7 +1539,7 @@ fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
 }
 
 #[test]
-fn a_reserve_defender_in_a_rout_is_not_gathered() {
+fn a_muster_defender_in_a_rout_is_not_gathered() {
     use top_down_2d_rts_prototype_nano_swarm::{
         claim::ClaimGrid,
         nanobot::{CombatPlugin, DefenderRout, WaveMember},
@@ -1565,6 +1570,9 @@ fn a_reserve_defender_in_a_rout_is_not_gathered() {
     // Wave members: engaged and outnumbered, out of their attack range.
     let edge = common::cell_world_center(muster) + Vec2::X * 200.0;
     let routed = common::spawn_stationary_defender_at(&mut app, edge, SwarmId::PLAYER);
+    app.world_mut()
+        .entity_mut(routed)
+        .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
     for dy in [-30.0, 0.0, 30.0] {
         let hostile =
             common::spawn_stationary_defender_at(&mut app, edge + Vec2::new(200.0, dy), enemy);
@@ -1582,7 +1590,7 @@ fn a_reserve_defender_in_a_rout_is_not_gathered() {
     advance(&mut app, 60);
     assert!(app.world().get::<DefenderRout>(routed).is_some());
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["reserve_defenders"], 1);
+    assert_eq!(row["muster_defenders"], 1);
     assert_eq!(
         row["gathered_defenders"], 0,
         "a Defender in a Rout does not set a Wave out, so it is not gathered"

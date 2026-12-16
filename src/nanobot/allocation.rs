@@ -19,13 +19,15 @@ pub use allocator::*;
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{
-    DefenderRoles, DefenderStanding, DefenderTargets, GarrisonPost, garrisoned_cells,
+    BorderCell, DefenderRoles, DefenderStanding, GarrisonPost, MusterMember, border_cells,
+    enemy_held_claims, garrisoned_cells, muster_call, owed_garrisons, reported_wave_ready,
+    wave_ready,
 };
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;
 pub use territory::*;
-pub use waves::{Wave, WaveCounts, WaveMember, Waves, wave_target};
+pub use waves::{Wave, WaveCounts, WaveMember, Waves};
 
 /// Claim cells per deterministic allocation region axis.
 pub const ALLOCATION_REGION_CELLS: i32 = 8;
@@ -39,7 +41,6 @@ fn reset_resource<T: Resource + Default>(world: &mut World) {
 pub(super) fn reset_session(world: &mut World) {
     reset_resource::<ActionableProjection>(world);
     reset_resource::<TerritorySnapshot>(world);
-    reset_resource::<defender_staging::DefenderStagingLayouts>(world);
     reset_resource::<DefenderStagingAssignments>(world);
     reset_resource::<garrisons::GarrisonReview>(world);
     reset_resource::<waves::Waves>(world);

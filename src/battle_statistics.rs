@@ -6,8 +6,8 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
-        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OwnerSwarm,
+        Cargo, DefenderRout, DefenderStanding, Filament, GatherQuotas, HaulQuotas, Health,
+        HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm,
         PlannedStructure, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
         SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
         pending_cells, world_to_cell,
@@ -254,13 +254,13 @@ pub struct SwarmSample {
     /// The Muster Cell's Claim Grid cell, while there is an Objective.
     #[serde(default)]
     pub muster_cell: Option<[i32; 2]>,
-    /// Living Defenders posted to Garrisons, in the Reserve, of the Reserve
-    /// gathered in the Muster Cell, and out in a Wave, returning ones
-    /// included.
+    /// Living Defenders posted to Garrisons or awaiting a post, in the
+    /// Muster, of the Muster gathered in the Muster Cell, and out in a Wave,
+    /// returning ones included.
     #[serde(default)]
     pub garrison_defenders: u64,
     #[serde(default)]
-    pub reserve_defenders: u64,
+    pub muster_defenders: u64,
     #[serde(default)]
     pub gathered_defenders: u64,
     #[serde(default)]
@@ -426,7 +426,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 19,
+                schema_version: 20,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -587,7 +587,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "objective_contested": s.objective_contested,
                 "muster_cell": s.muster_cell,
                 "garrison_defenders": s.garrison_defenders,
-                "reserve_defenders": s.reserve_defenders,
+                "muster_defenders": s.muster_defenders,
                 "gathered_defenders": s.gathered_defenders,
                 "wave_defenders": s.wave_defenders,
                 "waves_set_out": s.waves_set_out,
@@ -686,12 +686,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&Cargo>,
         Option<&Health>,
         &Transform,
-        Has<GarrisonPost>,
+        Has<MusterMember>,
         Has<WaveMember>,
         Has<DefenderRout>,
     ), With<Nanobot>>();
     let objectives = world.get_resource::<Objectives>();
-    for (owner, kind, cargo, health, transform, posted, out, routing) in nanobots.iter(world) {
+    for (owner, kind, cargo, health, transform, mustering, out, routing) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -709,15 +709,15 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if !living {
                     continue;
                 }
-                if posted {
-                    s.garrison_defenders += 1;
-                } else if out {
+                if out {
                     s.wave_defenders += 1;
+                } else if mustering {
+                    s.muster_defenders += 1;
                 } else {
-                    s.reserve_defenders += 1;
+                    s.garrison_defenders += 1;
                 }
                 let standing = DefenderStanding {
-                    posted,
+                    mustering,
                     out,
                     routing,
                     position: transform.translation.truncate(),

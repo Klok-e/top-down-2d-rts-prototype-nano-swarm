@@ -442,27 +442,25 @@ fn growing_cells_are_planned_oldest_claim_first() {
 
 #[test]
 fn an_older_contested_claim_replaces_the_objective_only_before_a_wave_sets_out() {
-    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Waves, tuning::Tuning};
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Waves;
 
     for committed in [false, true] {
         let mut app = planning_app();
         player(&mut app, [HOME, NORTH, EAST]);
         common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-        {
-            let mut tuning = app.world_mut().resource_mut::<Tuning>();
-            tuning.combat.garrison_size = 0;
-            tuning.combat.wave_min = 2;
-        }
         hostile_defender_in(&mut app, EAST);
         settle(&mut app);
         assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
         if committed {
             for offset in [-30.0, 0.0, 30.0] {
-                common::spawn_stationary_defender_at(
+                let defender = common::spawn_stationary_defender_at(
                     &mut app,
                     common::cell_world_center(HOME) + Vec2::X * offset,
                     SwarmId::PLAYER,
                 );
+                app.world_mut()
+                    .entity_mut(defender)
+                    .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
             }
             settle(&mut app);
             assert!(

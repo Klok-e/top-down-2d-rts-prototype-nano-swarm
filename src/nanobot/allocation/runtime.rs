@@ -132,7 +132,6 @@ impl Plugin for RegionalAllocationPlugin {
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<ActionableProjection>()
             .init_resource::<super::TerritorySnapshot>()
-            .init_resource::<super::defender_staging::DefenderStagingLayouts>()
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
             .init_resource::<super::waves::Waves>()

@@ -678,7 +678,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "growing_cells": [],
             "objective": null,
             "muster_cell": null,
-            "defenders": { "garrison": 0, "reserve": 0, "gathered": 0, "wave": 0, "wave_ready": 0 },
+            "defenders": { "garrison": 0, "muster": 0, "gathered": 0, "wave": 0, "wave_ready": 0 },
             "waves": { "set_out": 0, "broken": 0, "completed": 0 },
         })
     );
@@ -707,7 +707,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!(null));
     assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
-        json!({ "garrison": 3, "reserve": 0, "gathered": 0, "wave": 0, "wave_ready": 0 }),
+        json!({ "garrison": 3, "muster": 0, "gathered": 0, "wave": 0, "wave_ready": 0 }),
         "three Defenders spread over two Garrisons of four"
     );
 
@@ -739,7 +739,6 @@ fn state_get_reports_each_swarms_waves_and_wave_members() {
             .world_mut()
             .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
         tuning.combat.garrison_review_ticks = u32::MAX;
-        tuning.combat.wave_min = 4;
         tuning.combat.wave_ready_fraction = 1.0;
     }
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -758,11 +757,14 @@ fn state_get_reports_each_swarms_waves_and_wave_members() {
         app.update();
     }
     for index in 0..5 {
-        common::spawn_stationary_defender_at(
+        let defender = common::spawn_stationary_defender_at(
             &mut app,
             common::cell_world_center(muster) + Vec2::X * (index as f32 * 20.0 - 40.0),
             SwarmId::PLAYER,
         );
+        app.world_mut()
+            .entity_mut(defender)
+            .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
     }
     app.update();
 
@@ -774,8 +776,8 @@ fn state_get_reports_each_swarms_waves_and_wave_members() {
     );
     assert_eq!(
         ground["defenders"],
-        json!({ "garrison": 0, "reserve": 0, "gathered": 0, "wave": 5, "wave_ready": 4 }),
-        "all five gathered set out together, and the next group would set out at four"
+        json!({ "garrison": 0, "muster": 0, "gathered": 0, "wave": 5, "wave_ready": 5 }),
+        "all five gathered set out together, and the next group would set out at five"
     );
     assert_eq!(
         ground["waves"],

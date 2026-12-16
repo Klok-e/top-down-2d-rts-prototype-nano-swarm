@@ -11,11 +11,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     growth::GrowthStatePlugin,
     nanobot::{
-        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Filament, Health,
-        HeldGround, HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet,
-        NanobotType, Objectives, OwnerSwarm, PlannedKind, RegionalAllocationPlugin,
-        RegionalAllocationSet, ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId,
-        SwarmMember, move_velocity_system, nav_cell_center, separation_system, world_to_cell,
+        CombatPlugin, Commitment, DefenderResponse, Filament, GarrisonPost, Health, HeldGround,
+        HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
+        OwnerSwarm, PlannedKind, RegionalAllocationPlugin, RegionalAllocationSet,
+        ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
+        move_velocity_system, nav_cell_center, separation_system,
     },
     navigation::CELL_WIDTH,
     resources::ResourceLedger,
@@ -193,7 +193,9 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
         // The player's block holds every cell the Nanobots start in, so each
         // hostile Defender is a Threat. The opponent holds no ground, or its
         // Reserve would leave for it.
-        AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap => {}
+        AcceptanceScenario::ThreatResponse
+        | AcceptanceScenario::ThreatResponseOnRockMap
+        | AcceptanceScenario::UnengagedStaging => {}
         AcceptanceScenario::ExhaustedGather => {
             let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
             for y in -8..8 {
@@ -201,20 +203,6 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
                     grid.claim(IVec2::new(x, y), SwarmId::PLAYER);
                 }
             }
-        }
-        AcceptanceScenario::UnengagedStaging => {
-            // The opponent holds the cell (-1, 0) the player claims, which
-            // makes it the Objective, so the Reserve gathers in the Muster
-            // Cell (0, 0). No Garrison is owed.
-            // No Wave can ever be big enough to set out.
-            let combat = &mut app.world_mut().resource_mut::<Tuning>().combat;
-            combat.garrison_size = 0;
-            combat.wave_min = 1_000_000;
-            combat.wave_cap = 1_000_000;
-            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
-            grid.claim(IVec2::NEG_X, SwarmId::PLAYER);
-            grid.claim(IVec2::ZERO, SwarmId::PLAYER);
-            hold_one_cell(&mut app, OPPONENT, IVec2::NEG_X);
         }
     }
 
@@ -517,6 +505,15 @@ fn defender_acceptance_p95_proof(scenario: AcceptanceScenario, label: &str) {
     assert_within_budget("local separation", separation_p95, SEPARATION_P95_BUDGET);
 }
 
+/// The Garrison post of every player Defender, by entity.
+fn posts(app: &mut App) -> std::collections::BTreeMap<u64, IVec2> {
+    app.world_mut()
+        .query::<(Entity, &GarrisonPost)>()
+        .iter(app.world())
+        .map(|(entity, post)| (entity.to_bits(), post.cell))
+        .collect()
+}
+
 fn unengaged_staging_edit_proof() {
     let mut app = app_with_bots(AcceptanceScenario::UnengagedStaging);
     add_acceptance_timing(&mut app);
@@ -524,6 +521,33 @@ fn unengaged_staging_edit_proof() {
         app.update();
     }
     assert_warmed_load(&mut app, AcceptanceScenario::UnengagedStaging);
+
+    // With no hostile ground in reach every Defender stands on a Border Cell
+    // of the block, evenly.
+    let border = (4 * (HELD_CELLS_SIDE - 1)) as usize;
+    let before = posts(&mut app);
+    assert_eq!(before.len(), BOT_COUNT, "every Defender holds a post");
+    let mut per_cell = std::collections::HashMap::<IVec2, usize>::new();
+    for cell in before.values() {
+        *per_cell.entry(*cell).or_default() += 1;
+    }
+    assert_eq!(per_cell.len(), border, "only Border Cells are posted");
+    assert!(
+        per_cell
+            .values()
+            .all(|&count| count.abs_diff(BOT_COUNT / border) <= 1),
+        "the posts are even before the edit: {per_cell:?}"
+    );
+
+    // The edit: the opponent takes the cell east of the block's corner, so
+    // that the cell beside it becomes a Front Cell and half of the 5,000
+    // Defenders are due there. The posts are reviewed at once.
+    let front = IVec2::new(HELD_CELLS_SIDE - 1, 0);
+    hold_one_cell(&mut app, OPPONENT, IVec2::new(HELD_CELLS_SIDE, 0));
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
     {
         let mut timings = app.world_mut().resource_mut::<AcceptanceTimings>();
         timings.allocation.clear();
@@ -532,96 +556,51 @@ fn unengaged_staging_edit_proof() {
         timings.acquire.clear();
         timings.separation.clear();
     }
-
-    assert_eq!(
-        app.world()
-            .resource::<Objectives>()
-            .get(SwarmId::PLAYER)
-            .map(|objective| objective.muster),
-        Some(IVec2::ZERO),
-        "the Reserve gathers in the Muster Cell before the edit"
-    );
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(IVec2::NEG_X, SwarmId::PLAYER);
-    // The Objective ends at the next Filament planning review, after that
-    // tick's staging; on the following tick the Reserve stages evenly over
-    // the player's Held Cells.
-    let mut reviewed = 0;
-    while app
-        .world()
-        .resource::<Objectives>()
-        .get(SwarmId::PLAYER)
-        .is_some()
-    {
-        assert!(reviewed < 10, "erasing the claim ends the Objective");
+    let mut frame = Duration::ZERO;
+    for _ in 0..4 {
+        let started = Instant::now();
         app.update();
-        reviewed += 1;
+        frame = frame.max(started.elapsed());
     }
-    let responses = app
-        .world_mut()
-        .query::<&DefenderResponse>()
-        .iter(app.world())
-        .count();
-    assert_eq!(
-        responses, 0,
-        "with no Objective no Defender answers the opponent's Filament, which stands on ground nobody holds"
-    );
-    let started = Instant::now();
-    app.update();
-    let frame = started.elapsed();
-    let allocation = app.world().resource::<AcceptanceTimings>().allocation[reviewed];
-    let held = app
+    let allocation = *app
         .world()
-        .resource::<HeldGround>()
-        .held_cells(SwarmId::PLAYER)
-        .len();
-    let mut per_cell = std::collections::HashMap::<IVec2, usize>::new();
-    for movement in app
-        .world_mut()
-        .query::<&DirectMovementComponent>()
-        .iter(app.world())
-    {
-        *per_cell.entry(world_to_cell(movement.xy)).or_default() += 1;
-    }
-    assert_eq!(per_cell.len(), held, "every Held Cell stages Defenders");
-    assert!(
-        per_cell
-            .values()
-            .all(|&count| count.abs_diff(BOT_COUNT / held) <= 1),
-        "ending the Objective must spread all 5,000 Reserve Defenders evenly over the Held Cells",
+        .resource::<AcceptanceTimings>()
+        .allocation
+        .iter()
+        .max()
+        .expect("the frames were timed");
+    let after = posts(&mut app);
+    assert_eq!(
+        after.values().filter(|cell| **cell == front).count(),
+        BOT_COUNT / 2,
+        "half of the posted Defenders move to the new Front Cell"
     );
-    let mut assignments = app
-        .world_mut()
-        .query::<(Entity, &DirectMovementComponent)>()
-        .iter(app.world())
-        .map(|(entity, movement)| (entity.to_bits(), world_to_cell(movement.xy)))
-        .collect::<Vec<_>>();
-    assignments.sort_unstable_by_key(|(entity, _)| *entity);
+    let moved = before
+        .iter()
+        .filter(|(entity, cell)| after.get(entity) != Some(cell))
+        .count();
+    assert!(
+        moved <= BOT_COUNT / 2 + border,
+        "the review moves the fewest Defenders that restores the rules: {moved}"
+    );
     println!(
-        "acceptance_edit unengaged_staging_retarget bots={} frame={:.4}ms/{:.4}ms regional_allocation_project_invalidate_acquire={:.4}ms/{:.4}ms",
+        "acceptance_edit unengaged_staging_retarget bots={} moved={moved} frame={:.4}ms/{:.4}ms regional_allocation_project_invalidate_acquire={:.4}ms/{:.4}ms",
         BOT_COUNT,
         duration_ms(frame),
         duration_ms(FRAME_P95_BUDGET),
         duration_ms(allocation),
         duration_ms(ALLOCATION_P95_BUDGET),
     );
-    assert_within_budget("unengaged staging repaint frame", frame, FRAME_P95_BUDGET);
+    assert_within_budget("unengaged staging repost frame", frame, FRAME_P95_BUDGET);
     assert_within_budget(
-        "unengaged staging repaint allocation",
+        "unengaged staging repost allocation",
         allocation,
         ALLOCATION_P95_BUDGET,
     );
 
+    // A further review with nothing changed moves nobody.
     app.update();
-    let mut unchanged_assignments = app
-        .world_mut()
-        .query::<(Entity, &DirectMovementComponent)>()
-        .iter(app.world())
-        .map(|(entity, movement)| (entity.to_bits(), world_to_cell(movement.xy)))
-        .collect::<Vec<_>>();
-    unchanged_assignments.sort_unstable_by_key(|(entity, _)| *entity);
-    assert_eq!(unchanged_assignments, assignments);
+    assert_eq!(posts(&mut app), after);
 }
 
 fn bench_battle() {

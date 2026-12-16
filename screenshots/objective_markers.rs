@@ -3,8 +3,10 @@
 //! Wave is out against, as the player and as a spectator. The scene is a
 //! Standard match: the player claims a cell east of its home, which a lone
 //! Opponent Defender standing in it makes the Objective; once that Defender
-//! is gone the Objective stays, clear. Then Opponent Defenders stand in it,
-//! it is published contested, and the gathered Reserve sets out as a Wave.
+//! is gone the Objective stays, clear. Then the Opponent holds it with a
+//! Filament and Defenders stand in it, so that the claim calls the Muster,
+//! it is published contested, and the gathered Muster waits for its odds,
+//! then sets out as a Wave.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -14,9 +16,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Commitment, DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost,
-        Health, HeldGround, Nanobot, NanobotBundle, NanobotType, Objective, Objectives, SwarmId,
-        SwarmMember, VelocityComponent, Wave, WaveMember, Waves,
+        Commitment, DefenderRoles, DefenderRout, DefenderStanding, Filament, Health, HeldGround,
+        MusterMember, Nanobot, NanobotBundle, NanobotType, Objective, Objectives, OwnerSwarm,
+        PlannedKind, Structure, StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent,
+        Wave, WaveMember, Waves, owed_garrisons,
     },
     objective_markers::{MarkerKind, ObjectiveMarker, ObjectiveState},
     session::SessionRules,
@@ -54,12 +57,9 @@ fn steps() -> Vec<Step> {
         Step::Act(claim_east),
         Step::WaitUntil("an Objective", |world| objective(world).is_some()),
         Step::Act(clear_the_objective),
-        Step::WaitUntil(
-            "a clear Objective, full Garrisons and a gathered Reserve",
-            |world| {
-                objective(world).is_some_and(|objective| !objective.contested) && settled(world)
-            },
-        ),
+        Step::WaitUntil("a clear Objective and the Garrisons posted", |world| {
+            objective(world).is_some_and(|objective| !objective.contested) && settled(world)
+        }),
         Step::Act(pause),
         Step::Shot("objective_markers_clear", CLOSE),
         Step::Shot("objective_markers_clear_far", FAR),
@@ -67,11 +67,19 @@ fn steps() -> Vec<Step> {
         Step::Shot("objective_markers_spectator", MAP),
         Step::Act(|world| set_viewer(world, Some(SwarmId::PLAYER))),
         Step::Act(contest_the_objective),
+        Step::Act(unpause),
+        Step::WaitUntil("a Muster gathered, short of its odds", |world| {
+            objective(world).is_some_and(|objective| objective.contested)
+                && wave_out(world).is_none()
+                && roles(world).gathered >= 3
+        }),
+        Step::Act(pause),
         Step::Shot("objective_markers_contested", CLOSE),
         Step::Shot("objective_markers_contested_far", FAR),
         Step::Act(|world| set_viewer(world, None)),
         Step::Shot("objective_markers_contested_spectator", MAP),
         Step::Act(|world| set_viewer(world, Some(SwarmId::PLAYER))),
+        Step::Act(relieve_the_objective),
         Step::Act(unpause),
         Step::WaitUntil("a Wave out against the Objective", |world| {
             wave_out(world).is_some()
@@ -95,17 +103,16 @@ fn wave_out(world: &World) -> Option<Wave> {
         .filter(|wave| wave.objective == objective.cell)
 }
 
-/// Whether the player's Garrisons are full and at least four of its Reserve
-/// have gathered.
-fn settled(world: &mut World) -> bool {
+/// The player's Defenders by what they are doing.
+fn roles(world: &mut World) -> DefenderRoles {
     let objective = objective(world);
     let mut roles = DefenderRoles::default();
-    for (kind, member, transform, posted, out, routing) in world
+    for (kind, member, transform, mustering, out, routing) in world
         .query_filtered::<(
             &NanobotType,
             &SwarmMember,
             &Transform,
-            Has<GarrisonPost>,
+            Has<MusterMember>,
             Has<WaveMember>,
             Has<DefenderRout>,
         ), With<Nanobot>>()
@@ -115,7 +122,7 @@ fn settled(world: &mut World) -> bool {
             roles.count(
                 objective,
                 DefenderStanding {
-                    posted,
+                    mustering,
                     out,
                     routing,
                     position: transform.translation.truncate(),
@@ -123,17 +130,21 @@ fn settled(world: &mut World) -> bool {
             );
         }
     }
-    let owed = DefenderTargets::of(
+    roles
+}
+
+/// Whether every Defender the player's Held Cells owe is on a post or about
+/// to be.
+fn settled(world: &mut World) -> bool {
+    let owed = owed_garrisons(
         world.resource::<ClaimGrid>(),
         Some(world.resource::<HeldGround>()),
-        objective,
-        Some(world.resource::<Waves>()),
         SwarmId::PLAYER,
         world.resource::<Tuning>(),
-    )
-    .garrisons;
-    roles.garrison >= owed && roles.gathered >= 4
+    );
+    roles(world).garrison >= owed
 }
+
 /// The player claims the cell east of its home, and a lone Opponent Defender
 /// standing in it contests it, so that it becomes the Objective.
 fn claim_east(world: &mut World) {
@@ -174,21 +185,52 @@ fn clear_the_objective(world: &mut World) {
     }
 }
 
-/// Five Opponent Defenders stand in the player's Objective, which is
-/// published contested at once rather than at the next planning review. At
-/// `wave_odds` 2.0 they ask for ten, which the eleven gathered meet at once,
-/// before the player's Filaments grow into the cell they stand in.
+/// The Opponent holds the player's Objective with a Filament, so that the
+/// claim calls the Muster, and three Opponent Defenders stand in it, which at
+/// `wave_odds` 2.0 ask for six against the three the claim calls. The cell is
+/// published contested at once rather than at the next planning review.
 fn contest_the_objective(world: &mut World) {
     let mut objective = objective(world).expect("an Objective");
     let centre = get_world_from_zone(objective.cell);
-    for index in 0..5 {
-        let offset = Vec2::new((index % 3) as f32 - 1.0, (index / 3) as f32 - 0.5) * 60.0;
+    let opponent = world
+        .query::<(Entity, &SwarmId, &Swarm)>()
+        .iter(world)
+        .find_map(|(entity, id, _)| (*id == OPPONENT).then_some(entity))
+        .expect("the Opponent Swarm");
+    world.spawn((
+        Filament,
+        OwnerSwarm(opponent),
+        Structure::new(StructureKind::Filament),
+        PlannedKind::Filament.footprint_transform(centre.extend(0.0)),
+    ));
+    for index in 0..3 {
+        let offset = Vec2::new((index % 3) as f32 - 1.0, 0.0) * 60.0;
         spawn_defender(world, OPPONENT, centre + offset + Vec2::new(90.0, 60.0));
     }
     objective.contested = true;
     world
         .resource_mut::<Objectives>()
         .set(SwarmId::PLAYER, Some(objective));
+}
+
+/// The Opponent Defenders in the Objective leave, so the odds fall to what
+/// the gathered Muster meets and it sets out.
+fn relieve_the_objective(world: &mut World) {
+    let defenders = world
+        .query::<(Entity, &SwarmMember, &NanobotType, &Transform)>()
+        .iter(world)
+        .filter(|(_, member, kind, transform)| {
+            member.0 == OPPONENT
+                && **kind == NanobotType::Defender
+                && top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(
+                    transform.translation.truncate(),
+                ) == EAST
+        })
+        .map(|(entity, ..)| entity)
+        .collect::<Vec<_>>();
+    for defender in defenders {
+        world.despawn(defender);
+    }
 }
 
 fn spawn_defender(world: &mut World, swarm: SwarmId, position: Vec2) {
@@ -328,7 +370,7 @@ pub fn objective_markers(ctx: &mut TestContext) -> TestFlow {
                             &NanobotType,
                             &SwarmMember,
                             &Transform,
-                            Option<&GarrisonPost>,
+                            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::GarrisonPost>,
                         )>()
                         .iter(world)
                         .filter(|(kind, ..)| **kind == NanobotType::Defender)

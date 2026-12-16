@@ -31,11 +31,11 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GarrisonPost, GatherQuotas,
-        GrowingCells, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
-        Swarm, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
-        pending_cells,
+        DefenderRoles, DefenderRout, DefenderStanding, GatherQuotas, GrowingCells, HaulQuotas,
+        Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
+        pending_cells, reported_wave_ready,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
@@ -1139,7 +1139,7 @@ fn collect_agent_state(
             &NanobotType,
             Option<&Health>,
             &Transform,
-            Has<GarrisonPost>,
+            Has<MusterMember>,
             Has<WaveMember>,
             Has<DefenderRout>,
         ), With<Nanobot>>();
@@ -1148,11 +1148,11 @@ fn collect_agent_state(
             .filter(|(_, kind, health, ..)| {
                 **kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0)
             })
-            .map(|(member, _, _, transform, posted, out, routing)| {
+            .map(|(member, _, _, transform, mustering, out, routing)| {
                 (
                     member.0,
                     DefenderStanding {
-                        posted,
+                        mustering,
                         out,
                         routing,
                         position: transform.translation.truncate(),
@@ -1223,8 +1223,13 @@ fn collect_agent_state(
             roles.count(objective, *standing);
         }
         let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
-        let wave_ready = grid.zip(tuning).map_or(0, |(grid, tuning)| {
-            DefenderTargets::of(grid, held_ground, objective, waves, id, tuning).wave_ready
+        let wave_ready = tuning.map_or(0, |tuning| {
+            reported_wave_ready(
+                objective,
+                waves.and_then(|waves| waves.out(id)),
+                roles.muster,
+                tuning,
+            )
         });
         serde_json::json!({
             "held_cells": held(false),
@@ -1243,7 +1248,7 @@ fn collect_agent_state(
             "muster_cell": objective.map(|objective| [objective.muster.x, objective.muster.y]),
             "defenders": {
                 "garrison": roles.garrison,
-                "reserve": roles.reserve,
+                "muster": roles.muster,
                 "gathered": roles.gathered,
                 "wave": roles.wave,
                 "wave_ready": wave_ready,

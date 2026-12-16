@@ -850,7 +850,7 @@ mod tests {
         player.defenders = DefenderRoles {
             garrison: 8,
             wave: 0,
-            reserve: 5,
+            muster: 5,
             gathered: 3,
         };
         let mut opponent = swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 21));
@@ -860,7 +860,7 @@ mod tests {
         opponent.defenders = DefenderRoles {
             garrison: 4,
             wave: 13,
-            reserve: 11,
+            muster: 11,
             gathered: 7,
         };
         opponent.wave_ready = 9;

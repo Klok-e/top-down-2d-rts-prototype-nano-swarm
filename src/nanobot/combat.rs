@@ -6,8 +6,8 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
 
 use crate::nanobot::{
-    CombatIdentity, CombatIdentityPlugin, DefenderResponse, GarrisonPost, Health, HeldGround,
-    HeldGroundBuff, Nanobot, NanobotType, Objectives, OwnerSwarm, Structure, StructureKind, Swarm,
+    CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround, HeldGroundBuff,
+    MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm, Structure, StructureKind, Swarm,
     SwarmId, SwarmMember, WaveMember, Waves,
     acts_on::{Actor, Hostile, acts_on, is_mustering},
     combat_key, effective_attack, effective_defense, world_to_cell,
@@ -287,7 +287,7 @@ pub fn defender_combat_system(
                 (
                     Has<WaveMember>,
                     Option<&DefenderResponse>,
-                    Has<GarrisonPost>,
+                    Has<MusterMember>,
                 ),
             ),
             With<Nanobot>,

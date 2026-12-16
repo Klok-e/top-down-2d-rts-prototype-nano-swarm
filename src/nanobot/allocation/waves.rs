@@ -1,27 +1,25 @@
-//! Waves: a swarm takes a contested Objective by sending its gathered Reserve
+//! Waves: a swarm takes a contested Objective by sending its gathered Muster
 //! in together.
 //!
-//! While the Objective is contested, the Reserve gathered in the Muster Cell
-//! sets out as a Wave once it reaches `wave_ready_fraction` of the Wave
-//! target, and later groups of the same size join it. A Wave that has set out
-//! is committed: it stays in the Objective until the Objective ends, and it
-//! is broken, which ends the Objective, once fewer than half of the Defenders
-//! that set out in it are alive and not in a Rout. When the swarm comes to
-//! hold the Objective, the Wave members nearest its centre become its
-//! Garrison. Every other member returns to the Muster Cell it set out from
-//! and stays out in the Wave, for every rule, until it arrives.
+//! While the Objective is contested, the Muster gathered in the Muster Cell
+//! sets out as a Wave once it reaches the ready count, and later groups that
+//! reach it join. A Wave that has set out is committed: it stays in the
+//! Objective until the Objective ends, and it is broken, which ends the
+//! Objective, once fewer than half of the Defenders that set out in it are
+//! alive and not in a Rout. When the Objective ends, every member returns to
+//! the Muster Cell it set out from, or the nearest live ground, and stays out
+//! in the Wave, for every rule, until it arrives; the next review posts it.
 
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::{math::FloatOrd, prelude::*};
 
+use super::garrisons::wave_ready;
 use crate::{
     ai::get_world_from_zone,
-    claim::ClaimGrid,
     nanobot::{
-        CombatIdentity, DefenderRout, DefenderStanding, GarrisonPost, Health, HeldGround, Nanobot,
-        NanobotType, Objective, Objectives, SwarmId, SwarmMember, claims::DefendersByCell,
-        combat_key, pending_cells, world_to_cell,
+        DefenderRout, DefenderStanding, Health, HeldGround, MusterMember, Nanobot, NanobotType,
+        Objectives, SwarmId, SwarmMember, claims::DefendersByCell, world_to_cell,
     },
     tuning::{Tuning, elapsed_fixed_ticks},
 };
@@ -96,93 +94,10 @@ impl Waves {
     }
 }
 
-/// The Wave target: `garrison_size` for each of the swarm's pending cells
-/// that another swarm holds, but at least `wave_min` and at most `wave_cap`.
-pub fn wave_target(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId, tuning: &Tuning) -> u32 {
-    let enemy_held = pending_cells(grid, ground, swarm)
-        .into_iter()
-        .filter(|&cell| ground.holder(cell).is_some_and(|holder| holder != swarm))
-        .count() as u32;
-    let combat = &tuning.combat;
-    combat
-        .garrison_size
-        .saturating_mul(enemy_held)
-        .max(combat.wave_min)
-        .min(combat.wave_cap)
-}
-
-/// The gathered count that sets a Wave out for `target`: its
-/// `ready_fraction`, rounded up, and at least one Defender.
-pub fn ready_count(target: u32, ready_fraction: f32) -> u32 {
-    ceil_product(target, ready_fraction).max(1)
-}
-
-/// `count` times `factor`, rounded up as their decimal product would be: a
-/// tuning factor such as 0.6 is not exact in `f32`, so 25 times it lands just
-/// past 15. The factor is read to four decimal places.
-fn ceil_product(count: u32, factor: f32) -> u32 {
-    let decimal = |value: f64| (value * 1e4).round() / 1e4;
-    (f64::from(count) * decimal(f64::from(factor)))
-        .ceil()
-        .max(0.0) as u32
-}
-
-/// What a Wave for a contested Objective asks of the Reserve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WaveNeeds {
-    /// The Reserve target: the Wave target, or the odds if greater, however
-    /// far past `wave_cap`.
-    pub reserve: u32,
-    /// The gathered count that sets a new Wave out: the ready count of the
-    /// Wave target, or the odds if greater.
-    pub ready: u32,
-}
-
-impl WaveNeeds {
-    /// The needs of a Wave with `wave_target`, against the
-    /// `hostile_defenders` it weighs: the odds are `wave_odds` times them,
-    /// rounded up.
-    pub fn of(wave_target: u32, hostile_defenders: u32, tuning: &Tuning) -> Self {
-        let combat = &tuning.combat;
-        let odds = ceil_product(hostile_defenders, combat.wave_odds);
-        Self {
-            reserve: wave_target.max(odds),
-            ready: ready_count(wave_target, combat.wave_ready_fraction).max(odds),
-        }
-    }
-
-    /// The needs of `swarm`'s Wave for `objective`.
-    pub fn for_objective(
-        grid: &ClaimGrid,
-        ground: &HeldGround,
-        swarm: SwarmId,
-        objective: Objective,
-        tuning: &Tuning,
-    ) -> Self {
-        Self::of(
-            wave_target(grid, ground, swarm, tuning),
-            objective.hostile_defenders,
-            tuning,
-        )
-    }
-}
-
 /// A Wave is broken once fewer than half of the Defenders that have set out
 /// in it are alive and not in a Rout.
 pub fn is_broken(set_out: u32, fighting: u32) -> bool {
     fighting.saturating_mul(2) < set_out
-}
-
-/// The `size` members nearest `cell`'s centre, ties by simulation identity.
-fn garrison_from(members: &[(Entity, u64, Vec2)], cell: IVec2, size: usize) -> Vec<Entity> {
-    let centre = get_world_from_zone(cell);
-    let mut ordered = members.to_vec();
-    ordered.sort_by_key(|&(_, key, position)| (FloatOrd(position.distance_squared(centre)), key));
-    ordered
-        .into_iter()
-        .take(size)
-        .map(|(entity, ..)| entity)
-        .collect()
 }
 
 /// Where a member whose Wave has ended returns: the Muster Cell it set out
@@ -240,7 +155,6 @@ pub(super) fn weigh_objectives_system(
 #[derive(Clone, Copy)]
 struct OutDefender {
     entity: Entity,
-    combat_key: u64,
     position: Vec2,
     member: WaveMember,
     routing: bool,
@@ -248,6 +162,8 @@ struct OutDefender {
 
 #[derive(Default)]
 struct SwarmDefenders {
+    /// Defenders in the Muster, gathered or not.
+    muster: u32,
     gathered: Vec<Entity>,
     wave: Vec<OutDefender>,
     returning: Vec<OutDefender>,
@@ -260,7 +176,6 @@ pub(super) fn wave_system(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
-    grid: Res<ClaimGrid>,
     ground: Option<Res<HeldGround>>,
     mut objectives: Option<ResMut<Objectives>>,
     mut waves: ResMut<Waves>,
@@ -271,8 +186,7 @@ pub(super) fn wave_system(
             &NanobotType,
             &SwarmMember,
             Option<&Health>,
-            Option<&CombatIdentity>,
-            Has<GarrisonPost>,
+            Has<MusterMember>,
             Option<&WaveMember>,
             Has<DefenderRout>,
         ),
@@ -286,9 +200,7 @@ pub(super) fn wave_system(
     waves.barred.retain(|_, until| tick < *until);
 
     let mut by_swarm = BTreeMap::<SwarmId, SwarmDefenders>::new();
-    for (entity, transform, kind, member, health, identity, posted, wave_member, routing) in
-        &defenders
-    {
+    for (entity, transform, kind, member, health, mustering, wave_member, routing) in &defenders {
         if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
             continue;
         }
@@ -299,7 +211,6 @@ pub(super) fn wave_system(
             Some(&member) => {
                 let out = OutDefender {
                     entity,
-                    combat_key: combat_key(entity, identity),
                     position,
                     member,
                     routing,
@@ -311,8 +222,9 @@ pub(super) fn wave_system(
                 }
             }
             None => {
+                defenders.muster += u32::from(mustering);
                 let standing = DefenderStanding {
-                    posted,
+                    mustering,
                     out: false,
                     routing,
                     position,
@@ -339,22 +251,6 @@ pub(super) fn wave_system(
 
         if let Some(wave) = waves.out.get(&swarm).copied() {
             let ended = if ground.is_held_by(wave.objective, swarm) {
-                let members = defenders
-                    .wave
-                    .iter()
-                    .map(|out| (out.entity, out.combat_key, out.position))
-                    .collect::<Vec<_>>();
-                let size = tuning.combat.garrison_size as usize;
-                let garrison = garrison_from(&members, wave.objective, size);
-                for &entity in &garrison {
-                    commands
-                        .entity(entity)
-                        .remove::<WaveMember>()
-                        .insert(GarrisonPost {
-                            cell: wave.objective,
-                        });
-                }
-                defenders.wave.retain(|out| !garrison.contains(&out.entity));
                 waves.counts.entry(swarm).or_default().completed += 1;
                 true
             } else {
@@ -406,24 +302,26 @@ pub(super) fn wave_system(
                 && !waves.is_barred(swarm, objective.cell, tick)
                 && !ground.is_held_by(objective.cell, swarm) =>
             {
-                Some(WaveNeeds::for_objective(&grid, ground, swarm, objective, &tuning).ready)
+                Some(wave_ready(
+                    defenders.muster,
+                    objective.hostile_defenders,
+                    &tuning,
+                ))
             }
             None => None,
         });
-        let wave_out = waves.out.contains_key(&swarm);
-        // Returning members stay out in the Wave for every rule.
-        let capped =
-            (defenders.wave.len() + defenders.returning.len()) as u32 >= tuning.combat.wave_cap;
         if let (Some(objective), Some(ready)) = (objective, ready)
             && gathered >= ready
-            && !(wave_out && capped)
         {
             let member = WaveMember {
                 muster: objective.muster,
                 returning_to: None,
             };
             for &entity in &defenders.gathered {
-                commands.entity(entity).insert(member);
+                commands
+                    .entity(entity)
+                    .remove::<MusterMember>()
+                    .insert(member);
             }
             let wave = waves.out.entry(swarm).or_insert(Wave {
                 objective: objective.cell,
@@ -438,7 +336,6 @@ pub(super) fn wave_system(
                 .wave
                 .extend(defenders.gathered.iter().map(|&entity| OutDefender {
                     entity,
-                    combat_key: 0,
                     position: Vec2::ZERO,
                     member,
                     routing: false,
@@ -457,56 +354,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wave_sets_out_at_the_ready_fraction_of_its_target_rounded_up() {
-        assert_eq!(ready_count(12, 0.75), 9);
-        assert_eq!(ready_count(20, 0.75), 15);
-        assert_eq!(ready_count(10, 0.75), 8);
-        assert_eq!(ready_count(12, 0.0), 1, "at least one Defender");
-        assert_eq!(
-            ready_count(50, 0.3),
-            15,
-            "fifteen in decimal, past it in f32"
-        );
-    }
-
-    #[test]
-    fn the_odds_round_up_from_their_decimal_product() {
-        let mut tuning = Tuning::default();
-        tuning.combat.wave_odds = 1.5;
-        let ready = |tuning: &Tuning, hostiles| WaveNeeds::of(1, hostiles, tuning).ready;
-        assert_eq!(ready(&tuning, 3), 5, "4.5 rounds up");
-        tuning.combat.wave_odds = 1.2;
-        assert_eq!(ready(&tuning, 5), 6);
-        tuning.combat.wave_odds = 0.6;
-        assert_eq!(
-            ready(&tuning, 25),
-            15,
-            "exactly fifteen, though f32 makes it more"
-        );
-    }
-
-    #[test]
     fn a_wave_is_broken_below_half_its_defenders_fighting() {
         assert!(!is_broken(8, 4));
         assert!(is_broken(8, 3));
         assert!(!is_broken(9, 5));
         assert!(is_broken(9, 4));
-    }
-
-    #[test]
-    fn the_garrison_is_the_members_nearest_the_centre_ties_by_identity() {
-        let centre = get_world_from_zone(IVec2::ZERO);
-        let member = |id: u64, offset: f32| (Entity::from_bits(id), id, centre + Vec2::X * offset);
-        let members = [
-            member(1, 50.0),
-            member(2, 10.0),
-            member(3, -10.0),
-            member(4, 90.0),
-        ];
-        assert_eq!(
-            garrison_from(&members, IVec2::ZERO, 2),
-            vec![Entity::from_bits(2), Entity::from_bits(3)]
-        );
-        assert_eq!(garrison_from(&members[..1], IVec2::ZERO, 4).len(), 1);
     }
 }

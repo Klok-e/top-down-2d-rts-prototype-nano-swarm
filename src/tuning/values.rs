@@ -181,14 +181,13 @@ tuning_schema! {
         base_defense: f32 = 10.0 => ("Base defense", "", 1.0, 1.0, 0.0, 1_000_000.0);
         garrison_size: u32 = 4 => ("Garrison size", "", 1.0, 1.0, 0.0, 1_000.0);
         garrison_review_ticks: u32 = 300 => ("Garrison review interval", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
-        garrison_floor: u32 = 1 => ("Garrison kept while the Reserve gathers", "", 1.0, 1.0, 0.0, 1_000.0);
-        wave_min: u32 = 12 => ("Smallest Wave target", "", 1.0, 1.0, 0.0, 1_000_000.0);
-        wave_cap: u32 = 48 => ("Largest Wave", "", 1.0, 1.0, 0.0, 1_000_000.0);
+        front_share: f32 = 0.5 => ("Posted Defenders on the Front Cells", "%", 100.0, 5.0, 0.0, 1.0);
+        muster_share_per_claim: f32 = 0.1 => ("Defenders each enemy-held claim calls to the Muster", "%", 100.0, 1.0, 0.0, 1.0);
         wave_ready_fraction: f32 = 0.75 => ("Gathered share that sets a Wave out", "%", 100.0, 5.0, 0.0, 1.0);
         wave_odds: f32 = 2.0 => ("Wave odds over the hostile Defenders a Wave weighs", "×", 1.0, 0.1, 0.0, 100.0);
         objective_retry_ticks: u32 = 3600 => ("Objective retry after a failed Wave", "s", 1.0 / 60.0, 1.0 / 60.0, 0.0, 1_000_000_000.0);
     }
-    => ignore [] => added [garrison_size, garrison_review_ticks, garrison_floor, wave_min, wave_cap, wave_ready_fraction, wave_odds, objective_retry_ticks]
+    => ignore [garrison_floor, wave_min, wave_cap] => added [garrison_size, garrison_review_ticks, front_share, muster_share_per_claim, wave_ready_fraction, wave_odds, objective_retry_ticks]
     held_ground: HeldGroundTuning {
         held_attack_bonus: f32 = 0.5 => ("Held Ground attack bonus", "%", 100.0, 5.0, 0.0, 10.0);
         held_defense_bonus: f32 = 0.5 => ("Held Ground defense bonus", "%", 100.0, 5.0, 0.0, 10.0);

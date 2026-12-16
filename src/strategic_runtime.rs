@@ -18,11 +18,10 @@ use crate::{
     },
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GarrisonPost,
-        GatherQuotas, Health, HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType,
-        Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
-        ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
-        WaveMember, Waves,
+        DefenderRoles, DefenderRout, DefenderStanding, Filament, GatherQuotas, Health, HeldGround,
+        HeldGroundBuff, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm,
+        PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet,
+        Structure, Swarm, SwarmId, SwarmMember, WaveMember, Waves, reported_wave_ready,
     },
     navigation::Obstacle,
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
@@ -265,7 +264,7 @@ fn strategic_claim_system(
             &Health,
             Has<HeldGroundBuff>,
             Has<DefenderRout>,
-            (Has<GarrisonPost>, Has<WaveMember>),
+            (Has<MusterMember>, Has<WaveMember>),
         ),
         With<Nanobot>,
     >,
@@ -333,13 +332,13 @@ fn strategic_claim_system(
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(entity, member, kind, transform, health, buffed, routing, (posted, out))| {
+            |(entity, member, kind, transform, health, buffed, routing, (mustering, out))| {
                 let position = transform.translation.truncate();
                 if *kind == NanobotType::Defender && health.current > 0 {
                     defender_roles.entry(member.0).or_default().count(
                         objective_of(member.0),
                         DefenderStanding {
-                            posted,
+                            mustering,
                             out,
                             routing,
                             position,
@@ -431,15 +430,12 @@ fn strategic_claim_system(
             }),
             objective: objective_of(*id),
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
-            wave_ready: DefenderTargets::of(
-                &grid,
-                ground.as_deref(),
+            wave_ready: reported_wave_ready(
                 objective_of(*id),
-                waves.as_deref(),
-                *id,
+                waves.as_deref().and_then(|waves| waves.out(*id)),
+                defender_roles.get(id).map_or(0, |roles| roles.muster),
                 &tuning,
-            )
-            .wave_ready,
+            ),
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
