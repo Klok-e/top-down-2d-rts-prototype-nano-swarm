@@ -71,6 +71,15 @@
         filament_health: 100,
         wither_ticks: 3600,
     ),
+    growth: (
+        thread_brightness: 0.35,
+        wash_brightness: 0.06,
+        wire_brightness: 0.45,
+        withering_wire_brightness: 0.2,
+        capture_seconds: 10.0,
+        capture_strength: 0.05,
+        wither_strength: 0.8,
+    ),
     maintenance: (
         buffer_ticks: 3600,
         work_ticks: 30,

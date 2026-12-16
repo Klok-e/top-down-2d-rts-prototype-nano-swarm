@@ -1,13 +1,13 @@
-//! Held ground drawn as a living growth: fine threads that spread from the
-//! Filaments over each Held Cell, and ground that pales and draws back while
-//! it is cut off. Drawn for both swarms and every viewer from held ground and
-//! Filaments alone, never from paint.
+//! Held ground drawn as a still growth: fine threads from the Filaments over
+//! each Held Cell, which fill in a newly held cell and pale and draw back
+//! while it is cut off. Drawn for both swarms and every viewer from held
+//! ground and Filaments alone, never from paint. Every strength of the look
+//! is a key of [`GrowthTuning`].
 
 mod field;
 
 pub use field::{
-    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, Member, MemberKind, SPREAD_SECONDS,
-    Trunk,
+    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthPace, Member, MemberKind, Trunk,
 };
 
 use bevy::{
@@ -29,12 +29,14 @@ use crate::{
         Swarm, SwarmId, footprint_cells, swarm_presentation_color,
     },
     scenario::map_bounds,
-    tuning::Tuning,
+    tuning::{GrowthTuning, Tuning},
 };
 
-/// Seconds after which a withering Filament is removed.
-fn wither_seconds(tuning: &Tuning) -> f32 {
-    tuning.filament.wither_ticks as f32 / crate::SIMULATION_HZ as f32
+fn pace(tuning: &Tuning) -> GrowthPace {
+    GrowthPace {
+        capture_seconds: tuning.growth.capture_seconds,
+        wither_seconds: tuning.filament.wither_ticks as f32 / crate::SIMULATION_HZ as f32,
+    }
 }
 
 /// Between the floor and the paint, so paint, structures and Nanobots draw
@@ -106,11 +108,10 @@ fn record_ground_history(
     if !ground.is_changed() && !tuning.is_changed() {
         return;
     }
-    if history.bypass_change_detection().record(
-        ground.cells(),
-        time.elapsed_secs(),
-        wither_seconds(&tuning),
-    ) {
+    if history
+        .bypass_change_detection()
+        .record(ground.cells(), time.elapsed_secs(), pace(&tuning))
+    {
         history.set_changed();
     }
 }
@@ -179,17 +180,36 @@ fn rebuild_growth_field(
     field.update(&history, &members);
 }
 
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct GrowthParams {
     /// Intent Grid cells of `cells`: south-west corner in `xy`, size in `zw`.
     cell_rect: IVec4,
     /// Navigation cells of `nav` and `near`, likewise.
     nav_rect: IVec4,
-    /// Simulation seconds in `x`, and the spread and wither durations in
+    /// Simulation seconds in `x`, and the capture and wither durations in
     /// `z` and `w`.
     clock: Vec4,
     player: Vec4,
     other: Vec4,
+    /// The brightness of threads, wash, live wires and withering wires.
+    brightness: Vec4,
+    /// The strength of the capture change in `x` and of the withering change
+    /// in `y`.
+    change: Vec4,
+}
+
+impl GrowthParams {
+    fn set_look(&mut self, pace: GrowthPace, look: &GrowthTuning) {
+        self.clock.z = pace.capture_seconds;
+        self.clock.w = pace.wither_seconds;
+        self.brightness = Vec4::new(
+            look.thread_brightness,
+            look.wash_brightness,
+            look.wire_brightness,
+            look.withering_wire_brightness,
+        );
+        self.change = Vec4::new(look.capture_strength, look.wither_strength, 0.0, 0.0);
+    }
 }
 
 #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]
@@ -210,9 +230,31 @@ impl GrowthMaterial {
         [&self.cells, &self.nav, &self.near]
     }
 
-    /// Seconds over which the shader draws cut-off ground back.
-    pub fn wither_seconds(&self) -> f32 {
-        self.params.clock.w
+    /// The pace at which the shader fills in and draws back ground.
+    pub fn pace(&self) -> GrowthPace {
+        GrowthPace {
+            capture_seconds: self.params.clock.z,
+            wither_seconds: self.params.clock.w,
+        }
+    }
+
+    /// The look the shader draws.
+    pub fn look(&self) -> GrowthTuning {
+        let GrowthParams {
+            clock,
+            brightness,
+            change,
+            ..
+        } = self.params;
+        GrowthTuning {
+            thread_brightness: brightness.x,
+            wash_brightness: brightness.y,
+            wire_brightness: brightness.z,
+            withering_wire_brightness: brightness.w,
+            capture_seconds: clock.z,
+            capture_strength: change.x,
+            wither_strength: change.y,
+        }
     }
 }
 
@@ -243,21 +285,24 @@ fn rect_param(rect: GridRect) -> IVec4 {
 fn spawn_growth_layer(
     mut commands: Commands,
     field: Res<GrowthField>,
+    tuning: Res<Tuning>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
     mut materials: ResMut<Assets<GrowthMaterial>>,
 ) {
+    let mut params = GrowthParams {
+        cell_rect: rect_param(field.cell_rect),
+        nav_rect: rect_param(field.nav_rect),
+        player: linear(swarm_presentation_color(SwarmId::PLAYER)),
+        other: linear(swarm_presentation_color(SwarmId(1))),
+        ..default()
+    };
+    params.set_look(pace(&tuning), &tuning.growth);
     let material = materials.add(GrowthMaterial {
         cells: buffers.add(ShaderStorageBuffer::from(field.cell_words().to_vec())),
         nav: buffers.add(ShaderStorageBuffer::from(field.nav_words().to_vec())),
         near: buffers.add(ShaderStorageBuffer::from(field.near_words().to_vec())),
-        params: GrowthParams {
-            cell_rect: rect_param(field.cell_rect),
-            nav_rect: rect_param(field.nav_rect),
-            clock: Vec4::new(0.0, 0.0, SPREAD_SECONDS, 0.0),
-            player: linear(swarm_presentation_color(SwarmId::PLAYER)),
-            other: linear(swarm_presentation_color(SwarmId(1))),
-        },
+        params,
     });
     let bounds = map_bounds();
     commands.spawn((
@@ -272,6 +317,7 @@ fn update_growth_material(
     layer: Option<Res<GrowthLayer>>,
     field: Res<GrowthField>,
     history: Res<GroundHistory>,
+    tuning: Res<Tuning>,
     time: Res<Time<Fixed>>,
     mut materials: ResMut<Assets<GrowthMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
@@ -283,15 +329,17 @@ fn update_growth_material(
     let Some(current) = materials.get(&layer.material) else {
         return;
     };
-    let wither = history.wither_seconds();
-    if current.params.clock.x == now && current.params.clock.w == wither && !field.is_changed() {
+    let pace = history.pace();
+    let mut params = current.params;
+    params.clock.x = now;
+    params.set_look(pace, &tuning.growth);
+    if params == current.params && !field.is_changed() {
         return;
     }
     let material = materials
         .get_mut(&layer.material)
         .expect("growth material checked above");
-    material.params.clock.x = now;
-    material.params.clock.w = wither;
+    material.params = params;
     if field.is_changed() {
         for (handle, words) in [
             (&material.cells, field.cell_words()),

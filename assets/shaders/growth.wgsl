@@ -4,10 +4,14 @@
 struct GrowthParams {
     cell_rect: vec4<i32>,
     nav_rect: vec4<i32>,
-    // Simulation seconds in x, the spread and wither durations in z and w.
+    // Simulation seconds in x, the capture and wither durations in z and w.
     clock: vec4<f32>,
     player: vec4<f32>,
     other: vec4<f32>,
+    // Opacity of threads, wash, live wires and withering wires.
+    brightness: vec4<f32>,
+    // Strength of the capture change in x and of the withering change in y.
+    change: vec4<f32>,
 }
 
 @group(2) @binding(0) var<storage, read> cells: array<u32>;
@@ -493,18 +497,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var out = Paint(vec3<f32>(0.0), 0.0);
-    var glow = vec3<f32>(0.0);
+    let thread_brightness = params.brightness.x;
+    let wash_brightness = params.brightness.y;
 
     if holder != 0u {
         let cut_off = (word & CUT_OFF) != 0u;
         let start = f32((word >> 8u) & 255u) / 255.0;
         let age = max(now - since, 0.0);
-        var cover = min(start + age / params.clock.z, 1.0);
+        var cover = min(start + age / max(params.clock.z, 1e-3), 1.0);
         if cut_off {
-            cover = max(start - age / params.clock.w, 0.0);
+            cover = max(start - age / max(params.clock.w, 1e-3), 0.0);
         }
         let growing = f32(!cut_off && cover < 1.0);
-        let wither = select(0.0, 1.0 - cover, cut_off);
+        let wither = select(0.0, 1.0 - cover, cut_off) * params.change.y;
 
         // Distance inside held ground, and to another swarm's ground.
         let local = q - vec2<f32>(c) * CELL;
@@ -558,18 +563,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         let has_trunk = trunks.count > 0u;
 
-        // How far the growth reaches from its trunks: it bulges out while the
-        // cell spreads and draws back while it is cut off.
+        // How far the growth reaches from its trunks: it fills in while the
+        // cell is newly held and draws back while it is cut off.
         var reach = FULL_REACH;
         if growing > 0.0 {
             reach = FULL_REACH * (1.0 - (1.0 - cover) * (1.0 - cover));
         }
         if cut_off {
-            reach = 24.0 + (FULL_REACH - 24.0) * cover;
+            reach = FULL_REACH - (FULL_REACH - 24.0) * wither;
         }
         let meniscus = (vnoise(p / 70.0) - 0.5) * 50.0;
         let front = select(-1e4, reach - d1 + meniscus, has_trunk);
-        let inside = smoothstep(-px, px, front) * smoothstep(-px, px, edge)
+        // Ground that fills in or draws back ends softly, with no line.
+        let soft = max(px, 40.0 * max(growing, f32(cut_off)));
+        let inside = smoothstep(-soft, soft, front) * smoothstep(-px, px, edge)
             * smoothstep(6.0 - px, 6.0 + px, e_enemy);
 
         var base = colour_of(holder);
@@ -596,7 +603,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 th.cover *= smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
             }
 
-            // Depth: the ground darkens under the growth, and a glow in the
+            // Depth: the ground darkens under the growth, and a wash in the
             // swarm's colour lies under the threads, strongest beside the
             // trunks and patchy where the threads clump.
             let near_trunk = exp(-d1 / 170.0);
@@ -608,12 +615,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     * 70.0 * close;
             }
             let inner = smoothstep(-10.0, 90.0, edge - meander);
-            out = over(out, vec3<f32>(0.0), 0.2 * inner * inside);
+            out = over(out, vec3<f32>(0.0), min(2.0 * wash_brightness, 0.3) * inner * inside);
             let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
             // Close up the threads and felt carry the shape: the wash thins,
             // most of it kept beside the trunks.
-            let wash = mix(0.025 + 0.075 * near_trunk, 0.008 + 0.07 * exp(-d1 / 110.0), close);
-            let body = wash * patchiness * inner + th.fine * mix(1.0, 0.45 * inner, close);
+            let wash = mix(0.25 + 0.75 * near_trunk, 0.08 + 0.7 * exp(-d1 / 110.0), close)
+                * wash_brightness;
+            let body = wash * patchiness * inner
+                + th.fine * thread_brightness * mix(1.0, 0.45 * inner, close);
             out = over(out, base * 0.75, body * decay * inside);
             // Felt: short hairs standing out from the trunk, dense beside it;
             // where they are finer than the pixels, their mean density.
@@ -623,46 +632,42 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                     * (1.0 - smoothstep(0.0, 20.0, abs(trunks.own[first].ext)))
                     * (1.0 - smoothstep(50.0, 80.0, d1)) * smoothstep(0.0, 0.3, close)
                     * mix(1.0, smoothstep(30.0, 110.0, front), growing);
-                out = over(out, base * 0.9, felt * decay * inside);
+                out = over(out, base * 0.9, felt * thread_brightness * decay * inside);
             }
-            out = over(out, base * 0.95, th.cover * 0.85 * decay * inside);
+            out = over(out, base * 0.95, th.cover * thread_brightness * decay * inside);
 
-            // The spreading front: a bright rim with a soft membrane behind it.
-            let rim = exp(-max(front, 0.0) / 6.0) * growing;
-            let membrane = exp(-max(front, 0.0) / 55.0) * growing * 0.16;
-            out = over(out, mix(base, vec3<f32>(1.0), 0.3), (rim * 0.75 + membrane) * inside);
-            glow += base * rim * 0.6 * inside;
+            // The front of a cell that fills in: a soft band, no brighter
+            // than the capture change allows.
+            let band = exp(-max(front, 0.0) / 55.0) * growing * params.change.x;
+            out = over(out, base, band * inside);
         }
 
-        // Where two swarms meet: a dark seam with a thin bright edge.
+        // Where two swarms meet: a dark seam with a thin edge in the colour of
+        // the ground, as bright as a live wire.
         if e_enemy < 40.0 {
             let seam = 1.0 - smoothstep(6.0 - px, 6.0 + px, e_enemy);
             out = over(out, vec3<f32>(0.01, 0.012, 0.016), seam * 0.6);
             let edge_line = line_cover(abs(e_enemy - 8.0), 2.2, px) * smoothstep(-px, px, front);
-            out = over(out, mix(base * 1.3, vec3<f32>(1.0), 0.35), edge_line * decay);
+            out = over(out, base, edge_line * decay * params.brightness.z);
         }
     }
 
-    // Trunks: straight along the Filaments, in the swarm's colour while live
-    // and pale while withering, never thinner than a pixel and a half.
+    // Wires: straight along the Filaments and 10 units wide, in the swarm's
+    // colour while live and pale while withering. Thinner than a pixel, a wire
+    // fades rather than widens.
     if trunks.trunk_slot != 0u {
         var tcol = colour_of(trunks.trunk_slot);
         let live = trunks.trunk_live;
         tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
-        let width = max(TRUNK_WIDTH, px * 1.4);
-        let halo = line_cover(trunks.trunk_d, width + 4.0, px);
-        out = over(out, vec3<f32>(0.0), halo * 0.25);
-        let trunk = line_cover(trunks.trunk_d, width, px);
-        out = over(out, tcol, trunk * mix(0.45, 0.9, live));
-        glow += tcol * 0.1 * trunk * live;
+        let opacity = mix(params.brightness.w, params.brightness.z, live);
+        let halo = line_cover(trunks.trunk_d, TRUNK_WIDTH + 4.0, px);
+        out = over(out, vec3<f32>(0.0), halo * 0.3 * opacity);
+        let trunk = line_cover(trunks.trunk_d, TRUNK_WIDTH, px);
+        out = over(out, tcol, trunk * opacity);
     }
 
-    if out.a <= 0.0005 && dot(glow, glow) <= 0.0 {
+    if out.a <= 0.0005 {
         return vec4<f32>(0.0);
     }
-    let a = clamp(out.a + dot(glow, vec3<f32>(0.33)) * 0.3, 0.0, 1.0);
-    if a <= 0.0005 {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>((out.col + glow) / a, a);
+    return vec4<f32>(out.col / out.a, out.a);
 }

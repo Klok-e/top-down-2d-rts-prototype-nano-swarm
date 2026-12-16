@@ -57,9 +57,9 @@ const UNHELD_PAINT: [(SwarmId, IVec2, IntentKind); 5] = [
 
 /// Simulation seconds of each event.
 const LATE_CUT_AT: f32 = 2.0;
-const EARLY_CUT_AT: f32 = 44.0;
+const EARLY_CUT_AT: f32 = 46.0;
 const JOIN_AT: f32 = 50.0;
-const CAPTURE_AT: f32 = 51.5;
+const CAPTURE_AT: f32 = 54.0;
 const STRIP_FRAMES: usize = 4;
 const MAP_CENTRE: Vec2 = Vec2::new(6144.0, 6144.0);
 const STRIP_STEP: f32 = 0.25;

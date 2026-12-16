@@ -1,6 +1,6 @@
-//! The growth is drawn from held ground and Power Network members alone, for
-//! both swarms, on the simulation clock, and its data is rebuilt and uploaded
-//! only when ground or the members change.
+//! The growth is drawn from held ground and Filaments alone, for both swarms,
+//! on the simulation clock, with the look the tuning sets; its data is rebuilt
+//! and uploaded only when ground or the members change.
 
 use bevy::{prelude::*, render::storage::ShaderStorageBuffer};
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -11,7 +11,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         HeldGroundPlugin, MaintenancePlugin, SwarmId, configure_structure_paint, nav_cell_center,
     },
-    tuning::Tuning,
+    tuning::{Tuning, TuningJournal, TuningRevision, TuningStore, set_value},
 };
 
 #[path = "../common/mod.rs"]
@@ -73,15 +73,15 @@ fn growth_material(app: &mut App) -> GrowthMaterial {
         .clone()
 }
 
-/// How much of `cell` the shader covers: the cover the field stores with the
-/// wither time the material gives the shader.
+/// How much of `cell` the shader covers: the cover the field stores at the
+/// pace the material gives the shader.
 fn cover_drawn(app: &mut App, cell: IVec2) -> f32 {
-    let wither_seconds = growth_material(app).wither_seconds();
+    let pace = growth_material(app).pace();
     app.world()
         .resource::<GroundHistory>()
         .cell(cell)
         .expect("held")
-        .cover(now(app), wither_seconds)
+        .cover(now(app), pace)
 }
 
 /// Claim `cells` for `swarm`: Filaments stand only on their swarm's claims.
@@ -170,7 +170,7 @@ fn ground_spreads_from_when_it_is_held_and_withers_from_when_it_is_cut_off() {
         app.update();
     }
     let spread = cover(&app, REACH_CELL);
-    assert!((0.0..1.0).contains(&spread) && spread > 0.2, "{spread}");
+    assert!((0.0..1.0).contains(&spread) && spread > 0.05, "{spread}");
 
     release(&mut app, REACH_CELL);
     app.update();
@@ -266,6 +266,63 @@ fn a_live_change_of_the_wither_time_moves_no_cover() {
     assert!(
         (rejoined - withered).abs() < 0.01,
         "rejoined ground grows back from the cover drawn: {rejoined} after {withered}"
+    );
+}
+
+/// A scratch balance directory for tuning edits, which write the balance file.
+struct BalanceDirectory(std::path::PathBuf);
+
+impl Drop for BalanceDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn every_key_of_the_look_reaches_the_drawn_growth_through_a_live_edit() {
+    let directory = BalanceDirectory(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("growth-tuning-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&directory.0).unwrap();
+    let mut app = layer_app();
+    app.init_resource::<TuningJournal>()
+        .init_resource::<TuningRevision>()
+        .insert_resource(TuningStore::new(directory.0.join("balance.ron")));
+    both_swarms(&mut app);
+    for _ in 0..30 {
+        app.update();
+    }
+    let filling = cover_drawn(&mut app, REACH_CELL);
+    assert!((0.0..1.0).contains(&filling), "{filling}");
+
+    let edits = [
+        ("growth.thread_brightness", 25.0),
+        ("growth.wash_brightness", 3.0),
+        ("growth.wire_brightness", 70.0),
+        ("growth.withering_wire_brightness", 15.0),
+        ("growth.capture_seconds", 20.0),
+        ("growth.capture_strength", 12.0),
+        ("growth.wither_strength", 40.0),
+    ];
+    for (key, value) in edits {
+        set_value(app.world_mut(), key, value).unwrap();
+    }
+    app.update();
+
+    let drawn = Tuning {
+        growth: growth_material(&mut app).look(),
+        ..default()
+    };
+    for (key, value) in edits {
+        let shown = drawn.get(key).unwrap();
+        assert!((shown - value).abs() < 1e-4, "{key}: {shown}");
+    }
+    let refilled = cover_drawn(&mut app, REACH_CELL);
+    assert!(
+        (refilled - filling).abs() < 0.02,
+        "a new capture time carries on from the cover drawn: {refilled} after {filling}"
     );
 }
 

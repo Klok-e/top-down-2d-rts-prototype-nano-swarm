@@ -205,6 +205,18 @@ tuning_schema! {
         wither_ticks: u32 = 3600 => ("Withering before removal", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
     }
     => ignore [root_health, power_station_capacity, power_per_bot, power_shortfall_ticks] => added [filament_health, wither_ticks]
+    // How held ground is drawn. Brightnesses are opacities over the floor.
+    #[serde(default)]
+    growth: GrowthTuning {
+        thread_brightness: f32 = 0.35 => ("Thread brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        wash_brightness: f32 = 0.06 => ("Wash brightness", "%", 100.0, 1.0, 0.0, 1.0);
+        wire_brightness: f32 = 0.45 => ("Live wire brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        withering_wire_brightness: f32 = 0.2 => ("Withering wire brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        capture_seconds: f32 = 10.0 => ("Capture fill-in duration", "s", 1.0, 0.5, 0.1, 600.0);
+        capture_strength: f32 = 0.05 => ("Capture front brightness", "%", 100.0, 1.0, 0.0, 1.0);
+        wither_strength: f32 = 0.8 => ("Withering strength", "%", 100.0, 5.0, 0.0, 1.0);
+    }
+    => ignore [] => added [thread_brightness, wash_brightness, wire_brightness, withering_wire_brightness, capture_seconds, capture_strength, wither_strength]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
