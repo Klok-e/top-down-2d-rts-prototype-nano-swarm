@@ -1446,10 +1446,18 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
         let called = common::spawn_defender_at(&mut app, common::cell_world_center(cell));
         app.world_mut().entity_mut(called).insert(MusterMember);
     }
+    // The opponent's Filament holds the cell north of (1, 0), which makes that
+    // cell a Front Cell, and (0, 0) is another Border Cell.
+    let front = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::X));
+    app.world_mut()
+        .entity_mut(front)
+        .insert(GarrisonPost { cell: IVec2::X });
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["garrison_defenders"], 1);
+    assert_eq!(row["garrison_defenders"], 2);
     assert_eq!(row["muster_defenders"], 2);
+    assert_eq!(row["front_posted_defenders"], 1);
+    assert_eq!(row["border_posted_defenders"], 1);
     assert_eq!(
         row["gathered_defenders"], 0,
         "without a Muster Cell nobody is gathered"

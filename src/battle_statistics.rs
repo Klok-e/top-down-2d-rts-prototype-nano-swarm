@@ -6,13 +6,14 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        Cargo, DefenderRout, DefenderStanding, Filament, GatherQuotas, HaulQuotas, Health,
-        HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm,
-        PlannedStructure, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
-        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
-        pending_cells, world_to_cell,
+        Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
+        Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives,
+        OwnerSwarm, PlannedStructure, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
+        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, border_cells,
+        claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
+    reachability::SwarmReachabilityMap,
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
     session::SessionRules,
     strategic_runtime::{ControllerProfile, ControllerTelemetry},
@@ -261,6 +262,11 @@ pub struct SwarmSample {
     pub garrison_defenders: u64,
     #[serde(default)]
     pub muster_defenders: u64,
+    /// Living Defenders posted to a Front Cell, and to another Border Cell.
+    #[serde(default)]
+    pub front_posted_defenders: u64,
+    #[serde(default)]
+    pub border_posted_defenders: u64,
     #[serde(default)]
     pub gathered_defenders: u64,
     #[serde(default)]
@@ -588,6 +594,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "muster_cell": s.muster_cell,
                 "garrison_defenders": s.garrison_defenders,
                 "muster_defenders": s.muster_defenders,
+                "front_posted_defenders": s.front_posted_defenders,
+                "border_posted_defenders": s.border_posted_defenders,
                 "gathered_defenders": s.gathered_defenders,
                 "wave_defenders": s.wave_defenders,
                 "waves_set_out": s.waves_set_out,
@@ -689,9 +697,13 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Has<MusterMember>,
         Has<WaveMember>,
         Has<DefenderRout>,
+        Option<&GarrisonPost>,
     ), With<Nanobot>>();
+    let mut posts = Vec::<(SwarmId, IVec2)>::new();
     let objectives = world.get_resource::<Objectives>();
-    for (owner, kind, cargo, health, transform, mustering, out, routing) in nanobots.iter(world) {
+    for (owner, kind, cargo, health, transform, mustering, out, routing, post) in
+        nanobots.iter(world)
+    {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -709,6 +721,9 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if !living {
                     continue;
                 }
+                if let Some(post) = post.filter(|_| !out && !mustering) {
+                    posts.push((owner.0, post.cell));
+                }
                 if out {
                     s.wave_defenders += 1;
                 } else if mustering {
@@ -725,6 +740,23 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 s.gathered_defenders += u64::from(
                     standing.is_gathered(objectives.and_then(|objectives| objectives.get(owner.0))),
                 );
+            }
+        }
+    }
+    if let (Some(grid), Some(ground)) = (
+        world.get_resource::<ClaimGrid>(),
+        world.get_resource::<HeldGround>(),
+    ) {
+        let reachability = world.get_resource::<SwarmReachabilityMap>();
+        let mut borders = std::collections::HashMap::new();
+        for (swarm, cell) in posts {
+            let border = borders
+                .entry(swarm)
+                .or_insert_with(|| border_cells(grid, ground, reachability, swarm));
+            let s = swarms.entry(swarm.0).or_default();
+            match border.iter().find(|border| border.cell == cell) {
+                Some(border) if border.front => s.front_posted_defenders += 1,
+                _ => s.border_posted_defenders += 1,
             }
         }
     }

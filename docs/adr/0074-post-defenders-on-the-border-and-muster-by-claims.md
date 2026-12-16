@@ -42,3 +42,22 @@ This replaces in part ADR 0066: the Reserve and its target, the Wave target, `ga
 - **A rally flag.** Rejected: it moves the army by hand, which the game's premise rules out.
 - **Production adding Defenders for an attack.** Rejected: a rich swarm would attack without weakening its border.
 - **Ordering by distance to the middle of live ground instead of by claim age.** Rejected: the claim order serves growth and the Objective alike, and a middle of ground moves with every cell.
+
+## Measured
+
+One headless Standard match to 15 simulated minutes (240 s of wall-clock): swarm 0 is the scenario's player, whom nobody plays, and swarm 1 is the Opponent Swarm, played by the Cutter plan through `--outside-opponent`. Each row is the sample at that minute.
+
+| Minute | Swarm | Held Cells | Defenders | Posted on Front Cells | Posted on other Border Cells | In the Muster | Out in a Wave | Waves set out / broken / completed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 | 0 | 4 | 16 | 0 | 16 | 0 | 0 | 0 / 0 / 0 |
+| 5 | 1 | 20 | 78 | 0 | 76 | 0 | 0 | 0 / 0 / 0 |
+| 10 | 0 | 4 | 16 | 0 | 16 | 0 | 0 | 0 / 0 / 0 |
+| 10 | 1 | 37 | 144 | 0 | 144 | 0 | 0 | 0 / 0 / 0 |
+| 15 | 0 | 3 | 5 | 2 | 1 | 1 | 0 | 0 / 0 / 0 |
+| 15 | 1 | 51 | 200 | 77 | 76 | 3 | 42 | 2 / 0 / 1 |
+
+- **No front before contact.** Neither swarm held ground beside the other's before minute 10, so every posted Defender stood on a Border Cell with no hostile neighbour.
+- **Demand follows the held line.** Swarm 1 asked for `garrison_size` Defenders for each claimed and held cell and had 200 at 50 cells.
+- **Claims called the Muster.** At minute 14.5 swarm 1's claims on swarm 0's cells called its first Wave of 32, which set out against the odds of swarm 0's 16 Defenders; a second group joined it, 42 were out at minute 15 and one Wave had taken its cell.
+- **Counts before the first review.** At minute 15, 2 of swarm 1's 155 non-Muster Defenders had no post yet and are counted with the posted.
+
