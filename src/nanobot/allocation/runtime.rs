@@ -19,7 +19,8 @@ use super::{
     ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
     AllocationRegion, CandidateBounds, CategoryEligibility, CategoryValues, CategoryWeights,
     OpportunityCategory, OpportunityTarget, RegionalLease, RegionalPullBudget,
-    choose_bounded_candidate_from_ordered_regions_with_claims, outward_pull_budgets, pressure_map,
+    choose_bounded_candidate_from_ordered_regions_with_claims, choose_bounded_candidate_in_order,
+    outward_pull_budgets, pressure_map,
 };
 use crate::{
     nanobot::{
@@ -974,7 +975,7 @@ pub fn regional_allocation_acquisition_system(
             selection.work
         } else {
             let mut gather_approaches = BTreeMap::new();
-            let Some(decision) = choose_bounded_candidate_from_ordered_regions_with_claims(
+            let Some(decision) = choose_bounded_candidate_in_order(
                 allocation_candidate(bot),
                 pull,
                 ordered.iter().copied(),
@@ -1034,6 +1035,21 @@ pub fn regional_allocation_acquisition_system(
                         OpportunityTarget::Haul { .. } => None,
                     }?;
                     reachable(region).then_some(claims)
+                },
+                // The order a swarm clicked is the order of work: of the
+                // Filaments a Worker can work on, those of the cell claimed
+                // earliest come first.
+                |work| match work.target {
+                    OpportunityTarget::PlannedBuild {
+                        kind: crate::nanobot::PlannedKind::Filament,
+                        ..
+                    } => Some(
+                        terminal
+                            .grid
+                            .claim_order(bot.swarm, work.cell)
+                            .unwrap_or(u64::MAX),
+                    ),
+                    _ => None,
                 },
             ) else {
                 continue;

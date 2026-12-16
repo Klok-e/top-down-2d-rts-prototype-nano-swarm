@@ -679,3 +679,47 @@ fn finished_construction_does_not_recruit_another_worker_while_access_is_pending
             .is_none()
     );
 }
+
+#[test]
+fn a_worker_takes_the_filaments_of_the_earliest_claimed_cell_first_however_far() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    const FAR: IVec2 = IVec2::new(0, 0);
+    const NEAR: IVec2 = IVec2::new(3, 0);
+    for (claims, first) in [([FAR, NEAR], FAR), ([NEAR, FAR], NEAR)] {
+        let mut app = build_app();
+        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        for cell in claims {
+            app.world_mut().resource_mut::<IntentGrid>().paint(
+                cell,
+                IntentKind::Defend,
+                SwarmId::PLAYER,
+            );
+        }
+        let mut plan_in = |cell| {
+            let plan = common::spawn_planned_structure_of_kind_at_cell(
+                &mut app,
+                cell,
+                PlannedKind::Filament,
+            );
+            app.world_mut().entity_mut(plan).insert(OwnerSwarm(swarm));
+            plan
+        };
+        let (far, near) = (plan_in(FAR), plan_in(NEAR));
+        common::spawn_worker_at(&mut app, common::cell_world_center(NEAR));
+        for _ in 0..40 {
+            app.update();
+        }
+        let active = |plan| {
+            app.world()
+                .get::<PlannedStructure>(plan)
+                .and_then(PlannedStructure::active_worker)
+        };
+        let (taken, other) = if first == FAR {
+            (far, near)
+        } else {
+            (near, far)
+        };
+        assert!(active(taken).is_some(), "claimed in the order {claims:?}");
+        assert!(active(other).is_none(), "claimed in the order {claims:?}");
+    }
+}
