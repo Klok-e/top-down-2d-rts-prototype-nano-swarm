@@ -92,7 +92,7 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
 }
 
 #[test]
-fn defender_demand_is_a_garrison_for_each_held_claim_and_a_reserve_for_the_pending_ones() {
+fn defender_demand_is_a_garrison_for_each_held_claim_and_nothing_for_the_pending_ones() {
     let mut app = common::sim_app_with_held_ground();
     app.add_plugins(PopulationDemandPlugin);
     let mut app = hold_and_claim(app, &[WEST, MIDDLE], &[WEST, MIDDLE, EAST], 1);
@@ -105,8 +105,8 @@ fn defender_demand_is_a_garrison_for_each_held_claim_and_a_reserve_for_the_pendi
     let garrison_size = app.world().resource::<Tuning>().combat.garrison_size;
     assert_eq!(
         defender_demand(&mut app),
-        3 * garrison_size,
-        "two Garrisons owed and a Reserve for the pending cell"
+        2 * garrison_size,
+        "two Garrisons owed and nothing for the pending cell"
     );
 
     app.world_mut()

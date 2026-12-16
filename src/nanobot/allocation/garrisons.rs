@@ -91,7 +91,8 @@ impl DefenderTargets {
         tuning: &Tuning,
     ) -> Self {
         let claimed = claimed_cells(grid, swarm).len() as u32;
-        let held = ground.map_or(0, |ground| {
+        // Without simulated held ground a swarm holds the cells it claims.
+        let held = ground.map_or(claimed, |ground| {
             garrisoned_cells(grid, ground, swarm).len() as u32
         });
         let garrison_size = tuning.combat.garrison_size;
@@ -115,13 +116,11 @@ impl DefenderTargets {
         }
     }
 
-    /// Defender Population Demand: the Garrisons owed, the Reserve target
-    /// and the living Wave members, or the active Threats if they are more.
+    /// Defender Population Demand: the Garrisons owed, or the active Threats
+    /// if they are more. A pending cell asks for none, and nothing is added
+    /// for an attack: Wave members count among the swarm's Defenders.
     pub fn demand(self, threat_count: u32) -> u32 {
-        self.garrisons
-            .saturating_add(self.reserve)
-            .saturating_add(self.wave_members)
-            .max(threat_count)
+        self.garrisons.max(threat_count)
     }
 }
 
@@ -468,8 +467,8 @@ mod tests {
             wave_members,
             wave_ready: 0,
         };
-        assert_eq!(targets(12, 4, 0).demand(0), 16);
-        assert_eq!(targets(12, 12, 9).demand(0), 33, "Wave members on top");
+        assert_eq!(targets(12, 4, 0).demand(0), 12, "no Reserve on top");
+        assert_eq!(targets(12, 12, 9).demand(0), 12, "nor Wave members");
         assert_eq!(targets(0, 0, 0).demand(0), 0);
         assert_eq!(targets(4, 0, 0).demand(9), 9);
     }
@@ -538,12 +537,12 @@ mod tests {
                 tuning
             }),
             DefenderTargets {
-                garrisons: 0,
-                reserve: 28,
+                garrisons: 28,
+                reserve: 0,
                 wave_ready: 0,
                 wave_members: 0,
             },
-            "without held ground every claim is pending"
+            "without simulated held ground every claim is held"
         );
     }
 

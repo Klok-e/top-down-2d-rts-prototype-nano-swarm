@@ -552,7 +552,7 @@ fn the_wave_members_nearest_the_centre_of_a_taken_cell_become_its_garrison() {
 }
 
 #[test]
-fn defender_demand_holds_the_wave_target_while_contested_and_counts_wave_members() {
+fn defender_demand_ignores_a_pending_objective_and_the_wave_members() {
     let Scene { mut app, .. } = one_enemy_cell();
     app.add_plugins(PopulationDemandPlugin);
     let demand = |app: &App| {
@@ -561,31 +561,19 @@ fn defender_demand_holds_the_wave_target_while_contested_and_counts_wave_members
             .desired_for(SwarmId::PLAYER, NanobotType::Defender)
     };
     app.update();
-    // Three Garrisons of four for the claimed and held cells, then the
-    // Reserve target.
-    assert_eq!(
-        demand(&app),
-        12 + 12,
-        "the Wave target, wave_min, exceeds a Garrison for the one pending cell"
-    );
+    // Three Garrisons of four for the claimed and held cells, and nothing for
+    // the pending cell or the attack.
+    assert_eq!(demand(&app), 12, "a pending cell asks for no Defender");
 
     stationary_in(&mut app, MUSTER, 9);
     advance(&mut app, 2);
     assert_eq!(out(&mut app).len(), 9);
-    assert_eq!(
-        demand(&app),
-        12 + 12 + 9,
-        "the Wave's living members count on top"
-    );
+    assert_eq!(demand(&app), 12, "Wave members count among the Defenders");
 
     let Scene { mut app, .. } = scene(&[], &[OBJECTIVE]);
     app.add_plugins(PopulationDemandPlugin);
     app.update();
-    assert_eq!(
-        demand(&app),
-        12 + 4,
-        "a clear Objective asks only for its Garrison"
-    );
+    assert_eq!(demand(&app), 12, "a clear Objective asks for nothing");
 }
 
 #[test]
@@ -1229,7 +1217,7 @@ fn a_wave_waits_for_its_odds_against_the_hostile_defenders_in_the_objective() {
 }
 
 #[test]
-fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_wave_cap() {
+fn hostile_defenders_in_the_objective_add_no_defender_demand() {
     let Scene { mut app, enemy, .. } = one_enemy_cell();
     app.add_plugins(PopulationDemandPlugin);
     tuning(&mut app).combat.wave_min = 4;
@@ -1239,13 +1227,9 @@ fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_w
             .desired_for(SwarmId::PLAYER, NanobotType::Defender)
     };
     app.update();
-    assert_eq!(
-        demand(&app),
-        12 + 4,
-        "the Wave target, with no hostile Defender"
-    );
+    assert_eq!(demand(&app), 12);
     hostiles_in(&mut app, enemy, OBJECTIVE, 4);
-    assert_eq!(demand(&app), 12 + 6, "one and a half times four");
+    assert_eq!(demand(&app), 12, "hostiles in the Objective add no demand");
 
     // The Reserve draws its six from the Garrisons.
     garrisons(&mut app, [4, 4, 4], true);
@@ -1254,11 +1238,7 @@ fn the_reserve_target_and_defender_demand_rise_with_the_hostile_defenders_past_w
     assert_eq!(reserve(&mut app).len(), 6);
 
     hostiles_in(&mut app, enemy, OBJECTIVE, 44);
-    assert_eq!(
-        demand(&app),
-        12 + 72,
-        "one and a half times 48, past wave_cap"
-    );
+    assert_eq!(demand(&app), 12, "nor does a larger host");
 }
 
 #[test]
@@ -1540,7 +1520,7 @@ fn a_wave_weighs_a_hostile_reserve_beside_its_objective() {
 }
 
 #[test]
-fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive() {
+fn the_wave_weighs_hostiles_from_the_tick_they_arrive() {
     let Scene { mut app, enemy, .. } = one_enemy_cell();
     app.add_plugins(PopulationDemandPlugin);
     {
@@ -1554,7 +1534,7 @@ fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive()
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender)
     };
-    assert_eq!(demand(&app), 12 + 6);
+    assert_eq!(demand(&app), 12);
     // Four more arrive just after a review and well before the next.
     for index in 0..4 {
         common::spawn_stationary_defender_at(
@@ -1566,11 +1546,7 @@ fn the_reserve_target_demand_and_wave_weigh_hostiles_from_the_tick_they_arrive()
     stationary_in(&mut app, MUSTER, 6);
     app.update();
     assert_eq!(hostile_defenders(&app), 8);
-    assert_eq!(
-        demand(&app),
-        12 + 12,
-        "the Reserve target is the odds against eight"
-    );
+    assert_eq!(demand(&app), 12, "the Reserve target is gone");
     assert!(out(&mut app).is_empty(), "six, the odds against four, wait");
 }
 

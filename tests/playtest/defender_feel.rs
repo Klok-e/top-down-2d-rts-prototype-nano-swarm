@@ -151,12 +151,13 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     };
     assert_eq!(initial_defenders(app.world_mut(), SwarmId::PLAYER), 3);
     assert_eq!(initial_defenders(app.world_mut(), SwarmId(1)), 3);
+    app.update();
     let garrison_size = app.world().resource::<Tuning>().combat.garrison_size;
     let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        4 * garrison_size,
-        "four starting claims ask for a Garrison each",
+        3 * garrison_size,
+        "the three held starting claims ask for a Garrison each and the pending flank cell for none",
     );
     assert!(
         demand.desired_for(SwarmId(1), NanobotType::Defender) >= garrison_size,

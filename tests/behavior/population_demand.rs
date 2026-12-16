@@ -86,6 +86,7 @@ fn active_threat_count_replaces_the_garrisons_when_larger() {
     common::hold_cells(&mut app, player, &[IVec2::ZERO]);
     common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
     app.update();
+    app.update();
     assert_eq!(
         app.world()
             .resource::<PopulationDemand>()
