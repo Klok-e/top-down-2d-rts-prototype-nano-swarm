@@ -286,8 +286,12 @@ fn with_shipped_build_costs_each_swarm_pays_for_its_first_source_stockpile() {
 }
 
 #[test]
-fn newly_held_ground_redistributes_the_full_unengaged_reserve_without_parking() {
+fn newly_held_ground_draws_posted_defenders_over_its_border_without_parking() {
     let mut app = common::sim_app_with_held_ground();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
     let original_cell = IVec2::ZERO;
     let added_cell = IVec2::X;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
@@ -342,7 +346,7 @@ fn newly_held_ground_redistributes_the_full_unengaged_reserve_without_parking() 
         .count();
     assert_eq!(
         moving_to_added, 1,
-        "a second Held Cell should immediately draw one of three Defenders",
+        "a second Border Cell should draw one of three posted Defenders at the next review",
     );
 
     for _ in 0..180 {
@@ -386,7 +390,7 @@ fn newly_held_ground_redistributes_the_full_unengaged_reserve_without_parking() 
 }
 
 #[test]
-fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm() {
+fn a_pursuit_beyond_the_post_returns_to_the_post_through_reviews_for_each_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::GarrisonPost;
     for (defending_swarm, hostile_swarm) in [
         (SwarmId::PLAYER, SwarmId(11)),
@@ -482,8 +486,8 @@ fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm
         );
         assert_eq!(
             post(&app),
-            Some(current_post),
-            "{defending_swarm:?}: the review during the pursuit moves the post with the claim",
+            Some(original_post),
+            "{defending_swarm:?}: a claim moving between Border Cells leaves the post where it is",
         );
 
         app.world_mut().despawn(target);
@@ -497,7 +501,7 @@ fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm
             returning
                 .get::<DirectMovementComponent>()
                 .map(|movement| world_to_cell(movement.xy)),
-            Some(current_post),
+            Some(original_post),
             "{defending_swarm:?} should return to its post",
         );
         for _ in 0..180 {
@@ -511,7 +515,7 @@ fn a_pursuit_beyond_the_post_returns_to_the_post_the_review_gives_for_each_swarm
                 .translation
                 .truncate(),
         );
-        assert_eq!(returned_cell, current_post);
+        assert_eq!(returned_cell, original_post);
     }
 }
 

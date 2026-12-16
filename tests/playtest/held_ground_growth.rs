@@ -139,10 +139,9 @@ fn garrison(app: &mut App, cell: IVec2) -> usize {
 }
 
 #[test]
-fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
+fn two_claims_beside_the_start_are_each_held_and_posted_on() {
     const WEST: IVec2 = IVec2::new(-1, 0);
     let mut app = sandbox(3600);
-    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
 
     claim(&mut app, EAST);
     claim(&mut app, WEST);
@@ -157,7 +156,7 @@ fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
     );
     let mut full = false;
     for _ in 0..240 * SECONDS {
-        if garrison(&mut app, EAST) == garrison_size && garrison(&mut app, WEST) == garrison_size {
+        if garrison(&mut app, EAST) > 0 && garrison(&mut app, WEST) > 0 {
             full = true;
             break;
         }
@@ -165,7 +164,7 @@ fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
     }
     assert!(
         full,
-        "each claimed cell gets a full Garrison: east {}, west {}",
+        "each held claim is a Border Cell and gets posted Defenders: east {}, west {}",
         garrison(&mut app, EAST),
         garrison(&mut app, WEST)
     );
@@ -180,26 +179,26 @@ fn two_claims_beside_the_start_are_each_held_with_a_garrison() {
             .filter(|(post, _)| post.cell == cell)
             .map(|(_, transform)| world_to_cell(transform.translation.truncate()))
             .collect::<Vec<_>>();
-        assert_eq!(
-            standing,
-            vec![cell; garrison_size],
-            "the Garrison of {cell} stands in it"
+        assert!(!standing.is_empty(), "{cell} keeps its posted Defenders");
+        assert!(
+            standing.iter().all(|stands| *stands == cell),
+            "the Defenders posted on {cell} stand in it: {standing:?}"
         );
     }
 }
 
 #[test]
-fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_a_garrison() {
+fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_two_defenders() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{NanobotType, Waves};
 
     let mut app = sandbox(3600);
-    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size as usize;
     // The opponent's Root stands in FAR_EAST, its Filaments reach into EAST,
-    // and it claims both cells, so its eight Defenders garrison them.
+    // and it claims both cells, so its two Defenders post on them. A Muster
+    // of three, a tenth of the player's Defenders, meets odds of 1.5 to 2.
     let opponent = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         common::cell_world_center(EAST),
-        &[(NanobotType::Defender, 8)],
+        &[(NanobotType::Defender, 2)],
     );
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
     common::claim_cells(&mut app, enemy, [FAR_EAST, EAST]);
@@ -211,17 +210,17 @@ fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_a_garrison() {
         "the opponent holds EAST"
     );
     for _ in 0..30 * SECONDS {
-        if garrison(&mut app, EAST) == garrison_size {
+        if garrison(&mut app, EAST) + garrison(&mut app, FAR_EAST) == 2 {
             break;
         }
         app.update();
     }
     assert_eq!(
-        garrison(&mut app, EAST),
-        garrison_size,
-        "a full Garrison guards EAST"
+        garrison(&mut app, EAST) + garrison(&mut app, FAR_EAST),
+        2,
+        "the opponent's Defenders hold posts on its cells"
     );
-    // The player's Reserve, standing on its start west of the home
+    // The player's Defenders, standing on their start west of the home
     // Production Facility, whose footprint begins at x = 288.
     for index in 0..24 {
         common::spawn_defender_at(

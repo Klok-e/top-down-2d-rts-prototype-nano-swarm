@@ -10,6 +10,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
     scenario::{LayoutSetup, cell_origin, default_rock_geometry},
     terrain::RockFormation,
+    tuning::Tuning,
 };
 
 #[path = "../common/mod.rs"]
@@ -137,6 +138,10 @@ fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
     );
     let cell = IVec2::ZERO;
     assert_eq!(world_to_cell(target), cell);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
     hold(&mut app, SwarmId::PLAYER, cell);
     let defender = common::spawn_defender_at(&mut app, start);
     let hauler = common::spawn_hauler_at(&mut app, target);
@@ -171,12 +176,12 @@ fn a_split_held_cell_defends_only_the_ground_connected_to_its_swarm() {
         reached_held |= world_to_cell(position) == cell;
         assert!(
             position.x <= 174.0,
-            "staging crossed the wall: {position:?}"
+            "the post crossed the wall: {position:?}"
         );
     }
     assert!(
         reached_held,
-        "a Defender should stage on the reachable part of the Held Cell"
+        "a Defender should take its post on the reachable part of the Held Cell"
     );
     assert_eq!(
         app.world().get::<Health>(hauler).unwrap().current,
