@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0075
 ---
 
 # Live ground is a swarm's largest group of cells; no Root and no power

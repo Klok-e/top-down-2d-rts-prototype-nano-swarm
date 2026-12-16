@@ -1,6 +1,7 @@
-//! Completed Filaments hold ground. Each swarm's largest edge-connected group
-//! of claimed Held Cells is live, with ties keeping the incumbent. A Filament
-//! outside its live ground withers. Held Ground is published after the fixed
+//! Completed Filaments hold ground. Each swarm's Filaments that stand in cells
+//! it claims join into networks edge to edge; the network standing in the most
+//! cells is live, with ties keeping the incumbent. A Filament outside the live
+//! network withers. Held Ground is published after the fixed
 //! tick's construction and losses.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -10,7 +11,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use super::PlannedStructure;
 use super::build::StructureKind;
 use super::components::{Swarm, SwarmId};
-use super::filament::{EDGE_NEIGHBOURS, Filament};
+use super::filament::{EDGE_NEIGHBOURS, Filament, footprint_cells, nav_cell_center};
 use super::gather::world_to_cell;
 use super::maintenance::SupportCondition;
 use super::placement::footprint_claim_cells;
@@ -282,8 +283,14 @@ pub(crate) struct GroundInputs<'w, 's> {
     >,
 }
 
+/// The held cells and live Filaments of one fixed tick.
+struct Computed {
+    cells: HashMap<IVec2, HeldCell>,
+    live: HashSet<Entity>,
+}
+
 impl GroundInputs<'_, '_> {
-    fn cells(&self, ground: &HeldGround, removed: &HashSet<Entity>) -> HashMap<IVec2, HeldCell> {
+    fn compute(&self, ground: &HeldGround, removed: &HashSet<Entity>) -> Computed {
         let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
         for (entity, transform, owner, _) in &self.filaments {
             if !removed.contains(&entity)
@@ -306,7 +313,9 @@ impl GroundInputs<'_, '_> {
                 )
             })
             .collect::<HashMap<_, _>>();
-        let mut claimed: HashMap<IVec2, SwarmId> = cells
+        // The cells a swarm both claims and holds: only Filaments standing in
+        // them make its networks.
+        let claimed: HashMap<IVec2, SwarmId> = cells
             .iter()
             .filter(|&(&cell, held)| {
                 self.grid
@@ -322,60 +331,95 @@ impl GroundInputs<'_, '_> {
                 *structures.entry(cell).or_default() += 1;
             }
         }
-        let mut largest = HashMap::<SwarmId, GroundGroup>::new();
-        // Consume each claimed Held Cell once. The ranking is independent of
-        // map order, including when the incumbent splits.
-        for (&seed, held) in &cells {
-            let Some(swarm) = claimed.remove(&seed) else {
+
+        // Filaments by the navigation cell they stand in: two are joined when
+        // their navigation cells share an edge.
+        let mut wires = HashMap::<(SwarmId, IVec2), (Entity, bool)>::new();
+        for (entity, transform, owner, condition) in &self.filaments {
+            let Ok(&swarm) = self.swarms.get(owner.0) else {
                 continue;
             };
-            let mut group = GroundGroup {
-                cells: vec![seed],
-                lowest: (seed.y, seed.x),
-                ..default()
-            };
-            let mut next = 0;
-            while let Some(&cell) = group.cells.get(next) {
-                next += 1;
-                group.incumbent |= ground.is_live_ground(cell, held.holder);
-                group.structures += structures.get(&cell).copied().unwrap_or(0);
-                group.lowest = group.lowest.min((cell.y, cell.x));
+            if !removed.contains(&entity) && claimed.get(&cell_of(transform)) == Some(&swarm) {
+                let nav = footprint_cells(transform)
+                    .next()
+                    .expect("a Filament has a cell");
+                wires.insert((swarm, nav), (entity, condition.is_operational()));
+            }
+        }
+        let mut seeds = wires.keys().copied().collect::<Vec<_>>();
+        seeds.sort_unstable_by_key(|&(swarm, nav)| (swarm, nav.y, nav.x));
+        let mut unvisited = wires.keys().copied().collect::<HashSet<_>>();
+        let mut largest = HashMap::<SwarmId, Network>::new();
+        for seed in seeds {
+            if !unvisited.remove(&seed) {
+                continue;
+            }
+            let swarm = seed.0;
+            let mut network = Network::default();
+            let mut queue = vec![seed.1];
+            while let Some(nav) = queue.pop() {
+                let (entity, operational) = wires[&(swarm, nav)];
+                let cell = world_to_cell(nav_cell_center(nav));
+                network.wires.push((entity, operational, cell));
+                network.incumbent |= ground.live.contains(&entity);
                 for step in EDGE_NEIGHBOURS {
-                    let neighbour = cell + step;
-                    if claimed.get(&neighbour) == Some(&swarm) {
-                        claimed.remove(&neighbour);
-                        group.cells.push(neighbour);
+                    if unvisited.remove(&(swarm, nav + step)) {
+                        queue.push(nav + step);
                     }
                 }
             }
+            let stands = network
+                .wires
+                .iter()
+                .map(|&(.., cell)| cell)
+                .collect::<HashSet<_>>();
+            network.structures = stands
+                .iter()
+                .map(|cell| structures.get(cell).copied().unwrap_or(0))
+                .sum();
+            network.lowest = stands
+                .iter()
+                .map(|cell| (cell.y, cell.x))
+                .min()
+                .expect("a network has a Filament");
+            network.size = stands.len();
             if largest
                 .get(&swarm)
-                .is_none_or(|other| group.rank() > other.rank())
+                .is_none_or(|other| network.rank() > other.rank())
             {
-                largest.insert(swarm, group);
+                largest.insert(swarm, network);
             }
         }
-        for group in largest.values() {
-            for cell in &group.cells {
-                cells.get_mut(cell).expect("a live cell is held").cut_off = false;
+        let mut live = HashSet::new();
+        for network in largest.values() {
+            for &(entity, operational, cell) in &network.wires {
+                if operational {
+                    live.insert(entity);
+                    cells.get_mut(&cell).expect("a wire's cell is held").cut_off = false;
+                }
             }
         }
-        cells
+        Computed { cells, live }
     }
 }
 
+/// A swarm's Filaments joined edge to edge.
 #[derive(Default)]
-struct GroundGroup {
-    cells: Vec<IVec2>,
+struct Network {
+    /// Each Filament, whether it is operational, and the Claim Grid cell it
+    /// stands in.
+    wires: Vec<(Entity, bool, IVec2)>,
+    /// The number of Claim Grid cells its Filaments stand in.
+    size: usize,
     incumbent: bool,
     structures: usize,
     lowest: (i32, i32),
 }
 
-impl GroundGroup {
+impl Network {
     fn rank(&self) -> impl Ord {
         (
-            self.cells.len(),
+            self.size,
             self.incumbent,
             self.structures,
             std::cmp::Reverse(self.lowest),
@@ -387,26 +431,12 @@ fn cell_of(transform: &Transform) -> IVec2 {
     world_to_cell(transform.translation.truncate())
 }
 
-fn filament_is_live(
-    cells: &HashMap<IVec2, HeldCell>,
-    transform: &Transform,
-    swarm: SwarmId,
-    condition: &SupportCondition,
-) -> bool {
-    condition.is_operational()
-        && cells.get(&cell_of(transform))
-            == Some(&HeldCell {
-                holder: swarm,
-                cut_off: false,
-            })
-}
-
 /// Refresh Maintenance's view after claim edits, without counting a second tick.
 pub(crate) fn refresh_withering_system(ground: Res<HeldGround>, mut inputs: GroundInputs) {
-    let cells = inputs.cells(&ground, &HashSet::new());
-    for (_, transform, owner, mut condition) in &mut inputs.filaments {
-        if let Ok(&swarm) = inputs.swarms.get(owner.0) {
-            let withering = !filament_is_live(&cells, transform, swarm, &condition);
+    let computed = inputs.compute(&ground, &HashSet::new());
+    for (entity, _, owner, mut condition) in &mut inputs.filaments {
+        if inputs.swarms.get(owner.0).is_ok() {
+            let withering = !computed.live.contains(&entity);
             if condition.withering != withering {
                 condition.withering = withering;
             }
@@ -421,16 +451,16 @@ pub(crate) fn held_ground_system(
     mut inputs: GroundInputs,
 ) {
     let mut removed = HashSet::new();
-    let mut next_cells = inputs.cells(&ground, &removed);
+    let mut next = inputs.compute(&ground, &removed);
     // Expiration can uncover a new largest group. Recompute only when a
     // Filament disappears, and advance the counters once, after the result.
     loop {
         let before = removed.len();
-        for (entity, transform, owner, condition) in &inputs.filaments {
-            let Ok(&swarm) = inputs.swarms.get(owner.0) else {
+        for (entity, _, owner, _) in &inputs.filaments {
+            if inputs.swarms.get(owner.0).is_err() {
                 continue;
-            };
-            if !filament_is_live(&next_cells, transform, swarm, condition)
+            }
+            if !next.live.contains(&entity)
                 && ground.withering.get(&entity).map_or(1, |ticks| ticks + 1)
                     >= tuning.filament.wither_ticks
                 && removed.insert(entity)
@@ -441,7 +471,7 @@ pub(crate) fn held_ground_system(
         if removed.len() == before {
             break;
         }
-        next_cells = inputs.cells(&ground, &removed);
+        next = inputs.compute(&ground, &removed);
     }
     let HeldGround {
         cells,
@@ -450,14 +480,11 @@ pub(crate) fn held_ground_system(
     } = ground.bypass_change_detection();
     let mut next_live = HashSet::with_capacity(live.len());
     let mut next_withering = HashMap::with_capacity(withering.len());
-    for (entity, transform, owner, mut condition) in &mut inputs.filaments {
-        let Ok(&swarm) = inputs.swarms.get(owner.0) else {
-            continue;
-        };
-        if removed.contains(&entity) {
+    for (entity, _, owner, mut condition) in &mut inputs.filaments {
+        if inputs.swarms.get(owner.0).is_err() || removed.contains(&entity) {
             continue;
         }
-        let is_live = filament_is_live(&next_cells, transform, swarm, &condition);
+        let is_live = next.live.contains(&entity);
         if condition.withering == is_live {
             condition.withering = !is_live;
         }
@@ -468,8 +495,8 @@ pub(crate) fn held_ground_system(
         }
     }
     *withering = next_withering;
-    if *cells != next_cells || *live != next_live {
-        *cells = next_cells;
+    if *cells != next.cells || *live != next_live {
+        *cells = next.cells;
         *live = next_live;
         ground.set_changed();
     }

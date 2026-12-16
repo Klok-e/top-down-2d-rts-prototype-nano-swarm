@@ -9,6 +9,11 @@
 //! - the Objective is kept while it is a candidate, or chosen among the
 //!   swarm's contested candidates; every candidate no other swarm holds is a
 //!   growing cell;
+//! - **Rejoin:** every group of its built Filaments that is not joined to its
+//!   live wire, and stands in a cell of live ground or beside one, gets the
+//!   cheapest path of Filaments to live wire, with new Filaments only in
+//!   claimed cells it holds. Rejoin plans come before Grow plans, and Workers
+//!   take them before other planned Filaments;
 //! - **Grow:** into each growing cell, oldest claim first, the swarm plans
 //!   the path from its live Filaments to the cell's growth point,
 //!   or failing that the reachable navigation cell in it nearest that point,
@@ -276,7 +281,6 @@ fn explore(
 
 /// Cheapest path of Filament cells from beside `start` to a cell beside any
 /// of `goal_cells`.
-#[cfg(test)]
 fn line_path(
     map: &CellMap,
     rule: &PathRule,
@@ -407,6 +411,44 @@ fn reached_cells(map: &CellMap, start: &[IVec2]) -> HashSet<IVec2> {
         }
     }
     reached
+}
+
+/// The groups of built wire that no live wire reaches, each as its navigation
+/// cells with its planned wire, and the navigation cells of the wire that is
+/// live or planned to be joined to it. `own_lines` is all built and planned
+/// wire, `built` the built part, `live` the live part.
+fn unjoined_groups(
+    own_lines: &HashSet<IVec2>,
+    built: &HashSet<IVec2>,
+    live: &HashSet<IVec2>,
+) -> (Vec<Vec<IVec2>>, HashSet<IVec2>) {
+    let mut sorted = own_lines.iter().copied().collect::<Vec<_>>();
+    sorted.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    let mut seen = HashSet::new();
+    let mut groups = Vec::new();
+    let mut joined = HashSet::new();
+    for seed in sorted {
+        if !seen.insert(seed) {
+            continue;
+        }
+        let mut group = vec![seed];
+        let mut next = 0;
+        while let Some(&cell) = group.get(next) {
+            next += 1;
+            for step in EDGE_NEIGHBOURS {
+                let neighbour = cell + step;
+                if own_lines.contains(&neighbour) && seen.insert(neighbour) {
+                    group.push(neighbour);
+                }
+            }
+        }
+        if group.iter().any(|cell| live.contains(cell)) {
+            joined.extend(group);
+        } else if group.iter().any(|cell| built.contains(cell)) {
+            groups.push(group);
+        }
+    }
+    (groups, joined)
 }
 
 /// Pending cells beside `live_ground` that the Grow rule could reach from
@@ -646,6 +688,42 @@ pub fn filament_planning_system(
             growing_cells.set(swarm, growing.clone());
         }
 
+        // Rejoin: wire cut off from the live network that stands in or beside
+        // live ground is joined to it.
+        let built_cells = lines
+            .iter()
+            .filter(|line| line.built)
+            .flat_map(|line| line.cells.iter().copied())
+            .collect::<HashSet<_>>();
+        let live_cells = live_start.iter().copied().collect::<HashSet<_>>();
+        let (groups, mut joined) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        for group in groups {
+            let near_live_ground =
+                group
+                    .iter()
+                    .filter(|cell| built_cells.contains(cell))
+                    .any(|&cell| {
+                        let claim = stands_in(cell);
+                        live_ground(claim)
+                            || EDGE_NEIGHBOURS
+                                .iter()
+                                .any(|step| live_ground(claim + *step))
+                    });
+            if !near_live_ground {
+                continue;
+            }
+            let Some(path) = line_path(&map, &held_rule, &group, &joined) else {
+                continue;
+            };
+            joined.extend(group);
+            for cell in path {
+                joined.insert(cell);
+                if map.plan_line(cell) {
+                    spawn_line_plan(&mut commands, owner, cell, true, &tuning);
+                }
+            }
+        }
+
         if !growing.is_empty() {
             let growing_set = growing.iter().copied().collect::<HashSet<_>>();
             let grow = |cell| {
@@ -678,7 +756,7 @@ pub fn filament_planning_system(
                 for line in explored.as_ref().unwrap().path_to(target) {
                     reached.insert(stands_in(line));
                     if map.plan_line(line) {
-                        spawn_line_plan(&mut commands, owner, line, &tuning);
+                        spawn_line_plan(&mut commands, owner, line, false, &tuning);
                     }
                 }
             }
@@ -688,15 +766,22 @@ pub fn filament_planning_system(
     }
 }
 
-fn spawn_line_plan(commands: &mut Commands, owner: Entity, cell: IVec2, tuning: &Tuning) {
+fn spawn_line_plan(
+    commands: &mut Commands,
+    owner: Entity,
+    cell: IVec2,
+    rejoin: bool,
+    tuning: &Tuning,
+) {
     let transform =
         PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z));
+    let plan = PlannedStructure::with_tuning(
+        PlannedKind::Filament,
+        world_to_cell(nav_cell_center(cell)),
+        tuning,
+    );
     commands.spawn((
-        PlannedStructure::with_tuning(
-            PlannedKind::Filament,
-            world_to_cell(nav_cell_center(cell)),
-            tuning,
-        ),
+        if rejoin { plan.for_rejoin() } else { plan },
         OwnerSwarm(owner),
         transform,
         Visibility::default(),

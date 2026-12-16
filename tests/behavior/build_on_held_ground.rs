@@ -87,7 +87,7 @@ impl Fixture {
         fixture
     }
 
-    /// Split `GROUND` from the swarm's larger group of claims: it is still held
+    /// Split `GROUND` from the swarm's larger network of wire: it is still held
     /// and claimed, but cut off.
     fn cut_off(&mut self) {
         let west = [IVec2::NEG_X, IVec2::new(-2, 0)];
@@ -98,8 +98,9 @@ impl Fixture {
             Vec2::new(-512.0, 256.0),
             Vec2::new(512.0, 256.0),
         );
-        for nav in [IVec2::new(-3, 1), IVec2::new(-10, 1)] {
-            common::spawn_filament(&mut self.app, self.swarm, nav_cell_center(nav));
+        // One wire across both western cells, so its network is the larger.
+        for x in -10..=-3 {
+            common::spawn_filament(&mut self.app, self.swarm, nav_cell_center(IVec2::new(x, 1)));
         }
         self.app
             .world_mut()
@@ -132,11 +133,12 @@ impl Fixture {
     /// the one that holds it.
     fn hold_east(&mut self) -> Entity {
         self.claim([EAST]);
-        let tail = common::spawn_filament(
-            &mut self.app,
-            self.swarm,
-            nav_cell_center(IVec2::new(14, 1)),
-        );
+        let tail = (8..=14)
+            .map(|x| {
+                common::spawn_filament(&mut self.app, self.swarm, nav_cell_center(IVec2::new(x, 1)))
+            })
+            .last()
+            .expect("the wire has pieces");
         self.app.update();
         assert!(self.held(EAST, false), "the cell east is live ground");
         tail

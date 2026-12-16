@@ -1,4 +1,4 @@
-//! Held Cells, largest groups, and withering.
+//! Held Cells, wire networks, Rejoin, and withering.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -13,6 +13,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 #[path = "../common/mod.rs"]
 mod common;
+
+use common::HeldCellsFixture;
 
 const OPPONENT: SwarmId = SwarmId(1);
 /// The player's first Filament stands on navigation cell (5, 1) in claim cell (0, 0);
@@ -29,75 +31,181 @@ const HOME: IVec2 = IVec2::ZERO;
 const SHARED: IVec2 = IVec2::X;
 const OPPONENT_HOME: IVec2 = IVec2::ONE;
 
-fn hold_with_one_filament_each(app: &mut App, swarm: Entity, cells: &[IVec2]) -> Vec<Entity> {
+/// Claim `cells` for the player and lay its wire through them: the first cell
+/// holds the wire's start, and each later cell shares an edge with an earlier
+/// one.
+fn hold(app: &mut App, swarm: Entity, cells: &[IVec2]) -> HeldCellsFixture {
     claim(app, SwarmId::PLAYER, cells.iter().copied());
-    cells
-        .iter()
-        .map(|&cell| common::spawn_filament(app, swarm, common::cell_world_center(cell)))
-        .collect()
+    common::hold_cells(app, swarm, cells)
+}
+
+fn settle(app: &mut App) {
+    for _ in 0..12 {
+        app.update();
+    }
+}
+
+/// The player's planned Filaments, replaced by completed ones.
+fn build_plans(app: &mut App, owner: Entity) -> usize {
+    let world = app.world_mut();
+    let plans = world
+        .query_filtered::<(Entity, &Transform), With<PlannedStructure>>()
+        .iter(world)
+        .map(|(entity, transform)| (entity, transform.translation.truncate()))
+        .collect::<Vec<_>>();
+    for &(plan, position) in &plans {
+        app.world_mut().despawn(plan);
+        common::spawn_filament(app, owner, position);
+    }
+    plans.len()
 }
 
 #[test]
-fn a_corner_stays_live_when_its_wire_is_cut_but_the_cells_still_touch() {
+fn a_corner_whose_wire_is_cut_is_cut_off_until_a_rejoin_through_the_next_cell_is_built() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    claim(
-        &mut app,
-        SwarmId::PLAYER,
-        [HOME, SHARED, IVec2::Y, IVec2::ONE],
-    );
-    let mut square = common::hold_cells(&mut app, swarm, &[HOME, SHARED, IVec2::Y, IVec2::ONE]);
+    let mut square = hold(&mut app, swarm, &[HOME, SHARED, IVec2::Y, IVec2::ONE]);
     app.update();
     assert_eq!(held(&app, IVec2::ONE), holding(SwarmId::PLAYER, false));
 
     // The fixture's wire to the far corner runs through SHARED.
     square.release(&mut app, SHARED);
     app.update();
+    assert_eq!(
+        held(&app, IVec2::ONE),
+        holding(SwarmId::PLAYER, true),
+        "the cells still touch, but the wire does not"
+    );
+    assert_eq!(held(&app, IVec2::Y), holding(SwarmId::PLAYER, false));
+
+    settle(&mut app);
+    let plans = build_plans(&mut app, swarm);
+    assert!(plans > 0, "a path through the neighbouring cell is planned");
+    settle(&mut app);
     assert_eq!(held(&app, IVec2::ONE), holding(SwarmId::PLAYER, false));
 }
 
 #[test]
-fn the_largest_group_stays_live_on_a_tie_and_switches_when_overtaken() {
+fn wire_destroyed_inside_a_held_cell_is_planned_again_and_the_ground_beyond_is_cut_off_meanwhile() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let bridge = IVec2::new(0, 1);
-    let west: Vec<_> = (-5..0)
-        .flat_map(|x| (0..3).map(move |y| IVec2::new(x, y)))
-        .collect();
-    let east: Vec<_> = (1..6)
-        .flat_map(|x| (0..3).map(move |y| IVec2::new(x, y)))
-        .filter(|&cell| cell != IVec2::new(5, 2))
-        .collect();
-    let west_lines = hold_with_one_filament_each(&mut app, swarm, &west);
-    hold_with_one_filament_each(&mut app, swarm, &east);
-    let bridge_line = hold_with_one_filament_each(&mut app, swarm, &[bridge])[0];
+    let east = IVec2::new(2, 0);
+    let mut row = hold(&mut app, swarm, &[HOME, SHARED, east]);
     app.update();
-    app.world_mut().despawn(bridge_line);
+    // Two pieces of SHARED's wire are destroyed; the cell keeps the rest.
+    let pieces = row.filaments[&SHARED].clone();
+    assert!(pieces.len() >= 3);
+    app.world_mut().despawn(pieces[pieces.len() / 2]);
     app.update();
-    assert_eq!(held(&app, west[2]), holding(SwarmId::PLAYER, false));
-    assert_eq!(held(&app, east[0]), holding(SwarmId::PLAYER, true));
-    app.world_mut().despawn(west_lines[0]);
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+    assert_eq!(
+        held(&app, east),
+        holding(SwarmId::PLAYER, true),
+        "the ground beyond the break is cut off"
+    );
+    settle(&mut app);
+    let planned = app
+        .world_mut()
+        .query_filtered::<(), With<PlannedStructure>>()
+        .iter(app.world())
+        .count();
+    assert_eq!(planned, 1, "the destroyed piece is planned again");
+    build_plans(&mut app, swarm);
+    settle(&mut app);
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, false));
+    row.release(&mut app, east);
+}
+
+#[test]
+fn a_built_stretch_beyond_an_unbuilt_one_is_cut_off_and_turns_live_when_the_pieces_between_are_built()
+ {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let east = IVec2::new(2, 0);
+    claim(&mut app, SwarmId::PLAYER, [HOME, SHARED, east]);
+    // Built wire along a row of navigation cells across two cells, a gap of
+    // planned wire, and built wire beyond it in the third cell.
+    let nav_row = |x| nav_cell_center(IVec2::new(x, 2));
+    for x in 1..=10 {
+        common::spawn_filament(&mut app, swarm, nav_row(x));
+    }
+    let far = (15..=17)
+        .map(|x| common::spawn_filament(&mut app, swarm, nav_row(x)))
+        .collect::<Vec<_>>();
+    let gap = (11..=14)
+        .map(|x| {
+            app.world_mut()
+                .spawn((
+                    PlannedStructure::new(PlannedKind::Filament, HOME),
+                    OwnerSwarm(swarm),
+                    PlannedKind::Filament.footprint_transform(nav_row(x).extend(0.0)),
+                ))
+                .id()
+        })
+        .collect::<Vec<_>>();
     app.update();
-    assert_eq!(held(&app, west[2]), holding(SwarmId::PLAYER, false));
-    app.world_mut().despawn(west_lines[1]);
+    assert!(
+        far.iter().all(|&piece| !live(&app, piece)),
+        "wire beyond the unbuilt stretch is not connected"
+    );
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, true));
+    assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
+
+    for (x, plan) in (11..=14).zip(gap) {
+        app.world_mut().despawn(plan);
+        common::spawn_filament(&mut app, swarm, nav_row(x));
+    }
     app.update();
-    assert_eq!(held(&app, east[0]), holding(SwarmId::PLAYER, false));
-    assert_eq!(held(&app, west[2]), holding(SwarmId::PLAYER, true));
-    assert!(!live(&app, west_lines[2]));
+    assert!(far.iter().all(|&piece| live(&app, piece)));
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, false));
+}
+
+#[test]
+fn the_network_standing_in_most_cells_is_live_a_tie_keeps_the_incumbent_and_a_larger_one_overtakes_it()
+ {
+    let mut app = ground_app();
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let (west, bridge, east) = (IVec2::new(-2, 0), IVec2::ZERO, IVec2::new(2, 0));
+    let mut row = hold(
+        &mut app,
+        swarm,
+        &[bridge, IVec2::NEG_X, west, IVec2::X, east],
+    );
+    app.update();
+    row.release(&mut app, bridge);
+    app.update();
+    // An exact tie of two cells each: both parts were live, nothing else
+    // separates them, so the lowest column stays.
+    assert_eq!(held(&app, west), holding(SwarmId::PLAYER, false));
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, true));
+
+    // The cut-off side grows to three cells and overtakes the incumbent.
+    claim(&mut app, SwarmId::PLAYER, [IVec2::new(3, 0)]);
+    row.extend(&mut app, east, IVec2::new(3, 0));
+    app.update();
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, false));
+    assert_eq!(held(&app, west), holding(SwarmId::PLAYER, true));
+
+    // The old side grows to three: a tie, which the incumbent keeps.
+    claim(&mut app, SwarmId::PLAYER, [IVec2::new(-3, 0)]);
+    row.extend(&mut app, west, IVec2::new(-3, 0));
+    app.update();
+    assert_eq!(held(&app, east), holding(SwarmId::PLAYER, false));
+    assert_eq!(held(&app, west), holding(SwarmId::PLAYER, true));
 }
 
 #[test]
 fn an_equal_split_keeps_the_part_with_more_completed_structures() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let lines = hold_with_one_filament_each(&mut app, swarm, &[IVec2::NEG_X, HOME, SHARED]);
+    let mut row = hold(&mut app, swarm, &[HOME, IVec2::NEG_X, SHARED]);
     app.world_mut().spawn((
         OwnerSwarm(swarm),
         Transform::from_translation(common::cell_world_center(SHARED).extend(0.0)),
         Structure::new(StructureKind::Basic),
     ));
     app.update();
-    app.world_mut().despawn(lines[1]);
+    row.release(&mut app, HOME);
     app.update();
     assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, false));
     assert_eq!(held(&app, IVec2::NEG_X), holding(SwarmId::PLAYER, true));
@@ -109,9 +217,9 @@ fn an_equal_split_keeps_the_part_with_more_completed_structures() {
 fn live_half_after_an_equal_split(bridge: IVec2, first: IVec2, second: IVec2) -> IVec2 {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let lines = hold_with_one_filament_each(&mut app, swarm, &[first, bridge, second]);
+    let mut row = hold(&mut app, swarm, &[bridge, first, second]);
     app.update();
-    app.world_mut().despawn(lines[1]);
+    row.release(&mut app, bridge);
     app.update();
     let live = [first, second]
         .into_iter()
@@ -143,27 +251,42 @@ fn an_equal_split_keeps_the_part_holding_the_lowest_row_then_the_lowest_column()
 }
 
 #[test]
-fn cells_touching_only_at_a_corner_are_separate_groups() {
+fn wires_that_touch_only_at_a_corner_are_separate_networks() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    hold_with_one_filament_each(&mut app, swarm, &[IVec2::ONE, HOME]);
+    claim(&mut app, SwarmId::PLAYER, [HOME]);
+    let a = [(2, 2), (3, 2), (4, 2)].map(|(x, y)| filament(&mut app, swarm, IVec2::new(x, y)));
+    let b = filament(&mut app, swarm, IVec2::new(5, 3));
     app.update();
-    assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
-    assert_eq!(held(&app, IVec2::ONE), holding(SwarmId::PLAYER, true));
+    assert!(a.iter().all(|&piece| live(&app, piece)));
+    assert!(!live(&app, b), "a diagonal neighbour does not join");
+    let joined = filament(&mut app, swarm, IVec2::new(5, 2));
+    app.update();
+    assert!(
+        live(&app, b) && live(&app, joined),
+        "an edge neighbour does"
+    );
 }
 
 #[test]
-fn releasing_a_bridge_cuts_off_its_cell_and_the_smaller_group_at_once() {
+fn releasing_a_claim_cuts_off_the_wire_beyond_it_and_its_own_wire_joins_nothing() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let east = IVec2::new(2, 0);
-    hold_with_one_filament_each(&mut app, swarm, &[IVec2::NEG_X, HOME, SHARED, east]);
+    let row = hold(&mut app, swarm, &[HOME, IVec2::NEG_X, SHARED, east]);
     app.update();
     erase_claim(&mut app, SwarmId::PLAYER, SHARED);
     app.update();
     assert_eq!(held(&app, HOME), holding(SwarmId::PLAYER, false));
     assert_eq!(held(&app, SHARED), holding(SwarmId::PLAYER, true));
     assert_eq!(held(&app, east), holding(SwarmId::PLAYER, true));
+    assert!(
+        row.filaments[&SHARED]
+            .iter()
+            .all(|&piece| !live(&app, piece)),
+        "wire in an unclaimed cell joins nothing"
+    );
+    assert!(row.filaments[&east].iter().all(|&piece| !live(&app, piece)));
 }
 
 #[test]
@@ -171,8 +294,8 @@ fn touching_live_ground_again_resets_withering() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let east = IVec2::new(2, 0);
-    let cells = [IVec2::NEG_X, HOME, SHARED, east];
-    let lines = hold_with_one_filament_each(&mut app, swarm, &cells);
+    let row = hold(&mut app, swarm, &[HOME, IVec2::NEG_X, SHARED, east]);
+    let last = row.filaments[&east][0];
     app.world_mut()
         .resource_mut::<Tuning>()
         .filament
@@ -186,13 +309,13 @@ fn touching_live_ground_again_resets_withering() {
         assert_eq!(held(&app, east), holding(SwarmId::PLAYER, true));
         claim(&mut app, SwarmId::PLAYER, [SHARED]);
         app.update();
-        assert!(live(&app, lines[3]));
+        assert!(live(&app, last));
     }
     erase_claim(&mut app, SwarmId::PLAYER, SHARED);
     for _ in 0..4 {
         app.update();
     }
-    assert!(app.world().get_entity(lines[3]).is_err());
+    assert!(app.world().get_entity(last).is_err());
     assert_eq!(held(&app, east), None);
 }
 

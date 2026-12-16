@@ -77,11 +77,11 @@ A carrying nanobot's temporary claim on source minerals and destination capacity
 _Avoid_: Resource transfer, inventory deduction, delivery
 
 **Filament**:
-A one-navigation-cell structure that, once completed, holds the Claim Grid cell it stands in. A swarm grows its Filaments into a cell along the cheapest path to the cell's growth point, a navigation cell inside its edge fixed by its coordinates and the swarm, so wires branch off one another and end scattered over their cells rather than at their centres. A live Filament never ages, and Workers repair it when damaged. A withering one receives no Maintenance and is removed after `wither_ticks` consecutive ticks of withering. The swarm plans Filaments itself and they cost only Worker time; they never block movement.
+A one-navigation-cell structure that, once completed, holds the Claim Grid cell it stands in. A swarm's Filaments that stand in cells it claims are joined into a network wherever two stand in navigation cells that share an edge. A swarm grows its Filaments into a cell along the cheapest path to the cell's growth point, a navigation cell inside its edge fixed by its coordinates and the swarm, so wires branch off one another and end scattered over their cells rather than at their centres. Where wire is broken or built out of order, the swarm joins it again with the cheapest path of new Filaments, and Workers build those first. A live Filament never ages, and Workers repair it when damaged. A withering one receives no Maintenance and is removed after `wither_ticks` consecutive ticks of withering. The swarm plans Filaments itself and they cost only Worker time; they never block movement.
 _Avoid_: Power Line, cable, wire, conduit
 
 **Live**:
-A Filament is live while it is operational and stands in its swarm's live ground. A completed Filament that is not live is withering.
+A Filament is live while it is operational and belongs to its swarm's live network: the network of its Filaments that stands in the most cells. A completed Filament that is not live is withering.
 _Avoid_: Powered, connected
 
 **Held Cell**:
@@ -89,11 +89,11 @@ A Claim Grid cell in which one of a swarm's completed Filaments stands; a struct
 _Avoid_: Territory, owned cell, Swarm Tile
 
 **Cut off**:
-A Held Cell outside its holder's live ground: it lies in a smaller group, or its holder has released its claim. A cut-off cell is still held, and its Filaments wither.
+A Held Cell in which no live Filament stands: its Filaments belong to a smaller network, or their wire is broken, or its holder has released its claim. A cut-off cell is still held, and its Filaments wither.
 _Avoid_: Lost, disconnected
 
 **Live ground**:
-The largest group of cells a swarm both claims and holds, joined through shared edges; diagonal neighbours do not join. It stays the live ground until another such group is strictly larger, and when it splits the larger part stays live.
+The cells in which a swarm's live Filaments stand. Its wire decides connection: the network of its Filaments that stands in the most cells is live, it stays live until another network is strictly larger, and when it splits the larger part stays live.
 _Avoid_: Supplied ground, connected ground, main group, home ground
 
 **Held Ground buff**:
@@ -157,7 +157,7 @@ The permanent result established by the first Swarm Elimination: the surviving s
 _Avoid_: Production status, recoverability warning
 
 **Automatic Construction**:
-The swarm creates needed structures on its live ground, and finishes the ones already planned on Held Cells that are cut off. Production Facilities and Stockpiles respond to capacity and logistics demand, and Filaments to claims: they grow into every Growing Cell. Live ground makes a site eligible; demand triggers construction.
+The swarm creates needed structures on its live ground, and finishes the ones already planned on Held Cells that are cut off. Production Facilities and Stockpiles respond to capacity and logistics demand, and Filaments to claims: they grow into every Growing Cell and join cut-off wire that stands in or beside live ground to the live network. Live ground makes a site eligible; demand triggers construction.
 _Avoid_: Manual building placement, blueprint palette
 
 **Planned Structure**:

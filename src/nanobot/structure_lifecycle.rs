@@ -542,6 +542,7 @@ pub struct PlannedStructure {
     active_worker: Option<Entity>,
     mineral_cost: u32,
     minerals: u32,
+    rejoin: bool,
 }
 
 impl PlannedStructure {
@@ -561,7 +562,19 @@ impl PlannedStructure {
             active_worker: None,
             mineral_cost: kind.mineral_cost(tuning),
             minerals: 0,
+            rejoin: false,
         }
+    }
+
+    /// Mark this Filament plan as joining a group of wire to the live network,
+    /// which Workers build before other planned Filaments.
+    pub fn for_rejoin(mut self) -> Self {
+        self.rejoin = true;
+        self
+    }
+
+    pub fn is_rejoin(&self) -> bool {
+        self.rejoin
     }
 
     /// Set the Build Cost: the minerals that must arrive before Workers build.

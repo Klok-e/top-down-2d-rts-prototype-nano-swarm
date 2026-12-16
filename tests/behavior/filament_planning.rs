@@ -697,3 +697,52 @@ fn measure_the_planning_review_by_growing_cell_count() {
         );
     }
 }
+
+/// The player's planned Filaments that are Rejoin plans, by navigation cell.
+fn rejoin_plans(app: &mut App) -> Vec<IVec2> {
+    let world = app.world_mut();
+    let mut cells = world
+        .query::<(&PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(plan, _)| plan.is_rejoin())
+        .map(|(_, transform)| {
+            (transform.translation.truncate() / CELL_WIDTH)
+                .floor()
+                .as_ivec2()
+        })
+        .collect::<Vec<_>>();
+    cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    cells
+}
+
+#[test]
+fn a_group_cut_off_beside_live_ground_is_rejoined_by_the_cheapest_path_before_any_growth() {
+    let mut app = planning_app();
+    let swarm = player_holding_east(&mut app, [FAR_EAST]);
+    // Built wire standing in EAST by itself, two navigation cells from the
+    // swarm's live row.
+    let piece = filament(&mut app, swarm, IVec2::new(9, 5));
+    settle(&mut app);
+    let rejoin = rejoin_plans(&mut app);
+    assert_eq!(
+        rejoin,
+        vec![IVec2::new(9, 4)],
+        "one piece joins it to the row"
+    );
+    build_planned(&mut app, swarm);
+    settle(&mut app);
+    assert!(
+        app.world().resource::<HeldGround>().is_live(piece),
+        "the piece is live once joined"
+    );
+}
+
+#[test]
+fn a_group_far_from_live_ground_gets_no_rejoin_plan() {
+    let mut app = planning_app();
+    let swarm = player_holding_east(&mut app, [FAR_EAST]);
+    // Wire in FAR_EAST, which the live row does not reach or touch.
+    filament(&mut app, swarm, IVec2::new(24, 5));
+    settle(&mut app);
+    assert!(rejoin_plans(&mut app).is_empty());
+}
