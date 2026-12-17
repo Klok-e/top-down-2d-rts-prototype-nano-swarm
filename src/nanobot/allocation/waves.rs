@@ -227,6 +227,7 @@ pub(super) fn wave_system(
                 }
                 let standing = DefenderStanding {
                     mustering,
+                    stronghold: false,
                     out: false,
                     routing,
                     position,

@@ -852,6 +852,7 @@ mod tests {
             wave: 0,
             muster: 5,
             gathered: 3,
+            stronghold: 0,
         };
         let mut opponent = swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 21));
         let objective = opponent.objective.as_mut().unwrap();
@@ -862,6 +863,7 @@ mod tests {
             wave: 13,
             muster: 11,
             gathered: 7,
+            stronghold: 0,
         };
         opponent.wave_ready = 9;
         let swarms = [player, opponent];

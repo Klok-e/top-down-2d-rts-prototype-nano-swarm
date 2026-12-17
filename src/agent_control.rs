@@ -31,11 +31,10 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GatherQuotas, GrowingCells,
-        HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
-        Swarm, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
-        pending_cells, reported_wave_ready,
+        DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells, HaulQuotas,
+        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
+        SwarmId, SwarmMember, Waves, claimed_cells, pending_cells, reported_wave_ready,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
@@ -1176,27 +1175,14 @@ fn collect_agent_state(
             &SwarmMember,
             &NanobotType,
             Option<&Health>,
-            &Transform,
-            Has<MusterMember>,
-            Has<WaveMember>,
-            Has<DefenderRout>,
+            DefenderPosture,
         ), With<Nanobot>>();
         query
             .iter(world)
             .filter(|(_, kind, health, ..)| {
                 **kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0)
             })
-            .map(|(member, _, _, transform, mustering, out, routing)| {
-                (
-                    member.0,
-                    DefenderStanding {
-                        mustering,
-                        out,
-                        routing,
-                        position: transform.translation.truncate(),
-                    },
-                )
-            })
+            .map(|(member, _, _, posture)| (member.0, posture.standing()))
             .collect::<Vec<_>>()
     };
     let production = world.resource::<crate::tuning::Tuning>().production.clone();

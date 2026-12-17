@@ -7,6 +7,7 @@ pub mod garrisons;
 pub mod lease;
 pub mod projection;
 pub mod runtime;
+pub mod strongholds;
 pub mod territory;
 pub mod waves;
 
@@ -19,13 +20,17 @@ pub use allocator::*;
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{
-    BorderCell, DefenderRoles, DefenderStanding, GarrisonPost, MusterCalls, MusterMember,
-    border_cells, enemy_held_claims, garrisoned_cells, muster_call, reported_wave_ready,
-    wave_ready,
+    BorderCell, DefenderPosture, DefenderPostureItem, DefenderRoles, DefenderStanding,
+    GarrisonPost, MusterCalls, MusterMember, border_cells, enemy_held_claims, garrisoned_cells,
+    muster_call, reported_wave_ready, wave_ready,
 };
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;
+pub use strongholds::{
+    SHARE_BUDGET, SHARES, STANDING_MARGIN, Stronghold, StrongholdMember, StrongholdRefusal,
+    Strongholds, is_standing_in, share_of,
+};
 pub use territory::*;
 pub use waves::{Wave, WaveCounts, WaveMember, Waves};
 
@@ -45,6 +50,7 @@ pub(super) fn reset_session(world: &mut World) {
     reset_resource::<garrisons::GarrisonReview>(world);
     reset_resource::<garrisons::MusterCalls>(world);
     reset_resource::<waves::Waves>(world);
+    reset_resource::<strongholds::Strongholds>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);
     reset_resource::<RegionalAllocationWake>(world);

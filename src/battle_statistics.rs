@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        AutomaticClaims, Cargo, DefenderRout, DefenderStanding, DefenderTargets, Filament,
-        GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember,
-        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, ProductionFacility,
-        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        WaveMember, Waves, border_cells, claimed_cells, pending_cells, world_to_cell,
+        AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, Filament, GarrisonPost,
+        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
+        Objectives, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, Swarm,
+        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, Waves, border_cells,
+        claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     reachability::SwarmReachabilityMap,
@@ -271,6 +271,9 @@ pub struct SwarmSample {
     pub garrison_defenders: u64,
     #[serde(default)]
     pub muster_defenders: u64,
+    /// Living Defenders called by a Stronghold, not out in a Wave.
+    #[serde(default)]
+    pub stronghold_defenders: u64,
     /// Living Defenders posted to a Front Cell, and to another Border Cell.
     #[serde(default)]
     pub front_posted_defenders: u64,
@@ -441,7 +444,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 22,
+                schema_version: 23,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -606,6 +609,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "muster_cell": s.muster_cell,
                 "garrison_defenders": s.garrison_defenders,
                 "muster_defenders": s.muster_defenders,
+                "stronghold_defenders": s.stronghold_defenders,
                 "front_posted_defenders": s.front_posted_defenders,
                 "border_posted_defenders": s.border_posted_defenders,
                 "gathered_defenders": s.gathered_defenders,
@@ -705,17 +709,12 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         &NanobotType,
         Option<&Cargo>,
         Option<&Health>,
-        &Transform,
-        Has<MusterMember>,
-        Has<WaveMember>,
-        Has<DefenderRout>,
+        DefenderPosture,
         Option<&GarrisonPost>,
     ), With<Nanobot>>();
     let mut posts = Vec::<(SwarmId, IVec2)>::new();
     let objectives = world.get_resource::<Objectives>();
-    for (owner, kind, cargo, health, transform, mustering, out, routing, post) in
-        nanobots.iter(world)
-    {
+    for (owner, kind, cargo, health, posture, post) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -733,22 +732,19 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if !living {
                     continue;
                 }
-                if let Some(post) = post.filter(|_| !out && !mustering) {
+                let standing = posture.standing();
+                if let Some(post) = post.filter(|_| !standing.out && !standing.mustering) {
                     posts.push((owner.0, post.cell));
                 }
-                if out {
+                if standing.out {
                     s.wave_defenders += 1;
-                } else if mustering {
+                } else if standing.mustering {
                     s.muster_defenders += 1;
+                } else if standing.stronghold {
+                    s.stronghold_defenders += 1;
                 } else {
                     s.garrison_defenders += 1;
                 }
-                let standing = DefenderStanding {
-                    mustering,
-                    out,
-                    routing,
-                    position: transform.translation.truncate(),
-                };
                 s.gathered_defenders += u64::from(
                     standing.is_gathered(objectives.and_then(|objectives| objectives.get(owner.0))),
                 );

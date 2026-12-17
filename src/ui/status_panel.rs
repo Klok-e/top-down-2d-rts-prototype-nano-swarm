@@ -6,11 +6,11 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 use crate::{
     claim::ClaimGrid,
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, Health,
-        HeldGround, MatchOutcome, MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
-        ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-        WaveMember, Waves, enemy_held_claims, reported_wave_ready, swarm_presentation_color,
+        DefenderPosture, DefenderRoles, DefenderTargets, Filament, Health, HeldGround,
+        MatchOutcome, MusterCalls, Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact, SupportCondition,
+        Swarm, SwarmId, SwarmMember, TerritorySnapshot, Waves, enemy_held_claims,
+        reported_wave_ready, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -287,18 +287,7 @@ pub(super) fn setup_status_panel(
 pub(super) fn update_status_panel_system(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
     rules: Res<SessionRules>,
-    nanobots: Query<
-        (
-            &NanobotType,
-            &SwarmMember,
-            &Transform,
-            Has<MusterMember>,
-            Has<WaveMember>,
-            Has<DefenderRout>,
-            Option<&Health>,
-        ),
-        With<Nanobot>,
-    >,
+    nanobots: Query<(&NanobotType, &SwarmMember, DefenderPosture, Option<&Health>), With<Nanobot>>,
     (grid, ground, objectives, waves, calls, tuning): (
         Option<Res<ClaimGrid>>,
         Option<Res<HeldGround>>,
@@ -392,7 +381,7 @@ pub(super) fn update_status_panel_system(
                 .is_some_and(|waves| waves.out(id).is_some()),
             ..default()
         };
-        for (kind, member, transform, mustering, out, routing, health) in &nanobots {
+        for (kind, member, posture, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
@@ -400,15 +389,7 @@ pub(super) fn update_status_panel_system(
                     NanobotType::Defender => {
                         state.defenders += 1;
                         if health.is_none_or(|health| health.current > 0) {
-                            state.roles.count(
-                                objective,
-                                DefenderStanding {
-                                    mustering,
-                                    out,
-                                    routing,
-                                    position: transform.translation.truncate(),
-                                },
-                            );
+                            state.roles.count(objective, posture.standing());
                         }
                     }
                 }
@@ -566,6 +547,7 @@ pub(super) fn update_status_panel_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nanobot::{MusterMember, WaveMember};
 
     #[test]
     fn hud_minerals_use_complete_player_ledger() {

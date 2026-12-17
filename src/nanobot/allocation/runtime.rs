@@ -178,6 +178,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::garrisons::GarrisonReview>()
             .init_resource::<super::garrisons::MusterCalls>()
             .init_resource::<super::waves::Waves>()
+            .init_resource::<super::strongholds::Strongholds>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
             .init_resource::<RegionalAllocationWake>()
@@ -225,6 +226,8 @@ impl Plugin for RegionalAllocationPlugin {
             .add_systems(
                 FixedUpdate,
                 (
+                    super::strongholds::strongholds_system,
+                    ApplyDeferred,
                     super::garrisons::review_garrison_posts_system,
                     ApplyDeferred,
                     super::waves::wave_system,

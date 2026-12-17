@@ -3,12 +3,13 @@
 //! A Defender posted to a Garrison roams in its post. A Defender out in a
 //! Wave roams in the Wave's Objective, or once the Wave has ended travels to
 //! the cell it returns to. A Defender of the Muster gathers in the Muster Cell
-//! of its swarm's Objective. Any other Defender, one not yet posted, roams in
+//! of its swarm's Objective, and one called by a Stronghold in the Stronghold's
+//! cell. Any other Defender, one not yet posted, roams in
 //! the cell it stands in.
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
-use super::{GarrisonPost, MusterMember};
+use super::{GarrisonPost, MusterMember, StrongholdMember};
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
@@ -167,6 +168,7 @@ pub(super) fn reconcile_defender_staging_system(
                 Option<&GarrisonPost>,
                 Option<&WaveMember>,
                 Has<MusterMember>,
+                Option<&StrongholdMember>,
             ),
         ),
         With<Nanobot>,
@@ -186,7 +188,7 @@ pub(super) fn reconcile_defender_staging_system(
         _,
         routing,
         evacuating,
-        (post, wave_member, mustering),
+        (post, wave_member, mustering, stronghold),
     ) in &mut defenders
     {
         let available = *kind == NanobotType::Defender
@@ -214,6 +216,8 @@ pub(super) fn reconcile_defender_staging_system(
             out.returning_to.or(objective).unwrap_or(out.muster)
         } else if let Some(objective) = objective.filter(|_| mustering) {
             objective.muster
+        } else if let Some(stronghold) = stronghold {
+            stronghold.cell
         } else {
             world_to_cell(transform.translation.truncate())
         };

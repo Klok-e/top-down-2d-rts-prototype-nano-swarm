@@ -192,5 +192,7 @@ mod hitch_recorder;
 mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
+#[path = "behavior/strongholds.rs"]
+mod strongholds;
 #[path = "behavior/waves.rs"]
 mod waves;

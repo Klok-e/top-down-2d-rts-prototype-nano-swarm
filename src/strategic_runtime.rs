@@ -18,11 +18,11 @@ use crate::{
     },
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GatherQuotas,
-        Health, HeldGround, HeldGroundBuff, MatchOutcome, MusterCalls, MusterMember, Nanobot,
-        NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
-        ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
-        WaveMember, claimed_cells, garrisoned_cells, reported_wave_ready,
+        DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas, Health,
+        HeldGround, HeldGroundBuff, MatchOutcome, MusterCalls, Nanobot, NanobotType, Objectives,
+        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
+        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember, claimed_cells,
+        garrisoned_cells, reported_wave_ready,
     },
     navigation::Obstacle,
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
@@ -264,8 +264,7 @@ fn strategic_claim_system(
             &Transform,
             &Health,
             Has<HeldGroundBuff>,
-            Has<DefenderRout>,
-            (Has<MusterMember>, Has<WaveMember>),
+            DefenderPosture,
         ),
         With<Nanobot>,
     >,
@@ -334,18 +333,14 @@ fn strategic_claim_system(
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(entity, member, kind, transform, health, buffed, routing, (mustering, out))| {
+            |(entity, member, kind, transform, health, buffed, posture)| {
                 let position = transform.translation.truncate();
+                let routing = posture.standing().routing;
                 if *kind == NanobotType::Defender && health.current > 0 {
-                    defender_roles.entry(member.0).or_default().count(
-                        objective_of(member.0),
-                        DefenderStanding {
-                            mustering,
-                            out,
-                            routing,
-                            position,
-                        },
-                    );
+                    defender_roles
+                        .entry(member.0)
+                        .or_default()
+                        .count(objective_of(member.0), posture.standing());
                 }
                 BotState {
                     id: entity.to_bits(),
