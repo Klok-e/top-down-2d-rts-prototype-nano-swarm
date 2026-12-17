@@ -11,17 +11,19 @@
 //! A member of a Wave stays out, for every rule, until it has arrived back in
 //! the Stronghold it set out from, or on live ground if that Stronghold is gone.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::{math::FloatOrd, prelude::*};
 
 use super::strongholds::{Strongholds, is_standing_in};
 use crate::{
     ai::get_world_from_zone,
+    claim::{ClaimAction, ClaimGrid},
     nanobot::{
         DefenderRout, Health, HeldGround, Nanobot, NanobotType, StrongholdMember, SwarmId,
         SwarmMember, world_to_cell,
     },
+    reachability::{SwarmReachabilityMap, apply_reachable_claim},
 };
 
 /// A Defender out in a Wave: the Stronghold whose Attack it set out in and,
@@ -246,6 +248,8 @@ pub(super) fn attack_system(
     ground: Option<Res<HeldGround>>,
     strongholds: Res<Strongholds>,
     mut attacks: ResMut<Attacks>,
+    mut grid: ResMut<ClaimGrid>,
+    reachability: Option<Res<SwarmReachabilityMap>>,
     defenders: Query<
         (
             Entity,
@@ -327,15 +331,64 @@ pub(super) fn attack_system(
     }
     for (&swarm, members) in &out {
         for out in members {
-            let Some(returning_to) = out.member.returning_to else {
-                if let Some(attack) = attacks
+            if out.member.returning_to.is_none()
+                && let Some(attack) = attacks
                     .by_stronghold
                     .get_mut(&key(swarm, out.member.stronghold))
-                {
-                    attack.alive += 1;
+            {
+                attack.alive += 1;
+            }
+        }
+    }
+
+    // An Attack never gives up by itself. It ends when its swarm holds the
+    // target (won) or when all its members are dead (lost). When no other
+    // swarm holds the target any more, the swarm claims it, and the Wave
+    // stays in it until the swarm holds it: a target its wire cannot reach is
+    // held by the Wave until the Attack is cancelled.
+    let mut ended = HashSet::<Key>::new();
+    for (&attack_key, attack) in &attacks.by_stronghold {
+        let swarm = attack_key.0;
+        if ground.is_held_by(attack.target, swarm) {
+            attacks.counts.entry(swarm).or_default().won += 1;
+            ended.insert(attack_key);
+        } else if attack.alive == 0 {
+            attacks.counts.entry(swarm).or_default().lost += 1;
+            ended.insert(attack_key);
+        } else if ground.holder(attack.target).is_none()
+            && !grid
+                .cell(attack.target)
+                .is_some_and(|claims| claims.is_claimed_by(swarm))
+        {
+            let _ = match reachability.as_deref() {
+                Some(reachability) => apply_reachable_claim(
+                    &mut grid,
+                    reachability,
+                    swarm,
+                    attack.target,
+                    ClaimAction::Claim,
+                )
+                .map(|_| ()),
+                None => {
+                    grid.claim(attack.target, swarm);
+                    Ok(())
                 }
-                continue;
             };
+        }
+    }
+    attacks
+        .by_stronghold
+        .retain(|attack_key, _| !ended.contains(attack_key));
+
+    for (&swarm, members) in &out {
+        for out in members {
+            // Members of an Attack that has ended return; so do the ones
+            // already on their way.
+            let ending = ended.contains(&key(swarm, out.member.stronghold));
+            if out.member.returning_to.is_none() && !ending {
+                continue;
+            }
+            let returning_to = out.member.returning_to;
             // Its Attack has ended: it returns to the Stronghold it set out
             // from, or to the nearest live ground when that is gone.
             let Some(cell) = return_cell(
@@ -361,7 +414,7 @@ pub(super) fn attack_system(
                         .entity(out.entity)
                         .insert(StrongholdMember { cell });
                 }
-            } else if returning_to != cell {
+            } else if returning_to != Some(cell) {
                 commands.entity(out.entity).insert(WaveMember {
                     returning_to: Some(cell),
                     ..out.member

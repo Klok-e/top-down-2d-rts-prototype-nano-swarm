@@ -40,6 +40,11 @@ struct Scene {
 /// The player holds and claims ROW with a Stronghold of `share` percent at
 /// its east end, and the opponent holds and claims TARGET and DEEP.
 fn scene(share: u32, combat: bool) -> Scene {
+    scene_with(share, combat, &[TARGET, DEEP])
+}
+
+/// [`scene`], with the opponent holding and claiming `enemy_cells`.
+fn scene_with(share: u32, combat: bool, enemy_cells: &[IVec2]) -> Scene {
     let mut app = common::sim_app_with_held_ground();
     app.insert_resource(ClaimGrid::new(32, 32));
     if combat {
@@ -53,8 +58,8 @@ fn scene(share: u32, combat: bool) -> Scene {
     let opponent_swarm = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
     let enemy = *app.world().get::<SwarmId>(opponent_swarm).unwrap();
     let player = common::hold_cells(&mut app, swarm, &ROW);
-    let opponent = common::hold_cells(&mut app, opponent_swarm, &[TARGET, DEEP]);
-    common::claim_cells(&mut app, enemy, [TARGET, DEEP]);
+    let opponent = common::hold_cells(&mut app, opponent_swarm, enemy_cells);
+    common::claim_cells(&mut app, enemy, enemy_cells.iter().copied());
     common::claim_cells(&mut app, PLAYER, ROW);
     for _ in 0..12 {
         app.update();
@@ -116,6 +121,24 @@ impl Scene {
                     &mut self.app,
                     common::cell_world_center(cell) + offset,
                     PLAYER,
+                );
+                self.app
+                    .world_mut()
+                    .entity_mut(defender)
+                    .insert(StrongholdMember { cell: STRONGHOLD });
+                defender
+            })
+            .collect()
+    }
+
+    /// [`Scene::called_at`] for Defenders that walk.
+    fn walkers_called_at(&mut self, cell: IVec2, count: usize) -> Vec<Entity> {
+        (0..count)
+            .map(|index| {
+                let offset = Vec2::new((index % 8) as f32 * 24.0 - 84.0, (index / 8) as f32 * 24.0);
+                let defender = common::spawn_defender_at(
+                    &mut self.app,
+                    common::cell_world_center(cell) + offset,
                 );
                 self.app
                     .world_mut()
@@ -385,4 +408,172 @@ fn a_wave_walks_to_its_target_and_fires_on_every_hostile_nanobot_there() {
     let attack = scene.attack().unwrap();
     assert_eq!(attack.alive, 4, "the Wave never gives up by itself");
     assert!(scene.opponent.is_some() && scene.player.filaments.len() == 4);
+}
+
+#[test]
+fn a_wave_that_loses_most_of_its_members_fights_on() {
+    let mut scene = scene(50, false);
+    let members = scene.called_at(STRONGHOLD, 10);
+    scene.advance(2);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(2);
+    for &member in &members[..8] {
+        scene.app.world_mut().despawn(member);
+    }
+    scene.advance(60);
+    let attack = scene.attack().expect("the Attack is still out");
+    assert_eq!(
+        (attack.target, attack.set_out, attack.alive),
+        (TARGET, 10, 2)
+    );
+    assert_eq!(scene.wave().len(), 2);
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.cancelled, counts.won, counts.lost), (0, 0, 0));
+}
+
+#[test]
+fn an_attack_whose_members_are_all_dead_ends_as_lost() {
+    let mut scene = scene(50, false);
+    let members = scene.called_at(STRONGHOLD, 3);
+    scene.advance(2);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(2);
+    for member in members {
+        scene.app.world_mut().despawn(member);
+    }
+    scene.advance(2);
+    assert!(scene.attack().is_none());
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!(
+        (counts.ordered, counts.cancelled, counts.won, counts.lost),
+        (1, 0, 0, 1)
+    );
+    assert_eq!(
+        scene.order(TARGET),
+        Err(AttackRefusal::NobodyStanding),
+        "the Stronghold has none left to send"
+    );
+}
+
+#[test]
+fn when_no_other_swarm_holds_the_target_it_is_claimed_the_wave_stays_until_it_is_held_and_its_members_then_return()
+ {
+    let mut scene = scene_with(50, false, &[TARGET]);
+    let members = scene.walkers_called_at(STRONGHOLD, 4);
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(600);
+    let claimed = |scene: &Scene| {
+        scene
+            .app
+            .world()
+            .resource::<ClaimGrid>()
+            .cell(TARGET)
+            .is_some_and(|claims| claims.is_claimed_by(PLAYER))
+    };
+    assert!(!claimed(&scene), "another swarm holds it: no claim is made");
+
+    // The opponent's ground in the target is gone.
+    let opponent = scene.opponent.take().unwrap();
+    for filament in opponent.filaments.into_values().flatten() {
+        scene.app.world_mut().despawn(filament);
+    }
+    scene.advance(3);
+    assert!(claimed(&scene), "the swarm claims the cell");
+    assert!(scene.attack().is_some(), "the Wave stays until it holds it");
+    assert_eq!(scene.wave().len(), 4);
+    scene.advance(120);
+    assert!(scene.attack().is_some() && scene.wave().len() == 4);
+    for &member in &members {
+        let position = scene
+            .app
+            .world()
+            .get::<Transform>(member)
+            .unwrap()
+            .translation
+            .truncate();
+        assert_eq!(world_to_cell(position), TARGET, "it stays in the cell");
+    }
+
+    // The swarm's Filaments reach the target: it holds it.
+    scene.player.extend(&mut scene.app, STRONGHOLD, TARGET);
+    scene.advance(3);
+    assert!(scene.attack().is_none(), "the Attack ends");
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!(
+        (counts.ordered, counts.cancelled, counts.won, counts.lost),
+        (1, 0, 1, 0)
+    );
+    let called_again = |scene: &Scene, member: Entity| {
+        scene
+            .app
+            .world()
+            .get::<StrongholdMember>(member)
+            .map(|member| member.cell)
+            == Some(STRONGHOLD)
+    };
+    for &member in &members {
+        let returning = scene
+            .app
+            .world()
+            .get::<WaveMember>(member)
+            .map(|member| member.returning_to);
+        assert!(
+            returning == Some(Some(STRONGHOLD)) || called_again(&scene, member),
+            "its members go back to the Stronghold: {returning:?}"
+        );
+    }
+    scene.advance(900);
+    for &member in &members {
+        assert!(
+            !scene.has::<WaveMember>(member),
+            "arrived, it is out of the Wave"
+        );
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<StrongholdMember>(member)
+                .map(|m| m.cell),
+            Some(STRONGHOLD),
+            "and called by the Stronghold again, waiting there"
+        );
+    }
+}
+
+#[test]
+fn a_target_the_wire_cannot_reach_is_held_by_the_wave() {
+    // DEEP shares no edge with the player's ground: claimed, it is no
+    // candidate for the swarm's Filaments.
+    let mut scene = scene_with(50, false, &[DEEP]);
+    let members = scene.called_at(STRONGHOLD, 4);
+    scene.advance(2);
+    assert_eq!(scene.order(DEEP), Ok(()));
+    scene.advance(2);
+    let opponent = scene.opponent.take().unwrap();
+    for filament in opponent.filaments.into_values().flatten() {
+        scene.app.world_mut().despawn(filament);
+    }
+    scene.advance(1_200);
+    assert!(
+        scene
+            .app
+            .world()
+            .resource::<ClaimGrid>()
+            .cell(DEEP)
+            .is_some_and(|claims| claims.is_claimed_by(PLAYER)),
+        "the swarm claimed the target"
+    );
+    assert!(
+        !scene
+            .app
+            .world()
+            .resource::<HeldGround>()
+            .is_held_by(DEEP, PLAYER),
+        "and could not grow into it"
+    );
+    let attack = scene.attack().expect("the Wave holds the target");
+    assert_eq!((attack.target, attack.alive), (DEEP, members.len() as u32));
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.won, counts.lost, counts.cancelled), (0, 0, 0));
 }

@@ -1,6 +1,6 @@
 //! Scripted Sandbox playtests through player paint: a claim grows into a Held
 //! Cell, claims beside the start each get a Garrison once held, a claim on a
-//! cell the Opponent Swarm holds with a Garrison is cleared by a Wave, an erased
+//! cell the Opponent Swarm holds with a Garrison is taken by a Wave, an erased
 //! claim withers away unless repainted in time, and a one-cell-wide line of
 //! ground that is cut withers until the swarm rejoins it.
 
@@ -188,7 +188,7 @@ fn two_claims_beside_the_start_are_each_held_and_posted_on() {
 }
 
 #[test]
-fn a_wave_clears_a_cell_the_opponent_holds_with_two_defenders() {
+fn a_wave_takes_a_cell_the_opponent_holds_with_two_defenders() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{Attacks, NanobotType, Strongholds};
 
     let mut app = sandbox(3600);
@@ -267,20 +267,23 @@ fn a_wave_clears_a_cell_the_opponent_holds_with_two_defenders() {
                 )
                 .expect("eight stand in the Stronghold and the opponent holds EAST");
         });
-    let cleared = run_until(&mut app, 300, |app| {
-        app.world().resource::<HeldGround>().holder(EAST) != Some(enemy)
-    });
-    let attack = app.world().resource::<Attacks>().get(SwarmId::PLAYER, home);
+    let taken = run_until(&mut app, 300, |app| held(app, EAST) == live(false));
+    let counts = app.world().resource::<Attacks>().counts(SwarmId::PLAYER);
     assert!(
-        cleared,
-        "the opponent no longer holds EAST after the Wave: {attack:?}"
+        taken,
+        "the Wave clears the opponent from EAST, the swarm claims it and grows into it: {:?}, {counts:?}",
+        held(&app, EAST)
     );
     assert_eq!(
+        (counts.ordered, counts.won, counts.lost, counts.cancelled),
+        (1, 1, 0, 0),
+        "the Attack ends once the swarm holds the target"
+    );
+    assert!(
         app.world()
             .resource::<Attacks>()
-            .counts(SwarmId::PLAYER)
-            .ordered,
-        1
+            .get(SwarmId::PLAYER, home)
+            .is_none()
     );
 }
 
