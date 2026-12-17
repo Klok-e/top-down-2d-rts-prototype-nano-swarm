@@ -3,7 +3,8 @@
 The game must leave that swarm to an outside driver, as `--outside-opponent` does for a Standard
 match's Opponent Swarm. Each time the swarm decides, the driver reads the observation a trained
 model would read, lets the plan choose its edits from it as in the plan table, and claims them for
-the swarm: one decision every 30 simulated ticks, at most four edits each. It plays every match
+the swarm and sets its Defender Target with `army.target`: one decision every 30 simulated ticks, at most four
+edits each. It plays every match
 the game starts, and ends when the game closes.
 """
 
@@ -62,6 +63,11 @@ def edits_for(plan, raw, planes, board):
     ]
 
 
+def target_for(plan, raw, planes):
+    """The Defender Target `plan` sets for one observation."""
+    return plan.target(decode(raw, planes))
+
+
 def served(result):
     """The raw observation, its plane names and its board from an `observation.get` result."""
     raw = np.frombuffer(bytes.fromhex(result["input"]), np.uint8)
@@ -114,6 +120,10 @@ class Driver:
             response = self.request(edit.action, params)
             if not response["ok"]:
                 self.log(f"tick {self.tick}: {edit} refused: {response['error']['code']}")
+        count = target_for(self.plan, raw, planes)
+        response = self.request("army.target", {"swarm": self.swarm, "count": count})
+        if not response["ok"]:
+            self.log(f"tick {self.tick}: army.target {count} refused: {response['error']['code']}")
         self.wait(AFTER_DECISION_TICKS)
 
     def run(self):

@@ -331,3 +331,61 @@ fn the_outside_opponent_returns_with_standard_after_other_scenarios_ignore_it() 
         }
     }
 }
+
+#[test]
+fn army_target_sets_a_swarms_target_and_state_reports_it() {
+    let (mut app, control) = standard(true);
+    let target = |app: &mut App, control: &AgentControlHandle, swarm: u64| {
+        let state = request(app, control, r#"{"id":3,"method":"state.get"}"#)
+            .result
+            .unwrap();
+        state["swarms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == swarm)
+            .unwrap()["defender_target"]
+            .clone()
+    };
+    for _ in 0..60 {
+        app.update();
+    }
+    assert_eq!(target(&mut app, &control, 0), 16);
+    assert_eq!(
+        target(&mut app, &control, 1),
+        16,
+        "a driver outside the game sets its own target: the game sets none for it"
+    );
+
+    let set = request(
+        &mut app,
+        &control,
+        r#"{"id":4,"method":"army.target","params":{"swarm":1,"count":40}}"#,
+    );
+    assert!(set.ok, "{set:?}");
+    assert_eq!(target(&mut app, &control, 1), 40);
+    assert_eq!(target(&mut app, &control, 0), 16, "only the named swarm");
+    for _ in 0..90 {
+        app.update();
+    }
+    assert_eq!(
+        target(&mut app, &control, 1),
+        40,
+        "the game does not undo it"
+    );
+
+    let player = request(
+        &mut app,
+        &control,
+        r#"{"id":5,"method":"army.target","params":{"swarm":0,"count":0}}"#,
+    );
+    assert!(player.ok, "{player:?}");
+    assert_eq!(target(&mut app, &control, 0), 0);
+
+    let unknown = request(
+        &mut app,
+        &control,
+        r#"{"id":6,"method":"army.target","params":{"swarm":9,"count":1}}"#,
+    );
+    assert_eq!(error_code(&unknown), "unknown_swarm");
+}

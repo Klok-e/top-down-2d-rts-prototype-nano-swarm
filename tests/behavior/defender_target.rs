@@ -1,19 +1,30 @@
 //! The Defender Target: Defender demand is the swarm's target, or its active
 //! Threat count if that is greater, whatever ground the swarm holds.
 
+use std::collections::BTreeSet;
+
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    Presentation, build_app_with_presentation,
+    Presentation,
+    brush_policy::{BrushAction, defender_target},
+    build_app_with_presentation,
     claim::ClaimGrid,
     nanobot::{
-        DefenderTargets, HeldGroundPlugin, NanobotType, PopulationDemand, SwarmId, SwarmMember,
+        DefenderTargets, HeldGround, HeldGroundPlugin, NanobotType, PopulationDemand, SwarmId,
+        SwarmMember, garrisoned_cells,
     },
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
     session_lifecycle::StartScenario,
+    strategic_runtime::{
+        BrushDecision, BrushDriver, ControllerKind, ControllerTelemetry, DefaultController,
+        DriveBrush,
+    },
     tuning::Tuning,
     ui::{NanoswarmUiSetupPlugin, tuning_panel::TuningEditor},
 };
+
+use crate::brush_policy::{model, unfinished_match_app};
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -257,14 +268,13 @@ fn the_keys_do_nothing_while_a_tuning_field_has_the_keyboard_or_with_no_player()
 
 #[test]
 fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
-    let mut app = build_app_with_presentation(Presentation::SimulationOnly);
-    let mut selection = ScenarioSelection::default();
-    selection.current = Scenario::Standard;
-    app.insert_resource(selection)
-        .insert_resource(Tuning::default())
-        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
-    app.finish();
-    app.cleanup();
+    // The opponent is left to a driver that sets no target, so that only the
+    // start value gives it one.
+    let mut app = standard_app(|app| {
+        app.insert_resource(
+            top_down_2d_rts_prototype_nano_swarm::strategic_runtime::OutsideOpponent,
+        );
+    });
     for _ in 0..3 {
         app.update();
     }
@@ -291,4 +301,101 @@ fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
     }
     assert_eq!(target(&app, SwarmId::PLAYER), Some(25));
     assert_eq!(target(&app, SwarmId(1)), Some(25));
+}
+
+/// A driver that makes no edits, as a trained driver outside the game may.
+struct NoEdits;
+
+impl DriveBrush for NoEdits {
+    fn decide(&mut self, _: u64, decisions: Vec<BrushDecision>) -> Vec<Vec<BrushAction>> {
+        vec![Vec::new(); decisions.len()]
+    }
+}
+
+fn claimed_and_held(app: &App, swarm: SwarmId) -> usize {
+    garrisoned_cells(
+        app.world().resource::<ClaimGrid>(),
+        app.world().resource::<HeldGround>(),
+        swarm,
+    )
+    .len()
+}
+
+fn decisions(app: &App, swarm: SwarmId) -> u64 {
+    app.world()
+        .resource::<ControllerTelemetry>()
+        .profiles()
+        .get(&swarm.0)
+        .map_or(0, |profile| profile.reviews)
+}
+
+/// Run `app` for `ticks` and check that at each decision of `swarm` its
+/// target became four for each cell it claimed and held the tick before.
+/// Returns the targets it set.
+fn targets_set_at_each_decision(app: &mut App, swarm: SwarmId, ticks: usize) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    let mut before = (decisions(app, swarm), claimed_and_held(app, swarm));
+    let mut seen = 0;
+    for _ in 0..ticks {
+        app.update();
+        let now = decisions(app, swarm);
+        if now > before.0 {
+            let expected = defender_target(before.1);
+            assert_eq!(target(app, swarm), Some(expected), "decision {now}");
+            set.insert(expected);
+            seen += 1;
+        }
+        before = (now, claimed_and_held(app, swarm));
+    }
+    assert!(seen >= 5, "{seen} decisions");
+    set
+}
+
+fn standard_app(configure: impl FnOnce(&mut App)) -> App {
+    let mut app = build_app_with_presentation(Presentation::SimulationOnly);
+    let mut selection = ScenarioSelection::default();
+    selection.current = Scenario::Standard;
+    app.insert_resource(selection)
+        .insert_resource(Tuning::default())
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    configure(&mut app);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+#[test]
+fn a_scripted_plans_target_is_four_for_each_cell_it_claims_and_holds_at_each_decision() {
+    let mut app = standard_app(|_| {});
+    let opponent = SwarmId(1);
+    let set = targets_set_at_each_decision(&mut app, opponent, 1_500);
+    assert!(
+        set.len() >= 2,
+        "the target followed the ground as it grew: {set:?}"
+    );
+    assert!(
+        set.iter().all(|count| count % 4 == 0),
+        "four for each cell: {set:?}"
+    );
+    assert_eq!(
+        target(&app, SwarmId::PLAYER),
+        Some(16),
+        "the swarm nobody scripts keeps its starting target"
+    );
+}
+
+#[test]
+fn a_swarm_whose_controller_never_sets_a_target_is_given_the_plans_rule() {
+    let mut policy = unfinished_match_app(Scenario::Standard, 3, model());
+    policy.finish();
+    policy.cleanup();
+    let set = targets_set_at_each_decision(&mut policy, SwarmId(1), 1_000);
+    assert!(set.iter().all(|count| count % 4 == 0), "{set:?}");
+
+    let mut driven = standard_app(|app| {
+        app.insert_resource(DefaultController(ControllerKind::Driven))
+            .insert_resource(BrushDriver::new(NoEdits));
+    });
+    let set = targets_set_at_each_decision(&mut driven, SwarmId(1), 1_000);
+    assert!(set.iter().all(|count| count % 4 == 0), "{set:?}");
 }

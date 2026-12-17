@@ -369,6 +369,46 @@ def check_plans():
     assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
 
 
+def check_targets():
+    # A plan's Defender Target is four for each cell the swarm claims and holds: a claim on ground it does not
+    # hold, and held ground it does not claim, add none.
+    board = Board()
+    for name, plan in PLANS.items():
+        assert plan(PLANES).target(board.view()) == 12, name
+    plan = PLANS["expand"](PLANES)
+    board.mark("OwnClaim", (5, 5))
+    assert plan.target(board.view()) == 12, "a claim of ground not held"
+    board.mark("OwnHeld", (5, 5))
+    assert plan.target(board.view()) == 16
+    board.mark("OwnHeld", (6, 6))
+    assert plan.target(board.view()) == 16, "held ground not claimed"
+    board.mark("OwnCutOff", (5, 5))
+    assert plan.target(board.view()) == 16, "cut-off ground is still held"
+    board.mark("OwnClaim", HOME, 0)
+    assert plan.target(board.view()) == 12, "a released claim"
+
+
+def check_driver_sets_the_target():
+    from opponent_driver import Driver
+
+    board, sent = Board(), []
+
+    class Recorded(Driver):
+        def request(self, method, params=None):
+            sent.append((method, params))
+            if method == "observation.get":
+                result = {"session": 1, "tick": 30, "planes": list(PLANES), "input": board.raw.tobytes().hex(),
+                          "board": {"first_cell": [0, 0], "step": 1, "side": SIDE}}
+                return {"ok": True, "result": result}
+            return {"ok": True, "result": {}}
+
+    Recorded(None, "expand", 1, log=lambda _: None).step()
+    targets = [params for method, params in sent if method == "army.target"]
+    assert targets == [{"swarm": 1, "count": 12}], targets
+    assert sent.index(("army.target", targets[0])) > max(
+        (i for i, (method, _) in enumerate(sent) if method in ("claim", "release")), default=-1), "after its edits"
+
+
 def finishes(call, seconds):
     """Whether `call` returns within `seconds`; an exception it raises fails the check."""
     errors = []
@@ -423,6 +463,8 @@ def main():
     check_resume()
     check_claim()
     check_decoding()
+    check_targets()
+    check_driver_sets_the_target()
     check_plans()
     check_driver_without_a_game()
     check_play_arguments()

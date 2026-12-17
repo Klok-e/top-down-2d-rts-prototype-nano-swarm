@@ -17,6 +17,17 @@ pub const EDITS_PER_DECISION: usize = 4;
 
 const EDGES: [(isize, isize); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
 
+/// Defenders a scripted plan sets as its swarm's Defender Target for each cell
+/// it claims and holds, at each decision. This is the plans' own rule, not a
+/// setting of the game: `training/plans.py` plays the same one.
+pub const DEFENDERS_PER_HELD_CLAIM: u32 = 4;
+
+/// The Defender Target a scripted plan sets for a swarm that claims and holds
+/// `held_claims` cells.
+pub fn defender_target(held_claims: usize) -> u32 {
+    DEFENDERS_PER_HELD_CLAIM.saturating_mul(held_claims as u32)
+}
+
 /// What a plan knows of the board.
 #[derive(Debug, Clone)]
 pub struct View {

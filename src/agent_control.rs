@@ -31,10 +31,10 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, GatherQuotas, GrowingCells, HaulQuotas,
-        Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives,
-        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm,
-        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GatherQuotas, GrowingCells,
+        HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType,
+        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
+        Swarm, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
         pending_cells, reported_wave_ready,
     },
     perf::RecordedHitches,
@@ -53,8 +53,8 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 6;
-pub const SUPPORTED_METHODS: [&str; 17] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 7;
+pub const SUPPORTED_METHODS: [&str; 18] = [
     "session.hello",
     "state.get",
     "perf.hitches",
@@ -67,6 +67,7 @@ pub const SUPPORTED_METHODS: [&str; 17] = [
     "claim",
     "release",
     "observation.get",
+    "army.target",
     "camera.set",
     "camera.pan",
     "frame.wait",
@@ -153,11 +154,16 @@ pub enum AgentCommand {
     ObservationGet {
         swarm: u32,
     },
+    /// Set the Defender Target of `swarm`.
+    ArmyTarget {
+        swarm: u32,
+        count: u32,
+    },
 }
 
 impl AgentCommand {
     fn is_player_action(&self) -> bool {
-        matches!(self, Self::ClaimEdit { .. })
+        matches!(self, Self::ClaimEdit { .. } | Self::ArmyTarget { .. })
     }
 }
 
@@ -840,6 +846,14 @@ fn execute_agent_command(
                 }
             }
         }
+        AgentCommand::ArmyTarget { swarm, count } => {
+            match set_army_target(world, SwarmId(swarm), count) {
+                Ok(result) => result,
+                Err((code, message)) => {
+                    return AgentResponse::failure(request.id, clock, code, message);
+                }
+            }
+        }
         AgentCommand::ObservationGet { swarm } => {
             match outside_observation(world, SwarmId(swarm)) {
                 Ok(result) => result,
@@ -988,6 +1002,30 @@ fn apply_outside_claim(
         outside_controller(world, swarm)?.note_outside_edit(ClaimEdit { cell, action });
     }
     Ok(serde_json::json!({ "changed": changed }))
+}
+
+/// Set the Defender Target of any swarm of the match.
+fn set_army_target(
+    world: &mut World,
+    swarm: SwarmId,
+    count: u32,
+) -> Result<serde_json::Value, CommandFailure> {
+    let exists = world
+        .query_filtered::<&SwarmId, With<Swarm>>()
+        .iter(world)
+        .any(|id| *id == swarm);
+    if !exists {
+        return Err((
+            "unknown_swarm",
+            format!("swarm {} is not in the match", swarm.0),
+        ));
+    }
+    let mut targets = world.get_resource_mut::<DefenderTargets>().ok_or((
+        "runtime_unavailable",
+        "DefenderTargets is unavailable".to_string(),
+    ))?;
+    targets.set(swarm, count);
+    Ok(serde_json::json!({ "swarm": swarm.0, "defender_target": count }))
 }
 
 /// The observation a model reads for a swarm left to an outside driver, as of
@@ -1193,6 +1231,7 @@ fn collect_agent_state(
         })
     };
     let held_ground = world.get_resource::<HeldGround>();
+    let defender_targets = world.get_resource::<DefenderTargets>();
     let objectives = world.get_resource::<Objectives>();
     let growing_cells = world.get_resource::<GrowingCells>();
     let automatic = world.get_resource::<crate::nanobot::AutomaticClaims>();
@@ -1327,6 +1366,7 @@ fn collect_agent_state(
                     "hauler": population[nanobot_type_index(NanobotType::Hauler)],
                     "defender": population[nanobot_type_index(NanobotType::Defender)],
                 },
+                "defender_target": defender_targets.and_then(|targets| targets.get(id)),
                 "demand": {
                     "worker": desired(NanobotType::Worker),
                     "hauler": desired(NanobotType::Hauler),
@@ -1747,6 +1787,13 @@ struct ObservationGetParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ArmyTargetParams {
+    swarm: u32,
+    count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ButtonPressParams {
     button: ProtocolButton,
 }
@@ -2000,6 +2047,14 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 .map_err(ProtocolError::InvalidJson)?;
             AgentCommand::ObservationGet {
                 swarm: params.swarm,
+            }
+        }
+        "army.target" => {
+            let params = serde_json::from_value::<ArmyTargetParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::ArmyTarget {
+                swarm: params.swarm,
+                count: params.count,
             }
         }
         "process.shutdown" => {
@@ -2511,7 +2566,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 6);
+        assert_eq!(result["protocol_version"], 7);
         assert!(
             result["methods"]
                 .as_array()
@@ -2543,6 +2598,14 @@ mod tests {
                 .iter()
                 .any(|method| method == "battle.stats"),
             "hello must advertise battle.stats"
+        );
+        assert!(
+            result["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|method| method == "army.target"),
+            "hello must advertise army.target"
         );
         assert!(
             result["methods"]

@@ -14,15 +14,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     brush_policy::{
         Board, BotState, BrushAction, BrushModel, ClaimEdit, DECISION_PERIOD_TICKS, DepositState,
-        Encoder, Observation, Plan, StructureKind, StructureState, SwarmState,
+        Encoder, Observation, Plan, StructureKind, StructureState, SwarmState, defender_target,
     },
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, Filament, GatherQuotas, Health, HeldGround,
-        HeldGroundBuff, MatchOutcome, MusterCalls, MusterMember, Nanobot, NanobotType, Objectives,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
-        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember, WaveMember,
-        reported_wave_ready,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GatherQuotas,
+        Health, HeldGround, HeldGroundBuff, MatchOutcome, MusterCalls, MusterMember, Nanobot,
+        NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
+        ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
+        WaveMember, claimed_cells, garrisoned_cells, reported_wave_ready,
     },
     navigation::Obstacle,
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
@@ -300,6 +300,7 @@ fn strategic_claim_system(
         Option<Res<MusterCalls>>,
     ),
     mut grid: ResMut<ClaimGrid>,
+    mut targets: Option<ResMut<DefenderTargets>>,
     reachability: Res<SwarmReachabilityMap>,
     time: Res<Time<Fixed>>,
     mut telemetry: ResMut<ControllerTelemetry>,
@@ -476,6 +477,7 @@ fn strategic_claim_system(
     ordered.sort();
     let mut decisions = Vec::with_capacity(ordered.len());
     let (mut seats, mut requests) = (Vec::new(), Vec::new());
+    let mut planned_targets = Vec::new();
     {
         let observation = Observation {
             tick,
@@ -498,6 +500,12 @@ fn strategic_claim_system(
             }
             controller.last_decision = Some(tick);
             let controller = &mut *controller;
+            // A controller that makes no army decisions of its own is given
+            // the plans' rule: a driver outside the game sets its target
+            // through agent control.
+            if !controller.is_outside() {
+                planned_targets.push(owner);
+            }
             let started = Instant::now();
             if controller.encoder.is_none() {
                 controller.encoder = Encoder::new(owner, &observation);
@@ -564,6 +572,15 @@ fn strategic_claim_system(
                     .filter_map(|action| action.edit(board, *owner, &grid, &reachability)),
             );
             encoder.note_edits(edits);
+        }
+    }
+    if let Some(targets) = targets.as_deref_mut() {
+        for owner in planned_targets {
+            let held = ground.as_deref().map_or_else(
+                || claimed_cells(&grid, owner).len(),
+                |ground| garrisoned_cells(&grid, ground, owner).len(),
+            );
+            targets.set(owner, defender_target(held));
         }
     }
     for (owner, edits) in decisions {

@@ -135,6 +135,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `tuning.toggle` | optional `group` | Editor `open` state |
 | `claim`, `release` | `x`, `y`, `swarm` | Whether the named swarm's claim changed |
 | `observation.get` | `swarm` | The observation a trained model reads for a swarm left to an outside driver |
+| `army.target` | `swarm`, `count` | Sets the swarm's Defender Target to `count` and returns it; `unknown_swarm` when no such swarm is in the match |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
 | `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
@@ -198,7 +199,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 - Map dimensions, sparse active cells, each with the swarms that claim it.
 - Main-camera position and zoom.
 - Match outcome (`in_progress`, `victory`, `defeat`, or `draw`) and `player_eliminated` / `opponent_eliminated` flags. AI Battle uses `swarm_0_wins` / `swarm_1_wins` instead of `victory` / `defeat`; its elimination flags refer to Swarm 0 / Swarm 1 respectively.
-- Per-swarm `eliminated` flag, population, demand, aggregate health, centroid, minerals, and facility counts.
+- Per-swarm `eliminated` flag, population, demand, `defender_target` (the swarm's Defender Target), aggregate health, centroid, minerals, and facility counts.
 
 Empty map cells are omitted. Active cells use deterministic row-major ordering. Each response includes at most 10,000 active cells with the swarms that claim each, `active_cell_total`, `next_cell_offset`, and `map_revision`. Pass both `next_cell_offset` and the unchanged `map_revision` into the next `state.get` call until the offset is `null`. Page zero contains the complete non-map snapshot; continuation pages contain only `map`, preventing live simulation changes from mixing newer swarm or match data into that snapshot. If the map changes between pages, the server returns `stale_state_page`; restart from offset zero. Each active cell is `{x, y, owners}`, where `owners` lists the swarm IDs that claim it in ascending order: `0` is the player and positive IDs are opponents. A cell claimed by several swarms appears once. There is no `defend_contests` field.
 
@@ -219,6 +220,7 @@ These are observed component facts, which may coexist, rather than a guessed exc
 `--outside-opponent` leaves the Opponent Swarm of every Standard match the process starts, from the command line or the menu, to a driver outside the game. Its Strategic Controller then makes no edits: at each decision, every 30 fixed ticks, it only encodes the swarm's observation. Other scenarios are unaffected. `training/opponent_driver.py` is such a driver; it plays a scripted plan of the [plan table](../verification/plan-table.md).
 
 - `claim` and `release` with `swarm` naming the Opponent Swarm claim or release that swarm's own cell under the Strategic Controller's write rules: claiming needs ground the swarm can reach (`unreachable_claim_cell` otherwise), releasing removes only that swarm's claim, and other swarms' claims are never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
+- `army.target` sets any swarm's Defender Target, as the player's keys set the player's. The game sets no target for a swarm left to an outside driver: the driver sets it at each decision, as `training/opponent_driver.py` does with the plan's rule of four Defenders for each cell the swarm claims and holds. Like the edits above, it is refused while the menu is open and after the match.
 - `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Claim Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
 
 ## Player Equivalence

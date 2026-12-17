@@ -16,6 +16,9 @@ CELLS = SIDE * SIDE
 # A player claims at a finite pace: a plan makes at most four edits per decision.
 EDITS_PER_DECISION = 4
 EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
+# A plan sets its swarm's Defender Target to this many Defenders for each cell it claims and holds, at each decision.
+# `src/brush_policy/plan.rs` plays the same rule, and the game gives it to a swarm no plan or driver sets a target for.
+DEFENDERS_PER_HELD_CLAIM = 4
 
 
 @dataclass
@@ -155,6 +158,10 @@ class Plan:
                 if len(out) == EDITS_PER_DECISION:
                     break
         return out
+
+    def target(self, view):
+        """The Defender Target the plan sets: Defenders for each cell the swarm claims and holds."""
+        return DEFENDERS_PER_HELD_CLAIM * int((view.claimed & view.own_ground).sum())
 
     def choose(self, raw):
         """The edit lists for `[batch, INPUT_BYTES]` observations, as `worker.play_matches` asks."""

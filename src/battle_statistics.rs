@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        AutomaticClaims, Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost,
-        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember, Nanobot,
-        NanobotType, Objectives, OwnerSwarm, PlannedStructure, ProductionFacility, Structure,
-        Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves,
-        border_cells, claimed_cells, pending_cells, world_to_cell,
+        AutomaticClaims, Cargo, DefenderRout, DefenderStanding, DefenderTargets, Filament,
+        GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember,
+        Nanobot, NanobotType, Objectives, OwnerSwarm, PlannedStructure, ProductionFacility,
+        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
+        WaveMember, Waves, border_cells, claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     reachability::SwarmReachabilityMap,
@@ -253,6 +253,9 @@ pub struct SwarmSample {
     pub automatic_claims: u64,
     #[serde(default)]
     pub idle_workers: u64,
+    /// The swarm's Defender Target at sample time.
+    #[serde(default)]
+    pub defender_target: u64,
     /// The Objective's Claim Grid cell, if any.
     #[serde(default)]
     pub objective: Option<[i32; 2]>,
@@ -438,7 +441,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 21,
+                schema_version: 22,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -597,6 +600,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "pending_cells": s.pending_cells,
                 "automatic_claims": s.automatic_claims,
                 "idle_workers": s.idle_workers,
+                "defender_target": s.defender_target,
                 "objective": s.objective,
                 "objective_contested": s.objective_contested,
                 "muster_cell": s.muster_cell,
@@ -817,6 +821,9 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         if let Some(automatic) = world.get_resource::<AutomaticClaims>() {
             swarm.automatic_claims = u64::from(automatic.made(swarm_id));
             swarm.idle_workers = u64::from(automatic.idle_workers(swarm_id));
+        }
+        if let Some(targets) = world.get_resource::<DefenderTargets>() {
+            swarm.defender_target = u64::from(targets.get(swarm_id).unwrap_or_default());
         }
         if let Some(grid) = grid {
             swarm.claimed_cells = claimed_cells(grid, swarm_id).len() as u64;
