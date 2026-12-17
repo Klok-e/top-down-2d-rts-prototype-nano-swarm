@@ -1064,6 +1064,23 @@ pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFix
     fixture
 }
 
+/// Make every cell `swarm` does not claim refused to its Automatic Claims, as
+/// if its controller had released it, so that the swarm claims nothing by
+/// itself. A test that needs a still swarm for another reason sets this up
+/// itself: the game has no switch. Claiming a refused cell again lifts it.
+pub fn refuse_automatic_claims(app: &mut App, swarm: SwarmId) {
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    let unclaimed = grid
+        .iter_cells()
+        .filter(|(_, cell)| !cell.is_claimed_by(swarm))
+        .map(|(point, _)| point)
+        .collect::<Vec<_>>();
+    for point in unclaimed {
+        grid.claim(point, swarm);
+        grid.release(point, swarm);
+    }
+}
+
 /// Paint `swarm`'s Defend claim on each of `cells`.
 pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
     let mut grid = app.world_mut().resource_mut::<ClaimGrid>();

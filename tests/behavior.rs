@@ -8,6 +8,8 @@ mod gameplay_pacing;
 
 #[path = "behavior/actionable_projection.rs"]
 mod actionable_projection;
+#[path = "behavior/automatic_claims.rs"]
+mod automatic_claims;
 #[path = "behavior/automatic_construction_issue34.rs"]
 mod automatic_construction_issue34;
 #[path = "behavior/brush_policy.rs"]

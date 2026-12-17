@@ -383,6 +383,8 @@ fn a_swarm_with_no_source_stockpile_builds_its_first_one() {
 #[test]
 fn ten_plans_with_much_work_left_each_get_one_worker() {
     let mut fixture = Fixture::new();
+    // The two Workers left over would claim for the swarm.
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
     let plans = (0..10)
         .map(|i| {
             fixture.plan(

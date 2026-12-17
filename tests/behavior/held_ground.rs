@@ -473,6 +473,7 @@ fn a_withering_filament_receives_no_maintenance() {
     let mut app = ground_app();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let line = player_ground(&mut app, swarm);
+    common::refuse_automatic_claims(&mut app, SwarmId::PLAYER);
     app.update();
     erase_claim(&mut app, SwarmId::PLAYER, SHARED);
     app.world_mut()

@@ -41,6 +41,23 @@ use crate::{
     resources::{ResourceDeposit, Stockpile, StockpileRole},
 };
 
+/// A Nanobot that is on a task: allocation hands work only to the others, and
+/// a Worker without a lease that is not on a task is idle.
+pub(crate) type BusyNanobot = Or<(
+    With<DirectMovementComponent>,
+    With<GatherAssignment>,
+    With<ExtractProgress>,
+    With<WorkerLoad>,
+    With<ReturningToStockpile>,
+    With<PlannedStructureClaim>,
+    With<PlannedStructureProgress>,
+    With<MaintenanceAssignment>,
+    With<MaintenanceProgress>,
+    With<HaulerAssignment>,
+    With<HaulerLoading>,
+    With<HaulerLoad>,
+)>;
+
 /// Maximum projection buckets examined for one nanobot acquisition.
 pub const RUNTIME_MAX_CANDIDATE_REGIONS: usize = 16;
 /// Maximum exact opportunities examined for one nanobot acquisition.
@@ -513,23 +530,7 @@ pub fn regional_allocation_acquisition_system(
     >,
     active_leases: Query<&RegionalLease>,
     reservations: Query<&LogisticsReservation>,
-    busy: Query<
-        (),
-        Or<(
-            With<DirectMovementComponent>,
-            With<GatherAssignment>,
-            With<ExtractProgress>,
-            With<WorkerLoad>,
-            With<ReturningToStockpile>,
-            With<PlannedStructureClaim>,
-            With<PlannedStructureProgress>,
-            With<MaintenanceAssignment>,
-            With<MaintenanceProgress>,
-            With<HaulerAssignment>,
-            With<HaulerLoading>,
-            With<HaulerLoad>,
-        )>,
-    >,
+    busy: Query<(), BusyNanobot>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     mut planned: PlannedSites,
     structures: Query<&Transform>,

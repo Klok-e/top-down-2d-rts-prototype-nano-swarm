@@ -3,6 +3,7 @@ mod route_following;
 mod work_navigation;
 pub use work_navigation::*;
 pub mod allocation;
+mod automatic_claims;
 mod autonomy;
 mod build;
 mod cargo;
@@ -43,6 +44,7 @@ mod work_access;
 
 pub use crate::strategic_runtime::{StrategicController, StrategicControllerPlugin};
 pub use allocation::*;
+pub use automatic_claims::{AutomaticClaims, choose_claims};
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
@@ -222,6 +224,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<HeldGround>(world);
     reset_resource::<Objectives>(world);
     reset_resource::<GrowingCells>(world);
+    reset_resource::<AutomaticClaims>(world);
     reset_resource::<expansion::ExpansionHistory>(world);
     reset_resource::<FacilityClaimTimes>(world);
     reset_resource::<construction_access::CancelledSites>(world);

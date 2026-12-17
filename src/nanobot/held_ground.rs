@@ -517,6 +517,7 @@ impl Plugin for HeldGroundPlugin {
             .init_resource::<HeldGround>()
             .init_resource::<super::Objectives>()
             .init_resource::<super::GrowingCells>()
+            .init_resource::<super::AutomaticClaims>()
             .add_systems(
                 FixedLast,
                 (
