@@ -6,7 +6,9 @@
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use super::{BrushAction, CELLS, PLANES, SIDE};
+use bevy::prelude::IVec2;
+
+use super::{Board, BrushAction, CELLS, PLANES, SIDE};
 
 /// A cell of the board as (row, column).
 type Position = (usize, usize);
@@ -14,6 +16,24 @@ type Position = (usize, usize);
 /// A player claims at a finite pace: a plan makes at most this many edits per
 /// decision.
 pub const EDITS_PER_DECISION: usize = 4;
+
+/// A plan orders its Attack once the Defenders standing in the Stronghold
+/// reach this fraction of its share, or [`ATTACK_HOSTILE_ODDS`] times the
+/// hostile Defenders near the target, whichever is more. `training/plans.py`
+/// plays the same rule.
+pub const ATTACK_READY_FRACTION: f64 = 0.75;
+pub const ATTACK_HOSTILE_ODDS: f64 = 2.0;
+/// A plan cancels an Attack when fewer than this fraction of the Defenders
+/// that set out are alive.
+pub const CANCEL_BELOW_FRACTION: f64 = 0.5;
+/// Percent of its Defenders a plan gives a Stronghold for each enemy cell it
+/// wants, to the largest share.
+pub const SHARE_PER_WANTED_CELL: u32 = 10;
+/// Cells from the target within which hostile Defenders count against an
+/// Attack.
+pub const NEAR_TARGET_CELLS: usize = 2;
+/// The shares a Stronghold can have, in percent.
+const STRONGHOLD_SHARES: [u32; 4] = [5, 10, 20, 50];
 
 const EDGES: [(isize, isize); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
 
@@ -48,6 +68,47 @@ pub struct View {
     pub enemy_home: Option<Position>,
     /// The cells of Resource Deposits that no swarm has exclusive rights to.
     pub neutral_deposits: Vec<Position>,
+    /// The share of each cell that is a Stronghold of the swarm, in percent, or zero.
+    pub stronghold: Vec<u32>,
+    /// Defenders each Stronghold's share asks for.
+    pub share_size: Vec<u32>,
+    /// Called Defenders standing in each Stronghold.
+    pub standing: Vec<u32>,
+    /// Strongholds with an Attack out.
+    pub attack_from: Vec<bool>,
+    /// At each cell the swarm attacks: living members of the Wave and those
+    /// that set out.
+    pub attack_alive: Vec<u32>,
+    pub set_out: Vec<u32>,
+    /// Hostile Defenders in each cell.
+    pub hostile_count: Vec<u32>,
+}
+
+/// A Stronghold or Attack order a plan gives, as the player gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmyOrder {
+    /// Give the cell's Stronghold this share, making it one if it is not.
+    Stronghold {
+        cell: IVec2,
+        share: u32,
+    },
+    /// Take the cell's share away.
+    Clear {
+        cell: IVec2,
+    },
+    Attack {
+        from: IVec2,
+        target: IVec2,
+    },
+    Cancel {
+        target: IVec2,
+    },
+}
+
+/// A count a plane shows on the square-root scale of `encoding`.
+fn count(value: u8) -> u32 {
+    let share = f64::from(value) / 255.0;
+    (share * share * 64.0).round() as u32
 }
 
 fn position(index: usize) -> Position {
@@ -86,7 +147,19 @@ impl View {
             flags("Deposit")?,
         );
         let home = first("OwnHome")?;
+        let counts =
+            |name: &str| Some(plane(name)?.iter().map(|&it| count(it)).collect::<Vec<_>>());
         Some(Self {
+            stronghold: plane("OwnStronghold")?
+                .iter()
+                .map(|&it| (f64::from(it) * 100.0 / 255.0).round() as u32)
+                .collect(),
+            share_size: counts("OwnShareSize")?,
+            standing: counts("OwnStanding")?,
+            attack_from: flags("OwnAttackFrom")?,
+            attack_alive: counts("OwnAttack")?,
+            set_out: counts("OwnSetOut")?,
+            hostile_count: counts("HostileCount")?,
             reachable: flags("Reachable")?,
             open_ground: plane("OpenGround")?
                 .iter()
@@ -250,6 +323,88 @@ impl Plan {
         View::decode(input).map_or_else(Vec::new, |view| self.claim(&view))
     }
 
+    /// The Stronghold and Attack orders the plan gives for an encoded
+    /// observation of `board`.
+    pub fn orders(self, input: &[u8], board: Board) -> Vec<ArmyOrder> {
+        View::decode(input).map_or_else(Vec::new, |view| {
+            self.army(&view, |cell| board.cell(index(cell)))
+        })
+    }
+
+    /// The orders that take the enemy cells the plan wants: it makes the held
+    /// cell nearest the first of them a Stronghold with the smallest share
+    /// that is at least a tenth for each, orders the Attack once the Defenders
+    /// standing there are enough, cancels one that has lost half its Wave, and
+    /// takes the share from a Stronghold it no longer needs.
+    fn army(self, view: &View, cell_of: impl Fn(Position) -> IVec2) -> Vec<ArmyOrder> {
+        let mut orders = Vec::new();
+        for cell in (0..CELLS).filter(|&cell| {
+            view.set_out[cell] > 0
+                && (f64::from(view.attack_alive[cell]))
+                    < CANCEL_BELOW_FRACTION * f64::from(view.set_out[cell])
+        }) {
+            orders.push(ArmyOrder::Cancel {
+                target: cell_of(position(cell)),
+            });
+        }
+        let wanted: Vec<_> = self
+            .wanted(view)
+            .into_iter()
+            .filter(|&cell| view.hostile_ground[index(cell)])
+            .collect();
+        let from = wanted.first().and_then(|&first| {
+            (0..CELLS)
+                .filter(|&cell| view.own_ground[cell])
+                .map(position)
+                .min_by_key(|&cell| {
+                    (
+                        cell.0.abs_diff(first.0) + cell.1.abs_diff(first.1),
+                        index(cell),
+                    )
+                })
+        });
+        for cell in (0..CELLS).filter(|&cell| {
+            view.stronghold[cell] > 0 && !view.attack_from[cell] && Some(position(cell)) != from
+        }) {
+            orders.push(ArmyOrder::Clear {
+                cell: cell_of(position(cell)),
+            });
+        }
+        let (Some(from), Some(&first)) = (from, wanted.first()) else {
+            return orders;
+        };
+        let needed = SHARE_PER_WANTED_CELL * wanted.len() as u32;
+        let share = STRONGHOLD_SHARES
+            .into_iter()
+            .find(|&share| share >= needed)
+            .unwrap_or(STRONGHOLD_SHARES[STRONGHOLD_SHARES.len() - 1]);
+        if view.stronghold[index(from)] != share {
+            orders.push(ArmyOrder::Stronghold {
+                cell: cell_of(from),
+                share,
+            });
+            return orders;
+        }
+        let hostile_near: u32 = (0..CELLS)
+            .map(position)
+            .filter(|cell| {
+                cell.0.abs_diff(first.0) <= NEAR_TARGET_CELLS
+                    && cell.1.abs_diff(first.1) <= NEAR_TARGET_CELLS
+            })
+            .map(|cell| view.hostile_count[index(cell)])
+            .sum();
+        let ready = (ATTACK_READY_FRACTION * f64::from(view.share_size[index(from)]))
+            .max(ATTACK_HOSTILE_ODDS * f64::from(hostile_near));
+        let standing = view.standing[index(from)];
+        if !view.attack_from[index(from)] && standing > 0 && f64::from(standing) >= ready {
+            orders.push(ArmyOrder::Attack {
+                from: cell_of(from),
+                target: cell_of(first),
+            });
+        }
+        orders
+    }
+
     fn claim(self, view: &View) -> Vec<BrushAction> {
         self.wanted(view)
             .into_iter()
@@ -279,6 +434,13 @@ mod tests {
             home_cells: vec![home],
             enemy_home: None,
             neutral_deposits: Vec::new(),
+            stronghold: vec![0; CELLS],
+            share_size: vec![0; CELLS],
+            standing: vec![0; CELLS],
+            attack_from: vec![false; CELLS],
+            attack_alive: vec![0; CELLS],
+            set_out: vec![0; CELLS],
+            hostile_count: vec![0; CELLS],
         }
     }
 
@@ -346,6 +508,135 @@ mod tests {
         view.hostile_ground[index((14, 16))] = true;
         let chosen = cells(Plan::Expand.claim(&view));
         assert_eq!(chosen, [(14, 14), (14, 15), (14, 17), (14, 18)]);
+    }
+
+    fn at(cell: Position) -> IVec2 {
+        IVec2::new(cell.1 as i32, cell.0 as i32)
+    }
+
+    /// The swarm holds a row west of the enemy home, which the enemy holds
+    /// with `enemy_cells` more cells beside it, all on the Expand line.
+    fn front(enemy_cells: usize) -> View {
+        let mut view = open_view((14, 8));
+        view.enemy_home = Some((14, 20));
+        for column in 8..=10 {
+            view.own_ground[index((14, column))] = true;
+        }
+        for column in (20 - enemy_cells + 1)..=20 {
+            view.hostile_ground[index((14, column))] = true;
+        }
+        view
+    }
+
+    #[test]
+    fn without_a_wanted_enemy_cell_a_plan_gives_no_order() {
+        let mut view = front(1);
+        view.hostile_ground = vec![false; CELLS];
+        assert_eq!(Plan::Expand.army(&view, at), []);
+    }
+
+    #[test]
+    fn a_plan_makes_the_held_cell_nearest_the_first_wanted_enemy_cell_a_stronghold() {
+        let view = front(1);
+        assert_eq!(
+            Plan::Expand.army(&view, at),
+            [ArmyOrder::Stronghold {
+                cell: IVec2::new(10, 14),
+                share: 10
+            }]
+        );
+    }
+
+    #[test]
+    fn the_share_is_the_smallest_that_is_a_tenth_for_each_wanted_cell_and_at_most_half() {
+        for (wanted, share) in [(1, 10), (2, 20), (3, 50), (4, 50), (9, 50)] {
+            let view = front(wanted);
+            let orders = Plan::Expand.army(&view, at);
+            assert!(
+                orders.contains(&ArmyOrder::Stronghold {
+                    cell: IVec2::new(10, 14),
+                    share
+                }),
+                "{wanted} wanted cells: {orders:?}"
+            );
+        }
+    }
+
+    /// `front(1)` with its Stronghold made: 10 percent of 20 Defenders.
+    fn stronghold_ready(standing: u32, hostile_near: u32) -> View {
+        let mut view = front(1);
+        let cell = index((14, 10));
+        view.stronghold[cell] = 10;
+        view.share_size[cell] = 20;
+        view.standing[cell] = standing;
+        view.hostile_count[index((14, 19))] = hostile_near;
+        view
+    }
+
+    #[test]
+    fn a_plan_orders_the_attack_when_the_defenders_standing_reach_three_quarters_of_the_share() {
+        let attack = ArmyOrder::Attack {
+            from: IVec2::new(10, 14),
+            target: IVec2::new(20, 14),
+        };
+        assert_eq!(Plan::Expand.army(&stronghold_ready(14, 0), at), []);
+        assert_eq!(Plan::Expand.army(&stronghold_ready(15, 0), at), [attack]);
+    }
+
+    #[test]
+    fn it_waits_for_twice_the_hostile_defenders_near_the_target_when_that_is_more() {
+        let attack = ArmyOrder::Attack {
+            from: IVec2::new(10, 14),
+            target: IVec2::new(20, 14),
+        };
+        assert_eq!(Plan::Expand.army(&stronghold_ready(19, 10), at), []);
+        assert_eq!(Plan::Expand.army(&stronghold_ready(20, 10), at), [attack]);
+        // Hostile Defenders three cells away do not count.
+        let mut far = stronghold_ready(15, 0);
+        far.hostile_count[index((14, 23))] = 30;
+        assert_eq!(Plan::Expand.army(&far, at), [attack]);
+    }
+
+    #[test]
+    fn it_orders_no_second_attack_while_one_is_out() {
+        let mut view = stronghold_ready(20, 0);
+        view.attack_from[index((14, 10))] = true;
+        view.attack_alive[index((14, 20))] = 20;
+        view.set_out[index((14, 20))] = 20;
+        assert_eq!(Plan::Expand.army(&view, at), []);
+    }
+
+    #[test]
+    fn it_cancels_when_fewer_than_half_of_those_that_set_out_are_alive() {
+        let mut view = stronghold_ready(0, 0);
+        view.attack_from[index((14, 10))] = true;
+        view.set_out[index((14, 20))] = 10;
+        view.attack_alive[index((14, 20))] = 5;
+        assert_eq!(Plan::Expand.army(&view, at), [], "half are alive");
+        view.attack_alive[index((14, 20))] = 4;
+        assert_eq!(
+            Plan::Expand.army(&view, at),
+            [ArmyOrder::Cancel {
+                target: IVec2::new(20, 14)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stronghold_the_plan_no_longer_needs_is_cleared_unless_its_attack_is_out() {
+        let mut view = stronghold_ready(0, 0);
+        let (idle, busy) = (index((14, 8)), index((14, 9)));
+        view.stronghold[idle] = 5;
+        view.stronghold[busy] = 5;
+        view.attack_from[busy] = true;
+        view.set_out[index((14, 30))] = 4;
+        view.attack_alive[index((14, 30))] = 4;
+        assert_eq!(
+            Plan::Expand.army(&view, at),
+            [ArmyOrder::Clear {
+                cell: IVec2::new(8, 14)
+            }]
+        );
     }
 
     #[test]

@@ -81,6 +81,31 @@ pub struct DepositState {
     pub capacity: u32,
 }
 
+/// One Stronghold, and the Attack ordered from it, as its swarm's controller
+/// sees them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrongholdState {
+    pub owner: SwarmId,
+    pub cell: IVec2,
+    /// Percent of the swarm's Defenders it calls.
+    pub share: u32,
+    /// The Defenders its share asks for.
+    pub size: u32,
+    /// Called Defenders standing in it.
+    pub standing: u32,
+    /// The Attack ordered from it, if one is out.
+    pub attack: Option<AttackState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttackState {
+    pub target: IVec2,
+    /// Living members of its Wave.
+    pub alive: u32,
+    /// Members that have set out.
+    pub set_out: u32,
+}
+
 pub struct Observation<'a> {
     pub tick: u64,
     pub grid: &'a ClaimGrid,
@@ -90,6 +115,8 @@ pub struct Observation<'a> {
     pub bots: &'a [BotState],
     pub structures: &'a [StructureState],
     pub deposits: &'a [DepositState],
+    /// Every swarm's Strongholds.
+    pub strongholds: &'a [StrongholdState],
     /// Every swarm's Held Cells.
     pub held: &'a [(IVec2, HeldCell)],
     pub tuning: &'a Tuning,

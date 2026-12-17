@@ -136,6 +136,10 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `claim`, `release` | `x`, `y`, `swarm` | Whether the named swarm's claim changed |
 | `observation.get` | `swarm` | The observation a trained model reads for a swarm left to an outside driver |
 | `army.target` | `swarm`, `count` | Sets the swarm's Defender Target to `count` and returns it; `unknown_swarm` when no such swarm is in the match |
+| `stronghold.set` | `swarm`, `cell` (`[x, y]`), `share` | Gives the Held Cell `share` percent (5, 10, 20 or 50) of the swarm's Defenders as a Stronghold; refused with `invalid_share`, `cell_not_held` or `shares_over_100` |
+| `stronghold.clear` | `swarm`, `cell` | Takes the cell's share away, which cancels its Attack; `not_a_stronghold` when it has none |
+| `attack.order` | `swarm`, `from`, `target` | Sends the called Defenders standing in the Stronghold `from` as a Wave to the cell `target`, which another swarm holds; refused with `not_a_stronghold`, `target_not_hostile`, `nobody_standing` or `attack_under_way` |
+| `attack.cancel` | `swarm`, `target` | Cancels the swarm's Attack at `target`, which sends its Wave back to the Stronghold; `no_attack` when none is out |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
 | `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
@@ -192,7 +196,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 6.
+`session.hello` reports protocol version 8.
 
 `state.get` returns:
 
@@ -220,6 +224,7 @@ These are observed component facts, which may coexist, rather than a guessed exc
 `--outside-opponent` leaves the Opponent Swarm of every Standard match the process starts, from the command line or the menu, to a driver outside the game. Its Strategic Controller then makes no edits: at each decision, every 30 fixed ticks, it only encodes the swarm's observation. Other scenarios are unaffected. `training/opponent_driver.py` is such a driver; it plays a scripted plan of the [plan table](../verification/plan-table.md).
 
 - `claim` and `release` with `swarm` naming the Opponent Swarm claim or release that swarm's own cell under the Strategic Controller's write rules: claiming needs ground the swarm can reach (`unreachable_claim_cell` otherwise) that no other swarm holds (`cell_held_by_another` otherwise), releasing removes only that swarm's claim, and other swarms' claims are never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
+- `stronghold.set`, `stronghold.clear`, `attack.order` and `attack.cancel` are the player's Stronghold menu and Attack clicks, and the scripted plans' orders, through the same write functions. They take the player's swarm, or a swarm left to an outside driver (`swarm_not_driven` for another, `spectator_only` in a spectated match), and are refused while the menu is open and after the match. A refusal fails with its reason as the `code`. An order that is accepted takes effect at the next fixed tick.
 - `army.target` sets any swarm's Defender Target, as the player's keys set the player's. A swarm left to an outside driver is given the plans' rule (four Defenders for each cell it claims and holds) at each decision until its driver first sends `army.target`; from then on the game never writes that swarm's target again in that match, and a restart forgets it. `training/opponent_driver.py` sends the rule's value after each decision. A scripted or policy swarm's plan owns its target, so `army.target` on it is overwritten at the swarm's next decision. Like the edits above, it is refused while the menu is open and after the match.
 - `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Claim Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
 

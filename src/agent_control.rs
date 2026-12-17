@@ -31,10 +31,10 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
-        DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells, HaulQuotas,
-        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId,
-        SwarmMember, claimed_cells, pending_cells,
+        Attacks, DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells,
+        HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType, OpponentSwarm,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Strongholds, Structure, Swarm,
+        SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
@@ -52,8 +52,8 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 7;
-pub const SUPPORTED_METHODS: [&str; 18] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 8;
+pub const SUPPORTED_METHODS: [&str; 22] = [
     "session.hello",
     "state.get",
     "perf.hitches",
@@ -67,6 +67,10 @@ pub const SUPPORTED_METHODS: [&str; 18] = [
     "release",
     "observation.get",
     "army.target",
+    "stronghold.set",
+    "stronghold.clear",
+    "attack.order",
+    "attack.cancel",
     "camera.set",
     "camera.pan",
     "frame.wait",
@@ -158,11 +162,38 @@ pub enum AgentCommand {
         swarm: u32,
         count: u32,
     },
+    /// Give `swarm`'s Held Cell a share of its Defenders as a Stronghold.
+    StrongholdSet {
+        swarm: u32,
+        cell: IVec2,
+        share: u32,
+    },
+    StrongholdClear {
+        swarm: u32,
+        cell: IVec2,
+    },
+    AttackOrder {
+        swarm: u32,
+        from: IVec2,
+        target: IVec2,
+    },
+    AttackCancel {
+        swarm: u32,
+        target: IVec2,
+    },
 }
 
 impl AgentCommand {
     fn is_player_action(&self) -> bool {
-        matches!(self, Self::ClaimEdit { .. } | Self::ArmyTarget { .. })
+        matches!(
+            self,
+            Self::ClaimEdit { .. }
+                | Self::ArmyTarget { .. }
+                | Self::StrongholdSet { .. }
+                | Self::StrongholdClear { .. }
+                | Self::AttackOrder { .. }
+                | Self::AttackCancel { .. }
+        )
     }
 }
 
@@ -853,6 +884,15 @@ fn execute_agent_command(
                 }
             }
         }
+        command @ (AgentCommand::StrongholdSet { .. }
+        | AgentCommand::StrongholdClear { .. }
+        | AgentCommand::AttackOrder { .. }
+        | AgentCommand::AttackCancel { .. }) => match army_order(world, command) {
+            Ok(result) => result,
+            Err((code, message)) => {
+                return AgentResponse::failure(request.id, clock, code, message);
+            }
+        },
         AgentCommand::ObservationGet { swarm } => {
             match outside_observation(world, SwarmId(swarm)) {
                 Ok(result) => result,
@@ -1020,6 +1060,80 @@ fn apply_outside_claim(
         outside_controller(world, swarm)?.note_outside_edit(ClaimEdit { cell, action });
     }
     Ok(serde_json::json!({ "changed": changed }))
+}
+
+/// Give an order to the Strongholds and Attacks of the player's swarm, or of
+/// a swarm left to an outside driver, through the write functions the
+/// player's controls use. A refusal fails with its reason.
+fn army_order(
+    world: &mut World,
+    command: AgentCommand,
+) -> Result<serde_json::Value, CommandFailure> {
+    let (swarm, cell) = match command {
+        AgentCommand::StrongholdSet { swarm, cell, .. }
+        | AgentCommand::StrongholdClear { swarm, cell } => (swarm, cell),
+        AgentCommand::AttackOrder { swarm, from, .. } => (swarm, from),
+        AgentCommand::AttackCancel { swarm, target } => (swarm, target),
+        _ => unreachable!("only army orders are given here"),
+    };
+    let swarm = SwarmId(swarm);
+    let player = world.resource::<SessionRules>().player_swarm;
+    if player != Some(swarm) {
+        match outside_controller(world, swarm) {
+            Err(("swarm_not_driven", _)) if player.is_none() => {
+                return Err(("spectator_only", ClaimError::SpectatorOnly.to_string()));
+            }
+            Err(failure) => return Err(failure),
+            Ok(_) => {}
+        }
+    }
+    let unavailable = |name: &str| ("runtime_unavailable", format!("{name} is unavailable"));
+    let refused = |code: &'static str, message: &'static str| (code, message.to_string());
+    let cell_json = |cell: IVec2| serde_json::json!([cell.x, cell.y]);
+    match command {
+        AgentCommand::StrongholdSet { share, .. } => {
+            world.resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+                let ground = world
+                    .get_resource::<HeldGround>()
+                    .ok_or_else(|| unavailable("HeldGround"))?;
+                strongholds
+                    .set(ground, swarm, cell, share)
+                    .map_err(|refusal| refused(refusal.code(), refusal.message()))
+            })?;
+            Ok(serde_json::json!({ "cell": cell_json(cell), "share": share }))
+        }
+        AgentCommand::StrongholdClear { .. } => {
+            world
+                .get_resource_mut::<Strongholds>()
+                .ok_or_else(|| unavailable("Strongholds"))?
+                .clear(swarm, cell)
+                .map_err(|refusal| refused(refusal.code(), refusal.message()))?;
+            Ok(serde_json::json!({ "cell": cell_json(cell) }))
+        }
+        AgentCommand::AttackOrder { from, target, .. } => {
+            world.resource_scope(|world, mut attacks: Mut<Attacks>| {
+                let (Some(strongholds), Some(ground)) = (
+                    world.get_resource::<Strongholds>(),
+                    world.get_resource::<HeldGround>(),
+                ) else {
+                    return Err(unavailable("Strongholds"));
+                };
+                attacks
+                    .order(strongholds, ground, swarm, from, target)
+                    .map_err(|refusal| refused(refusal.code(), refusal.message()))
+            })?;
+            Ok(serde_json::json!({ "from": cell_json(from), "target": cell_json(target) }))
+        }
+        AgentCommand::AttackCancel { target, .. } => {
+            world
+                .get_resource_mut::<Attacks>()
+                .ok_or_else(|| unavailable("Attacks"))?
+                .cancel(swarm, target)
+                .map_err(|refusal| refused(refusal.code(), refusal.message()))?;
+            Ok(serde_json::json!({ "target": cell_json(target) }))
+        }
+        _ => unreachable!("only army orders are given here"),
+    }
 }
 
 /// Set the Defender Target of any swarm of the match.
@@ -1811,6 +1925,36 @@ struct ArmyTargetParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct StrongholdSetParams {
+    swarm: u32,
+    cell: [i32; 2],
+    share: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrongholdClearParams {
+    swarm: u32,
+    cell: [i32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttackOrderParams {
+    swarm: u32,
+    from: [i32; 2],
+    target: [i32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttackCancelParams {
+    swarm: u32,
+    target: [i32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ButtonPressParams {
     button: ProtocolButton,
 }
@@ -2072,6 +2216,40 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
             AgentCommand::ArmyTarget {
                 swarm: params.swarm,
                 count: params.count,
+            }
+        }
+        "stronghold.set" => {
+            let params = serde_json::from_value::<StrongholdSetParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::StrongholdSet {
+                swarm: params.swarm,
+                cell: IVec2::from(params.cell),
+                share: params.share,
+            }
+        }
+        "stronghold.clear" => {
+            let params = serde_json::from_value::<StrongholdClearParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::StrongholdClear {
+                swarm: params.swarm,
+                cell: IVec2::from(params.cell),
+            }
+        }
+        "attack.order" => {
+            let params = serde_json::from_value::<AttackOrderParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::AttackOrder {
+                swarm: params.swarm,
+                from: IVec2::from(params.from),
+                target: IVec2::from(params.target),
+            }
+        }
+        "attack.cancel" => {
+            let params = serde_json::from_value::<AttackCancelParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::AttackCancel {
+                swarm: params.swarm,
+                target: IVec2::from(params.target),
             }
         }
         "process.shutdown" => {
@@ -2583,7 +2761,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 7);
+        assert_eq!(result["protocol_version"], 8);
         assert!(
             result["methods"]
                 .as_array()

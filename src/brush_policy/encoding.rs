@@ -79,6 +79,13 @@ layout!(
         OwnHeld,
         HostileHeld,
         OwnCutOff,
+        HostileCount,
+        OwnStronghold,
+        OwnShareSize,
+        OwnStanding,
+        OwnAttackFrom,
+        OwnAttack,
+        OwnSetOut,
     }
 );
 
@@ -119,6 +126,8 @@ layout!(
         ActsFirst,
         OwnHeld,
         HostileHeld,
+        OwnStrongholds,
+        OwnAttacks,
     }
 );
 
@@ -275,8 +284,53 @@ impl Encoder {
             self.past.pop_front();
         }
         self.encode_ground(owner, observation, &mut input, &mut totals);
+        self.encode_strongholds(owner, observation, &mut input);
         encode_scalars(owner, observation, &totals, &mut input);
         input.0
+    }
+
+    /// The observer's own Strongholds and Attacks.
+    fn encode_strongholds(&self, owner: SwarmId, observation: &Observation<'_>, input: &mut Input) {
+        for stronghold in observation
+            .strongholds
+            .iter()
+            .filter(|it| it.owner == owner)
+        {
+            let Some(index) = self.board.index(stronghold.cell) else {
+                continue;
+            };
+            input.set(
+                Plane::OwnStronghold,
+                index,
+                share(stronghold.share as f32 / 100.0),
+            );
+            input.set(
+                Plane::OwnShareSize,
+                index,
+                root(stronghold.size as f32, FULL_BOTS),
+            );
+            input.set(
+                Plane::OwnStanding,
+                index,
+                root(stronghold.standing as f32, FULL_BOTS),
+            );
+            let Some(attack) = stronghold.attack else {
+                continue;
+            };
+            input.set(Plane::OwnAttackFrom, index, 255);
+            if let Some(target) = self.board.index(attack.target) {
+                input.set(
+                    Plane::OwnAttack,
+                    target,
+                    root(attack.alive as f32, FULL_BOTS),
+                );
+                input.set(
+                    Plane::OwnSetOut,
+                    target,
+                    root(attack.set_out as f32, FULL_BOTS),
+                );
+            }
+        }
     }
 
     /// Both swarms' Held Cells and the observer's cut-off cells.
@@ -426,6 +480,7 @@ impl Encoder {
             own: vec![0.0; CELLS],
             hostile: vec![0.0; CELLS],
         };
+        let mut hostile_defenders = [0.0f32; CELLS];
         let mut counts = vec![[0.0f32; CELLS]; COUNTED_PLANES.len()];
         for bot in observation.bots.iter().filter(|bot| bot.health > 0) {
             let side = usize::from(bot.owner != owner);
@@ -447,6 +502,9 @@ impl Encoder {
                         total.available += strength;
                     }
                     if let Some(index) = index {
+                        if side == 1 {
+                            hostile_defenders[index] += 1.0;
+                        }
                         let side_forces = [&mut forces.own, &mut forces.hostile];
                         side_forces[side][index] += strength;
                         if side == 0 && bot.available {
@@ -460,6 +518,9 @@ impl Encoder {
             for (index, &count) in counts.iter().enumerate() {
                 input.set(plane, index, root(count, FULL_BOTS));
             }
+        }
+        for (index, &count) in hostile_defenders.iter().enumerate() {
+            input.set(Plane::HostileCount, index, root(count, FULL_BOTS));
         }
         for index in 0..CELLS {
             for (plane, value) in [
@@ -476,6 +537,9 @@ impl Encoder {
         self.board.index(crate::nanobot::world_to_cell(position))
     }
 }
+
+/// Strongholds a swarm can have: 5 percent each under a cap of 100.
+const MAX_STRONGHOLDS: f32 = 20.0;
 
 /// Bots in one cell that saturate a plane.
 const FULL_BOTS: f32 = 64.0;
@@ -615,6 +679,20 @@ fn encode_scalars(
     for (total, scalar) in totals.iter().zip([Scalar::OwnHeld, Scalar::HostileHeld]) {
         input.scalar(scalar, log(total.held as f32, CELLS as f32));
     }
+    let own = || {
+        observation
+            .strongholds
+            .iter()
+            .filter(|it| it.owner == owner)
+    };
+    input.scalar(
+        Scalar::OwnStrongholds,
+        share(own().count() as f32 / MAX_STRONGHOLDS),
+    );
+    input.scalar(
+        Scalar::OwnAttacks,
+        share(own().filter(|it| it.attack.is_some()).count() as f32 / MAX_STRONGHOLDS),
+    );
     // Shared systems resolve lower swarm IDs first, which can decide even fights.
     let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
     input.scalar(Scalar::ActsFirst, share(f32::from(acts_first)));
@@ -723,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn each_swarm_sees_both_swarms_ground_and_its_own_cut_off_cells_and_objective() {
+    fn each_swarm_sees_both_swarms_ground_and_its_own_cut_off_cells() {
         let grid = ClaimGrid::new(64, 64);
         let reachability = SwarmReachabilityMap::new(
             &grid,
@@ -751,6 +829,7 @@ mod tests {
             bots: &[],
             structures: &[],
             deposits: &[],
+            strongholds: &[],
             held: &ground,
             tuning: &tuning,
         };
@@ -784,5 +863,86 @@ mod tests {
             home_indices[0], home_indices[1],
             "the opponent's rotated board shows its home where the player's shows the player's"
         );
+    }
+
+    #[test]
+    fn a_swarm_sees_its_own_strongholds_and_attacks_and_the_hostile_defenders() {
+        use crate::brush_policy::{AttackState, BotState, StrongholdState};
+        let grid = ClaimGrid::new(64, 64);
+        let reachability = SwarmReachabilityMap::new(
+            &grid,
+            [],
+            [
+                (PLAYER, get_world_from_zone(PLAYER_HOME)),
+                (OPPONENT, get_world_from_zone(OPPONENT_HOME)),
+            ],
+        )
+        .unwrap();
+        let swarms = [swarm(PLAYER, PLAYER_HOME), swarm(OPPONENT, OPPONENT_HOME)];
+        let (cell, target) = (IVec2::new(1, 0), IVec2::new(3, 0));
+        let strongholds = [
+            StrongholdState {
+                owner: PLAYER,
+                cell,
+                share: 20,
+                size: 16,
+                standing: 9,
+                attack: Some(AttackState {
+                    target,
+                    alive: 4,
+                    set_out: 8,
+                }),
+            },
+            StrongholdState {
+                owner: OPPONENT,
+                cell: IVec2::new(24, 24),
+                share: 50,
+                size: 40,
+                standing: 30,
+                attack: None,
+            },
+        ];
+        let bots: Vec<_> = (0..4)
+            .map(|id| BotState {
+                id,
+                owner: OPPONENT,
+                kind: NanobotType::Defender,
+                position: get_world_from_zone(target),
+                health: 100,
+                max_health: 100,
+                buffed: false,
+                available: true,
+            })
+            .collect();
+        let tuning = Tuning::default();
+        let observation = Observation {
+            tick: 0,
+            grid: &grid,
+            reachability: &reachability,
+            terrain: &[],
+            swarms: &swarms,
+            bots: &bots,
+            structures: &[],
+            deposits: &[],
+            strongholds: &strongholds,
+            held: &[],
+            tuning: &tuning,
+        };
+        let mut encoder = Encoder::new(PLAYER, &observation).unwrap();
+        let board = encoder.board();
+        let input = encoder.encode(PLAYER, &observation);
+        let (at, beyond) = (board.index(cell).unwrap(), board.index(target).unwrap());
+        assert_eq!(shown(&input, "OwnStronghold"), [at]);
+        assert_eq!(plane(&input, "OwnStronghold")[at], share(0.2));
+        assert_eq!(plane(&input, "OwnShareSize")[at], root(16.0, FULL_BOTS));
+        assert_eq!(plane(&input, "OwnStanding")[at], root(9.0, FULL_BOTS));
+        assert_eq!(shown(&input, "OwnAttackFrom"), [at]);
+        assert_eq!(plane(&input, "OwnAttack")[beyond], root(4.0, FULL_BOTS));
+        assert_eq!(plane(&input, "OwnSetOut")[beyond], root(8.0, FULL_BOTS));
+        assert_eq!(plane(&input, "HostileCount")[beyond], root(4.0, FULL_BOTS));
+        assert_eq!(scalar(&input, "OwnStrongholds"), share(1.0 / 20.0));
+        assert_eq!(scalar(&input, "OwnAttacks"), share(1.0 / 20.0));
+        // The opponent's Stronghold is not shown to the player.
+        assert_eq!(shown(&input, "OwnStronghold").len(), 1);
     }
 }

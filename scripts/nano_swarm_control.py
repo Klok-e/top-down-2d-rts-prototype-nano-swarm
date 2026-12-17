@@ -151,6 +151,21 @@ def build_parser() -> argparse.ArgumentParser:
         edit.add_argument("y", type=int)
         edit.add_argument("--swarm", type=int, required=True, help="the swarm whose claim changes")
 
+    for command in ("stronghold-clear", "attack-cancel"):
+        order = commands.add_parser(command)
+        order.add_argument("x", type=int, help="the Stronghold's cell, or the attacked cell")
+        order.add_argument("y", type=int)
+        order.add_argument("--swarm", type=int, required=True)
+    stronghold = commands.add_parser("stronghold-set")
+    stronghold.add_argument("x", type=int)
+    stronghold.add_argument("y", type=int)
+    stronghold.add_argument("share", type=int, help="percent of the swarm's Defenders: 5, 10, 20 or 50")
+    stronghold.add_argument("--swarm", type=int, required=True)
+    attack = commands.add_parser("attack-order")
+    for name in ("x", "y", "target_x", "target_y"):
+        attack.add_argument(name, type=int)
+    attack.add_argument("--swarm", type=int, required=True)
+
     camera = commands.add_parser("camera")
     camera.add_argument("x", type=float)
     camera.add_argument("y", type=float)
@@ -224,6 +239,18 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "tuning.toggle", {"group": args.group} if args.group else None
     if args.command in ("claim", "release"):
         return args.command, {"x": args.x, "y": args.y, "swarm": args.swarm}
+    if args.command == "stronghold-set":
+        return "stronghold.set", {"swarm": args.swarm, "cell": [args.x, args.y], "share": args.share}
+    if args.command == "stronghold-clear":
+        return "stronghold.clear", {"swarm": args.swarm, "cell": [args.x, args.y]}
+    if args.command == "attack-order":
+        return "attack.order", {
+            "swarm": args.swarm,
+            "from": [args.x, args.y],
+            "target": [args.target_x, args.target_y],
+        }
+    if args.command == "attack-cancel":
+        return "attack.cancel", {"swarm": args.swarm, "target": [args.x, args.y]}
     if args.command == "camera":
         params = {"x": args.x, "y": args.y}
         if args.zoom is not None:

@@ -23,7 +23,7 @@ const OPPONENT: SwarmId = SwarmId(1);
 /// A Standard match whose automatic swarms would play the fixture network,
 /// with agent control, and with its Opponent Swarm left to an outside driver
 /// when `outside` holds.
-fn standard(outside: bool) -> (App, AgentControlHandle) {
+pub(crate) fn standard(outside: bool) -> (App, AgentControlHandle) {
     let mut app = unfinished_match_app(Scenario::Standard, 3, model());
     if outside {
         app.insert_resource(OutsideOpponent);
@@ -36,7 +36,7 @@ fn standard(outside: bool) -> (App, AgentControlHandle) {
     (app, control)
 }
 
-fn request(app: &mut App, control: &AgentControlHandle, line: &str) -> AgentResponse {
+pub(crate) fn request(app: &mut App, control: &AgentControlHandle, line: &str) -> AgentResponse {
     let response = control
         .submit(parse_request_line(line.as_bytes()).unwrap())
         .unwrap();
@@ -61,7 +61,7 @@ fn apply(
     )
 }
 
-fn error_code(response: &AgentResponse) -> &str {
+pub(crate) fn error_code(response: &AgentResponse) -> &str {
     &response.error.as_ref().expect("the request fails").code
 }
 

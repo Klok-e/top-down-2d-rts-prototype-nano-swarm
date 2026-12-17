@@ -4,8 +4,8 @@ The game must leave that swarm to an outside driver, as `--outside-opponent` doe
 match's Opponent Swarm. Each time the swarm decides, the driver reads the observation a trained
 model would read, lets the plan choose its edits from it as in the plan table, and claims them for
 the swarm and sets its Defender Target with `army.target`: one decision every 30 simulated ticks, at most four
-edits each. It plays every match
-the game starts, and ends when the game closes.
+edits each. It gives the Stronghold and Attack orders of the plan's rules too (`stronghold.set`, `stronghold.clear`,
+`attack.order`, `attack.cancel`). It plays every match the game starts, and ends when the game closes.
 """
 
 import argparse
@@ -61,6 +61,23 @@ def edits_for(plan, raw, planes, board):
         Edit("release" if view.claimed[divmod(index, SIDE)] else "claim", board.cell(index))
         for index in plan.edits(view)
     ]
+
+
+def orders_for(plan, raw, planes, board, swarm):
+    """The Stronghold and Attack requests `plan` makes for one observation, as `(method, params)` pairs."""
+    cell = lambda at: list(board.cell(at[0] * SIDE + at[1]))
+    out = []
+    for order in plan.orders(decode(raw, planes)):
+        method, *cells = order
+        if method == "stronghold.set":
+            out.append((method, {"swarm": swarm, "cell": cell(cells[0]), "share": cells[1]}))
+        elif method == "stronghold.clear":
+            out.append((method, {"swarm": swarm, "cell": cell(cells[0])}))
+        elif method == "attack.order":
+            out.append((method, {"swarm": swarm, "from": cell(cells[0]), "target": cell(cells[1])}))
+        else:
+            out.append((method, {"swarm": swarm, "target": cell(cells[0])}))
+    return out
 
 
 def target_for(plan, raw, planes):
@@ -120,6 +137,10 @@ class Driver:
             response = self.request(edit.action, params)
             if not response["ok"]:
                 self.log(f"tick {self.tick}: {edit} refused: {response['error']['code']}")
+        for method, params in orders_for(self.plan, raw, planes, board, self.swarm):
+            response = self.request(method, params)
+            if not response["ok"]:
+                self.log(f"tick {self.tick}: {method} {params} refused: {response['error']['code']}")
         count = target_for(self.plan, raw, planes)
         response = self.request("army.target", {"swarm": self.swarm, "count": count})
         if not response["ok"]:

@@ -186,6 +186,8 @@ mod tuning_transaction;
 #[path = "behavior/hitch_recorder.rs"]
 mod hitch_recorder;
 
+#[path = "behavior/army_orders.rs"]
+mod army_orders;
 #[path = "behavior/attacks.rs"]
 mod attacks;
 #[path = "behavior/claims_on_hostile_ground.rs"]

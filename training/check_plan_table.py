@@ -9,6 +9,8 @@ import tempfile
 import threading
 import time
 
+import math
+
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
@@ -16,7 +18,8 @@ from plans import CELLS, PLANS, SIDE, decode, edge_neighbours
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
-          "OwnClaim", "OwnHeld", "HostileHeld", "OwnCutOff"]
+          "OwnClaim", "OwnHeld", "HostileHeld", "OwnCutOff", "HostileCount", "OwnStronghold", "OwnShareSize",
+          "OwnStanding", "OwnAttackFrom", "OwnAttack", "OwnSetOut"]
 HOME, LINK, HOME_DEPOSIT, FLANK = (2, 2), (1, 2), (1, 1), (3, 2)
 STARTING_CELLS = {HOME, LINK, HOME_DEPOSIT}
 ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
@@ -329,6 +332,8 @@ def check_plans():
             if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE}
     assert claimed(board) == (wide - ENEMY_CELLS) | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
 
+    check_army_orders()
+
     # Expand: a one-cell-wide line to the nearest neutral deposit, then from there to the next once it holds the
     # first, then from the nearest of home and both deposits to the enemy home.
     distance = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1])
@@ -371,6 +376,72 @@ def check_plans():
     # (10, 21) has two enemy cells beside it and (14, 14) three; (6, 5), (9, 10), (10, 20) and (10, 22) lie beside no
     # own ground, and (20, 20) lies only beside ground that is cut off.
     assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
+
+
+def count_value(count):
+    """A count as the observation shows it, on a square-root scale that saturates at 64."""
+    return int(math.floor(min(math.sqrt(count / 64), 1.0) * 255 + 0.5))
+
+
+def check_army_orders():
+    # Every plan that wants enemy cells gives the same Stronghold and Attack orders.
+    for name in ("lance", "front"):
+        plan = PLANS[name](PLANES)
+        view = Board().view()
+        assert plan.orders(view)[0][0] == "stronghold.set", name
+    # A plan that wants no enemy cell gives none.
+    for name in ("idle", "turtle"):
+        assert PLANS[name](PLANES).orders(Board().view()) == [], name
+    lance = PLANS["lance"](PLANES)
+    # The held cell nearest the first wanted enemy cell becomes a Stronghold with a tenth for the one cell it wants.
+    board = Board()
+    view = board.view()
+    wanted = [cell for cell in lance.wanted(view) if view.enemy_ground[cell]]
+    assert wanted == [ENEMY_HOME], wanted
+    assert lance.orders(view) == [("stronghold.set", HOME, 10)], lance.orders(view)
+
+    # With the Stronghold made, the Attack waits for three quarters of its share of 20 Defenders: 15.
+    def ready(standing, hostile_near=0, far=0):
+        board = Board()
+        board.mark("OwnStronghold", HOME, 26)
+        board.mark("OwnShareSize", HOME, count_value(20))
+        board.mark("OwnStanding", HOME, count_value(standing))
+        board.mark("HostileCount", (ENEMY_HOME[0], ENEMY_HOME[1] - 1), count_value(hostile_near))
+        board.mark("HostileCount", (ENEMY_HOME[0] - 3, ENEMY_HOME[1]), count_value(far))
+        return lance.orders(board.view())
+
+    attack = [("attack.order", HOME, ENEMY_HOME)]
+    assert ready(14) == [] and ready(15) == attack
+    # Twice the hostile Defenders within two cells of the target, when that is more; those farther do not count.
+    assert ready(19, hostile_near=10) == [] and ready(20, hostile_near=10) == attack
+    assert ready(15, far=30) == attack
+
+    # An Attack out is not ordered again; one that has lost half its Wave is cancelled.
+    board = Board()
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnShareSize", HOME, count_value(20))
+    board.mark("OwnStanding", HOME, count_value(20))
+    board.mark("OwnAttackFrom", HOME)
+    board.mark("OwnSetOut", ENEMY_HOME, count_value(10))
+    board.mark("OwnAttack", ENEMY_HOME, count_value(5))
+    assert lance.orders(board.view()) == []
+    board.mark("OwnAttack", ENEMY_HOME, count_value(4))
+    assert lance.orders(board.view()) == [("attack.cancel", ENEMY_HOME)]
+
+    # The share grows with the wanted enemy cells, to half; a Stronghold no longer needed is cleared.
+    line = lance.claims(Board().view())
+    assert line[-1] == ENEMY_HOME
+    for wanted, share in ((1, 10), (2, 20), (3, 50), (4, 50), (9, 50)):
+        board = Board()
+        for cell in line[len(line) - wanted : -1]:
+            board.mark("HostileHeld", cell)
+        orders = lance.orders(board.view())
+        assert orders == [("stronghold.set", orders[0][1], share)], (wanted, orders)
+    board = Board()
+    board.mark("OwnStronghold", (1, 1), 13)
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnShareSize", HOME, count_value(20))
+    assert lance.orders(board.view()) == [("stronghold.clear", (1, 1))]
 
 
 def check_targets():
