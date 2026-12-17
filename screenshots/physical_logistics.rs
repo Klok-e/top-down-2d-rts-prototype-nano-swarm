@@ -21,7 +21,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{
     TestContext, TestFlow, assert_logistics_operational, clear_claims,
-    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+    clear_nanobots_and_sprite_entities, hold_logistics_footprints, paint_logistics_footprint,
+    refuse_automatic_claims_beside_claims,
 };
 
 #[derive(Resource)]
@@ -161,6 +162,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
         world.entity_mut(entity).insert(OwnerSwarm(owner));
         paint_logistics_footprint(world, entity);
     }
+    hold_logistics_footprints(world, owner, &[source, facility]);
     world.entity_mut(hauler).insert(LogisticsReservation {
         source,
         destination: facility,
@@ -450,6 +452,7 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
         ));
         paint_logistics_footprint(world, entity);
     }
+    hold_logistics_footprints(world, owner, &[facility, fast_pickup, full_pickup]);
     let hauler = |world: &mut World, position: Vec2| {
         world
             .spawn((
@@ -482,6 +485,8 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
     world
         .resource_mut::<ResourceLedger>()
         .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 27);
+    // The scene's Workers are for its hauling, not for new wire.
+    refuse_automatic_claims_beside_claims(world, SwarmId::PLAYER);
     RestartScene {
         facility,
         fast_pickup,

@@ -19,7 +19,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
 
 use crate::harness::{
     TestContext, TestFlow, assert_logistics_operational, clear_claims,
-    clear_nanobots_and_sprite_entities, hold_ground, paint_logistics_footprint,
+    clear_nanobots_and_sprite_entities, hold_logistics_footprints, paint_logistics_footprint,
 };
 
 #[derive(Component)]
@@ -164,18 +164,20 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
                 Transform::from_translation((center + Vec2::X * 160.0).extend(GAMEPLAY_SPRITE_Z)),
             ))
             .id();
-        world.spawn((
-            Stockpile {
-                kind: ResourceKind::Minerals,
-                amount: 1000,
-                capacity: 1100,
-                radius: 32.0,
-            },
-            StockpileRole::Sink,
-            OwnerSwarm(owner),
-            Sprite::from_image(sprites.sink_stockpile),
-            Transform::from_translation((center - Vec2::Y * 200.0).extend(GAMEPLAY_SPRITE_Z)),
-        ));
+        let sink = world
+            .spawn((
+                Stockpile {
+                    kind: ResourceKind::Minerals,
+                    amount: 1000,
+                    capacity: 1100,
+                    radius: 32.0,
+                },
+                StockpileRole::Sink,
+                OwnerSwarm(owner),
+                Sprite::from_image(sprites.sink_stockpile),
+                Transform::from_translation((center - Vec2::Y * 200.0).extend(GAMEPLAY_SPRITE_Z)),
+            ))
+            .id();
         let facility = world
             .spawn((
                 ProductionFacility::new(),
@@ -186,10 +188,10 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
                 ),
             ))
             .id();
-        for entity in [source, facility] {
+        for entity in [source, sink, facility] {
             paint_logistics_footprint(world, entity);
         }
-        hold_ground(world, owner, IVec2::new(0, -30), &[]);
+        hold_logistics_footprints(world, owner, &[source, sink, facility]);
         for offset in [-Vec2::X * 170.0, Vec2::Y * 90.0] {
             world.spawn((
                 Nanobot {},
@@ -206,6 +208,11 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             facility,
             captured_reservation: false,
         });
+        return TestFlow::Continue;
+    }
+    // Held ground is published at the end of the first tick, which is when
+    // the fixtures stop being suspended.
+    if frame <= 2 {
         return TestFlow::Continue;
     }
     let scene = world.resource::<SpareGatherScene>();

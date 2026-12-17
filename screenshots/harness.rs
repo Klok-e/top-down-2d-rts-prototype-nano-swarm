@@ -166,9 +166,12 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
         .get::<SwarmId>(owner.0)
         .expect("fixture owner's swarm ID");
     if world.get::<ProductionFacility>(entity).is_none() {
-        assert_eq!(
-            world.get::<StockpileRole>(entity),
-            Some(&StockpileRole::Source)
+        assert!(
+            matches!(
+                world.get::<StockpileRole>(entity),
+                Some(StockpileRole::Source | StockpileRole::Sink)
+            ),
+            "a logistics fixture is a facility or a Stockpile"
         );
     }
     let transform = world
@@ -182,6 +185,37 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
         grid.claim(cell, swarm);
         assert!(grid.is_claimed_by(cell, swarm));
     }
+}
+
+/// Hold every cell under the footprints of `entities`, which their swarm
+/// claims, with one wire from cell to cell, so that the structures are not
+/// suspended and no group of wire needs joining. The wire runs between the
+/// cells' south-west corners, in row-major order.
+pub fn hold_logistics_footprints(world: &mut World, owner: Entity, entities: &[Entity]) {
+    let mut cells = Vec::new();
+    for &entity in entities {
+        let transform = world
+            .get::<Transform>(entity)
+            .expect("logistics fixture transform");
+        let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
+            unreachable!();
+        };
+        cells.extend(footprint_claim_cells(center, half));
+    }
+    cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    cells.dedup();
+    let corner = |cell: IVec2| {
+        (cell.as_vec2() * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE
+            / top_down_2d_rts_prototype_nano_swarm::navigation::CELL_WIDTH)
+            .ceil()
+            .as_ivec2()
+            + IVec2::ONE
+    };
+    let waypoints = cells[1..]
+        .iter()
+        .map(|&cell| corner(cell))
+        .collect::<Vec<_>>();
+    hold_ground(world, owner, corner(cells[0]), &waypoints);
 }
 
 /// Check after a simulation update has reconciled the fixture's paint.

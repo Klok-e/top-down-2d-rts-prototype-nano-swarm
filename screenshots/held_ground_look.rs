@@ -92,6 +92,12 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
     ),
 ];
 
+/// How far east of the cell's centre column `x`'s branch runs: the wire a
+/// group joins to the comb starts there.
+fn branch_offset(x: i32) -> Vec2 {
+    Vec2::new(if x % 2 == 0 { -110.0 } else { 120.0 }, 0.0)
+}
+
 fn cell_centre(cell: IVec2) -> Vec2 {
     (cell.as_vec2() + 0.5) * ZONE_BLOCK_SIZE
 }
@@ -156,7 +162,7 @@ impl Layer<'_> {
         let at = |x, y| cell_centre(IVec2::new(x, y));
         self.path(&[at(min.x, spine), at(max.x, spine)]);
         for x in min.x..=max.x {
-            let offset = Vec2::new(if x % 2 == 0 { -110.0 } else { 120.0 }, 0.0);
+            let offset = branch_offset(x);
             self.path(&[at(x, spine), at(x, spine) + offset, at(x, max.y) + offset]);
             self.path(&[at(x, spine), at(x, min.y) - offset * 0.5]);
         }
@@ -213,7 +219,7 @@ fn lay_ground(world: &mut World) {
     player.comb(PLAYER_BLOCK, 5);
     let at = cell_centre;
     player.path(&[
-        at(IVec2::new(5, 7)),
+        at(IVec2::new(5, 7)) + branch_offset(5),
         at(CUT_GROUP[0]),
         at(CUT_GROUP[1]) + Vec2::new(0.0, 60.0),
         at(CUT_GROUP[2]) + Vec2::new(80.0, 60.0),
@@ -231,7 +237,7 @@ fn capture(world: &mut World) {
     let (_, swarm) = swarm_entity(world, true);
     world.resource_mut::<ClaimGrid>().claim(PENDING, swarm);
     layer(world, true).path(&[
-        cell_centre(IVec2::new(3, 7)),
+        cell_centre(IVec2::new(3, 7)) + branch_offset(3),
         cell_centre(CAPTURED) + Vec2::new(-90.0, 0.0),
         cell_centre(CAPTURED) + Vec2::new(140.0, 0.0),
     ]);
