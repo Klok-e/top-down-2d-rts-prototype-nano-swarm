@@ -8,8 +8,9 @@ use bevy::prelude::*;
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
     ActionableProjection, Cargo, DirectMovementComponent, ExtractProgress, GatherAssignment,
-    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure, ProductionFacility,
-    ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
+    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure,
+    ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember,
+    TerritorySnapshot,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -207,6 +208,7 @@ pub fn gather_quota_system(
     mut quotas: ResMut<GatherQuotas>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
+    plans: Query<(&PlannedStructure, &OwnerSwarm)>,
     bots: Query<
         (
             &NanobotType,
@@ -307,6 +309,14 @@ pub fn gather_quota_system(
     // Where each swarm spends minerals: its facilities.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
+    let planned_facilities = plans
+        .iter()
+        .filter_map(|(plan, owner)| {
+            (plan.kind == PlannedKind::ProductionFacility)
+                .then(|| swarm_ids.get(owner.0).ok().copied())
+                .flatten()
+        })
+        .collect::<BTreeSet<_>>();
     for &(_, swarm, position, facility, _, _) in &operational {
         if facility.is_some() {
             consumers.entry(swarm).or_default().push(position);
@@ -456,7 +466,11 @@ pub fn gather_quota_system(
             reserve_seconds,
             tuning.production.backlog_horizon_seconds,
             gather_rate,
-            floor,
+            if spending == 0.0 && reserve_stock > 0 && !planned_facilities.contains(&swarm) {
+                0
+            } else {
+                floor
+            },
             ceiling,
         );
         swarms.insert(

@@ -706,6 +706,7 @@ pub(crate) fn find_deposit_source_stockpile_placement(
 #[allow(clippy::too_many_arguments)]
 pub fn source_stockpile_demand_system(
     tuning: Res<Tuning>,
+    quotas: Option<Res<super::GatherQuotas>>,
     mut commands: Commands,
     access: super::construction_access::ConstructionAccess,
     structure_sprites: Res<StructureSprites>,
@@ -728,6 +729,13 @@ pub fn source_stockpile_demand_system(
     let mut deposits_seen: std::collections::HashMap<Entity, SwarmId> =
         std::collections::HashMap::new();
     for (assignment, swarm_member) in &gather_assignments {
+        if quotas
+            .as_ref()
+            .and_then(|quotas| quotas.economy(swarm_member.0))
+            .is_some_and(|economy| economy.gather_quota == 0)
+        {
+            continue;
+        }
         deposits_seen
             .entry(assignment.deposit)
             .or_insert(swarm_member.0);

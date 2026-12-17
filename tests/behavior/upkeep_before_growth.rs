@@ -316,6 +316,77 @@ fn idle_swarm_does_not_expand_full_source_storage() {
 }
 
 #[test]
+fn gatherer_already_assigned_when_demand_ends_does_not_expand_storage() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 1_000);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    let deposit = fixture.app.world_mut().query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>>().single(fixture.app.world()).unwrap();
+    let worker = fixture.workers(1, BESIDE)[0];
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(GROUND, deposit));
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    let plans = world
+        .query::<&PlannedStructure>()
+        .iter(world)
+        .filter(|plan| plan.kind == PlannedKind::SourceStockpile)
+        .count();
+    assert_eq!(plans, 0);
+}
+
+#[test]
+fn full_source_expands_when_a_facility_has_unmet_demand() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 1_000);
+    let facility = common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .next_target = Some(top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Defender);
+    let deposit = fixture.app.world_mut().query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>>().single(fixture.app.world()).unwrap();
+    let worker = fixture.workers(1, BESIDE)[0];
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(GROUND, deposit));
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    assert!(
+        world
+            .query::<&PlannedStructure>()
+            .iter(world)
+            .any(|plan| plan.kind == PlannedKind::SourceStockpile)
+    );
+}
+
+#[test]
 fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
     let mut fixture = Fixture::new().with_deposit(true);
     let plan = fixture.plan(PlannedKind::Filament, BESIDE, 10_000);
