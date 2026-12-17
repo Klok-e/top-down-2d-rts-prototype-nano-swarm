@@ -7,7 +7,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
         HAUL_WINDOW_TICKS, HaulEconomy, HaulQuotas, InteractionRegion, NanobotType, OwnerSwarm,
-        PopulationDemand, ProductionFacility, SwarmId, hauler_demand,
+        PopulationDemand, ProductionFacility, SwarmId, hauler_demand, round_trip_ticks,
     },
     resources::Stockpile,
     tuning::Tuning,
@@ -20,7 +20,8 @@ const CELL: f32 = 512.0;
 /// Minerals a second one facility making Defenders spends.
 const FLOW: f32 = 3.6;
 /// Where the facility under test stands, far enough along the map for a
-/// Source Stockpile twenty cells before it.
+/// Source Stockpile twenty cells before it and another facility ten cells
+/// beyond that.
 const FACILITY_X: f32 = 12_000.0;
 
 /// A swarm whose facilities make Defenders at 3.6 minerals a second each.
@@ -31,12 +32,17 @@ struct Stand {
 
 impl Stand {
     fn new() -> Self {
-        let mut app = common::sim_app_with_population_demand();
+        Self::with_app(common::sim_app_with_population_demand())
+    }
+
+    fn with_app(mut app: App) -> Self {
         app.insert_resource(ClaimGrid::new(48, 48));
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.defender_cost = 6;
             tuning.production.defender_ticks = 100;
+            tuning.production.cost_per_bot = 6;
+            tuning.production.ticks_per_bot = 100;
             tuning.production.input_capacity = 10;
             tuning.logistics.hauler_carry_capacity = 10;
             tuning.logistics.hauler_transfer_per_pulse = 2;
@@ -252,4 +258,46 @@ fn each_facility_is_priced_by_the_route_from_the_stock_it_can_reach() {
     );
     assert_eq!(economy.haul_quota, expected, "{economy:?}");
     assert_eq!(demand, expected);
+}
+
+#[test]
+fn stock_in_two_places_is_priced_by_each_route_in_proportion_to_the_stock() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    stand.source(stand.source_x(FACILITY_X, 1.0), 100);
+    stand.source(stand.source_x(FACILITY_X, 10.0), 300);
+    let logistics = stand.app.world().resource::<Tuning>().logistics.clone();
+    let expected = 0.25 * round_trip_ticks(&logistics, CELL)
+        + 0.75 * round_trip_ticks(&logistics, 10.0 * CELL);
+
+    let (economy, _) = stand.window();
+
+    // The near Source stands in the way a little.
+    let error = (economy.round_trip_ticks - expected).abs() / expected;
+    assert!(error < 0.03, "{expected} ticks expected: {economy:?}");
+}
+
+#[test]
+fn minerals_drawn_from_a_sink_also_travel_the_leg_that_fills_it() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    let sink_x = stand.source_x(FACILITY_X, 1.0);
+    let source_x = stand.source_x(sink_x, 10.0);
+    let sink = common::spawn_sink_stockpile(&mut stand.app, Vec2::new(sink_x, 0.0), 100, 1_000_000);
+    stand
+        .app
+        .world_mut()
+        .entity_mut(sink)
+        .insert(OwnerSwarm(stand.swarm));
+    stand.source(source_x, 100);
+    let half = FLOW / 2.0;
+    let expected = stand.haulers_for(&[
+        (half, stand.route(sink_x, FACILITY_X)),
+        (half, stand.route(source_x, FACILITY_X)),
+        (half, stand.route(source_x, sink_x)),
+    ]);
+
+    let (economy, _) = stand.window();
+
+    assert_eq!(economy.haul_quota, expected, "{economy:?}");
 }
