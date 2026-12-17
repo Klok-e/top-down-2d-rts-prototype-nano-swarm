@@ -6,11 +6,11 @@ use super::work_access::{WorkAccess, WorkReachability};
 use crate::resources::Stockpile;
 use bevy::prelude::*;
 
-use crate::claim::ClaimGrid;
+use crate::nanobot::DefenderTargets;
 use crate::nanobot::{
-    ActionableProjection, GatherQuotas, HaulQuotas, HeldGround, NanobotType, OpportunityCategory,
+    ActionableProjection, GatherQuotas, HaulQuotas, NanobotType, OpportunityCategory,
     OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot, gather_quota_system,
-    haul_quota_system, owed_garrisons, production_facility_pick_target_system,
+    haul_quota_system, production_facility_pick_target_system, start_defender_targets_system,
 };
 
 /// Desired population by swarm and Nanobot Type, derived from discrete useful
@@ -43,9 +43,9 @@ impl PopulationDemand {
 
     /// Return the type production serves next: the greatest shortage relative
     /// to its own demand among Workers and Haulers, and the Defender shortage
-    /// only once both are covered. Defender demand grows with claimed cells
-    /// and is seldom met, so ranking Defenders with the types that gather and
-    /// deliver would leave facilities waiting for minerals.
+    /// only once both are covered. Defender demand is a target the controller
+    /// sets and is seldom met, so ranking Defenders with the types that gather
+    /// and deliver would leave facilities waiting for minerals.
     pub(crate) fn production_target(
         &self,
         swarm: SwarmId,
@@ -157,14 +157,13 @@ impl Backlog {
 /// from the swarm's Gather Quota, which balances income against spending, and
 /// Haulers from its Haul Quota. The Work Backlog adds the Workers and Haulers
 /// that clear it within the backlog horizon, Haulers only beyond the quota.
-/// Defenders come from the swarm's claims and its active Threats.
+/// Defenders come from the swarm's Defender Target and its active Threats.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn population_demand_system(
     tuning: Res<crate::tuning::Tuning>,
     projection: Res<ActionableProjection>,
     territory: Res<TerritorySnapshot>,
-    grid: Res<ClaimGrid>,
-    ground: Option<Res<HeldGround>>,
+    targets: Res<DefenderTargets>,
     mut demand: ResMut<PopulationDemand>,
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
@@ -262,12 +261,13 @@ pub fn population_demand_system(
             NanobotType::Worker,
             gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
         );
-        // A Garrison for each cell the swarm claims and holds, or its active
-        // Threats if more; a pending cell and an attack add none.
+        // The swarm's Defender Target, or its active Threats if more.
         demand.add(
             swarm,
             NanobotType::Defender,
-            owed_garrisons(&grid, ground.as_deref(), swarm, &tuning)
+            targets
+                .get(swarm)
+                .unwrap_or(tuning.combat.defender_target_start)
                 .max(territory.threat_count(swarm)),
         );
     }
@@ -292,11 +292,13 @@ impl Plugin for PopulationDemandPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<PopulationDemand>()
+            .init_resource::<DefenderTargets>()
             .init_resource::<GatherQuotas>()
             .init_resource::<HaulQuotas>()
             .add_systems(
                 FixedUpdate,
                 (
+                    start_defender_targets_system,
                     gather_quota_system,
                     haul_quota_system,
                     population_demand_system,

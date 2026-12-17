@@ -629,19 +629,18 @@ fn defender_demand_ignores_a_pending_objective_and_the_wave_members() {
             .desired_for(SwarmId::PLAYER, NanobotType::Defender)
     };
     app.update();
-    // Three Garrisons of four for the claimed and held cells, and nothing for
-    // the pending cell or the attack.
-    assert_eq!(demand(&app), 12, "a pending cell asks for no Defender");
+    // The Defender Target, whatever the pending cell or the attack.
+    assert_eq!(demand(&app), 16, "a pending cell asks for no Defender");
 
     stationary_in(&mut app, MUSTER, 9);
     advance(&mut app, 2);
     assert_eq!(out(&mut app).len(), 9);
-    assert_eq!(demand(&app), 12, "Wave members count among the Defenders");
+    assert_eq!(demand(&app), 16, "Wave members count among the Defenders");
 
     let Scene { mut app, .. } = scene(&[], &[OBJECTIVE]);
     app.add_plugins(PopulationDemandPlugin);
     app.update();
-    assert_eq!(demand(&app), 12, "a clear Objective asks for nothing");
+    assert_eq!(demand(&app), 16, "a clear Objective adds nothing");
 }
 
 #[test]
@@ -654,11 +653,11 @@ fn hostile_defenders_in_the_objective_add_no_defender_demand() {
             .desired_for(SwarmId::PLAYER, NanobotType::Defender)
     };
     app.update();
-    assert_eq!(demand(&app), 12);
+    assert_eq!(demand(&app), 16);
     hostiles_in(&mut app, enemy, OBJECTIVE, 4);
-    assert_eq!(demand(&app), 12, "hostiles in the Objective add no demand");
+    assert_eq!(demand(&app), 16, "hostiles in the Objective add no demand");
     hostiles_in(&mut app, enemy, OBJECTIVE, 44);
-    assert_eq!(demand(&app), 12, "nor does a larger host");
+    assert_eq!(demand(&app), 16, "nor does a larger host");
 }
 
 #[test]

@@ -16,7 +16,7 @@ fn claims_eventually_produce_defenders_despite_excess_haulers() {
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat
-        .garrison_size = 1;
+        .defender_target_start = 2;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     for _ in 0..4 {
         common::spawn_worker_at(&mut app, Vec2::ZERO);
@@ -39,7 +39,7 @@ fn claims_eventually_produce_defenders_despite_excess_haulers() {
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         2,
-        "two claims ask for a Garrison of one each",
+        "a Defender Target of two",
     );
     assert_eq!(
         app.world()

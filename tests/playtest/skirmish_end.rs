@@ -21,7 +21,7 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.combat.rout_ratio = 0.0;
         // Posts would send the winners to their Garrisons once it resolves.
-        tuning.combat.garrison_size = 0;
+        tuning.combat.defender_target_start = 0;
     }
     let scene = Scene::Skirmish;
     spawn_scene(app.world_mut(), scene, Variant::Standard);

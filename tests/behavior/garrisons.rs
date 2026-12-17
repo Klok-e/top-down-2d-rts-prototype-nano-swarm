@@ -8,8 +8,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
         DefenderResponse, DefenderRout, DirectMovementComponent, GarrisonPost, Health,
-        MusterMember, NanobotType, Objectives, PopulationDemand, PopulationDemandPlugin, SwarmId,
-        SwarmMember, WaveMember, world_to_cell,
+        MusterMember, Objectives, SwarmId, SwarmMember, WaveMember, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -117,34 +116,6 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
         .entity_mut(worker)
         .insert(SwarmMember::new(OPPONENT));
     worker
-}
-
-#[test]
-fn defender_demand_is_a_garrison_for_each_held_claim_and_nothing_for_the_pending_ones() {
-    let mut app = common::sim_app_with_held_ground();
-    app.add_plugins(PopulationDemandPlugin);
-    let mut app = hold_and_claim(app, &[WEST, MIDDLE], &[WEST, MIDDLE, EAST], 1);
-    let defender_demand = |app: &mut App| {
-        app.update();
-        app.world()
-            .resource::<PopulationDemand>()
-            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
-    };
-    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size;
-    assert_eq!(
-        defender_demand(&mut app),
-        2 * garrison_size,
-        "two Garrisons owed and nothing for the pending cell"
-    );
-
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(EAST, SwarmId::PLAYER);
-    assert_eq!(defender_demand(&mut app), 2 * garrison_size);
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(MIDDLE, SwarmId::PLAYER);
-    assert_eq!(defender_demand(&mut app), garrison_size);
 }
 
 #[test]
@@ -420,50 +391,6 @@ fn a_posted_defender_keeps_its_post_through_a_rout_to_the_nearest_safe_held_cell
         Some(MIDDLE),
         "back to its post"
     );
-}
-
-#[test]
-fn a_cut_off_cell_that_is_claimed_and_held_keeps_its_garrison_and_its_demand() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{HeldCell, HeldGround};
-
-    let mut app = common::sim_app_with_held_ground();
-    app.add_plugins(PopulationDemandPlugin);
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.combat.garrison_review_ticks = 1;
-        tuning.combat.garrison_size = 1;
-    }
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    let mut held = common::hold_cells(&mut app, swarm, &[WEST, MIDDLE, EAST]);
-    // MIDDLE is held but not claimed, so releasing it changes no Garrison.
-    common::claim_cells(&mut app, SwarmId::PLAYER, [WEST, EAST]);
-    app.update();
-    let defender_demand = |app: &App| {
-        app.world()
-            .resource::<PopulationDemand>()
-            .desired_for(SwarmId::PLAYER, NanobotType::Defender)
-    };
-    for _ in 0..3 {
-        app.update();
-    }
-    let demand = defender_demand(&app);
-    assert_eq!(
-        demand, 2,
-        "a Garrison of one for each claimed and held cell"
-    );
-
-    held.release(&mut app, MIDDLE);
-    for _ in 0..10 {
-        app.update();
-    }
-    assert_eq!(
-        app.world().resource::<HeldGround>().cell(EAST),
-        Some(HeldCell {
-            holder: SwarmId::PLAYER,
-            cut_off: true,
-        })
-    );
-    assert_eq!(defender_demand(&app), demand, "and is still owed it");
 }
 
 #[test]

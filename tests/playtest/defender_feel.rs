@@ -152,16 +152,16 @@ fn authored_default_scenario_keeps_separated_economies_operational() {
     assert_eq!(initial_defenders(app.world_mut(), SwarmId::PLAYER), 3);
     assert_eq!(initial_defenders(app.world_mut(), SwarmId(1)), 3);
     app.update();
-    let garrison_size = app.world().resource::<Tuning>().combat.garrison_size;
+    let start = app
+        .world()
+        .resource::<Tuning>()
+        .combat
+        .defender_target_start;
     let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
         demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        3 * garrison_size,
-        "the three held starting claims ask for a Garrison each and the pending flank cell for none",
-    );
-    assert!(
-        demand.desired_for(SwarmId(1), NanobotType::Defender) >= garrison_size,
-        "the strategic opponent must keep claiming ground",
+        start,
+        "the player's Defender Target is its starting value however much ground it holds",
     );
 
     for _ in 0..299 {

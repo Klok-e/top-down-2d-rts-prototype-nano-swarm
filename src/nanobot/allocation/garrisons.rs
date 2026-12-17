@@ -1,8 +1,7 @@
 //! Garrisons on the border, and the Muster.
 //!
-//! Every cell a swarm both claims and holds is owed `garrison_size`
-//! Defenders. Every Defender that is not in the Muster or out in a Wave holds
-//! a post on a Border Cell: `front_share` of them is divided evenly among the
+//! Every Defender that is not in the Muster or out in a Wave holds a post on a
+//! Border Cell: `front_share` of them is divided evenly among the
 //! Front Cells, the rest evenly among the other Border Cells. While the swarm
 //! has an Objective, each cell it claims that another swarm holds calls
 //! `muster_share_per_claim` of its Defenders to the Muster, the posts nearest
@@ -147,22 +146,6 @@ pub fn enemy_held_claims(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId) 
     let mut cells = claimed_cells(grid, swarm);
     cells.retain(|&cell| ground.holder(cell).is_some_and(|holder| holder != swarm));
     cells
-}
-
-/// The Defenders `swarm` is owed: `garrison_size` for each cell it claims and
-/// holds, cut off or not. Without simulated held ground a swarm holds the
-/// cells it claims.
-pub fn owed_garrisons(
-    grid: &ClaimGrid,
-    ground: Option<&HeldGround>,
-    swarm: SwarmId,
-    tuning: &Tuning,
-) -> u32 {
-    let held = ground.map_or_else(
-        || claimed_cells(grid, swarm).len(),
-        |ground| garrisoned_cells(grid, ground, swarm).len(),
-    );
-    tuning.combat.garrison_size.saturating_mul(held as u32)
 }
 
 /// A swarm's living Defenders by what they are doing.
@@ -662,28 +645,6 @@ mod tests {
             postings[0],
             Posting::Post(far),
             "the old member, far from the new Muster Cell, returns to a post"
-        );
-    }
-
-    #[test]
-    fn demand_is_a_garrison_per_held_claim() {
-        let mut grid = ClaimGrid::new(16, 16);
-        let held = [IVec2::new(0, 0), IVec2::new(1, 0)];
-        for cell in held.into_iter().chain([IVec2::new(2, 0)]) {
-            grid.claim(cell, SwarmId::PLAYER);
-        }
-        let ground = HeldGround::from_holders(held.map(|cell| (cell, SwarmId::PLAYER)));
-        let tuning = Tuning::default();
-        let size = tuning.combat.garrison_size;
-        assert_eq!(
-            owed_garrisons(&grid, Some(&ground), SwarmId::PLAYER, &tuning),
-            2 * size,
-            "the pending cell is owed none"
-        );
-        assert_eq!(
-            owed_garrisons(&grid, None, SwarmId::PLAYER, &tuning),
-            3 * size,
-            "without simulated held ground every claim is held"
         );
     }
 

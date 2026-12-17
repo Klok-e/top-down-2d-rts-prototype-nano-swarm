@@ -193,14 +193,17 @@ fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_two_defenders() {
 
     let mut app = sandbox(3600);
     // The opponent's Root stands in FAR_EAST, its Filaments reach into EAST,
-    // and it claims both cells, so its two Defenders post on them. A Muster
-    // of three, a tenth of the player's Defenders, meets odds of 1.5 to 2.
+    // and it claims both cells; its target of two keeps its two Defenders posted on them. A Muster
+    // of four, a tenth of the player's forty Defenders, meets odds of 2.
     let opponent = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         common::cell_world_center(EAST),
         &[(NanobotType::Defender, 2)],
     );
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(enemy, 2);
     common::claim_cells(&mut app, enemy, [FAR_EAST, EAST]);
     common::hold_cells(&mut app, opponent, &[FAR_EAST, EAST]);
     assert!(
@@ -222,7 +225,7 @@ fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_two_defenders() {
     );
     // The player's Defenders, standing on their start west of the home
     // Production Facility, whose footprint begins at x = 288.
-    for index in 0..24 {
+    for index in 0..40 {
         common::spawn_defender_at(
             &mut app,
             common::cell_world_center(IVec2::ZERO)

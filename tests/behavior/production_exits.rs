@@ -18,7 +18,7 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat
-        .garrison_size = 1;
+        .defender_target_start = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut()
         .resource_mut::<ClaimGrid>()

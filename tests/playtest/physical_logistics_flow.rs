@@ -249,7 +249,7 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.logistics.material_work_ticks = 24;
-        tuning.combat.garrison_size = 1;
+        tuning.combat.defender_target_start = 3;
     }
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(440.0, 0.0));
@@ -298,7 +298,7 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         3,
-        "a Garrison for each of the three claimed cells"
+        "the Defender Target"
     );
     let world = app.world_mut();
     assert_eq!(
@@ -794,6 +794,7 @@ impl RestartRefill {
             tuning.logistics.hauler_carry_capacity = 2 * RESTART_COST;
             tuning.logistics.hauler_transfer_per_pulse = 1;
             tuning.logistics.material_work_ticks = RESTART_TRANSFER_TICKS;
+            tuning.combat.defender_target_start = 0;
         }
         let facility_pos = Vec2::new(36.0, 36.0);
         let owner = common::spawn_swarm_at(&mut app, facility_pos);
@@ -857,15 +858,13 @@ impl RestartRefill {
     }
 
     fn return_defender_demand(&mut self) {
-        use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
+        use top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets;
 
         self.fill_hopper();
-        let mut grid = self.app.world_mut().resource_mut::<ClaimGrid>();
-        for y in 0..3 {
-            for x in 0..4 {
-                assert!(grid.claim(IVec2::new(x, y), SwarmId::PLAYER));
-            }
-        }
+        self.app
+            .world_mut()
+            .resource_mut::<DefenderTargets>()
+            .set(SwarmId::PLAYER, 12);
     }
 
     fn cycle_starts(&mut self, ticks: u32) -> Vec<u32> {
@@ -1296,9 +1295,8 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
 
 #[test]
 fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        claim::ClaimGrid,
-        nanobot::{Commitment, NanobotType, PopulationDemand},
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Commitment, DefenderTargets, NanobotType, PopulationDemand,
     };
 
     let mut fixture = RestartRefill::new(
@@ -1310,24 +1308,17 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     fixture
         .app
         .world_mut()
-        .resource_mut::<Tuning>()
-        .combat
-        .garrison_size = 1;
-    fixture
-        .app
-        .world_mut()
         .entity_mut(fixture.fast_hauler)
         .insert(Commitment::Working);
     fixture.fill_hopper();
-    for x in 0..2 {
-        assert!(
-            fixture
-                .app
-                .world_mut()
-                .resource_mut::<ClaimGrid>()
-                .claim(IVec2::new(x, 0), SwarmId::PLAYER,)
-        );
-    }
+    let set_target = |fixture: &mut RestartRefill, count| {
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<DefenderTargets>()
+            .set(SwarmId::PLAYER, count);
+    };
+    set_target(&mut fixture, 2);
     assert_eq!(fixture.cycle_starts(12).len(), 1);
     assert_eq!(
         fixture
@@ -1343,15 +1334,7 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     );
     assert!(fixture.picked_source().is_none());
 
-    for x in 0..1 {
-        assert!(
-            fixture
-                .app
-                .world_mut()
-                .resource_mut::<ClaimGrid>()
-                .claim(IVec2::new(x, 1), SwarmId::PLAYER,)
-        );
-    }
+    set_target(&mut fixture, 3);
     fixture
         .app
         .world_mut()

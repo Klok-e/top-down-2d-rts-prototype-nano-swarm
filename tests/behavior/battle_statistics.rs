@@ -621,12 +621,11 @@ fn battle_samples_measure_unfunded_demand_per_swarm() {
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
         .combat
-        .garrison_size = 1;
-    for x in 0..4 {
-        app.world_mut()
-            .resource_mut::<ClaimGrid>()
-            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
-    }
+        .defender_target_start = 4;
+    let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(opponent_id, 0);
     let funded = common::spawn_facility_at(&mut app, player, Vec2::splat(256.0));
     for owner in [player, opponent] {
         app.world_mut()
@@ -671,6 +670,7 @@ fn an_empty_idle_facility_is_not_mineral_starvation() {
     };
 
     let mut app = common::sim_app_with_population_demand();
+    common::without_defender_demand(&mut app);
     app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
     app.add_systems(FixedUpdate, production_facility_pick_target_system);

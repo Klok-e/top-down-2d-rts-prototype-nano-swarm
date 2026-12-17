@@ -10,7 +10,7 @@ use crate::{
         MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm,
         OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact, SupportCondition,
         Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves, enemy_held_claims,
-        owed_garrisons, reported_wave_ready, swarm_presentation_color,
+        reported_wave_ready, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -50,8 +50,6 @@ struct SwarmHudState {
     hauler_demand: u32,
     defender_demand: u32,
     roles: DefenderRoles,
-    /// Defenders the swarm's held claims owe Garrisons.
-    garrisons_owed: u32,
     /// Defenders the claims on enemy-held cells call to the Muster, and the
     /// share of the army that is.
     muster_called: u32,
@@ -125,17 +123,16 @@ fn format_spectator_details(state: SwarmHudState) -> String {
     )
 }
 
-/// Defenders against demand, the Garrisons against what is owed them, the
+/// Defenders against demand, the Defenders on posts, the
 /// Muster against what the claims call and the share of the army that is, and
 /// while the Objective is contested, the gathered Muster against the count
 /// that sets the Wave out and what it lacks.
 fn format_defenders(state: SwarmHudState) -> String {
     let mut text = format!(
-        "Defenders: {} / {}\n  Garrisons: {} / {}\n  Muster: {} / {} ({:.0}%)",
+        "Defenders: {} / {}\n  Garrisons: {}\n  Muster: {} / {} ({:.0}%)",
         state.defenders,
         state.defender_demand,
         state.roles.garrison,
-        state.garrisons_owed,
         state.roles.muster,
         state.muster_called,
         state.muster_share * 100.0,
@@ -375,9 +372,6 @@ pub(super) fn update_status_panel_system(
             worker_demand: demand(NanobotType::Worker),
             hauler_demand: demand(NanobotType::Hauler),
             defender_demand: demand(NanobotType::Defender),
-            garrisons_owed: grid.as_deref().map_or(0, |grid| {
-                owed_garrisons(grid, ground.as_deref(), id, tuning)
-            }),
             contested: objective.is_some_and(|objective| objective.contested),
             wave_out: waves
                 .as_deref()
@@ -769,7 +763,7 @@ mod tests {
     fn the_panel_shows_the_garrisons_the_muster_and_the_share_the_claims_call() {
         let text = panel_with_objective(false, false);
         assert!(
-            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 2 (10%)\n\n"),
+            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n\n"),
             "one claim on an enemy-held cell calls a tenth of the army: {text}"
         );
         assert!(
@@ -792,7 +786,7 @@ mod tests {
         let text = panel_with_objective(true, true);
         assert!(
             text.contains(
-                "\nDefenders: 5 / 0\n  Garrisons: 1 / 8\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
+                "\nDefenders: 5 / 0\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
             ),
             "{text}"
         );

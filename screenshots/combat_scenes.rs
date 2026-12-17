@@ -128,7 +128,7 @@ pub fn skirmish(ctx: &mut TestContext) -> TestFlow {
         let mut tuning = ctx.world.resource_mut::<Tuning>();
         tuning.combat.rout_ratio = 0.0;
         // Posts would send the winners to their Garrisons before the ring.
-        tuning.combat.garrison_size = 0;
+        tuning.combat.defender_target_start = 0;
     }
     capture_scene(ctx, Scene::Skirmish, &[(30, 1)], false)
 }

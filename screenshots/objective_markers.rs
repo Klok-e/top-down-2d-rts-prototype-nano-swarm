@@ -16,14 +16,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Commitment, DefenderRoles, DefenderRout, DefenderStanding, Filament, Health, HeldGround,
+        Commitment, DefenderRoles, DefenderRout, DefenderStanding, Filament, GarrisonPost, Health,
         MusterMember, Nanobot, NanobotBundle, NanobotType, Objective, Objectives, OwnerSwarm,
         PlannedKind, Structure, StructureKind, Swarm, SwarmId, SwarmMember, VelocityComponent,
-        Wave, WaveMember, Waves, owed_garrisons,
+        Wave, WaveMember, Waves,
     },
     objective_markers::{MarkerKind, ObjectiveMarker, ObjectiveState},
     session::SessionRules,
-    tuning::Tuning,
 };
 
 use crate::harness::{TestContext, TestFlow};
@@ -133,16 +132,17 @@ fn roles(world: &mut World) -> DefenderRoles {
     roles
 }
 
-/// Whether every Defender the player's Held Cells owe is on a post or about
-/// to be.
+/// Whether every Defender of the player is on a post or in the Muster.
 fn settled(world: &mut World) -> bool {
-    let owed = owed_garrisons(
-        world.resource::<ClaimGrid>(),
-        Some(world.resource::<HeldGround>()),
-        SwarmId::PLAYER,
-        world.resource::<Tuning>(),
-    );
-    roles(world).garrison >= owed
+    let roles = roles(world);
+    roles.garrison > 0
+        && world
+            .query_filtered::<(&NanobotType, &SwarmMember, Has<GarrisonPost>), With<Nanobot>>()
+            .iter(world)
+            .filter(|(kind, member, _)| {
+                **kind == NanobotType::Defender && member.0 == SwarmId::PLAYER
+            })
+            .all(|(_, _, posted)| posted)
 }
 
 /// The player claims the cell east of its home, and a lone Opponent Defender

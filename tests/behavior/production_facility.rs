@@ -78,17 +78,12 @@ fn a_worker_shortage_comes_before_a_larger_defender_shortage() {
     let mut app = common::sim_app_with_production();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     add_gather_work(&mut app, IVec2::ZERO);
-    // Twenty-four Defend cells ask for more Defenders than Workers, and none
+    // A target of twenty-four asks for more Defenders than Workers, and none
     // of either exists, so both shortages are whole.
-    for x in -4..4 {
-        for y in 1..4 {
-            assert!(
-                app.world_mut()
-                    .resource_mut::<ClaimGrid>()
-                    .claim(IVec2::new(x, y), SwarmId::PLAYER,)
-            );
-        }
-    }
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 24;
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
 
     app.update();
@@ -218,13 +213,8 @@ fn funded_cycles_count_as_coverage_for_other_facilities() {
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat
-        .garrison_size = 1;
+        .defender_target_start = 2;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    for x in 0..2 {
-        app.world_mut()
-            .resource_mut::<ClaimGrid>()
-            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
-    }
     common::spawn_defender_at(&mut app, Vec2::ZERO);
     let producing = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
     app.world_mut()
@@ -280,6 +270,7 @@ fn empty_hopper_retries_after_delivery_without_block_state() {
 #[test]
 fn starved_facility_with_unmet_demand_offers_a_queued_cycle_to_haulers() {
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     add_gather_work(&mut app, IVec2::ZERO);
     let facility = app
@@ -327,6 +318,7 @@ fn delivery_window_follows_the_nearest_usable_stocked_pickup() {
     use top_down_2d_rts_prototype_nano_swarm::resources::Stockpile;
 
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let rival = app
         .world_mut()
@@ -559,6 +551,7 @@ fn delivery_window_follows_measured_delivery_time_once_a_hauler_arrives() {
 /// `hopper` minerals and no stock anywhere else.
 fn covered_demand(hopper: u32) -> (App, Entity) {
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     app.init_resource::<BattleCounters>();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, hopper);
@@ -620,10 +613,8 @@ fn a_defender_costs_ten_and_takes_three_seconds() {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.production.cost_per_bot = 5;
         tuning.production.ticks_per_bot = 120;
+        tuning.combat.defender_target_start = 1;
     }
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.update();
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));

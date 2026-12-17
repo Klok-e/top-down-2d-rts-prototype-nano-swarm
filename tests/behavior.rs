@@ -188,6 +188,8 @@ mod tuning_transaction;
 #[path = "behavior/hitch_recorder.rs"]
 mod hitch_recorder;
 
+#[path = "behavior/defender_target.rs"]
+mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
 #[path = "behavior/waves.rs"]

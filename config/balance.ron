@@ -50,7 +50,7 @@
         nanobot_max_health: 100,
         base_attack: 26.0,
         base_defense: 10.0,
-        garrison_size: 4,
+        defender_target_start: 16,
         garrison_review_ticks: 300,
         front_share: 0.5,
         muster_share_per_claim: 0.1,

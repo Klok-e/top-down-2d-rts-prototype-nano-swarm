@@ -13,73 +13,14 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
-fn garrison_size(app: &App) -> u32 {
-    app.world().resource::<Tuning>().combat.garrison_size
-}
-
 #[test]
-fn a_claim_asks_for_defenders_only_from_its_owner() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .claim(IVec2::ZERO, SwarmId::PLAYER);
-
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        garrison_size(&app)
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 0);
-}
-
-#[test]
-fn overlapping_claims_each_ask_their_owner_for_defenders_until_erased() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    let cell = IVec2::ZERO;
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
-        grid.claim(cell, SwarmId::PLAYER);
-        grid.claim(cell, opponent);
-    }
-    app.update();
-
-    let size = garrison_size(&app);
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        size
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), size);
-
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(cell, SwarmId::PLAYER);
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        0,
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), size);
-}
-
-#[test]
-fn active_threat_count_replaces_the_garrisons_when_larger() {
+fn active_threat_count_replaces_the_defender_target_when_larger() {
     let mut app = common::sim_app_with_population_demand();
     app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin);
     app.world_mut()
         .resource_mut::<Tuning>()
         .combat
-        .garrison_size = 1;
+        .defender_target_start = 1;
     let opponent = SwarmId(7);
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, opponent));
@@ -92,7 +33,7 @@ fn active_threat_count_replaces_the_garrisons_when_larger() {
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         1,
-        "one Garrison of one"
+        "the Defender Target"
     );
     for x in [64.0, 128.0, 192.0] {
         let hostile = common::spawn_worker_at(&mut app, Vec2::new(x, 64.0));
@@ -108,7 +49,7 @@ fn active_threat_count_replaces_the_garrisons_when_larger() {
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         3,
-        "three Threats in the Held Cell exceed the Garrison owed",
+        "three Threats in the Held Cell exceed the Defender Target",
     );
 }
 

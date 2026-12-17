@@ -162,6 +162,16 @@ pub fn minimal_app_with_actionable_projection() -> App {
 /// [`minimal_app`] sets up plus the four shared movement systems.
 /// No simulation plugin is registered; tests opt in via the
 /// `sim_app_with_*` builders below.
+/// Ask for no Defenders unless a test sets a target: the shipped starting
+/// target adds Defender demand to a test whose subject is another economy
+/// (call it before the swarm appears).
+pub fn without_defender_demand(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 0;
+}
+
 pub fn sim_app_with_movement() -> App {
     let mut app = minimal_app();
     register_movement_systems(&mut app);

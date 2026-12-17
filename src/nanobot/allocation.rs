@@ -20,8 +20,8 @@ pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{
     BorderCell, DefenderRoles, DefenderStanding, GarrisonPost, MusterCalls, MusterMember,
-    border_cells, enemy_held_claims, garrisoned_cells, muster_call, owed_garrisons,
-    reported_wave_ready, wave_ready,
+    border_cells, enemy_held_claims, garrisoned_cells, muster_call, reported_wave_ready,
+    wave_ready,
 };
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};

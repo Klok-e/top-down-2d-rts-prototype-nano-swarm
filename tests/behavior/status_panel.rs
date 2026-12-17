@@ -121,8 +121,8 @@ fn a_clear_objective_shows_the_garrisons_and_no_muster_and_no_wave() {
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Garrisons: 3 / 12\n  Muster: 0 / 0 (0%)\n"),
-        "a Garrison of four for each of three held claims, none for the pending one: {panel}"
+        panel.contains("\n  Garrisons: 3\n  Muster: 0 / 0 (0%)\n"),
+        "three Defenders on posts: {panel}"
     );
     assert!(!panel.contains("Wave"), "{panel}");
 }
@@ -140,7 +140,7 @@ fn a_contested_objective_shows_the_muster_the_share_it_is_called_and_what_the_wa
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Garrisons: 2 / 12\n  Muster: 5 / 4 (10%)\n  Wave: gathering 2 / 3\n  lacks 1 to set out\n"),
+        panel.contains("\n  Garrisons: 2\n  Muster: 5 / 4 (10%)\n  Wave: gathering 2 / 3\n  lacks 1 to set out\n"),
         "{panel}"
     );
 }
@@ -189,7 +189,7 @@ fn a_spectator_sees_each_swarms_figures_under_its_name() {
         .find(|panel| !panel.starts_with("Swarm 0\n"))
         .unwrap();
     assert!(
-        opponent.contains("\n  Garrisons: 0 / 0\n  Muster: 0 / 0 (0%)\n"),
+        opponent.contains("\n  Garrisons: 0\n  Muster: 0 / 0 (0%)\n"),
         "the opponent claims nothing and has no Defenders: {opponent}"
     );
     assert!(!opponent.contains("Wave"), "{opponent}");
