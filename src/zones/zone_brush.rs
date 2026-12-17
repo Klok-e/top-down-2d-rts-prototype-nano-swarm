@@ -45,6 +45,9 @@ pub struct ZoneMaterial {
     /// the stripes' spacing a stripe covers.
     #[uniform(7)]
     pending: Vec4,
+    /// The playable map as [`crate::scenario::playable_area`] gives it.
+    #[uniform(8)]
+    playable: Vec4,
     /// The session's player swarm, or `None` when a spectator views every swarm.
     viewer: Option<SwarmId>,
     /// Holder of each held cell by storage index, so that each row of claims
@@ -71,6 +74,7 @@ impl ZoneMaterial {
             },
             spectator: 0,
             pending: pending_look(&ClaimLookTuning::default()),
+            playable: crate::scenario::playable_area(),
             viewer: Some(SwarmId::PLAYER),
             held: HashMap::new(),
         }
@@ -414,7 +418,7 @@ mod tests {
         let source = include_str!("../../assets/shaders/zone_shader.wgsl").replace(
             "#import bevy_sprite::mesh2d_vertex_output::VertexOutput",
             "struct VertexOutput { @builtin(position) position: vec4<f32>, \
-             @location(2) uv: vec2<f32> }",
+             @location(0) world_position: vec4<f32>, @location(2) uv: vec2<f32> }",
         );
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));

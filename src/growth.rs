@@ -196,6 +196,8 @@ pub struct GrowthParams {
     /// The strength of the capture change in `x` and of the withering change
     /// in `y`.
     change: Vec4,
+    /// The playable map as [`crate::scenario::playable_area`] gives it.
+    playable: Vec4,
 }
 
 impl GrowthParams {
@@ -295,6 +297,7 @@ fn spawn_growth_layer(
         nav_rect: rect_param(field.nav_rect),
         player: linear(swarm_presentation_color(SwarmId::PLAYER)),
         other: linear(swarm_presentation_color(SwarmId(1))),
+        playable: crate::scenario::playable_area(),
         ..default()
     };
     params.set_look(pace(&tuning), &tuning.growth);

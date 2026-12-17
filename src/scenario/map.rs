@@ -10,11 +10,28 @@ const MIN: f32 = -2.0;
 const HALF: f32 = 14.0;
 const CORNER_RADIUS: f32 = 0.85;
 const TILE: f32 = 0.125;
+/// The playable map inside the border rock: a rounded square of this half
+/// side and corner radius, in claim cells.
+const PLAYABLE_HALF: f32 = 13.65;
+const PLAYABLE_RADIUS: f32 = 0.5;
 const SIDE: usize = (2.0 * HALF / TILE) as usize;
 
 pub(crate) fn map_bounds() -> Rect {
     let min = cell_origin(PLAYER_CELL) + Vec2::splat(MIN * ZONE_BLOCK_SIZE);
     Rect::from_corners(min, min + Vec2::splat(2.0 * HALF * ZONE_BLOCK_SIZE))
+}
+
+/// The playable map, inside the border rock, as a rounded square in world
+/// units: its centre in `xy`, half its side in `z` and its corner radius in
+/// `w`. Overlays draw nothing outside it.
+pub fn playable_area() -> Vec4 {
+    let centre = map_bounds().center();
+    Vec4::new(
+        centre.x,
+        centre.y,
+        PLAYABLE_HALF * ZONE_BLOCK_SIZE,
+        PLAYABLE_RADIUS * ZONE_BLOCK_SIZE,
+    )
 }
 
 pub(crate) fn clamp_to_map(position: Vec2, inset: f32) -> Vec2 {
@@ -96,7 +113,7 @@ fn inside_outer_wall(point: Vec2) -> bool {
 
 fn solid_at(point: Vec2) -> bool {
     inside_outer_wall(point)
-        && (!rounded_square(point, 13.65, 0.5)
+        && (!rounded_square(point, PLAYABLE_HALF, PLAYABLE_RADIUS)
             || landforms(point)
             || landforms(Vec2::splat(24.0) - point))
 }

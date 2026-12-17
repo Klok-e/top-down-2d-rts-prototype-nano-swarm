@@ -12,6 +12,8 @@ struct GrowthParams {
     brightness: vec4<f32>,
     // Strength of the capture change in x and of the withering change in y.
     change: vec4<f32>,
+    // The playable map: centre in xy, half side in z, corner radius in w.
+    playable: vec4<f32>,
 }
 
 @group(2) @binding(0) var<storage, read> cells: array<u32>;
@@ -36,6 +38,15 @@ const FULL_REACH: f32 = 440.0;
 const MEET_BAND: f32 = 170.0;
 
 // ---------------------------------------------------------------- lookups
+
+// Coverage of world point `p` by the playable map, a rounded square: one
+// inside, zero outside, with an edge a pixel `px` wide.
+fn playable_cover(p: vec2<f32>, px: f32) -> f32 {
+    let q = abs(p - params.playable.xy) - vec2<f32>(params.playable.z - params.playable.w);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - params.playable.w;
+    return 1.0 - smoothstep(-px * 0.5, px * 0.5, distance);
+}
+
 
 fn cell_index(c: vec2<i32>) -> i32 {
     let l = c - params.cell_rect.xy;
@@ -473,6 +484,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy;
     let px = max(length(fwidth(p)) * 0.70710678, 0.01);
     let now = params.clock.x;
+    let playable = playable_cover(p, px);
+    if playable <= 0.0 {
+        return vec4<f32>(0.0);
+    }
     // Detail finer than about two pixels fades out, so the far view is steady.
     let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
     // Detail drawn close up: full close up, about half at middle zoom, none
@@ -674,5 +689,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if out.a <= 0.0005 {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(out.col / out.a, out.a);
+    return vec4<f32>(out.col / out.a, out.a * playable);
 }
