@@ -10,6 +10,10 @@ var<uniform> height: u32;
 var<uniform> color: vec4<f32>;
 @group(2) @binding(6)
 var<uniform> spectator: u32;
+// A pending claim's stripe, fill and outline opacities, and the share of the
+// stripes' spacing a stripe covers.
+@group(2) @binding(7)
+var<uniform> pending: vec4<f32>;
 
 // A cell's word: whether the first swarm claims the cell and whether another
 // swarm does (for spectators), and above those whether the first row's swarm
@@ -67,8 +71,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         // A pending claim: hatched, an order still waiting.
         let stripe = abs(fract((local.x + local.y * direction) * 5.0) - 0.5);
-        let hatch = 1.0 - smoothstep(0.17 - soft, 0.17 + soft, stripe);
-        alpha = max(mix(0.05, 0.24, hatch), border * 0.6);
+        let half_width = pending.w * 0.5;
+        let hatch = 1.0 - smoothstep(half_width - soft, half_width + soft, stripe);
+        alpha = max(mix(pending.y, pending.x, hatch), border * pending.z);
     }
     let divider = select(0.0, 1.0 - smoothstep(pixel.y * 0.55, pixel.y * 1.55, abs(local.y - 0.5)), overlap);
     return vec4<f32>(mix(color.rgb, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider));

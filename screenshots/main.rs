@@ -44,6 +44,7 @@ mod held_ground_buff;
 mod held_ground_look;
 mod held_ground_network;
 mod local_avoidance;
+mod long_match_look;
 mod match_banner;
 mod nanobot_presentation;
 mod navigation_geometry;
@@ -260,6 +261,27 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
             .with_ignored_flag(true),
+        Trial::test("long_match_ground", || {
+            run_with_validation(
+                long_match_look::long_match_ground,
+                long_match_look::validate_long_match_ground,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("claims_at_map_edge", || {
+            run_with_validation(
+                long_match_look::claims_at_map_edge,
+                long_match_look::validate_claims_at_map_edge,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("first_frame", || {
+            run_with_validation(
+                long_match_look::first_frame,
+                long_match_look::validate_first_frame,
+            )
+        })
+        .with_ignored_flag(true),
         Trial::test("still_ground", || {
             run_with_validation(
                 held_ground_look::still_ground,

@@ -76,6 +76,12 @@
         capture_strength: 0.05,
         wither_strength: 0.8,
     ),
+    claim_look: (
+        stripe_brightness: 0.1,
+        fill_brightness: 0.02,
+        outline_brightness: 0.4,
+        stripe_width: 0.12,
+    ),
     maintenance: (
         buffer_ticks: 3600,
         work_ticks: 30,

@@ -94,11 +94,11 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
 
 /// How far east of the cell's centre column `x`'s branch runs: the wire a
 /// group joins to the comb starts there.
-fn branch_offset(x: i32) -> Vec2 {
+pub(crate) fn branch_offset(x: i32) -> Vec2 {
     Vec2::new(if x % 2 == 0 { -110.0 } else { 120.0 }, 0.0)
 }
 
-fn cell_centre(cell: IVec2) -> Vec2 {
+pub(crate) fn cell_centre(cell: IVec2) -> Vec2 {
     (cell.as_vec2() + 0.5) * ZONE_BLOCK_SIZE
 }
 
@@ -106,13 +106,13 @@ fn nav(point: Vec2) -> IVec2 {
     (point / CELL_WIDTH).floor().as_ivec2()
 }
 
-fn cells((min, max): (IVec2, IVec2)) -> impl Iterator<Item = IVec2> {
+pub(crate) fn cells((min, max): (IVec2, IVec2)) -> impl Iterator<Item = IVec2> {
     (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| IVec2::new(x, y)))
 }
 
 /// Lays a swarm's completed Filaments along four-connected paths, each
 /// navigation cell once, and claims the cells they stand in.
-struct Layer<'w> {
+pub(crate) struct Layer<'w> {
     world: &'w mut World,
     owner: Entity,
     swarm: SwarmId,
@@ -120,7 +120,7 @@ struct Layer<'w> {
 }
 
 impl Layer<'_> {
-    fn filament(&mut self, cell: IVec2) {
+    pub(crate) fn filament(&mut self, cell: IVec2) {
         if !self.laid.insert(cell) {
             return;
         }
@@ -139,7 +139,7 @@ impl Layer<'_> {
     }
 
     /// Along `points`, columns first at each turn.
-    fn path(&mut self, points: &[Vec2]) {
+    pub(crate) fn path(&mut self, points: &[Vec2]) {
         for pair in points.windows(2) {
             let (mut at, to) = (nav(pair[0]), nav(pair[1]));
             self.filament(at);
@@ -157,7 +157,7 @@ impl Layer<'_> {
 
     /// A spine along row `spine` of `block`, with a branch up and down each
     /// column, so that every cell of the block holds a Filament.
-    fn comb(&mut self, block: (IVec2, IVec2), spine: i32) {
+    pub(crate) fn comb(&mut self, block: (IVec2, IVec2), spine: i32) {
         let (min, max) = block;
         let at = |x, y| cell_centre(IVec2::new(x, y));
         self.path(&[at(min.x, spine), at(max.x, spine)]);
@@ -169,7 +169,7 @@ impl Layer<'_> {
     }
 }
 
-fn swarm_entity(world: &mut World, player: bool) -> (Entity, SwarmId) {
+pub(crate) fn swarm_entity(world: &mut World, player: bool) -> (Entity, SwarmId) {
     world
         .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
         .iter(world)
@@ -178,7 +178,7 @@ fn swarm_entity(world: &mut World, player: bool) -> (Entity, SwarmId) {
         .expect("the default scenario has a player and an opponent swarm")
 }
 
-fn layer(world: &mut World, player: bool) -> Layer<'_> {
+pub(crate) fn layer(world: &mut World, player: bool) -> Layer<'_> {
     let (owner, swarm) = swarm_entity(world, player);
     Layer {
         world,
@@ -188,9 +188,9 @@ fn layer(world: &mut World, player: bool) -> Layer<'_> {
     }
 }
 
-/// Both swarms' blocks of ground meeting at a front, and the cut-off group
-/// still joined, on an empty map with nobody to change it.
-fn lay_ground(world: &mut World) {
+/// An empty map without rock, Nanobots, structures, claims, interface or
+/// controllers.
+pub(crate) fn clear_scene(world: &mut World) {
     clear_nanobots_and_sprite_entities(world);
     for entity in world
         .query_filtered::<Entity, Or<(With<RockFormation>, With<MatchBannerRoot>)>>()
@@ -214,7 +214,12 @@ fn lay_ground(world: &mut World) {
         world.entity_mut(controller).remove::<StrategicController>();
     }
     clear_claims(world);
+}
 
+/// Both swarms' blocks of ground meeting at a front, and the cut-off group
+/// still joined, on an empty map with nobody to change it.
+fn lay_ground(world: &mut World) {
+    clear_scene(world);
     let mut player = layer(world, true);
     player.comb(PLAYER_BLOCK, 5);
     let at = cell_centre;
@@ -243,7 +248,13 @@ fn capture(world: &mut World) {
     ]);
 }
 
-fn nanobot(world: &mut World, swarm: SwarmId, kind: NanobotType, at: Vec2, heading: f32) {
+pub(crate) fn nanobot(
+    world: &mut World,
+    swarm: SwarmId,
+    kind: NanobotType,
+    at: Vec2,
+    heading: f32,
+) {
     world.spawn((
         Nanobot {},
         kind,
@@ -374,7 +385,7 @@ fn assert_look_scene(world: &mut World) {
     assert_eq!(ground.cell(PENDING), None, "the pending cell is not held");
 }
 
-fn focus_camera(world: &mut World, centre: Vec2, scale: f32) {
+pub(crate) fn focus_camera(world: &mut World, centre: Vec2, scale: f32) {
     let mut camera = world
         .query_filtered::<(&mut Transform, &mut Projection, &mut CameraZoom2d), With<Camera2d>>();
     for (mut transform, mut projection, mut zoom) in camera.iter_mut(world) {
@@ -388,7 +399,7 @@ fn focus_camera(world: &mut World, centre: Vec2, scale: f32) {
 }
 
 #[derive(Clone, Copy)]
-enum Step {
+pub(crate) enum Step {
     /// Run the simulation until this many simulated seconds have passed.
     RunUntil(f32),
     Act(fn(&mut World)),
@@ -396,12 +407,12 @@ enum Step {
 }
 
 #[derive(Resource)]
-struct Script {
+pub(crate) struct Script {
     /// The name the frames start with.
-    name: String,
-    steps: Vec<Step>,
-    index: usize,
-    settle: u32,
+    pub(crate) name: String,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) index: usize,
+    pub(crate) settle: u32,
 }
 
 /// The front between the two blocks.
@@ -464,7 +475,7 @@ fn look_steps(look: &GrowthTuning) -> Vec<Step> {
     ]
 }
 
-fn drive(ctx: &mut TestContext, start: impl FnOnce(&mut World) -> Script) -> TestFlow {
+pub(crate) fn drive(ctx: &mut TestContext, start: impl FnOnce(&mut World) -> Script) -> TestFlow {
     let world = &mut *ctx.world;
     if ctx.frame == 0 {
         let script = start(world);

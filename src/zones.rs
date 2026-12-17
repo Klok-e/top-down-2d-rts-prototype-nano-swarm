@@ -20,7 +20,7 @@ pub struct ZonesPlugin {}
 
 impl Plugin for ZonesPlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
-        app.add_plugins(Material2dPlugin::<ZoneMaterial>::default())
+        app.add_plugins((Material2dPlugin::<ZoneMaterial>::default(), ClaimLookPlugin))
             .init_resource::<BrushFeedback>()
             .init_resource::<crate::session::SessionRules>()
             .add_systems(Startup, brush_feedback::setup_brush_feedback)

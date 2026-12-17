@@ -39,9 +39,9 @@ fn pace(tuning: &Tuning) -> GrowthPace {
     }
 }
 
-/// Between the floor and the paint, so paint, structures and Nanobots draw
-/// over the growth.
-pub const GROWTH_Z: f32 = -99.5;
+/// Above the claims and below the Objective markers, structures and
+/// Nanobots, so a pending claim lies under the wire it is drawn over.
+pub const GROWTH_Z: f32 = crate::ZONE_OVERLAY_Z + 0.25;
 
 /// Records held ground on the simulation clock and keeps [`GrowthField`]
 /// current. Needs no renderer.

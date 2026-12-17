@@ -213,6 +213,16 @@ tuning_schema! {
         wither_strength: f32 = 0.8 => ("Withering strength", "%", 100.0, 5.0, 0.0, 1.0);
     }
     => ignore [] => added [thread_brightness, wash_brightness, wire_brightness, withering_wire_brightness, capture_seconds, capture_strength, wither_strength]
+    // How a pending claim is drawn: hatched, with an outline. Brightnesses are
+    // opacities over the floor.
+    #[serde(default)]
+    claim_look: ClaimLookTuning {
+        stripe_brightness: f32 = 0.1 => ("Pending claim stripe brightness", "%", 100.0, 1.0, 0.0, 1.0);
+        fill_brightness: f32 = 0.02 => ("Pending claim fill brightness", "%", 100.0, 1.0, 0.0, 1.0);
+        outline_brightness: f32 = 0.4 => ("Pending claim outline brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        stripe_width: f32 = 0.12 => ("Pending claim stripe width", "% of spacing", 100.0, 1.0, 0.0, 1.0);
+    }
+    => ignore [] => added [stripe_brightness, fill_brightness, outline_brightness, stripe_width]
     maintenance: MaintenanceTuning {
         buffer_ticks: u32 = 3600 => ("Maintenance buffer", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
         work_ticks: u32 = 30 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);
