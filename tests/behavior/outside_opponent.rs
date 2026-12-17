@@ -353,8 +353,8 @@ fn army_target_sets_a_swarms_target_and_state_reports_it() {
     assert_eq!(target(&mut app, &control, 0), 16);
     assert_eq!(
         target(&mut app, &control, 1),
-        16,
-        "a driver outside the game sets its own target: the game sets none for it"
+        12,
+        "until its driver sets a target the game gives the plans' rule: four for each of the three cells it holds"
     );
 
     let set = request(
@@ -371,7 +371,7 @@ fn army_target_sets_a_swarms_target_and_state_reports_it() {
     assert_eq!(
         target(&mut app, &control, 1),
         40,
-        "the game does not undo it"
+        "once its driver has set a target the game never writes it again"
     );
 
     let player = request(

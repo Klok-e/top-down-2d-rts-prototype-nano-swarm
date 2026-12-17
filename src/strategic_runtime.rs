@@ -500,10 +500,10 @@ fn strategic_claim_system(
             }
             controller.last_decision = Some(tick);
             let controller = &mut *controller;
-            // A controller that makes no army decisions of its own is given
-            // the plans' rule: a driver outside the game sets its target
-            // through agent control.
-            if !controller.is_outside() {
+            // A controller that sets no target is given the plans' rule. The
+            // plan owns a scripted or policy swarm's target; a driver outside
+            // the game has the rule only until it first sets its own target.
+            if !controller.is_outside() || targets.as_deref().is_none_or(|t| !t.is_driven(owner)) {
                 planned_targets.push(owner);
             }
             let started = Instant::now();

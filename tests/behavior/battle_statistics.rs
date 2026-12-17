@@ -619,9 +619,8 @@ fn battle_samples_measure_unfunded_demand_per_swarm() {
     );
     common::spawn_defender_at(&mut app, Vec2::splat(128.0));
     app.world_mut()
-        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
-        .combat
-        .defender_target_start = 4;
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 4);
     let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()

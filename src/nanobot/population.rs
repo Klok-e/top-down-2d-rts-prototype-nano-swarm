@@ -10,7 +10,7 @@ use crate::nanobot::DefenderTargets;
 use crate::nanobot::{
     ActionableProjection, GatherQuotas, HaulQuotas, NanobotType, OpportunityCategory,
     OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot, gather_quota_system,
-    haul_quota_system, production_facility_pick_target_system, start_defender_targets_system,
+    haul_quota_system, production_facility_pick_target_system, start_defender_target,
 };
 
 /// Desired population by swarm and Nanobot Type, derived from discrete useful
@@ -295,10 +295,10 @@ impl Plugin for PopulationDemandPlugin {
             .init_resource::<DefenderTargets>()
             .init_resource::<GatherQuotas>()
             .init_resource::<HaulQuotas>()
+            .add_observer(start_defender_target)
             .add_systems(
                 FixedUpdate,
                 (
-                    start_defender_targets_system,
                     gather_quota_system,
                     haul_quota_system,
                     population_demand_system,

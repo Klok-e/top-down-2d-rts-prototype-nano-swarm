@@ -1024,7 +1024,7 @@ fn set_army_target(
         "runtime_unavailable",
         "DefenderTargets is unavailable".to_string(),
     ))?;
-    targets.set(swarm, count);
+    targets.set_by_driver(swarm, count);
     Ok(serde_json::json!({ "swarm": swarm.0, "defender_target": count }))
 }
 

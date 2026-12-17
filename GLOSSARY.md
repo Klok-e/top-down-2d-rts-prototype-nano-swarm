@@ -113,7 +113,7 @@ The Defenders posted to one Border Cell. Every Defender that is not in the Muste
 _Avoid_: Squad, guard post, defend group
 
 **Defender Target**:
-The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
+The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
 _Avoid_: Garrison size, army cap, Defender quota
 
 **Muster**:
