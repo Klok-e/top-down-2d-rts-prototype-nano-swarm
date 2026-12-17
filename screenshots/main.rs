@@ -275,6 +275,13 @@ fn main() -> std::process::ExitCode {
             )
         })
         .with_ignored_flag(true),
+        Trial::test("interior_dimming", || {
+            run_with_validation(
+                long_match_look::interior_dimming,
+                long_match_look::validate_interior_dimming,
+            )
+        })
+        .with_ignored_flag(true),
         Trial::test("first_frame", || {
             run_with_validation(
                 long_match_look::first_frame,

@@ -221,7 +221,7 @@ tuning_schema! {
     claim_look: ClaimLookTuning {
         stripe_brightness: f32 = 0.1 => ("Pending claim stripe brightness", "%", 100.0, 1.0, 0.0, 1.0);
         fill_brightness: f32 = 0.02 => ("Pending claim fill brightness", "%", 100.0, 1.0, 0.0, 1.0);
-        outline_brightness: f32 = 0.4 => ("Pending claim outline brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        outline_brightness: f32 = 0.7 => ("Pending claim outline brightness", "%", 100.0, 5.0, 0.0, 1.0);
         stripe_width: f32 = 0.12 => ("Pending claim stripe width", "% of spacing", 100.0, 1.0, 0.0, 1.0);
     }
     => ignore [] => added [stripe_brightness, fill_brightness, outline_brightness, stripe_width]

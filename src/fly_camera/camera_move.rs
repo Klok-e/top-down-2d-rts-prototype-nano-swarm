@@ -77,7 +77,8 @@ pub fn fit_start_view(start: Vec2, half_view: Vec2, bounds: Rect) -> Vec2 {
 }
 
 /// Fits the opening view inside the map once the camera knows its viewport,
-/// before the frame is drawn, and makes it the view the Home key returns to.
+/// before the frame is drawn. Home keeps the unfitted start and is fitted to
+/// the viewport each time it is used.
 pub fn fit_start_view_system(
     mut cameras: Query<(&Camera, &Projection, &mut Transform, &mut FlyCamera2d)>,
 ) {
@@ -100,7 +101,6 @@ pub fn fit_start_view_system(
         if applied != start {
             movement.view_revision = movement.view_revision.wrapping_add(1);
         }
-        movement.home = applied;
         movement.fit_start = false;
     }
 }
@@ -202,6 +202,7 @@ pub fn camera_2d_movement_system(
         &mut Transform,
         Option<&mut Projection>,
         Option<&mut CameraZoom2d>,
+        Option<&Camera>,
     )>,
     menu: Option<Res<crate::ui::scenario_menu::ScenarioMenu>>,
     editor: Option<Res<crate::ui::tuning_panel::TuningEditor>>,
@@ -237,13 +238,23 @@ pub fn camera_2d_movement_system(
         })
     };
 
-    for (mut options, mut transform, projection, zoom) in &mut query {
+    for (mut options, mut transform, projection, zoom, camera) in &mut query {
         if blocked || !options.enabled {
             options.velocity = Vec2::ZERO;
             continue;
         }
         if !keyboard_captured && keyboard_input.just_pressed(KeyCode::Home) {
-            let home = options.home;
+            // Fitted to the viewport as it is now, which a resize may have changed.
+            let home =
+                camera
+                    .and_then(Camera::logical_viewport_size)
+                    .map_or(options.home, |size| {
+                        fit_start_view(
+                            options.home,
+                            size * DEFAULT_CAMERA_ZOOM / 2.0,
+                            crate::scenario::map_bounds(),
+                        )
+                    });
             if let Some((mut projection, mut zoom)) = projection.zip(zoom) {
                 let _ = set_camera_view(
                     &mut transform,

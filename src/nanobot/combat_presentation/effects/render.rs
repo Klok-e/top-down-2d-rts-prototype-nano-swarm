@@ -220,8 +220,12 @@ fn extract_effect_sprites(
         if draw_far_dots {
             let size = Vec2::splat(FAR_DOT_PIXELS * view.world_per_pixel);
             for (bot, member) in &members {
+                let position = bot.sprite_translation().truncate();
+                if !view.contains_with_margin(position, size.x) {
+                    continue;
+                }
                 batch.sized(
-                    bot.sprite_translation().truncate(),
+                    position,
                     size,
                     0.0,
                     swarm_presentation_color(member.0),

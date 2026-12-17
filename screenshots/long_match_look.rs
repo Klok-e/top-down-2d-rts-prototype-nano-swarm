@@ -29,6 +29,8 @@ use crate::{
 /// The player's block, west of the Opponent Swarm's equal block.
 const PLAYER_BLOCK: (IVec2, IVec2) = (IVec2::new(2, 9), IVec2::new(9, 13));
 const OPPONENT_BLOCK: (IVec2, IVec2) = (IVec2::new(10, 9), IVec2::new(17, 13));
+/// A pending claim of the player's beside its own ground: where it grows next.
+const BESIDE_PENDING: IVec2 = IVec2::new(1, 11);
 /// A pending claim of the player's on its own, away from any ground.
 const LONE_PENDING: IVec2 = IVec2::new(5, 7);
 /// Simulation seconds after which every cell of both blocks is grown.
@@ -93,6 +95,13 @@ fn claim_enemy_block(world: &mut World) {
     scatter(world, false, OPPONENT_BLOCK, &[NanobotType::Defender], 4);
 }
 
+fn claim_beside(world: &mut World) {
+    let (_, player) = swarm_entity(world, true);
+    world
+        .resource_mut::<ClaimGrid>()
+        .claim(BESIDE_PENDING, player);
+}
+
 fn assert_blocks_held(world: &mut World) {
     let (_, player) = swarm_entity(world, true);
     let (_, opponent) = swarm_entity(world, false);
@@ -119,6 +128,13 @@ fn ground_steps() -> Vec<Step> {
         Step::Act(populate_blocks),
         Step::Shot("nanobots_far", centre, FAR),
         Step::Shot("nanobots_whole_map", Vec2::splat(6400.0), WHOLE_MAP),
+        Step::Act(claim_beside),
+        Step::Shot(
+            "beside_default",
+            cell_centre(BESIDE_PENDING) + Vec2::new(512.0, 0.0),
+            2.0,
+        ),
+        Step::Shot("beside_far", centre, FAR),
         Step::Act(claim_enemy_block),
         Step::RunUntil(GROWN_AT + 0.5),
         Step::Shot("pending_close", border, CLOSE),
@@ -386,9 +402,34 @@ pub fn first_frame(ctx: &mut TestContext) -> TestFlow {
             hide_interface(ctx.world);
             TestFlow::Continue
         }
-        1 => TestFlow::Screenshot("first_frame".into()),
+        1 => {
+            assert_start_in_view(ctx.world);
+            TestFlow::Screenshot("first_frame".into())
+        }
         _ => TestFlow::Exit,
     }
+}
+
+/// The start the opening view was framed on lies in the view.
+fn assert_start_in_view(world: &mut World) {
+    let mut cameras = world.query::<(
+        &Camera,
+        &Transform,
+        &Projection,
+        &top_down_2d_rts_prototype_nano_swarm::fly_camera::FlyCamera2d,
+    )>();
+    let (camera, transform, projection, movement) = cameras.single(world).expect("one main camera");
+    let Projection::Orthographic(orthographic) = projection else {
+        panic!("the main camera is orthographic");
+    };
+    let half = camera.logical_viewport_size().expect("a viewport") * orthographic.scale / 2.0;
+    let offset = (movement.home - transform.translation.truncate()).abs();
+    assert!(
+        offset.cmplt(half).all(),
+        "the start {} lies outside the opening view around {}",
+        movement.home,
+        transform.translation.truncate()
+    );
 }
 
 /// Share of the first frame that shows the black void outside the map.
@@ -407,6 +448,96 @@ pub fn validate_first_frame(_last: &Path) -> Result<(), String> {
         return Err(format!(
             "{:.1}% of the first frame is void outside the map",
             share * 100.0
+        ));
+    }
+    Ok(())
+}
+
+/// A block of the player's ground whose middle cells are interior: every
+/// neighbour is its own ground.
+const INTERIOR_BLOCK: (IVec2, IVec2) = (IVec2::new(3, 9), IVec2::new(7, 13));
+const INTERIOR_SPINE: i32 = 11;
+const INTERIOR_VIEW: Vec2 = Vec2::new(2816.0, 5888.0);
+const INTERIOR_ZOOM: f32 = 2.5;
+/// World x of the spine wire's samples: in a Border Cell and deep in the
+/// interior, clear of the branches that leave the spine.
+const BORDER_SAMPLE_X: f32 = 2000.0;
+const INTERIOR_SAMPLE_X: f32 = 2700.0;
+const INTERIOR_WIRE_DIMMING: f32 = 0.75;
+
+fn lay_interior_block(world: &mut World) {
+    clear_scene(world);
+    layer(world, true).comb(INTERIOR_BLOCK, INTERIOR_SPINE);
+}
+
+fn set_interior_wire_dimming(world: &mut World) {
+    world
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .growth
+        .interior_wire_dimming = INTERIOR_WIRE_DIMMING;
+}
+
+pub fn interior_dimming(ctx: &mut TestContext) -> TestFlow {
+    drive(ctx, |_| Script {
+        name: "interior".into(),
+        steps: vec![
+            Step::Act(lay_interior_block),
+            Step::RunUntil(GROWN_AT),
+            Step::Shot("off", INTERIOR_VIEW, INTERIOR_ZOOM),
+            Step::Act(set_interior_wire_dimming),
+            Step::Shot("on", INTERIOR_VIEW, INTERIOR_ZOOM),
+        ],
+        index: 0,
+        settle: 0,
+    })
+}
+
+/// How far the spine wire at world x `x` stands out from the floor: the
+/// brightest pixel of a small window around it, less the floor.
+fn wire_lift(frame: &image::RgbaImage, x: f32, floor: f32) -> f32 {
+    let (width, height) = frame.dimensions();
+    let centre_x = width as f32 / 2.0 + (x - INTERIOR_VIEW.x) / INTERIOR_ZOOM;
+    let centre_y = height as f32 / 2.0
+        - ((INTERIOR_SPINE as f32 + 0.5) * ZONE_BLOCK_SIZE - INTERIOR_VIEW.y) / INTERIOR_ZOOM;
+    let mut brightest = 0.0_f32;
+    for dy in -12..=12 {
+        for dx in -4..=4 {
+            let pixel = frame
+                .get_pixel((centre_x as i32 + dx) as u32, (centre_y as i32 + dy) as u32)
+                .0;
+            brightest = brightest.max(pixel[..3].iter().map(|&c| f32::from(c)).sum());
+        }
+    }
+    brightest - floor
+}
+
+/// With the key at 0 the interior wire is as bright as the border wire; with
+/// the key on it is markedly darker.
+pub fn validate_interior_dimming(_last: &Path) -> Result<(), String> {
+    let mut ratios = Vec::new();
+    for name in ["off", "on"] {
+        let frame = image::open(Path::new(SCREENSHOT_DIR).join(format!("interior_{name}.png")))
+            .map_err(|error| error.to_string())?
+            .to_rgba8();
+        let floor_pixel = frame.get_pixel(4, frame.height() / 2).0;
+        let floor = floor_pixel[..3].iter().map(|&c| f32::from(c)).sum();
+        let border = wire_lift(&frame, BORDER_SAMPLE_X, floor);
+        let interior = wire_lift(&frame, INTERIOR_SAMPLE_X, floor);
+        if border < 30.0 {
+            return Err(format!("{name}: the border wire hardly shows: {border}"));
+        }
+        ratios.push(interior / border);
+    }
+    if !(0.9..=1.1).contains(&ratios[0]) {
+        return Err(format!(
+            "at no dimming the interior wire stands out {:.2} times as much as the border wire",
+            ratios[0]
+        ));
+    }
+    if ratios[1] > 0.7 {
+        return Err(format!(
+            "dimmed by {INTERIOR_WIRE_DIMMING}, the interior wire still stands out {:.2} times as much as the border wire",
+            ratios[1]
         ));
     }
     Ok(())

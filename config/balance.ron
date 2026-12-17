@@ -81,7 +81,7 @@
     claim_look: (
         stripe_brightness: 0.1,
         fill_brightness: 0.02,
-        outline_brightness: 0.4,
+        outline_brightness: 0.7,
         stripe_width: 0.12,
     ),
     maintenance: (

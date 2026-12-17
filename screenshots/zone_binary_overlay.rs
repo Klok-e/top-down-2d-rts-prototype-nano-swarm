@@ -12,6 +12,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     nanobot::{Nanobot, NanobotVisual, SwarmId},
+    tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
@@ -43,8 +44,6 @@ const STRIP_HEIGHT: f32 = ZONE_BLOCK_SIZE * 0.75;
 const PATCH_SIZE: u32 = 24;
 const PIXEL_TOLERANCE: u8 = 9;
 const MIN_SOLID_MATCHING_PIXELS: usize = 530;
-/// A pending claim's thin stripes cover about a ninth of a patch.
-const MIN_STRIPE_MATCHING_PIXELS: usize = 30;
 
 pub fn zone_binary_overlay(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 2 {
@@ -243,11 +242,16 @@ fn require_striped_patch(
     label: &str,
 ) -> Result<(), String> {
     let pixels = patch_pixels(image, center);
+    // The stripe colour covers the shipped stripe width's share of a patch,
+    // about 69 of its 576 pixels. Pixels on the antialiased edges of a
+    // stripe fall outside the tolerance, so at least 60% of that must match.
+    let stripe_width = Tuning::default().claim_look.stripe_width;
+    let min_stripe_matching = (pixels.len() as f32 * stripe_width * 0.6) as usize;
     let first_matching = matching_pixels(&pixels, first);
     let second_matching = matching_pixels(&pixels, second);
-    if first_matching < MIN_STRIPE_MATCHING_PIXELS || second_matching < MIN_STRIPE_MATCHING_PIXELS {
+    if first_matching < min_stripe_matching || second_matching < min_stripe_matching {
         return Err(format!(
-            "{label} did not render both stripe colors: expected at least {MIN_STRIPE_MATCHING_PIXELS}/{} pixels near {first:?} and {second:?} within ±{PIXEL_TOLERANCE}, got {first_matching} and {second_matching}",
+            "{label} did not render both stripe colors: expected at least {min_stripe_matching}/{} pixels near {first:?} and {second:?} within ±{PIXEL_TOLERANCE}, got {first_matching} and {second_matching}",
             pixels.len()
         ));
     }

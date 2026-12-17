@@ -162,12 +162,21 @@ fn rebuild_growth_field(
 ) {
     let turned_over = turnover.happened();
     let ground_changed = history.is_changed() || ground.is_changed() || turned_over;
-    if !ground_changed && !interior.may_have_changed() {
+    let enabled = interior.enabled();
+    // While no key dims interior ground nothing reads its marks, so they are
+    // neither computed nor compared; switching a key on marks them at once.
+    let switched = enabled != *interior.was_enabled;
+    if !ground_changed && !switched && !(enabled && interior.may_have_changed()) {
         return;
     }
-    let mut interior_now = interior.cells(&ground);
+    *interior.was_enabled = enabled;
+    let mut interior_now = if enabled {
+        interior.cells(&ground)
+    } else {
+        Vec::new()
+    };
     interior_now.sort_unstable_by_key(|cell| (cell.y, cell.x));
-    if !ground_changed && interior_now == *interior.shown {
+    if !ground_changed && !switched && interior_now == *interior.shown {
         return;
     }
     let members = members
@@ -200,11 +209,20 @@ struct InteriorSources<'w, 's> {
     grid: Option<Res<'w, ClaimGrid>>,
     reachability: Option<Res<'w, SwarmReachabilityMap>>,
     growing: Option<Res<'w, GrowingCells>>,
+    tuning: Res<'w, Tuning>,
     /// The interior cells the field shows, by row then column.
     shown: Local<'s, Vec<IVec2>>,
+    /// Whether a key dimmed interior ground when the field was last built.
+    was_enabled: Local<'s, bool>,
 }
 
 impl InteriorSources<'_, '_> {
+    /// Whether a key dims interior ground.
+    fn enabled(&self) -> bool {
+        let look = &self.tuning.growth;
+        look.interior_wire_dimming > 0.0 || look.interior_growth_dimming > 0.0
+    }
+
     /// Whether a source changed, or was written to unchanged.
     fn may_have_changed(&self) -> bool {
         self.reachability
