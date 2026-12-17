@@ -1,6 +1,8 @@
 //! Staging and continuous local roaming for Defenders without a response.
 //!
-//! A Defender posted to a Garrison roams in its post. A Defender out in a
+//! A Defender posted to a Garrison roams in its post, unless it is out in its
+//! Front Cell's Skirmish Party, which roams in the enemy cell the party is
+//! out in. A Defender out in a
 //! Wave roams in its Attack's target cell, or once the Attack has ended
 //! travels to the cell it returns to. A Defender called by a Stronghold gathers
 //! in the Stronghold's cell. Any other Defender, one not yet posted, roams in
@@ -8,7 +10,7 @@
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
-use super::{GarrisonPost, StrongholdMember};
+use super::{GarrisonPost, SkirmishMember, StrongholdMember};
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
@@ -168,6 +170,7 @@ pub(super) fn reconcile_defender_staging_system(
                 Option<&GarrisonPost>,
                 Option<&WaveMember>,
                 Option<&StrongholdMember>,
+                Option<&SkirmishMember>,
             ),
         ),
         With<Nanobot>,
@@ -187,7 +190,7 @@ pub(super) fn reconcile_defender_staging_system(
         _,
         routing,
         evacuating,
-        (post, wave_member, stronghold),
+        (post, wave_member, stronghold, party),
     ) in &mut defenders
     {
         let available = *kind == NanobotType::Defender
@@ -202,7 +205,9 @@ pub(super) fn reconcile_defender_staging_system(
             }
             continue;
         }
-        let cell = if let Some(post) = post {
+        let cell = if let Some(party) = party {
+            party.target
+        } else if let Some(post) = post {
             post.cell
         } else if let Some(out) = wave_member {
             let target = attacks

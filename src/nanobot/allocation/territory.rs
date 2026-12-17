@@ -170,7 +170,11 @@ impl TerritorySnapshot {
 #[allow(clippy::type_complexity)]
 pub fn project_territory_snapshot_system(
     grid: Res<ClaimGrid>,
-    (ground, attacks): (Option<Res<HeldGround>>, Option<Res<Attacks>>),
+    (ground, attacks, parties): (
+        Option<Res<HeldGround>>,
+        Option<Res<Attacks>>,
+        Option<Res<super::SkirmishParties>>,
+    ),
     reachability: Option<Res<SwarmReachabilityMap>>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     nanobots: Query<
@@ -290,15 +294,26 @@ pub fn project_territory_snapshot_system(
         }
         snapshot.by_swarm.insert(swarm, territory);
 
-        for (_, attack) in attacks.as_deref().into_iter().flat_map(|a| a.of(swarm)) {
-            let target = attack.target;
+        // The cells the swarm's Waves and Skirmish Parties are out in.
+        let attacked = attacks
+            .as_deref()
+            .into_iter()
+            .flat_map(|attacks| attacks.of(swarm))
+            .map(|(_, attack)| attack.target)
+            .chain(
+                parties
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|parties| parties.targets(swarm)),
+            );
+        for target in attacked {
             let hostiles = threats
                 .entries(target)
                 .iter()
                 .filter(|candidate| candidate.swarm != swarm && candidate.snapshot.cell == target)
                 .map(|candidate| candidate.snapshot)
                 .collect::<Vec<_>>();
-            // Attacks of one swarm at one cell share its Threats.
+            // Waves and parties of one swarm at one cell share its Threats.
             snapshot
                 .waves
                 .insert((swarm, (target.y, target.x)), hostiles);

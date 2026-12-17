@@ -92,6 +92,8 @@ mod scripted_opponent;
 mod sink_placement;
 #[path = "behavior/sink_stockpile.rs"]
 mod sink_stockpile;
+#[path = "behavior/skirmish.rs"]
+mod skirmish;
 #[path = "behavior/source_stockpile_flow.rs"]
 mod source_stockpile_flow;
 #[path = "behavior/source_stockpile_placement.rs"]

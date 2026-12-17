@@ -121,7 +121,8 @@ fn format_spectator_details(state: &SwarmHudState) -> String {
 }
 
 /// Living Defenders against the Defender Target, with the keys that change
-/// it beside the player's own, the Defenders on posts, each Stronghold with
+/// it beside the player's own, the Defenders on posts, those of them out in
+/// Skirmish Parties, each Stronghold with
 /// its share, the Defenders standing in it and those it has called, and each
 /// Attack with its living members and those that set out.
 fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
@@ -131,6 +132,9 @@ fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
     text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
+    if state.roles.party > 0 {
+        text.push_str(&format!("\n  Skirmishing: {}", state.roles.party));
+    }
     // One short line each, under a legend, and no more than `ARMY_LINES` of
     // them, so twenty Strongholds do not run off the window.
     let mut lines = Vec::new();

@@ -7,8 +7,8 @@ use bevy::prelude::*;
 
 use crate::nanobot::{
     Attacks, CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround,
-    HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId,
-    SwarmMember, WaveMember,
+    HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm, SkirmishMember, Structure, StructureKind,
+    Swarm, SwarmId, SwarmMember, WaveMember,
     acts_on::{Actor, Hostile, acts_on},
     combat_key, effective_attack, effective_defense, world_to_cell,
 };
@@ -93,6 +93,8 @@ struct Combatant {
     wave: bool,
     /// The target cell of the Attack its Wave is out in, while it is out.
     attack_target: Option<IVec2>,
+    /// The cell its Skirmish Party is out in.
+    party: Option<IVec2>,
     answering: Option<Entity>,
 }
 
@@ -163,8 +165,11 @@ impl CombatTarget {
     /// The target as the rule of which hostiles a Defender acts on sees it.
     fn hostile(self, ground: &HeldGround) -> Hostile {
         let cell = world_to_cell(self.position());
-        let (structure, wave_defender) = match self {
-            Self::Nanobot(target) => (false, target.kind == NanobotType::Defender && target.wave),
+        let (structure, out_defender) = match self {
+            Self::Nanobot(target) => (
+                false,
+                target.kind == NanobotType::Defender && (target.wave || target.party.is_some()),
+            ),
             Self::Structure(_) => (true, false),
         };
         Hostile {
@@ -175,7 +180,7 @@ impl CombatTarget {
             cell,
             holder: ground.holder(cell),
             structure,
-            wave_defender,
+            out_defender,
         }
     }
 
@@ -279,7 +284,11 @@ pub fn defender_combat_system(
                 Has<HeldGroundBuff>,
                 Option<&mut DefenderAttackCooldown>,
                 Option<&CombatIdentity>,
-                (Option<&WaveMember>, Option<&DefenderResponse>),
+                (
+                    Option<&WaveMember>,
+                    Option<&DefenderResponse>,
+                    Option<&SkirmishMember>,
+                ),
             ),
             With<Nanobot>,
         >,
@@ -308,7 +317,17 @@ pub fn defender_combat_system(
         .iter()
         .filter(|(_, _, _, _, health, ..)| health.current > 0)
         .map(
-            |(entity, transform, member, kind, _, buffed, cooldown, identity, (wave, response))| {
+            |(
+                entity,
+                transform,
+                member,
+                kind,
+                _,
+                buffed,
+                cooldown,
+                identity,
+                (wave, response, party),
+            )| {
                 Combatant {
                     entity,
                     key: combat_key(entity, identity),
@@ -323,6 +342,7 @@ pub fn defender_combat_system(
                             .as_deref()
                             .and_then(|attacks| attacks.target_of(member.0, wave.stronghold))
                     }),
+                    party: party.map(|party| party.target),
                     answering: response.map(|response| response.target),
                 }
             },
@@ -385,6 +405,7 @@ pub fn defender_combat_system(
                             swarm: attacker.swarm,
                             wave: attacker.wave,
                             target: attacker.attack_target,
+                            party: attacker.party,
                             answering: attacker.answering,
                         },
                         target.hostile(ground),

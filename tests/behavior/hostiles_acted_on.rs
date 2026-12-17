@@ -1,7 +1,10 @@
 //! Which hostiles a Defender acts on: it fires at, engages and counts toward a
 //! Rout only a hostile in its swarm's Held Cells, the Threat it is answering,
-//! and a hostile Defender out in a Wave; a Defender out in a Wave acts on
-//! every hostile Nanobot, and on a hostile structure only in its Attack's target cell.
+//! and a hostile Defender out in a Wave or a Skirmish Party; a Defender out in
+//! a Wave acts on every hostile Nanobot, and on a hostile structure only in
+//! its Attack's target cell; one out in a party acts on every hostile in its
+//! party's cell (`skirmish.rs`). Posts are reviewed only before any Defender
+//! exists here, so no party forms.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{

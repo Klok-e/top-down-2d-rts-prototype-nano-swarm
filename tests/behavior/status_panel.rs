@@ -255,3 +255,24 @@ fn twenty_strongholds_and_an_attack_keep_the_panel_inside_the_screenshot_window(
     let height = panel.lines().count() as f32 * 16.0 * 1.3;
     assert!(height < 720.0, "{height} px for {panel}");
 }
+
+#[test]
+fn the_defenders_out_in_skirmish_parties_are_shown() {
+    let mut app = scene();
+    advance(&mut app, 2);
+    assert!(
+        !player_panel(&mut app).contains("Skirmishing"),
+        "none is out: no line"
+    );
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 20;
+    stationary_in(&mut app, BORDER, 20, None);
+    advance(&mut app, 30);
+    let panel = player_panel(&mut app);
+    assert!(
+        panel.contains("\n  Garrisons: 20\n  Skirmishing: 1\n"),
+        "a party member is still a Garrison: {panel}"
+    );
+}

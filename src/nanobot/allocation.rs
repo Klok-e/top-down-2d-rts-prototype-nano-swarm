@@ -8,6 +8,7 @@ pub mod garrisons;
 pub mod lease;
 pub mod projection;
 pub mod runtime;
+pub mod skirmish;
 pub mod strongholds;
 pub mod territory;
 
@@ -27,6 +28,7 @@ pub use garrisons::{
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;
+pub use skirmish::{SkirmishMember, SkirmishParties, party_size};
 pub use strongholds::{
     SHARE_BUDGET, SHARES, STANDING_MARGIN, Stronghold, StrongholdMember, StrongholdRefusal,
     Strongholds, is_standing_in, share_of,
@@ -48,6 +50,7 @@ pub(super) fn reset_session(world: &mut World) {
     reset_resource::<DefenderStagingAssignments>(world);
     reset_resource::<garrisons::GarrisonReview>(world);
     reset_resource::<attacks::Attacks>(world);
+    reset_resource::<skirmish::SkirmishParties>(world);
     reset_resource::<strongholds::Strongholds>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);

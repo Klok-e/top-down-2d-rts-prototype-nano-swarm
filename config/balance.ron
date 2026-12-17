@@ -53,6 +53,7 @@
         defender_target_start: 16,
         garrison_review_ticks: 300,
         front_share: 0.5,
+        skirmish_share: 0.1,
     ),
     held_ground: (
         held_attack_bonus: 0.5,

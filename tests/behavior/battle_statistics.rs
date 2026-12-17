@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 24);
+    assert_eq!(payload["summary"]["schema_version"], 25);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 24);
+    assert_eq!(payload["summary"]["schema_version"], 25);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1043,7 +1043,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 24);
+    assert_eq!(payload["summary"]["schema_version"], 25);
 }
 
 #[test]
@@ -1659,4 +1659,66 @@ fn a_stronghold_defender_in_a_rout_is_not_standing() {
         row["stronghold_standing_defenders"], 0,
         "a Defender in a Rout does not stand in the Stronghold"
     );
+}
+
+#[test]
+fn skirmish_parties_are_counted_out_lost_in_and_for_cells_taken() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimGrid,
+        nanobot::{Health, SkirmishMember, SwarmMember},
+        tuning::Tuning,
+    };
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(ClaimGrid::new(32, 32)).add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    record_battle(&mut app);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 20;
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    let (front, target) = (IVec2::new(3, 1), IVec2::new(4, 1));
+    let mut wire = common::hold_cells(&mut app, player, &[front]);
+    let mut enemy_wire = common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [front]);
+    advance(&mut app, 12);
+    for index in 0..20 {
+        common::spawn_stationary_defender_at(
+            &mut app,
+            common::cell_world_center(front)
+                + Vec2::new((index % 8) as f32 * 24.0 - 84.0, 24.0 * (index / 8) as f32),
+            SwarmId::PLAYER,
+        );
+    }
+    advance(&mut app, 60);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["party_defenders"], 2);
+    assert_eq!(row["party_deaths"], 0);
+    assert_eq!(
+        row["garrison_defenders"], 20,
+        "a party member keeps its other role"
+    );
+
+    let member = app
+        .world_mut()
+        .query_filtered::<(Entity, &SwarmMember), With<SkirmishMember>>()
+        .iter(app.world())
+        .map(|(entity, _)| entity)
+        .next()
+        .unwrap();
+    app.world_mut().get_mut::<Health>(member).unwrap().current = 0;
+    advance(&mut app, 70);
+    assert_eq!(latest_row(&mut app, 0)["party_deaths"], 1);
+
+    // The cell is emptied, claimed and then held: the party took it.
+    enemy_wire.release(&mut app, target);
+    advance(&mut app, 5);
+    wire.extend(&mut app, front, target);
+    advance(&mut app, 70);
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["party_cells_taken"], 1);
 }

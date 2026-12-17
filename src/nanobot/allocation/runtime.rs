@@ -177,6 +177,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
             .init_resource::<super::attacks::Attacks>()
+            .init_resource::<super::skirmish::SkirmishParties>()
             .init_resource::<super::strongholds::Strongholds>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
@@ -222,6 +223,8 @@ impl Plugin for RegionalAllocationPlugin {
                     super::garrisons::review_garrison_posts_system,
                     ApplyDeferred,
                     super::attacks::attack_system,
+                    ApplyDeferred,
+                    super::skirmish::skirmish_system,
                     ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,

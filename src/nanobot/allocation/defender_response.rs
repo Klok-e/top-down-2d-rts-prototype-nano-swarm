@@ -19,8 +19,9 @@ use crate::nanobot::{
 };
 
 /// The Defenders that answer a set of Threats: a swarm's Defenders that are
-/// not out in a Wave, answering the Threats in its Held Cells, or a Wave of its
-/// out at the cell `wave`, answering only the Threats in that cell.
+/// not out in a Wave or a Skirmish Party, answering the Threats in its Held
+/// Cells, or a Wave or party of its out at the cell `wave`, answering only the
+/// Threats in that cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Side {
     swarm: SwarmId,
@@ -454,6 +455,7 @@ pub fn reconcile_defender_responses_system(
             Option<&CombatIdentity>,
             Has<DefenderRout>,
             Option<&WaveMember>,
+            Option<&super::SkirmishMember>,
         ),
         With<Nanobot>,
     >,
@@ -524,6 +526,7 @@ pub fn reconcile_defender_responses_system(
                 identity,
                 routing,
                 out,
+                skirmishing,
             )| {
                 let position = transform.translation.truncate();
                 DefenderState {
@@ -537,13 +540,17 @@ pub fn reconcile_defender_responses_system(
                         // A member out in a Wave answers only the Threats at the
                         // cell its Attack is at: one whose Attack has ended
                         // answers none, so its Side has no Threats.
-                        wave: out.map(|out| {
-                            let cell = attacks
-                                .as_deref()
-                                .and_then(|attacks| attacks.target_of(member.0, out.stronghold))
-                                .unwrap_or(out.stronghold);
-                            (cell.y, cell.x)
-                        }),
+                        wave: out
+                            .map(|out| {
+                                let cell = attacks
+                                    .as_deref()
+                                    .and_then(|attacks| attacks.target_of(member.0, out.stronghold))
+                                    .unwrap_or(out.stronghold);
+                                (cell.y, cell.x)
+                            })
+                            // A member of a Skirmish Party answers only the
+                            // Threats in the cell its party is out in.
+                            .or(skirmishing.map(|party| (party.target.y, party.target.x))),
                     },
                     previous_response: response.copied(),
                     target: None,

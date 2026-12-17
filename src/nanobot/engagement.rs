@@ -2,7 +2,8 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
     Attacks, ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health,
-    HeldGround, HeldGroundBuff, Nanobot, NanobotType, SwarmId, SwarmMember, WaveMember,
+    HeldGround, HeldGroundBuff, Nanobot, NanobotType, SkirmishMember, SwarmId, SwarmMember,
+    WaveMember,
     acts_on::{Actor, Hostile, acts_on},
     combat::combat_hash,
     combat_key, defender_strength_multiplier,
@@ -208,7 +209,11 @@ pub fn defender_engagement_system(
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
             Option<&CombatIdentity>,
-            (Option<&WaveMember>, Option<&DefenderResponse>),
+            (
+                Option<&WaveMember>,
+                Option<&DefenderResponse>,
+                Option<&SkirmishMember>,
+            ),
         ),
         With<Nanobot>,
     >,
@@ -234,7 +239,7 @@ pub fn defender_engagement_system(
                 evacuating,
                 routing,
                 identity,
-                (wave, response),
+                (wave, response, party),
             )| {
                 let position = transform.translation.truncate();
                 let cell = world_to_cell(position);
@@ -247,6 +252,7 @@ pub fn defender_engagement_system(
                                 .as_deref()
                                 .and_then(|attacks| attacks.target_of(member.0, wave.stronghold))
                         }),
+                        party: party.map(|party| party.target),
                         answering: response.map(|response| response.target),
                     };
                     let hostile = Hostile {
@@ -254,7 +260,7 @@ pub fn defender_engagement_system(
                         cell,
                         holder: ground.holder(cell),
                         structure: false,
-                        wave_defender: wave.is_some(),
+                        out_defender: wave.is_some() || party.is_some(),
                     };
                     (Some(actor), Some(hostile))
                 });

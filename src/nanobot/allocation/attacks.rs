@@ -289,6 +289,7 @@ pub(super) fn attack_system(
             Option<&WaveMember>,
             Option<&StrongholdMember>,
             Has<DefenderRout>,
+            Has<super::SkirmishMember>,
         ),
         With<Nanobot>,
     >,
@@ -300,7 +301,9 @@ pub(super) fn attack_system(
     // Called Defenders standing in their Stronghold, and the Wave's members.
     let mut standing = HashMap::<Key, Vec<Entity>>::new();
     let mut out = BTreeMap::<SwarmId, Vec<OutDefender>>::new();
-    for (entity, transform, kind, member, health, wave_member, called, routing) in &defenders {
+    for (entity, transform, kind, member, health, wave_member, called, routing, skirmishing) in
+        &defenders
+    {
         if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
             continue;
         }
@@ -313,6 +316,8 @@ pub(super) fn attack_system(
             });
         } else if let Some(called) = called
             && !routing
+            // A called Defender out in a Skirmish Party is not standing in its Stronghold.
+            && !skirmishing
             && is_standing_in(position, called.cell)
         {
             standing

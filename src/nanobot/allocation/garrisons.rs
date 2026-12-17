@@ -8,6 +8,11 @@
 //! at a review, every `garrison_review_ticks`, which moves the fewest Defenders
 //! that restores these rules. A posted Defender keeps its post through Threat
 //! responses and Routs.
+//!
+//! The same review picks the Skirmish Party of each Front Cell: `skirmish_share`
+//! of the Defenders belonging to it, whether posted or called, rounded up and
+//! always leaving one in the cell. A party member is marked out and goes on
+//! belonging to its Front Cell, and the review sees it standing there.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -36,6 +41,7 @@ pub struct GarrisonPost {
 pub struct DefenderPosture {
     stronghold: Has<super::StrongholdMember>,
     out: Has<super::WaveMember>,
+    party: Has<super::SkirmishMember>,
     routing: Has<crate::nanobot::DefenderRout>,
     transform: &'static Transform,
 }
@@ -45,6 +51,7 @@ impl DefenderPostureItem<'_, '_> {
         DefenderStanding {
             stronghold: self.stronghold,
             out: self.out,
+            party: self.party,
             routing: self.routing,
             position: self.transform.translation.truncate(),
         }
@@ -58,6 +65,8 @@ pub struct DefenderStanding {
     pub stronghold: bool,
     /// Out in a Wave, returning ones included.
     pub out: bool,
+    /// Out in a Skirmish Party.
+    pub party: bool,
     /// In a Rout.
     pub routing: bool,
     pub position: Vec2,
@@ -82,11 +91,17 @@ pub struct DefenderRoles {
     pub stronghold: u32,
     /// Out in a Wave, returning ones included.
     pub wave: u32,
+    /// Out in a Skirmish Party. A party member is counted in its other role
+    /// too, so this is no part of their sum.
+    pub party: u32,
 }
 
 impl DefenderRoles {
     /// Count a living Defender.
     pub fn count(&mut self, defender: DefenderStanding) {
+        if defender.party {
+            self.party += 1;
+        }
         if defender.out {
             self.wave += 1;
         } else if defender.stronghold {
@@ -166,6 +181,8 @@ pub(crate) struct PostCandidate {
     pub post: Option<IVec2>,
     /// The Stronghold that has called it.
     pub stronghold: Option<IVec2>,
+    /// The Skirmish Party it is out in.
+    pub party: Option<super::SkirmishMember>,
 }
 
 impl PostCandidate {
@@ -400,7 +417,7 @@ pub(super) fn review_garrison_posts_system(
         Option<Res<SwarmReachabilityMap>>,
         Option<Res<super::Strongholds>>,
     ),
-    mut review: ResMut<GarrisonReview>,
+    (mut review, mut parties): (ResMut<GarrisonReview>, ResMut<super::SkirmishParties>),
     defenders: Query<
         (
             Entity,
@@ -410,7 +427,11 @@ pub(super) fn review_garrison_posts_system(
             Option<&Health>,
             Option<&GarrisonPost>,
             Option<&CombatIdentity>,
-            (Option<&super::WaveMember>, Option<&super::StrongholdMember>),
+            (
+                Option<&super::WaveMember>,
+                Option<&super::StrongholdMember>,
+                Option<&super::SkirmishMember>,
+            ),
         ),
         With<Nanobot>,
     >,
@@ -430,10 +451,17 @@ pub(super) fn review_garrison_posts_system(
     // Attack they set out in.
     let mut out_in_waves = BTreeMap::<SwarmId, u32>::new();
     let mut out_of = BTreeMap::<(SwarmId, (i32, i32)), u32>::new();
-    for (entity, transform, kind, member, health, post, identity, (out, called)) in &defenders {
+    // Living Defenders by the cell they stand in and their swarm.
+    let mut standing = HashMap::<(IVec2, SwarmId), usize>::new();
+    for (entity, transform, kind, member, health, post, identity, (out, called, party)) in
+        &defenders
+    {
         if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
             continue;
         }
+        *standing
+            .entry((world_to_cell(transform.translation.truncate()), member.0))
+            .or_default() += 1;
         // A Defender out in a Wave is neither posted nor called.
         if let Some(out) = out {
             *out_in_waves.entry(member.0).or_default() += 1;
@@ -448,6 +476,7 @@ pub(super) fn review_garrison_posts_system(
             position: transform.translation.truncate(),
             post: post.map(|post| post.cell),
             stronghold: called.map(|called| called.cell),
+            party: party.copied(),
         });
     }
     let empty_ground = HeldGround::default();
@@ -489,7 +518,18 @@ pub(super) fn review_garrison_posts_system(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let postings = review_posts(&border, &candidates, tuning.combat.front_share, &calls);
+        // The review sees a party member standing in its Front Cell.
+        let reviewed = candidates
+            .iter()
+            .map(|candidate| PostCandidate {
+                position: candidate
+                    .party
+                    .map_or(candidate.position, |party| get_world_from_zone(party.front)),
+                ..*candidate
+            })
+            .collect::<Vec<_>>();
+        let postings = review_posts(&border, &reviewed, tuning.combat.front_share, &calls);
+        let mut belonging = Vec::with_capacity(candidates.len());
         for (candidate, posting) in candidates.iter().zip(postings) {
             let post = match posting {
                 Posting::Post(cell) => Some(cell),
@@ -517,6 +557,73 @@ pub(super) fn review_garrison_posts_system(
                         .remove::<super::StrongholdMember>(),
                 };
             }
+            belonging.push(match posting {
+                Posting::Post(cell) | Posting::Stronghold(cell) => Some(cell),
+                Posting::None => None,
+            });
+        }
+        // The Skirmish Parties.
+        let mut fronts = border
+            .iter()
+            .filter(|border| border.front && ground.is_live_ground(border.cell, swarm))
+            .map(|border| border.cell)
+            .collect::<Vec<_>>();
+        // A party goes on while its Front Cell is live ground, though the cell
+        // it is in is no longer hostile-held and so its cell no longer a front.
+        for (front, _) in parties.of(swarm).collect::<Vec<_>>() {
+            if !ground.is_live_ground(front, swarm) {
+                parties.remove(swarm, front);
+            } else if !fronts.contains(&front) {
+                fronts.push(front);
+            }
+        }
+        let mut party_of = vec![None; candidates.len()];
+        for front in fronts {
+            let own = (0..candidates.len())
+                .filter(|&index| belonging[index] == Some(front))
+                .collect::<Vec<_>>();
+            let size = super::party_size(own.len(), tuning.combat.skirmish_share);
+            let target = parties.target_of(swarm, front).or_else(|| {
+                if size == 0 {
+                    return None;
+                }
+                let hostile = |cell: IVec2| {
+                    standing
+                        .iter()
+                        .filter(|&(&(at, owner), _)| at == cell && owner != swarm)
+                        .map(|(_, count)| *count)
+                        .sum()
+                };
+                super::skirmish::choose_target(front, swarm, ground, hostile)
+            });
+            let Some(target) = target.filter(|_| size > 0) else {
+                parties.remove(swarm, front);
+                continue;
+            };
+            parties.set(swarm, front, target);
+            let picks = own
+                .iter()
+                .map(|&index| super::skirmish::PartyPick {
+                    combat_key: candidates[index].combat_key,
+                    position: candidates[index].position,
+                    out: candidates[index]
+                        .party
+                        .is_some_and(|party| party.front == front),
+                })
+                .collect::<Vec<_>>();
+            for picked in super::skirmish::pick_party(&picks, size, target) {
+                party_of[own[picked]] = Some(super::SkirmishMember { front, target });
+            }
+        }
+        for (candidate, wanted) in candidates.iter().zip(party_of) {
+            if candidate.party != wanted {
+                match wanted {
+                    Some(member) => commands.entity(candidate.entity).insert(member),
+                    None => commands
+                        .entity(candidate.entity)
+                        .remove::<super::SkirmishMember>(),
+                };
+            }
         }
     }
 }
@@ -532,6 +639,7 @@ mod tests {
             position,
             post,
             stronghold: None,
+            party: None,
         }
     }
 

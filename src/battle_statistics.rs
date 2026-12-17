@@ -55,6 +55,10 @@ pub struct BattleTotals {
     pub filaments_built: u64,
     pub filaments_lost: u64,
     pub construction_minerals_spent: u64,
+    #[serde(default)]
+    pub party_deaths: u64,
+    #[serde(default)]
+    pub party_cells_taken: u64,
 }
 
 pub enum BattleEvent {
@@ -74,6 +78,10 @@ pub enum BattleEvent {
     StructureLost,
     EffectiveNanobotDamage(u32),
     EffectiveStructureDamage(u32),
+    /// A Defender died out in a Skirmish Party.
+    PartyDeath,
+    /// A Skirmish Party took a cell.
+    PartyTookCell,
 }
 
 #[derive(Debug, Default)]
@@ -144,6 +152,8 @@ impl BattleCounters {
                 total.effective_damage_total += u64::from(amount);
                 total.effective_damage_nanobots += u64::from(amount);
             }
+            BattleEvent::PartyDeath => total.party_deaths += 1,
+            BattleEvent::PartyTookCell => total.party_cells_taken += 1,
             BattleEvent::EffectiveStructureDamage(amount) => {
                 total.effective_damage_total += u64::from(amount);
                 total.effective_damage_structures += u64::from(amount);
@@ -270,6 +280,10 @@ pub struct SwarmSample {
     pub border_posted_defenders: u64,
     #[serde(default)]
     pub wave_defenders: u64,
+    /// Living Defenders out in a Skirmish Party at sample time, who are also
+    /// counted in their other role.
+    #[serde(default)]
+    pub party_defenders: u64,
     /// The swarm's Strongholds, and the Defenders standing in them, at sample
     /// time.
     #[serde(default)]
@@ -442,7 +456,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 24,
+                schema_version: 25,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -607,6 +621,9 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "front_posted_defenders": s.front_posted_defenders,
                 "border_posted_defenders": s.border_posted_defenders,
                 "wave_defenders": s.wave_defenders,
+                "party_defenders": s.party_defenders,
+                "party_deaths": c.party_deaths,
+                "party_cells_taken": c.party_cells_taken,
                 "strongholds": s.strongholds,
                 "stronghold_standing_defenders": s.stronghold_standing_defenders,
                 "attacks_out": s.attacks_out,
@@ -729,6 +746,9 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                     continue;
                 }
                 let standing = posture.standing();
+                if standing.party {
+                    s.party_defenders += 1;
+                }
                 if let Some(post) = post.filter(|_| !standing.out && !standing.stronghold) {
                     posts.push((owner.0, post.cell));
                 }
