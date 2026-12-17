@@ -14,7 +14,7 @@ use super::filament::EDGE_NEIGHBOURS;
 
 /// What each swarm's Filament planning review last made of its Automatic
 /// Claims: the claims made since the match began and the Workers that were
-/// idle at the latest review.
+/// idle at the latest review of a swarm with no Growing Cell.
 #[derive(Resource, Debug, Default)]
 pub struct AutomaticClaims {
     made: BTreeMap<SwarmId, u32>,
@@ -27,7 +27,8 @@ impl AutomaticClaims {
         self.made.get(&swarm).copied().unwrap_or_default()
     }
 
-    /// Workers of `swarm` that were idle at its latest review.
+    /// Workers of `swarm` that were idle at its latest review, when it had no
+    /// Growing Cell; none while it has one.
     pub fn idle_workers(&self, swarm: SwarmId) -> u32 {
         self.idle_workers.get(&swarm).copied().unwrap_or_default()
     }

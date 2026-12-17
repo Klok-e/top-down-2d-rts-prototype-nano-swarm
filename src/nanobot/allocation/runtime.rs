@@ -58,6 +58,31 @@ pub(crate) type BusyNanobot = Or<(
     With<HaulerLoad>,
 )>;
 
+/// Whether a Worker is idle for allocation without a job: it is not
+/// committed, holds no lease and is not on a task (`busy`).
+pub(crate) fn is_unassigned(
+    commitment: &Commitment,
+    lease: Option<&RegionalLease>,
+    busy: bool,
+) -> bool {
+    *commitment == Commitment::Idle && lease.is_none() && !busy
+}
+
+/// Whether a Worker is on an optional gather trip any other job preempts:
+/// uncommitted, leased for Gather, with the trip's assignment and
+/// reservation (`trip`) and nothing in its hands.
+pub(crate) fn is_spare_gatherer(
+    commitment: &Commitment,
+    lease: Option<&RegionalLease>,
+    trip: bool,
+    cargo: Option<&Cargo>,
+) -> bool {
+    *commitment == Commitment::Idle
+        && lease.is_some_and(|lease| lease.category == OpportunityCategory::Gather)
+        && trip
+        && cargo.is_none_or(|cargo| cargo.amount == 0)
+}
+
 /// Maximum projection buckets examined for one nanobot acquisition.
 pub const RUNTIME_MAX_CANDIDATE_REGIONS: usize = 16;
 /// Maximum exact opportunities examined for one nanobot acquisition.
@@ -650,14 +675,18 @@ pub fn regional_allocation_acquisition_system(
                 kind: *kind,
             };
             if let Some(lease) = lease
-                && lease.category == OpportunityCategory::Gather
-                && let Ok((_, _, _, Some(_), cargo, Some(reservation), true)) =
+                && let Ok((_, _, _, assignment, cargo, Some(reservation), spare)) =
                     terminal.gathering.active.get(entity)
-                && cargo.is_none_or(|cargo| cargo.amount == 0)
+                && is_spare_gatherer(
+                    commitment,
+                    Some(lease),
+                    assignment.is_some() && spare,
+                    cargo,
+                )
             {
                 spare_workers.push((bot, lease, reservation));
             }
-            (lease.is_none() && !busy.contains(entity)).then_some(bot)
+            is_unassigned(commitment, lease, busy.contains(entity)).then_some(bot)
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|bot| bot.entity.to_bits());

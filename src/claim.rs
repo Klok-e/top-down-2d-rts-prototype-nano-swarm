@@ -209,16 +209,9 @@ impl ClaimGrid {
         self.refused.contains(&(swarm, point))
     }
 
-    /// The cells refused to `swarm`'s Automatic Claims, by row then column.
-    pub fn refused_to(&self, swarm: SwarmId) -> Vec<IVec2> {
-        let mut cells = self
-            .refused
-            .iter()
-            .filter(|(owner, _)| *owner == swarm)
-            .map(|&(_, cell)| cell)
-            .collect::<Vec<_>>();
-        cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
-        cells
+    /// Every cell refused to a swarm's Automatic Claims, with the swarm.
+    pub fn refusals(&self) -> impl Iterator<Item = (SwarmId, IVec2)> + '_ {
+        self.refused.iter().copied()
     }
 
     /// Lift the refusal of `point` to `swarm`'s Automatic Claims.
@@ -361,7 +354,7 @@ mod tests {
         grid.release(cell, A);
         assert!(grid.is_refused(cell, A));
         assert!(!grid.is_refused(cell, B), "refusals are per swarm");
-        assert_eq!(grid.refused_to(A), vec![cell]);
+        assert_eq!(grid.refusals().collect::<Vec<_>>(), vec![(A, cell)]);
         grid.claim(cell, A);
         assert!(!grid.is_refused(cell, A));
     }

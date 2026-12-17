@@ -98,7 +98,7 @@ See the [battle statistics reference](agents/agent-control.md#battle-statistics)
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells at sample time, and how many of them it does not hold. |
-| `automatic_claims`, `idle_workers` | The claims the swarm has made for itself since the match began, and its idle Workers at its latest Filament planning review. |
+| `automatic_claims`, `idle_workers` | The claims the swarm has made for itself since the match began, and its idle Workers at its latest Filament planning review, counted only while it has no Growing Cell (zero otherwise). |
 | `objective`, `objective_contested` | The swarm's Objective as `[x, y]`, or null without one, and whether it is contested at sample time. |
 | `muster_cell` | The swarm's Muster Cell as `[x, y]`, or null without an Objective, at sample time. |
 | `garrison_defenders`, `muster_defenders`, `gathered_defenders`, `wave_defenders` | The swarm's living Defenders posted on Border Cells or awaiting a post, in its Muster, of the Muster gathered in the Muster Cell, and out in a Wave, returning ones included, at sample time. |

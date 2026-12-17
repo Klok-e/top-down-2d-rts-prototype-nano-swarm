@@ -3,13 +3,16 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    claim::ClaimGrid,
+    claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        AutomaticClaims, HeldGroundPlugin, MaintenancePlugin, PlannedKind, PlannedStructure,
-        SwarmId, configure_structure_lifecycle, world_to_cell,
+        AutomaticClaims, Cargo, Commitment, GatherAssignment, HeldGroundPlugin,
+        MaintenanceAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
+        PlannedStructureClaim, SpareGathering, SwarmId, configure_structure_lifecycle,
+        world_to_cell,
     },
     navigation::Obstacle,
-    reachability::SwarmReachabilityMap,
+    reachability::{SwarmReachabilityMap, apply_reachable_claim},
+    resources::ResourceKind,
 };
 
 #[path = "../common/mod.rs"]
@@ -254,4 +257,156 @@ fn the_claims_made_are_counted_per_swarm() {
     let counts = app.world().resource::<AutomaticClaims>();
     assert_eq!(counts.made(SwarmId::PLAYER), 2);
     assert_eq!(counts.made(OPPONENT), 0);
+}
+
+/// The cells of the Filament plans made, in the order they were made.
+#[derive(Resource, Default)]
+struct PlanLog(Vec<IVec2>);
+
+fn log_plan(
+    added: On<Add, PlannedStructure>,
+    plans: Query<(&PlannedStructure, &Transform)>,
+    mut log: ResMut<PlanLog>,
+) {
+    let (plan, transform) = plans.get(added.entity).unwrap();
+    if plan.kind == PlannedKind::Filament {
+        log.0.push(world_to_cell(transform.translation.truncate()));
+    }
+}
+
+#[test]
+fn claims_made_in_one_review_are_planned_in_the_order_they_were_chosen() {
+    // A U of ground: the notch (1, 1) touches three own cells and is chosen
+    // first, then (0, -1), which row order puts first.
+    let held = [cell(0, 0), cell(1, 0), cell(2, 0), cell(0, 1), cell(2, 1)];
+    let (mut app, _) = swarm_on(&held, 2, 16);
+    app.init_resource::<PlanLog>().add_observer(log_plan);
+    review(&mut app);
+    let grid = app.world().resource::<ClaimGrid>();
+    let order = |cell| grid.claim_order(SwarmId::PLAYER, cell).unwrap();
+    assert!(
+        order(self::cell(1, 1)) < order(self::cell(0, -1)),
+        "the grid makes the notch the older claim"
+    );
+    let planned = &app.world().resource::<PlanLog>().0;
+    let first = |wanted| planned.iter().position(|&cell| cell == wanted);
+    assert!(
+        first(cell(1, 1)).expect("the notch is planned")
+            < first(cell(0, -1)).expect("so is the other"),
+        "the older claim is served first: {planned:?}"
+    );
+}
+
+#[test]
+fn busy_workers_are_not_idle() {
+    let held = [cell(0, 0)];
+    let (mut app, _) = swarm_on(&held, 1, 16);
+    let far = Vec2::new(-3_000.0, -3_000.0);
+    let target = app.world_mut().spawn_empty().id();
+    // Gathering within the quota, carrying, on upkeep, on a wire job, and a
+    // gatherer that only carries the marker of a spare trip.
+    let busy = [
+        common::spawn_worker_at(&mut app, far),
+        common::spawn_worker_at(&mut app, far),
+        common::spawn_worker_at(&mut app, far),
+        common::spawn_worker_at(&mut app, far),
+        common::spawn_worker_at(&mut app, far),
+    ];
+    let world = app.world_mut();
+    world
+        .entity_mut(busy[0])
+        .insert(GatherAssignment::new(cell(5, 5), target));
+    world.entity_mut(busy[1]).insert((
+        Commitment::Carrying,
+        Cargo {
+            kind: ResourceKind::Minerals,
+            amount: 5,
+        },
+    ));
+    world.entity_mut(busy[2]).insert(MaintenanceAssignment {
+        cell: cell(5, 5),
+        target,
+    });
+    world.entity_mut(busy[3]).insert(PlannedStructureClaim {
+        cell: cell(5, 5),
+        target,
+    });
+    world.entity_mut(busy[4]).insert((
+        Commitment::Working,
+        SpareGathering,
+        Cargo::empty(ResourceKind::Minerals),
+    ));
+    review(&mut app);
+    assert_eq!(
+        gained(&app, SwarmId::PLAYER, &held).len(),
+        1,
+        "only the one idle Worker claims"
+    );
+    assert_eq!(
+        app.world()
+            .resource::<AutomaticClaims>()
+            .idle_workers(SwarmId::PLAYER),
+        1
+    );
+}
+
+#[test]
+fn another_swarms_growing_cell_does_not_stop_this_swarm_claiming() {
+    let held = [cell(0, 0)];
+    let (mut app, _) = swarm_on(&held, 1, 16);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(4_000.0), &[]);
+    let theirs = [cell(6, 6)];
+    common::claim_cells(&mut app, OPPONENT, theirs);
+    common::hold_cells(&mut app, opponent, &theirs);
+    // Their own claim beside their ground is their Growing Cell.
+    common::claim_cells(&mut app, OPPONENT, [cell(7, 6)]);
+    review(&mut app);
+    assert_eq!(gained(&app, SwarmId::PLAYER, &held).len(), 1);
+}
+
+#[test]
+fn a_pending_cell_nothing_can_grow_into_does_not_stop_automatic_claims() {
+    let held = [cell(0, 0)];
+    let (mut app, _) = swarm_on(&held, 1, 16);
+    // The player's claim beside the ground is filled with rock, so no free
+    // navigation cell is in it and no swarm holds it.
+    let pending = cell(1, 0);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [pending]);
+    common::spawn_rock_rectangle(
+        &mut app,
+        common::cell_world_center(pending),
+        Vec2::splat(300.0),
+    );
+    review(&mut app);
+    assert_eq!(
+        gained(&app, SwarmId::PLAYER, &[cell(0, 0), pending]).len(),
+        1,
+        "a cell nothing can grow into is no Growing Cell"
+    );
+}
+
+#[test]
+fn a_release_through_a_controllers_path_refuses_the_cell() {
+    let held = [cell(0, 0)];
+    let (mut app, _) = swarm_on(&held, 1, 16);
+    let reachability = SwarmReachabilityMap::new(
+        app.world().resource::<ClaimGrid>(),
+        [],
+        [(SwarmId::PLAYER, common::cell_world_center(cell(0, 0)))],
+    )
+    .unwrap();
+    let released = cell(0, -1);
+    {
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        for action in [ClaimAction::Claim, ClaimAction::Release] {
+            apply_reachable_claim(&mut grid, &reachability, SwarmId::PLAYER, released, action)
+                .unwrap();
+        }
+    }
+    review(&mut app);
+    assert_eq!(
+        gained(&app, SwarmId::PLAYER, &held),
+        vec![cell(-1, 0)],
+        "the released cell is the lowest row, and is left alone"
+    );
 }

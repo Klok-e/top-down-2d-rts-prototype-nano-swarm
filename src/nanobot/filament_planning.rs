@@ -25,7 +25,7 @@
 //! in id order and each plan of the review is occupied ground for every plan
 //! made after it.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::time::Duration;
 
@@ -47,10 +47,11 @@ use crate::{
 };
 
 use super::{
-    AutomaticClaims, Cargo, Commitment, Filament, HeldGround, Nanobot, NanobotType, OwnerSwarm,
-    PlannedKind, PlannedStructure, ProductionFacility, RegionalLease, SpareGathering, Structure,
-    SupportCondition, Swarm, SwarmId, SwarmMember, Waves,
-    allocation::BusyNanobot,
+    AutomaticClaims, Cargo, Commitment, Filament, GatherAssignment, HeldGround,
+    LogisticsReservation, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
+    ProductionFacility, RegionalLease, SpareGathering, Structure, SupportCondition, Swarm, SwarmId,
+    SwarmMember, Waves,
+    allocation::{BusyNanobot, is_spare_gatherer, is_unassigned},
     choose_claims,
     claims::{
         DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
@@ -108,7 +109,11 @@ pub struct FilamentPlanningInputs<'w, 's> {
             &'static SwarmMember,
             &'static Commitment,
             Option<&'static RegionalLease>,
-            Has<SpareGathering>,
+            (
+                Has<SpareGathering>,
+                Has<GatherAssignment>,
+                Has<LogisticsReservation>,
+            ),
             Option<&'static Cargo>,
         ),
         With<Nanobot>,
@@ -117,19 +122,21 @@ pub struct FilamentPlanningInputs<'w, 's> {
 }
 
 impl FilamentPlanningInputs<'_, '_> {
-    /// The Workers of each swarm that are idle: those allocation could give
-    /// work, with no lease and not on a task, and gatherers beyond the Gather
-    /// Quota, whose trips any other job preempts once they carry nothing.
+    /// The Workers of each swarm that are idle, by the allocator's own
+    /// notions: unassigned Workers it could give work, and spare gatherers
+    /// with nothing in their hands, whose optional trips any other job
+    /// preempts.
     fn idle_workers(&self) -> HashMap<SwarmId, u32> {
         let mut idle = HashMap::<SwarmId, u32>::new();
-        for (entity, kind, member, commitment, lease, spare, cargo) in &self.workers {
+        for (entity, kind, member, commitment, lease, (spare, assigned, reserved), cargo) in
+            &self.workers
+        {
             if *kind != NanobotType::Worker {
                 continue;
             }
-            let free =
-                *commitment == Commitment::Idle && lease.is_none() && !self.busy.contains(entity);
-            let spare = spare && cargo.is_none_or(|cargo| cargo.amount == 0);
-            if free || spare {
+            if is_unassigned(commitment, lease, self.busy.contains(entity))
+                || is_spare_gatherer(commitment, lease, spare && assigned && reserved, cargo)
+            {
                 *idle.entry(member.0).or_default() += 1;
             }
         }
@@ -522,35 +529,49 @@ fn unjoined_groups(
     (groups, needing)
 }
 
+fn beside_live_ground(cell: IVec2, live_ground: &dyn Fn(IVec2) -> bool) -> bool {
+    EDGE_NEIGHBOURS.iter().any(|step| live_ground(cell + *step))
+}
+
 /// Pending cells beside `live_ground` that the Grow rule could reach from
-/// `start` if they were clear, by row then column.
+/// `start` if they were clear, by row then column, and the tree of
+/// navigation cells explored from `start` when there was any such cell.
 fn candidates(
     map: &CellMap,
     held: &PathRule,
     start: &[IVec2],
     pending: &[IVec2],
     live_ground: &dyn Fn(IVec2) -> bool,
-) -> Vec<IVec2> {
-    let beside_live_ground = pending
+) -> (Vec<IVec2>, Option<Explored>) {
+    let wanted = pending
         .iter()
         .copied()
-        .filter(|cell| {
-            EDGE_NEIGHBOURS
-                .iter()
-                .any(|step| live_ground(*cell + *step))
-        })
+        .filter(|&cell| beside_live_ground(cell, live_ground))
         .collect::<HashSet<_>>();
-    if beside_live_ground.is_empty() {
-        return Vec::new();
+    if wanted.is_empty() {
+        return (Vec::new(), None);
     }
     let explored = explore(map, held, start, |_| false);
+    let found = reachable_claims(map, &explored, start, &wanted);
+    (found, Some(explored))
+}
+
+/// The cells of `wanted` that a free navigation cell in `explored`, or in
+/// `start`, is beside and that a Filament could enter if they were clear, by
+/// row then column.
+fn reachable_claims(
+    map: &CellMap,
+    explored: &Explored,
+    start: &[IVec2],
+    wanted: &HashSet<IVec2>,
+) -> Vec<IVec2> {
     let mut found = HashSet::new();
     for &cell in explored.cost.keys().chain(start) {
         for step in EDGE_NEIGHBOURS {
             let entry = cell + step;
             let claim = stands_in(entry);
             let into_claim = |inside: IVec2| inside == claim;
-            if beside_live_ground.contains(&claim)
+            if wanted.contains(&claim)
                 && !found.contains(&claim)
                 && map
                     .step_cost(
@@ -650,18 +671,13 @@ pub fn filament_planning_system(
             .or_default() += 1;
     }
 
-    let idle_workers = inputs.idle_workers();
+    // Counted at the first swarm that needs it.
+    let idle_workers = OnceCell::new();
     // A cell another swarm holds is no longer refused to a swarm's Automatic
     // Claims: it has been held since.
-    let lifted = inputs
-        .swarms
-        .iter()
-        .flat_map(|(_, &swarm)| {
-            grid.refused_to(swarm)
-                .into_iter()
-                .filter(move |&cell| ground.holder(cell).is_some_and(|holder| holder != swarm))
-                .map(move |cell| (swarm, cell))
-        })
+    let lifted = grid
+        .refusals()
+        .filter(|&(swarm, cell)| ground.holder(cell).is_some_and(|holder| holder != swarm))
         .collect::<Vec<_>>();
     if !lifted.is_empty() {
         commands.queue(move |world: &mut World| {
@@ -676,8 +692,8 @@ pub fn filament_planning_system(
     // Plans made earlier in this review, of every swarm planned so far.
     let mut planned = HashSet::new();
     for (owner, &swarm) in swarms {
-        let idle = idle_workers.get(&swarm).copied().unwrap_or_default();
-        automatic.record_idle_workers(swarm, idle);
+        // Idle Workers are counted for a swarm with no Growing Cell only.
+        automatic.record_idle_workers(swarm, 0);
         let Some(lines) = lines.get(&swarm) else {
             if let Some(objectives) = objectives.as_deref_mut() {
                 objectives.set(swarm, None);
@@ -690,72 +706,82 @@ pub fn filament_planning_system(
         // The Automatic Claims this review has made, which the grid takes at
         // the end of the tick's systems: they count as claims below, so that a
         // cell claimed in a review is planned for in that review.
-        let mut automatic_claims: Vec<IVec2> = Vec::new();
-        'review: loop {
-            let claimed = |cell: IVec2| {
-                automatic_claims.contains(&cell)
-                    || grid
-                        .cell(cell)
-                        .is_some_and(|claims| claims.is_claimed_by(swarm))
-            };
-            let claim_order = |cell: IVec2| {
-                (
-                    grid.claim_order(swarm, cell).unwrap_or(u64::MAX),
-                    cell.y,
-                    cell.x,
-                )
-            };
-            let held_by_other = |cell| ground.holder(cell).is_some_and(|holder| holder != swarm);
-            let claimed_and_held = |cell| claimed(cell) && ground.is_held_by(cell, swarm);
-            let reusable = |cell| claimed(cell) && !held_by_other(cell);
-            let mut map = CellMap {
-                occupied: &occupied,
-                planned: std::mem::take(&mut planned),
-                own_lines: lines
-                    .iter()
-                    .flat_map(|line| line.cells.iter().copied())
-                    .collect(),
-                terrain: &terrain,
-                terrain_clear: default(),
-            };
-            let live_start = lines
+        let automatic_claims = RefCell::new(Vec::<IVec2>::new());
+        let claimed = |cell: IVec2| {
+            automatic_claims.borrow().contains(&cell)
+                || grid
+                    .cell(cell)
+                    .is_some_and(|claims| claims.is_claimed_by(swarm))
+        };
+        // The claims this review makes come after every claim on the grid,
+        // in the order they were chosen.
+        let claim_order = |cell: IVec2| {
+            let made = automatic_claims.borrow();
+            let chosen = made.iter().position(|&made| made == cell);
+            (
+                grid.claim_order(swarm, cell)
+                    .or_else(|| chosen.map(|index| u64::MAX - (made.len() - index) as u64))
+                    .unwrap_or(u64::MAX),
+                cell.y,
+                cell.x,
+            )
+        };
+        let held_by_other = |cell| ground.holder(cell).is_some_and(|holder| holder != swarm);
+        let claimed_and_held = |cell| claimed(cell) && ground.is_held_by(cell, swarm);
+        let reusable = |cell| claimed(cell) && !held_by_other(cell);
+        let mut map = CellMap {
+            occupied: &occupied,
+            planned: std::mem::take(&mut planned),
+            own_lines: lines
                 .iter()
-                .filter(|line| line.built && ground.is_live(line.entity))
                 .flat_map(|line| line.cells.iter().copied())
-                .collect::<Vec<_>>();
-            let held_rule = PathRule {
-                new: &claimed_and_held,
-                reuse: &claimed_and_held,
-            };
+                .collect(),
+            terrain: &terrain,
+            terrain_clear: default(),
+        };
+        let live_start = lines
+            .iter()
+            .filter(|line| line.built && ground.is_live(line.entity))
+            .flat_map(|line| line.cells.iter().copied())
+            .collect::<Vec<_>>();
+        let held_rule = PathRule {
+            new: &claimed_and_held,
+            reuse: &claimed_and_held,
+        };
 
-            let live_ground = |cell| ground.is_live_ground(cell, swarm);
-            let contested = |cell| is_contested(&defended, ground, swarm, cell);
-            let tick = elapsed_fixed_ticks(&time);
-            let barred = |cell| {
-                waves
+        let live_ground = |cell| ground.is_live_ground(cell, swarm);
+        let contested = |cell| is_contested(&defended, ground, swarm, cell);
+        let tick = elapsed_fixed_ticks(&time);
+        let barred = |cell| {
+            waves
+                .as_deref()
+                .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
+        };
+        let pending = super::claims::pending_cells(&grid, ground, swarm);
+        let (mut candidates, explored) =
+            candidates(&map, &held_rule, &live_start, &pending, &live_ground);
+        // With no Growing Cell, an Automatic Claim for each idle Worker. A
+        // claim that a free navigation cell reaches is a candidate, which
+        // the tree already explored shows.
+        if candidates.iter().all(|&cell| held_by_other(cell)) {
+            let idle = idle_workers
+                .get_or_init(|| inputs.idle_workers())
+                .get(&swarm)
+                .copied()
+                .unwrap_or_default();
+            automatic.record_idle_workers(swarm, idle);
+            let reaches = |cell: IVec2| {
+                reachability
                     .as_deref()
-                    .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
+                    .is_none_or(|map| map.contains(swarm, cell, &grid))
             };
-            let mut pending = super::claims::pending_cells(&grid, ground, swarm);
-            pending.extend(automatic_claims.iter().copied());
-            let candidates = candidates(&map, &held_rule, &live_start, &pending, &live_ground);
-            // With no Growing Cell, an Automatic Claim for each idle Worker, and
-            // the review starts again with them.
-            if automatic_claims.is_empty()
-                && idle > 0
-                && candidates.iter().all(|&cell| held_by_other(cell))
-            {
-                let reaches = |cell: IVec2| {
-                    reachability
-                        .as_deref()
-                        .is_none_or(|map| map.contains(swarm, cell, &grid))
-                };
+            let chosen = if idle > 0 {
                 let live = ground
                     .held_cells(swarm)
                     .into_iter()
                     .filter_map(|(cell, cut_off)| (!cut_off).then_some(cell))
                     .collect::<Vec<_>>();
-                let chosen = choose_claims(
+                choose_claims(
                     idle,
                     &live,
                     |cell| claimed(cell) || !grid.in_bounds(cell) || !reaches(cell),
@@ -766,174 +792,182 @@ pub fn filament_planning_system(
                             && !grid.is_refused(cell, swarm)
                             && reaches(cell)
                     },
-                );
-                if !chosen.is_empty() {
-                    planned = map.planned;
-                    automatic_claims = chosen;
-                    continue 'review;
-                }
-            }
-            let objective = (|| {
-                let current = objectives
-                    .as_deref()
-                    .and_then(|objectives| objectives.get(swarm));
-                // A new Objective is a contested candidate; one already chosen
-                // stays while it is a candidate, contested or clear. A cell a
-                // broken Wave left is barred from being the Objective only.
-                let eligible = candidates
+                )
+            } else {
+                Vec::new()
+            };
+            if !chosen.is_empty() {
+                let wanted = chosen
                     .iter()
                     .copied()
-                    .filter(|&cell| {
-                        !barred(cell)
-                            && (contested(cell)
-                                || current.is_some_and(|current| current.cell == cell))
-                    })
-                    .collect::<Vec<_>>();
-                // A Wave that has set out commits the swarm to its Objective.
-                let committed = current.filter(|current| {
-                    waves
-                        .as_deref()
-                        .and_then(|waves| waves.out(swarm))
-                        .is_some_and(|wave| wave.objective == current.cell)
-                });
-                let cell = match committed {
-                    // Erasing the claim under a Wave keeps the cell the Objective
-                    // until it is clear.
-                    Some(current) if !claimed(current.cell) && contested(current.cell) => {
-                        current.cell
-                    }
-                    _ => choose_objective(
-                        current.map(|current| current.cell),
-                        &eligible,
-                        claim_order,
-                        committed.is_some(),
-                    )?,
-                };
-                let muster = muster_cell(cell, live_ground, |cell| map.room(cell)).or(committed
-                    .filter(|current| current.cell == cell)
-                    .map(|current| current.muster))?;
-                Some((cell, muster))
-            })();
-            if let Some(objectives) = objectives.as_deref_mut() {
-                objectives.set(
-                    swarm,
-                    objective.map(|(cell, muster)| Objective {
-                        cell,
-                        contested: contested(cell),
-                        hostile_defenders: weighed_defenders(&defended, swarm, cell),
-                        muster,
-                    }),
-                );
+                    .filter(|&cell| beside_live_ground(cell, &live_ground))
+                    .collect::<HashSet<_>>();
+                if !wanted.is_empty() {
+                    let explored = explored
+                        .unwrap_or_else(|| explore(&map, &held_rule, &live_start, |_| false));
+                    candidates.extend(reachable_claims(&map, &explored, &live_start, &wanted));
+                    candidates.sort_unstable_by_key(|cell| (cell.y, cell.x));
+                }
+                *automatic_claims.borrow_mut() = chosen;
             }
-            // Every candidate no other swarm holds grows at once.
-            let growing = candidates
+        }
+        let objective = (|| {
+            let current = objectives
+                .as_deref()
+                .and_then(|objectives| objectives.get(swarm));
+            // A new Objective is a contested candidate; one already chosen
+            // stays while it is a candidate, contested or clear. A cell a
+            // broken Wave left is barred from being the Objective only.
+            let eligible = candidates
                 .iter()
                 .copied()
-                .filter(|&cell| !held_by_other(cell))
+                .filter(|&cell| {
+                    !barred(cell)
+                        && (contested(cell) || current.is_some_and(|current| current.cell == cell))
+                })
                 .collect::<Vec<_>>();
-            if let Some(growing_cells) = growing_cells.as_deref_mut() {
-                growing_cells.set(swarm, growing.clone());
-            }
-
-            // Rejoin: wire cut off from the live network that stands in or beside
-            // live ground is joined to it.
-            let built_cells = lines
-                .iter()
-                .filter(|line| line.built)
-                .flat_map(|line| line.cells.iter().copied())
-                .collect::<HashSet<_>>();
-            let live_cells = live_start.iter().copied().collect::<HashSet<_>>();
-            // A Rejoin plan whose group no longer needs it, because it joined by
-            // another route or its wire is gone, is cancelled unless Workers have
-            // begun it.
-            let (_, needing) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
-            for line in lines.iter().filter(|line| line.idle_rejoin) {
-                if !line.cells.iter().any(|cell| needing.contains(cell)) {
-                    commands.entity(line.entity).despawn();
-                    for cell in &line.cells {
-                        map.own_lines.remove(cell);
-                    }
-                }
-            }
-            let (groups, _) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
-            // Rejoin paths end at live wire, or at the Rejoin paths planned to
-            // join it.
-            let mut joined = live_cells.clone();
-            joined.extend(
-                lines
-                    .iter()
-                    .filter(|line| line.rejoin)
-                    .flat_map(|line| line.cells.iter().copied())
-                    .filter(|cell| map.own_lines.contains(cell)),
+            // A Wave that has set out commits the swarm to its Objective.
+            let committed = current.filter(|current| {
+                waves
+                    .as_deref()
+                    .and_then(|waves| waves.out(swarm))
+                    .is_some_and(|wave| wave.objective == current.cell)
+            });
+            let cell = match committed {
+                // Erasing the claim under a Wave keeps the cell the Objective
+                // until it is clear.
+                Some(current) if !claimed(current.cell) && contested(current.cell) => current.cell,
+                _ => choose_objective(
+                    current.map(|current| current.cell),
+                    &eligible,
+                    claim_order,
+                    committed.is_some(),
+                )?,
+            };
+            let muster = muster_cell(cell, live_ground, |cell| map.room(cell)).or(committed
+                .filter(|current| current.cell == cell)
+                .map(|current| current.muster))?;
+            Some((cell, muster))
+        })();
+        if let Some(objectives) = objectives.as_deref_mut() {
+            objectives.set(
+                swarm,
+                objective.map(|(cell, muster)| Objective {
+                    cell,
+                    contested: contested(cell),
+                    hostile_defenders: weighed_defenders(&defended, swarm, cell),
+                    muster,
+                }),
             );
-            for group in groups {
-                let near_live_ground =
-                    group
-                        .iter()
-                        .filter(|cell| built_cells.contains(*cell))
-                        .any(|&cell| {
-                            let claim = stands_in(cell);
-                            live_ground(claim)
-                                || EDGE_NEIGHBOURS
-                                    .iter()
-                                    .any(|step| live_ground(claim + *step))
-                        });
-                if !near_live_ground {
-                    continue;
-                }
-                let Some(path) = line_path(&map, &held_rule, &group, &joined) else {
-                    continue;
-                };
-                joined.extend(group);
-                for cell in path {
-                    joined.insert(cell);
-                    if map.plan_line(cell) {
-                        spawn_line_plan(&mut commands, owner, cell, true, &tuning);
-                    }
-                }
-            }
-
-            if !growing.is_empty() {
-                let growing_set = growing.iter().copied().collect::<HashSet<_>>();
-                let grow = |cell| {
-                    claimed(cell) && (ground.is_held_by(cell, swarm) || growing_set.contains(&cell))
-                };
-                let rule = PathRule {
-                    new: &grow,
-                    reuse: &reusable,
-                };
-                let mut reached = reached_cells(&map, &live_start);
-                let mut order = growing;
-                // A growing cell the swarm's own lines already reach needs nothing.
-                order.retain(|cell| !reached.contains(cell));
-                order.sort_unstable_by_key(|&cell| claim_order(cell));
-                // One shortest-path tree serves every growing cell, so their paths
-                // share its branches and no navigation cell is planned twice.
-                let explored =
-                    (!order.is_empty()).then(|| explore(&map, &rule, &live_start, |_| false));
-                for cell in order {
-                    if reached.contains(&cell) {
-                        continue;
-                    }
-                    let aim = nav_cell_center(growth_point(cell, swarm));
-                    let Some(target) = explored
-                        .as_ref()
-                        .and_then(|tree| grow_target(tree, cell, aim))
-                    else {
-                        continue;
-                    };
-                    for line in explored.as_ref().unwrap().path_to(target) {
-                        reached.insert(stands_in(line));
-                        if map.plan_line(line) {
-                            spawn_line_plan(&mut commands, owner, line, false, &tuning);
-                        }
-                    }
-                }
-            }
-
-            planned = map.planned;
-            break;
         }
+        // Every candidate no other swarm holds grows at once.
+        let growing = candidates
+            .iter()
+            .copied()
+            .filter(|&cell| !held_by_other(cell))
+            .collect::<Vec<_>>();
+        if let Some(growing_cells) = growing_cells.as_deref_mut() {
+            growing_cells.set(swarm, growing.clone());
+        }
+
+        // Rejoin: wire cut off from the live network that stands in or beside
+        // live ground is joined to it.
+        let built_cells = lines
+            .iter()
+            .filter(|line| line.built)
+            .flat_map(|line| line.cells.iter().copied())
+            .collect::<HashSet<_>>();
+        let live_cells = live_start.iter().copied().collect::<HashSet<_>>();
+        // A Rejoin plan whose group no longer needs it, because it joined by
+        // another route or its wire is gone, is cancelled unless Workers have
+        // begun it.
+        let (_, needing) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        for line in lines.iter().filter(|line| line.idle_rejoin) {
+            if !line.cells.iter().any(|cell| needing.contains(cell)) {
+                commands.entity(line.entity).despawn();
+                for cell in &line.cells {
+                    map.own_lines.remove(cell);
+                }
+            }
+        }
+        let (groups, _) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        // Rejoin paths end at live wire, or at the Rejoin paths planned to
+        // join it.
+        let mut joined = live_cells.clone();
+        joined.extend(
+            lines
+                .iter()
+                .filter(|line| line.rejoin)
+                .flat_map(|line| line.cells.iter().copied())
+                .filter(|cell| map.own_lines.contains(cell)),
+        );
+        for group in groups {
+            let near_live_ground =
+                group
+                    .iter()
+                    .filter(|cell| built_cells.contains(*cell))
+                    .any(|&cell| {
+                        let claim = stands_in(cell);
+                        live_ground(claim)
+                            || EDGE_NEIGHBOURS
+                                .iter()
+                                .any(|step| live_ground(claim + *step))
+                    });
+            if !near_live_ground {
+                continue;
+            }
+            let Some(path) = line_path(&map, &held_rule, &group, &joined) else {
+                continue;
+            };
+            joined.extend(group);
+            for cell in path {
+                joined.insert(cell);
+                if map.plan_line(cell) {
+                    spawn_line_plan(&mut commands, owner, cell, true, &tuning);
+                }
+            }
+        }
+
+        if !growing.is_empty() {
+            let growing_set = growing.iter().copied().collect::<HashSet<_>>();
+            let grow = |cell| {
+                claimed(cell) && (ground.is_held_by(cell, swarm) || growing_set.contains(&cell))
+            };
+            let rule = PathRule {
+                new: &grow,
+                reuse: &reusable,
+            };
+            let mut reached = reached_cells(&map, &live_start);
+            let mut order = growing;
+            // A growing cell the swarm's own lines already reach needs nothing.
+            order.retain(|cell| !reached.contains(cell));
+            order.sort_unstable_by_key(|&cell| claim_order(cell));
+            // One shortest-path tree serves every growing cell, so their paths
+            // share its branches and no navigation cell is planned twice.
+            let explored =
+                (!order.is_empty()).then(|| explore(&map, &rule, &live_start, |_| false));
+            for cell in order {
+                if reached.contains(&cell) {
+                    continue;
+                }
+                let aim = nav_cell_center(growth_point(cell, swarm));
+                let Some(target) = explored
+                    .as_ref()
+                    .and_then(|tree| grow_target(tree, cell, aim))
+                else {
+                    continue;
+                };
+                for line in explored.as_ref().unwrap().path_to(target) {
+                    reached.insert(stands_in(line));
+                    if map.plan_line(line) {
+                        spawn_line_plan(&mut commands, owner, line, false, &tuning);
+                    }
+                }
+            }
+        }
+
+        planned = map.planned;
+        let automatic_claims = automatic_claims.into_inner();
         if !automatic_claims.is_empty() {
             automatic.record_made(swarm, automatic_claims.len() as u32);
             commands.queue(move |world: &mut World| {
