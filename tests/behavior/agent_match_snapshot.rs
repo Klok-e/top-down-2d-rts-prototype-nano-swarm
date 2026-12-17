@@ -632,6 +632,26 @@ fn state_get_reports_each_swarms_economy() {
 }
 
 #[test]
+fn state_reports_source_counts_without_the_execution_limit() {
+    use bevy::prelude::*;
+    let mut app = common::sim_app_with_population_demand();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = app.world_mut().spawn((Swarm::default(), SwarmId(7))).id();
+    for _ in 0..260 {
+        common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+    }
+    common::spawn_owned_source(&mut app, opponent, Vec2::ZERO, 0, 60);
+    let sink = common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 60);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(player));
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    let state = state_get(&mut app, &control, 1, 0, None, true);
+    assert_eq!(state["execution"]["structures"]["truncated"], true);
+    assert_eq!(state["swarms"][0]["economy"]["source_stockpiles"], 260);
+    assert_eq!(state["swarms"][1]["economy"]["source_stockpiles"], 1);
+}
+
+#[test]
 fn state_get_reports_each_swarms_ground_claims_and_objective() {
     use bevy::prelude::*;
     use serde_json::json;

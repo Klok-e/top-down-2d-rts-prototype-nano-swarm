@@ -386,6 +386,106 @@ fn full_source_expands_when_a_facility_has_unmet_demand() {
     );
 }
 
+fn idle_restart_fixture() -> (Fixture, Entity, Entity) {
+    let mut app = common::sim_app_with_gather();
+    app.add_plugins(ProductionPlugin);
+    let mut fixture = Fixture::with_app(app).with_deposit(false);
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 1);
+    let defender =
+        common::spawn_defender_at(&mut fixture.app, Fixture::center() + Vec2::new(0.0, -200.0));
+    let source = fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 40);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(2, BESIDE);
+    for i in 0..10 {
+        common::spawn_hauler_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(-300.0, i as f32 * 40.0),
+        );
+    }
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    assert_eq!(fixture.quota(), 0);
+    let demand = fixture.app.world().resource::<PopulationDemand>();
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+    assert_eq!(
+        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        1
+    );
+    assert!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker) <= 2);
+    assert!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler) <= 10);
+    (fixture, defender, source)
+}
+
+fn assert_restarts(mut fixture: Fixture, source: Entity) {
+    fixture.app.update();
+    assert!(
+        fixture.quota() > 0,
+        "renewed demand must raise quota at the next review"
+    );
+    let before = fixture
+        .app
+        .world()
+        .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+        .unwrap()
+        .amount;
+    let mut gathered = false;
+    for _ in 0..1_200 {
+        fixture.app.update();
+        let world = fixture.app.world_mut();
+        gathered |= world.query_filtered::<&GatherAssignment, Without<top_down_2d_rts_prototype_nano_swarm::nanobot::SpareGathering>>().iter(world).next().is_some();
+        if gathered
+            && world
+                .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+                .unwrap()
+                .amount
+                > before
+        {
+            return;
+        }
+    }
+    panic!("no gathering and delivery after renewed demand");
+}
+
+#[test]
+fn raising_defender_target_restarts_gathering_and_delivery() {
+    let (mut fixture, _, source) = idle_restart_fixture();
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 2);
+    assert_restarts(fixture, source);
+}
+
+#[test]
+fn losing_a_defender_restarts_gathering_and_delivery() {
+    let (mut fixture, defender, source) = idle_restart_fixture();
+    fixture.app.add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(defender)
+        .unwrap()
+        .current = 0;
+    fixture.app.update();
+    assert!(fixture.app.world().get_entity(defender).is_err());
+    assert_restarts(fixture, source);
+}
+
 #[test]
 fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
     let mut fixture = Fixture::new().with_deposit(true);

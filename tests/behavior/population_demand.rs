@@ -223,6 +223,9 @@ fn a_full_reserve_drops_gathering_to_one_per_deposit() {
 #[test]
 fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
     let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
     app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
     let facility = app
         .world_mut()
@@ -253,6 +256,9 @@ fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
 #[test]
 fn planning_a_facility_restarts_gathering_after_idle() {
     let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
     app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
     let facility = app
         .world_mut()
