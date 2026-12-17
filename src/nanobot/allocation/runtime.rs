@@ -176,8 +176,7 @@ impl Plugin for RegionalAllocationPlugin {
             .init_resource::<super::TerritorySnapshot>()
             .init_resource::<super::DefenderStagingAssignments>()
             .init_resource::<super::garrisons::GarrisonReview>()
-            .init_resource::<super::garrisons::MusterCalls>()
-            .init_resource::<super::waves::Waves>()
+            .init_resource::<super::attacks::Attacks>()
             .init_resource::<super::strongholds::Strongholds>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
@@ -203,14 +202,6 @@ impl Plugin for RegionalAllocationPlugin {
                     .chain()
                     .in_set(RegionalAllocationSet::Project),
             )
-            // Before Defender demand, the review of posts and the Wave rule
-            // read the hostile Defenders each Wave weighs.
-            .add_systems(
-                FixedUpdate,
-                super::waves::weigh_objectives_system
-                    .after(RegionalAllocationSet::Project)
-                    .before(RegionalAllocationSet::Invalidate),
-            )
             .add_systems(
                 FixedUpdate,
                 (
@@ -230,7 +221,7 @@ impl Plugin for RegionalAllocationPlugin {
                     ApplyDeferred,
                     super::garrisons::review_garrison_posts_system,
                     ApplyDeferred,
-                    super::waves::wave_system,
+                    super::attacks::attack_system,
                     ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,

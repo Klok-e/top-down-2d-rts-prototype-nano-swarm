@@ -14,8 +14,8 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
     brush_policy::{
-        Board, BrushAction, BrushModel, CELLS, InputNames, ModelError, PLANES, SCALARS,
-        gameplay_balance,
+        Board, BrushAction, BrushModel, CELLS, InputNames, ModelError, PLANES, RETIRED_PLANES,
+        RETIRED_SCALARS, SCALARS, gameplay_balance,
     },
     build_app_with_presentation,
     claim::ClaimGrid,
@@ -275,7 +275,7 @@ impl DriveBrush for Recorder {
 }
 
 #[test]
-fn each_swarm_observes_its_starting_ground_and_claims_and_no_objective_at_the_start_of_a_match() {
+fn each_swarm_observes_its_starting_ground_and_claims_at_the_start_of_a_match() {
     let latest = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     let mut app = unfinished_match_app(Scenario::AiBattle, 1, model());
     app.insert_resource(DefaultController(ControllerKind::Driven))
@@ -320,10 +320,6 @@ fn each_swarm_observes_its_starting_ground_and_claims_and_no_objective_at_the_st
         assert_eq!(shown("OwnHeld"), cells(own), "swarm {swarm}");
         assert_eq!(shown("HostileHeld"), cells(&hostile), "swarm {swarm}");
         assert!(shown("OwnCutOff").is_empty(), "swarm {swarm}");
-        assert!(
-            shown("OwnObjective").is_empty(),
-            "swarm {swarm} grows into its clear home flank {flank} with no Objective"
-        );
         assert_eq!(
             shown("OwnClaim"),
             cells(own).into_iter().chain(cells(&[*flank])).collect(),
@@ -332,155 +328,6 @@ fn each_swarm_observes_its_starting_ground_and_claims_and_no_objective_at_the_st
         assert_eq!(scalar("OwnHeld"), scalar("HostileHeld"));
         assert!(scalar("OwnHeld") > 0);
     }
-}
-
-/// `count` on the scale of the observation's count scalars.
-fn count_scale(count: u64) -> u8 {
-    ((count as f32).ln_1p() / 200f32.ln_1p() * 255.0)
-        .clamp(0.0, 255.0)
-        .round() as u8
-}
-
-#[test]
-fn each_swarm_observes_its_own_muster_cell_and_wave_as_agent_control_reports_them() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        agent_control::{AgentControlCorePlugin, parse_request_line},
-        nanobot::{GrowingCells, Nanobot, NanobotType, Objectives, SwarmMember},
-    };
-
-    let latest = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
-    let mut app = unfinished_match_app(Scenario::AiBattle, 1, model());
-    app.insert_resource(DefaultController(ControllerKind::Driven))
-        .insert_resource(BrushDriver::new(Recorder(latest.clone())));
-    let (control, plugin) = AgentControlCorePlugin::channel(8);
-    app.add_plugins(plugin);
-    app.finish();
-    app.cleanup();
-    app.update();
-    let intruder = {
-        let world = app.world_mut();
-        let mut bots = world.query::<(Entity, &SwarmMember, &NanobotType, &Nanobot)>();
-        bots.iter(world)
-            .find(|(_, member, kind, _)| {
-                member.0 == SwarmId::PLAYER && **kind == NanobotType::Defender
-            })
-            .map(|(entity, ..)| entity)
-            .unwrap()
-    };
-    // Two hostile Defenders hold out in the player's growing flank: its
-    // Objective, whose odds its Muster cannot yet meet.
-    while app
-        .world()
-        .resource::<GrowingCells>()
-        .get(SwarmId::PLAYER)
-        .is_empty()
-    {
-        app.update();
-    }
-    let flank = app.world().resource::<GrowingCells>().get(SwarmId::PLAYER)[0];
-    for offset in [Vec2::new(200.0, 200.0), Vec2::new(300.0, 300.0)] {
-        common::spawn_stationary_defender_at(&mut app, cell_origin(flank) + offset, OPPONENT);
-    }
-    let homes = [PLAYER_CELL, OPPONENT_CELL];
-    let mut compared = 0;
-    let mut contested = 0;
-    let state = |app: &mut App| {
-        let response = control
-            .submit(
-                parse_request_line(br#"{"id":1,"method":"state.get","params":{"cell_limit":1}}"#)
-                    .unwrap(),
-            )
-            .unwrap();
-        // Served before the update's tick runs, from the state the last tick left.
-        app.update();
-        let state = response.recv().unwrap().result.unwrap();
-        [0, 1].map(|swarm| {
-            let ground = &state["swarms"][swarm]["ground"];
-            serde_json::json!({
-                "muster_cell": ground["muster_cell"],
-                "objective": ground["objective"],
-                "defenders": ground["defenders"],
-            })
-        })
-    };
-    for _ in 0..900 {
-        // A player Defender standing in the opponent's Objective, or in a cell
-        // it grows into while it has none, contests it.
-        let objective = app
-            .world()
-            .resource::<Objectives>()
-            .get(OPPONENT)
-            .map(|objective| objective.cell)
-            .or_else(|| {
-                app.world()
-                    .resource::<GrowingCells>()
-                    .get(OPPONENT)
-                    .first()
-                    .copied()
-            });
-        if let Some(mut transform) = objective.and_then(|_| {
-            app.world_mut()
-                .get_entity_mut(intruder)
-                .ok()
-                .and_then(|entity| entity.into_mut::<Transform>())
-        }) {
-            transform.translation = cell_origin(objective.unwrap()).extend(0.0);
-        }
-        latest.lock().unwrap().clear();
-        let before = state(&mut app);
-        let decided = std::mem::take(&mut *latest.lock().unwrap());
-        if decided.len() < 2 {
-            continue;
-        }
-        // A decision sees the state part-way through its tick; compare it where
-        // the tick left what agent control reports unchanged.
-        let after = state(&mut app);
-        if before != after {
-            continue;
-        }
-        for (swarm, home) in homes.iter().enumerate() {
-            let input = &decided[&(swarm as u32)];
-            let reported = &after[swarm];
-            let board = Board::for_home(cell_origin(*home));
-            let plane = PLANES.iter().position(|&it| it == "OwnMuster").unwrap();
-            let muster = (0..CELLS)
-                .filter(|&index| input[plane * CELLS + index] > 0)
-                .map(|index| board.cell(index))
-                .map(|cell| serde_json::json!([cell.x, cell.y]))
-                .collect::<Vec<_>>();
-            let expected_muster = match &reported["muster_cell"] {
-                serde_json::Value::Null => vec![],
-                cell => vec![cell.clone()],
-            };
-            assert_eq!(muster, expected_muster, "swarm {swarm}");
-            let scalar = |name: &str| {
-                input[PLANES.len() * CELLS + SCALARS.iter().position(|&it| it == name).unwrap()]
-            };
-            let defenders = &reported["defenders"];
-            for (name, field) in [
-                ("OwnGathered", "gathered"),
-                ("OwnWaveReady", "wave_ready"),
-                ("OwnWave", "wave"),
-            ] {
-                assert_eq!(
-                    scalar(name),
-                    count_scale(defenders[field].as_u64().unwrap()),
-                    "swarm {swarm} {name}: {defenders}"
-                );
-            }
-            let is_contested = reported["objective"]["contested"] == true;
-            assert_eq!(scalar("OwnContested"), if is_contested { 255 } else { 0 });
-            contested += usize::from(
-                is_contested && swarm == 1 && defenders["wave_ready"].as_u64() > Some(0),
-            );
-        }
-        compared += 1;
-    }
-    assert!(compared >= 5, "{compared}");
-    assert!(
-        contested >= 1,
-        "the opponent's Objective was contested and a Wave readied"
-    );
 }
 
 #[test]
@@ -511,9 +358,11 @@ fn a_model_naming_a_retired_input_loads_and_reads_zeros_there() {
     let (mut planes, mut scalars) = fixture_inputs();
     planes[7] = "RetiredPlane".into();
     scalars[3] = "RetiredScalar".into();
+    let retired_planes = [RETIRED_PLANES, &["RetiredPlane"]].concat();
+    let retired_scalars = [RETIRED_SCALARS, &["RetiredScalar"]].concat();
     let names = InputNames {
-        retired_planes: &["RetiredPlane"],
-        retired_scalars: &["RetiredScalar"],
+        retired_planes: &retired_planes,
+        retired_scalars: &retired_scalars,
         ..InputNames::ENCODED
     };
     let model = load_model(&planes, &scalars, names).unwrap();

@@ -1,22 +1,22 @@
 //! Staging and continuous local roaming for Defenders without a response.
 //!
 //! A Defender posted to a Garrison roams in its post. A Defender out in a
-//! Wave roams in the Wave's Objective, or once the Wave has ended travels to
-//! the cell it returns to. A Defender of the Muster gathers in the Muster Cell
-//! of its swarm's Objective, and one called by a Stronghold in the Stronghold's
-//! cell. Any other Defender, one not yet posted, roams in
+//! Wave roams in its Attack's target cell, or once the Attack has ended
+//! travels to the cell it returns to. A Defender called by a Stronghold gathers
+//! in the Stronghold's cell. Any other Defender, one not yet posted, roams in
 //! the cell it stands in.
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
-use super::{GarrisonPost, MusterMember, StrongholdMember};
+use super::{GarrisonPost, StrongholdMember};
 use crate::{
     ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
     claim::ClaimGrid,
     nanobot::{
-        ClearingEvacuation, Commitment, DefenderResponse, DefenderRout, DirectMovementComponent,
-        Health, Nanobot, NanobotType, Objectives, SwarmMember, WaveMember, Waves, world_to_cell,
+        Attacks, ClearingEvacuation, Commitment, DefenderResponse, DefenderRout,
+        DirectMovementComponent, Health, Nanobot, NanobotType, SwarmMember, WaveMember,
+        world_to_cell,
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
@@ -146,7 +146,7 @@ pub(super) fn reconcile_defender_staging_system(
     mut commands: Commands,
     grid: Res<ClaimGrid>,
     navigation: Res<Navigation>,
-    (objectives, waves): (Option<Res<Objectives>>, Option<Res<Waves>>),
+    attacks: Option<Res<Attacks>>,
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut published: ResMut<DefenderStagingAssignments>,
     // Per Defender, its last search and how many leading candidates failed the geometry test.
@@ -167,7 +167,6 @@ pub(super) fn reconcile_defender_staging_system(
             (
                 Option<&GarrisonPost>,
                 Option<&WaveMember>,
-                Has<MusterMember>,
                 Option<&StrongholdMember>,
             ),
         ),
@@ -188,7 +187,7 @@ pub(super) fn reconcile_defender_staging_system(
         _,
         routing,
         evacuating,
-        (post, wave_member, mustering, stronghold),
+        (post, wave_member, stronghold),
     ) in &mut defenders
     {
         let available = *kind == NanobotType::Defender
@@ -203,19 +202,13 @@ pub(super) fn reconcile_defender_staging_system(
             }
             continue;
         }
-        let objective = objectives
-            .as_deref()
-            .and_then(|objectives| objectives.get(member.0));
         let cell = if let Some(post) = post {
             post.cell
         } else if let Some(out) = wave_member {
-            let objective = waves
+            let target = attacks
                 .as_deref()
-                .and_then(|waves| waves.out(member.0))
-                .map(|wave| wave.objective);
-            out.returning_to.or(objective).unwrap_or(out.muster)
-        } else if let Some(objective) = objective.filter(|_| mustering) {
-            objective.muster
+                .and_then(|attacks| attacks.target_of(member.0, out.stronghold));
+            out.returning_to.or(target).unwrap_or(out.stronghold)
         } else if let Some(stronghold) = stronghold {
             stronghold.cell
         } else {

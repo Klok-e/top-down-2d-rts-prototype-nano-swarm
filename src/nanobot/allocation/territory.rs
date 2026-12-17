@@ -9,8 +9,8 @@ use crate::{
     ZONE_BLOCK_SIZE,
     claim::ClaimGrid,
     nanobot::{
-        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, Objectives, OwnerSwarm,
-        Structure, Swarm, SwarmId, SwarmMember, Waves, combat_key, world_to_cell,
+        Attacks, CombatIdentity, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, Structure,
+        Swarm, SwarmId, SwarmMember, combat_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
     spatial::FixedSpatialBuckets,
@@ -82,20 +82,13 @@ struct SwarmTerritory {
     threat_count: u32,
 }
 
-/// A Wave that is out for a contested Objective, and the hostile Nanobots
-/// and structures in that Objective, which are Threats to the Wave only.
-#[derive(Debug)]
-struct WaveFront {
-    objective: IVec2,
-    threats: Vec<ThreatSnapshot>,
-}
-
 /// Deterministic regional view of each swarm's Held Cells and the Threats in
-/// them, and of the Threats to each swarm's Wave.
+/// them, and of the Threats to each Wave: the hostile Nanobots and structures
+/// in the cell its Attack is at.
 #[derive(Debug, Default, Resource)]
 pub struct TerritorySnapshot {
     by_swarm: BTreeMap<SwarmId, SwarmTerritory>,
-    waves: BTreeMap<SwarmId, WaveFront>,
+    waves: BTreeMap<(SwarmId, (i32, i32)), Vec<ThreatSnapshot>>,
 }
 
 impl TerritorySnapshot {
@@ -137,21 +130,27 @@ impl TerritorySnapshot {
             .map_or(&[], |region| region.threats.as_slice())
     }
 
-    /// The Threats to `swarm`'s Wave, ordered by combat identity: empty
-    /// unless a Wave is out for a contested Objective.
-    pub fn wave_threats(&self, swarm: SwarmId) -> &[ThreatSnapshot] {
+    /// The Threats to `swarm`'s Wave out at `target`, ordered by combat
+    /// identity: empty unless an Attack is out at that cell.
+    pub fn wave_threats(&self, swarm: SwarmId, target: IVec2) -> &[ThreatSnapshot] {
         self.waves
-            .get(&swarm)
-            .map_or(&[], |front| front.threats.as_slice())
+            .get(&(swarm, (target.y, target.x)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The cells `swarm` has an Attack out at that have Threats recorded.
+    pub fn wave_targets(&self, swarm: SwarmId) -> impl Iterator<Item = IVec2> + '_ {
+        self.waves
+            .range((swarm, (i32::MIN, i32::MIN))..=(swarm, (i32::MAX, i32::MAX)))
+            .map(|(&(_, (y, x)), _)| IVec2::new(x, y))
     }
 
     /// Whether a Wave member's existing claim may continue pursuing a target
-    /// in `cell`: the Wave's Objective is contested and `cell` is in it or
-    /// in the one-cell band around it.
-    pub fn wave_pursuit_is_valid(&self, swarm: SwarmId, cell: IVec2) -> bool {
-        self.waves
-            .get(&swarm)
-            .is_some_and(|front| pursuit_claim_is_spatially_valid(cell, &[front.objective]))
+    /// in `cell`: `cell` is in the cell its Attack is at, or in the one-cell
+    /// band around it.
+    pub fn wave_pursuit_is_valid(&self, swarm: SwarmId, attack: IVec2, cell: IVec2) -> bool {
+        self.waves.contains_key(&(swarm, (attack.y, attack.x)))
+            && pursuit_claim_is_spatially_valid(cell, &[attack])
     }
 
     /// Whether an existing claim may continue pursuing a target in `cell`.
@@ -171,11 +170,7 @@ impl TerritorySnapshot {
 #[allow(clippy::type_complexity)]
 pub fn project_territory_snapshot_system(
     grid: Res<ClaimGrid>,
-    (ground, objectives, waves): (
-        Option<Res<HeldGround>>,
-        Option<Res<Objectives>>,
-        Option<Res<Waves>>,
-    ),
+    (ground, attacks): (Option<Res<HeldGround>>, Option<Res<Attacks>>),
     reachability: Option<Res<SwarmReachabilityMap>>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     nanobots: Query<
@@ -295,33 +290,18 @@ pub fn project_territory_snapshot_system(
         }
         snapshot.by_swarm.insert(swarm, territory);
 
-        let front = waves
-            .as_deref()
-            .and_then(|waves| waves.out(swarm))
-            .filter(|wave| {
-                objectives
-                    .as_deref()
-                    .and_then(|objectives| objectives.get(swarm))
-                    .is_some_and(|objective| {
-                        objective.cell == wave.objective && objective.contested
-                    })
-            });
-        if let Some(wave) = front {
-            let threats = threats
-                .entries(wave.objective)
+        for (_, attack) in attacks.as_deref().into_iter().flat_map(|a| a.of(swarm)) {
+            let target = attack.target;
+            let hostiles = threats
+                .entries(target)
                 .iter()
-                .filter(|candidate| {
-                    candidate.swarm != swarm && candidate.snapshot.cell == wave.objective
-                })
+                .filter(|candidate| candidate.swarm != swarm && candidate.snapshot.cell == target)
                 .map(|candidate| candidate.snapshot)
-                .collect();
-            snapshot.waves.insert(
-                swarm,
-                WaveFront {
-                    objective: wave.objective,
-                    threats,
-                },
-            );
+                .collect::<Vec<_>>();
+            // Attacks of one swarm at one cell share its Threats.
+            snapshot
+                .waves
+                .insert((swarm, (target.y, target.x)), hostiles);
         }
     }
 }

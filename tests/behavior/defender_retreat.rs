@@ -37,7 +37,7 @@ fn move_hostile(app: &mut App, entity: Entity, position: Vec2) {
 fn out_in_a_wave(app: &mut App, hostile: Entity) {
     app.world_mut().entity_mut(hostile).insert(
         top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
-            muster: IVec2::new(-5, -5),
+            stronghold: IVec2::new(-5, -5),
             returning_to: None,
         },
     );

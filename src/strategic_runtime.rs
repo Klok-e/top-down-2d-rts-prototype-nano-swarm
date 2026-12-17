@@ -19,10 +19,9 @@ use crate::{
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
         DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas, Health,
-        HeldGround, HeldGroundBuff, MatchOutcome, MusterCalls, Nanobot, NanobotType, Objectives,
-        OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand, ProductionFacility,
-        RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember, claimed_cells,
-        garrisoned_cells, reported_wave_ready,
+        HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet, Structure,
+        Swarm, SwarmId, SwarmMember, claimed_cells, garrisoned_cells,
     },
     navigation::Obstacle,
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
@@ -288,15 +287,13 @@ fn strategic_claim_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, ground, objectives, calls): (
+    (ledger, gather_quotas, demand, outcome, driver, ground): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
         Option<Res<HeldGround>>,
-        Option<Res<Objectives>>,
-        Option<Res<MusterCalls>>,
     ),
     mut grid: ResMut<ClaimGrid>,
     mut targets: Option<ResMut<DefenderTargets>>,
@@ -323,11 +320,6 @@ fn strategic_claim_system(
         return;
     }
 
-    let objective_of = |swarm: SwarmId| {
-        objectives
-            .as_ref()
-            .and_then(|objectives| objectives.get(swarm))
-    };
     // Counted as agent control counts them.
     let mut defender_roles = BTreeMap::<SwarmId, DefenderRoles>::new();
     let mut bot_states: Vec<BotState> = bots
@@ -340,7 +332,7 @@ fn strategic_claim_system(
                     defender_roles
                         .entry(member.0)
                         .or_default()
-                        .count(objective_of(member.0), posture.standing());
+                        .count(posture.standing());
                 }
                 BotState {
                     id: entity.to_bits(),
@@ -425,13 +417,7 @@ fn strategic_claim_system(
                     .as_ref()
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
-            objective: objective_of(*id),
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
-            wave_ready: reported_wave_ready(
-                objective_of(*id),
-                calls.as_deref().map_or(0, |calls| calls.get(*id)),
-                &tuning,
-            ),
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
@@ -628,9 +614,7 @@ pub(crate) fn warm_policies(world: &mut World) {
                 production_idle: false,
                 gather_quota: 0,
                 demand: Default::default(),
-                objective: None,
                 defenders: Default::default(),
-                wave_ready: 0,
             }];
             let observation = Observation {
                 tick: 0,

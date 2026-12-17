@@ -1,6 +1,7 @@
 //! Regional work allocation and production ECS adapter.
 
 pub mod allocator;
+pub mod attacks;
 pub mod defender_response;
 mod defender_staging;
 pub mod garrisons;
@@ -9,7 +10,6 @@ pub mod projection;
 pub mod runtime;
 pub mod strongholds;
 pub mod territory;
-pub mod waves;
 
 use bevy::prelude::{Entity, IVec2, Resource, World};
 
@@ -17,12 +17,12 @@ use crate::nanobot::{PlannedKind, SwarmId};
 use crate::resources::ResourceKind;
 
 pub use allocator::*;
+pub use attacks::{Attack, AttackCounts, AttackRefusal, Attacks, WaveMember};
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{
     BorderCell, DefenderPosture, DefenderPostureItem, DefenderRoles, DefenderStanding,
-    GarrisonPost, MusterCalls, MusterMember, border_cells, enemy_held_claims, garrisoned_cells,
-    muster_call, reported_wave_ready, wave_ready,
+    GarrisonPost, border_cells, garrisoned_cells,
 };
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
@@ -32,7 +32,6 @@ pub use strongholds::{
     Strongholds, is_standing_in, share_of,
 };
 pub use territory::*;
-pub use waves::{Wave, WaveCounts, WaveMember, Waves};
 
 /// Claim cells per deterministic allocation region axis.
 pub const ALLOCATION_REGION_CELLS: i32 = 8;
@@ -48,8 +47,7 @@ pub(super) fn reset_session(world: &mut World) {
     reset_resource::<TerritorySnapshot>(world);
     reset_resource::<DefenderStagingAssignments>(world);
     reset_resource::<garrisons::GarrisonReview>(world);
-    reset_resource::<garrisons::MusterCalls>(world);
-    reset_resource::<waves::Waves>(world);
+    reset_resource::<attacks::Attacks>(world);
     reset_resource::<strongholds::Strongholds>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);

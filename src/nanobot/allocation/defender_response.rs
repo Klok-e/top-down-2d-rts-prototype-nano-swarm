@@ -13,23 +13,23 @@ use super::{
     threat_danger_rank,
 };
 use crate::nanobot::{
-    CombatIdentity, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot,
+    Attacks, CombatIdentity, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot,
     NanobotType, OwnerSwarm, RegionalLease, Structure, Swarm, SwarmId, SwarmMember, WaveMember,
     combat_key, world_to_cell,
 };
 
 /// The Defenders that answer a set of Threats: a swarm's Defenders that are
-/// not out in a Wave, answering the Threats in its Held Cells, or its Wave,
-/// answering only the Threats in its contested Objective.
+/// not out in a Wave, answering the Threats in its Held Cells, or a Wave of its
+/// out at the cell `wave`, answering only the Threats in that cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Side {
     swarm: SwarmId,
-    wave: bool,
+    wave: Option<(i32, i32)>,
 }
 
 impl From<SwarmId> for Side {
     fn from(swarm: SwarmId) -> Self {
-        Self { swarm, wave: false }
+        Self { swarm, wave: None }
     }
 }
 use crate::{claim::ClaimGrid, reachability::SwarmReachabilityMap};
@@ -104,9 +104,14 @@ impl ResponseWorkIndex {
                     index.add_occurrence(swarm, region, *threat);
                 }
             }
-            let wave = Side { swarm, wave: true };
-            for threat in territory.wave_threats(swarm) {
-                index.add_occurrence(wave, AllocationRegion::for_cell(threat.cell), *threat);
+            for target in territory.wave_targets(swarm) {
+                let wave = Side {
+                    swarm,
+                    wave: Some((target.y, target.x)),
+                };
+                for threat in territory.wave_threats(swarm, target) {
+                    index.add_occurrence(wave, AllocationRegion::for_cell(threat.cell), *threat);
+                }
             }
         }
         index
@@ -246,7 +251,7 @@ fn region_distance(left: AllocationRegion, right: AllocationRegion) -> u32 {
 fn response_capacity(side: Side, kind: ThreatKind, defender_capacity: usize) -> usize {
     match kind {
         ThreatKind::DefenderNanobot => defender_capacity,
-        ThreatKind::Structure if side.wave => usize::MAX,
+        ThreatKind::Structure if side.wave.is_some() => usize::MAX,
         ThreatKind::OtherNanobot | ThreatKind::Structure => 1,
     }
 }
@@ -436,6 +441,7 @@ pub fn reconcile_defender_responses_system(
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut commands: Commands,
     territory: Res<TerritorySnapshot>,
+    attacks: Option<Res<Attacks>>,
     defenders: Query<
         (
             Entity,
@@ -528,7 +534,16 @@ pub fn reconcile_defender_responses_system(
                     swarm: member.0,
                     side: Side {
                         swarm: member.0,
-                        wave: out.is_some(),
+                        // A member out in a Wave answers only the Threats at the
+                        // cell its Attack is at: one whose Attack has ended
+                        // answers none, so its Side has no Threats.
+                        wave: out.map(|out| {
+                            let cell = attacks
+                                .as_deref()
+                                .and_then(|attacks| attacks.target_of(member.0, out.stronghold))
+                                .unwrap_or(out.stronghold);
+                            (cell.y, cell.x)
+                        }),
                     },
                     previous_response: response.copied(),
                     target: None,
@@ -563,8 +578,8 @@ pub fn reconcile_defender_responses_system(
         let Some(target) = live_target(response.target) else {
             continue;
         };
-        let in_reach = if state.side.wave {
-            territory.wave_pursuit_is_valid(state.swarm, target.snapshot.cell)
+        let in_reach = if let Some((y, x)) = state.side.wave {
+            territory.wave_pursuit_is_valid(state.swarm, IVec2::new(x, y), target.snapshot.cell)
         } else {
             territory.pursuit_claim_is_spatially_valid(state.swarm, target.snapshot.cell)
         };
@@ -584,8 +599,10 @@ pub fn reconcile_defender_responses_system(
     }
 
     if states.iter().any(|state| {
-        (if state.side.wave {
-            !territory.wave_threats(state.swarm).is_empty()
+        (if let Some((y, x)) = state.side.wave {
+            !territory
+                .wave_threats(state.swarm, IVec2::new(x, y))
+                .is_empty()
         } else {
             territory.threat_count(state.swarm) > 0
         }) && (AssignmentPhase::Available.includes(state)

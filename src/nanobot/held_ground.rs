@@ -511,7 +511,7 @@ pub(crate) fn held_ground_system(
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeldGroundSet;
 
-/// Held ground, the Objective and Growing Cells, and the Filament planning
+/// Held ground, Growing Cells, and the Filament planning
 /// that grows the ground.
 pub struct HeldGroundPlugin;
 
@@ -519,7 +519,6 @@ impl Plugin for HeldGroundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tuning>()
             .init_resource::<HeldGround>()
-            .init_resource::<super::Objectives>()
             .init_resource::<super::GrowingCells>()
             .init_resource::<super::AutomaticClaims>()
             .add_systems(

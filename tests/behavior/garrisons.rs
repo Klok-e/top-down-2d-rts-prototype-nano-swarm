@@ -1,14 +1,13 @@
-//! Garrisons and the Muster: every Defender holds a post on a Border Cell,
-//! half of them on the Front Cells, posts change only at a review and survive
-//! Threat responses and Routs, and each claim on an enemy-held cell calls a
-//! share of the Defenders to the Muster, the nearest posts giving first.
+//! Garrisons: every Defender that no Stronghold has called holds a post on a
+//! Border Cell, half of them on the Front Cells, and posts change only at a
+//! review and survive Threat responses and Routs.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
         DefenderResponse, DefenderRout, DirectMovementComponent, GarrisonPost, Health,
-        MusterMember, Objectives, SwarmId, SwarmMember, WaveMember, world_to_cell,
+        StrongholdMember, SwarmId, SwarmMember, WaveMember, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -84,14 +83,6 @@ fn posted_to(app: &App, defenders: &[Entity], cell: IVec2) -> usize {
         .iter()
         .filter(|defender| post(app, **defender) == Some(cell))
         .count()
-}
-
-fn mustering(app: &App, defenders: &[Entity]) -> Vec<Entity> {
-    defenders
-        .iter()
-        .copied()
-        .filter(|defender| app.world().get::<MusterMember>(*defender).is_some())
-        .collect()
 }
 
 fn destination(app: &App, defender: Entity) -> Option<IVec2> {
@@ -422,156 +413,6 @@ fn a_dead_defender_leaves_a_vacancy_the_next_review_fills() {
     );
 }
 
-/// The player holds WEST, MIDDLE and EAST in a row; the opponent holds the
-/// `enemy` cells east of EAST, and the player claims the first `claimed` of
-/// them. Twelve Defenders stand posted [6, 3, 3] by the front rule, unless
-/// told otherwise, and posts are reviewed every tick from now on.
-struct Muster {
-    app: App,
-    defenders: Vec<Entity>,
-}
-
-fn muster_scene(enemy_cells: usize, claimed: usize, defenders: usize) -> Muster {
-    let enemy = (0..enemy_cells)
-        .map(|step| IVec2::new(3 + step as i32, 1))
-        .collect::<Vec<_>>();
-    let mut app = common::sim_app_with_held_ground();
-    app.insert_resource(ClaimGrid::new(32, 32));
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.combat.garrison_review_ticks = u32::MAX;
-        // No Wave sets out of the Muster these tests count.
-        tuning.combat.wave_ready_fraction = 100.0;
-    }
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::hold_cells(&mut app, swarm, &[WEST, MIDDLE, EAST]);
-    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
-    common::hold_cells(&mut app, opponent, &enemy);
-    common::claim_cells(&mut app, OPPONENT, enemy.iter().copied());
-    common::claim_cells(
-        &mut app,
-        SwarmId::PLAYER,
-        [WEST, MIDDLE, EAST]
-            .into_iter()
-            .chain(enemy.iter().take(claimed).copied()),
-    );
-    for _ in 0..12 {
-        app.update();
-    }
-    let defenders = (0..defenders)
-        .map(|index| {
-            let cell = [EAST, MIDDLE, WEST][index % 3];
-            let defender = common::spawn_stationary_defender_at(
-                &mut app,
-                common::cell_world_center(cell) + Vec2::new(index as f32 * 6.0 - 100.0, -150.0),
-                SwarmId::PLAYER,
-            );
-            app.world_mut()
-                .entity_mut(defender)
-                .insert(GarrisonPost { cell });
-            defender
-        })
-        .collect();
-    Muster { app, defenders }
-}
-
-impl Muster {
-    /// One review, then a few ticks.
-    fn review(&mut self) {
-        self.app
-            .world_mut()
-            .resource_mut::<Tuning>()
-            .combat
-            .garrison_review_ticks = 1;
-        self.app.update();
-        self.app
-            .world_mut()
-            .resource_mut::<Tuning>()
-            .combat
-            .garrison_review_ticks = u32::MAX;
-        for _ in 0..3 {
-            self.app.update();
-        }
-    }
-}
-
-#[test]
-fn each_claim_on_an_enemy_held_cell_calls_a_tenth_of_the_defenders_and_releasing_sends_them_back() {
-    for (claims, called) in [(1, 12), (5, 60), (10, 120)] {
-        let mut scene = muster_scene(10, claims, 120);
-        scene.review();
-        assert_eq!(
-            mustering(&scene.app, &scene.defenders).len(),
-            called,
-            "{claims} claims"
-        );
-        assert!(
-            scene
-                .defenders
-                .iter()
-                .all(|defender| (post(&scene.app, *defender).is_some())
-                    != scene.app.world().get::<MusterMember>(*defender).is_some()),
-            "a Defender is posted or in the Muster, never both or neither"
-        );
-
-        // The claims are released; the share returns at the next review.
-        {
-            let mut grid = scene.app.world_mut().resource_mut::<ClaimGrid>();
-            for step in 0..claims {
-                grid.release(IVec2::new(3 + step as i32, 1), SwarmId::PLAYER);
-            }
-        }
-        scene.review();
-        assert!(
-            mustering(&scene.app, &scene.defenders).is_empty(),
-            "{claims} released"
-        );
-        assert!(
-            scene
-                .defenders
-                .iter()
-                .all(|defender| post(&scene.app, *defender).is_some()),
-            "all posted again"
-        );
-    }
-}
-
-#[test]
-fn the_posts_nearest_the_muster_cell_give_first() {
-    let mut scene = muster_scene(6, 6, 12);
-    // Posted 6, 3 and 3 to EAST (the Front Cell), MIDDLE and WEST, 12 in all.
-    for (index, defender) in scene.defenders.clone().into_iter().enumerate() {
-        let cell = if index < 6 {
-            EAST
-        } else if index < 9 {
-            MIDDLE
-        } else {
-            WEST
-        };
-        scene
-            .app
-            .world_mut()
-            .entity_mut(defender)
-            .insert(GarrisonPost { cell });
-    }
-    scene.review();
-    let muster = mustering(&scene.app, &scene.defenders);
-    assert_eq!(muster.len(), 8, "six claims call eight of twelve");
-    let from = |cells: &[usize]| {
-        cells
-            .iter()
-            .filter(|index| muster.contains(&scene.defenders[**index]))
-            .count()
-    };
-    assert_eq!(
-        from(&[0, 1, 2, 3, 4, 5]),
-        6,
-        "EAST, beside the Muster Cell, gives all"
-    );
-    assert_eq!(from(&[6, 7, 8]), 2, "MIDDLE gives the rest");
-    assert_eq!(from(&[9, 10, 11]), 0, "WEST, the farthest, gives none");
-}
-
 #[test]
 fn a_new_defender_is_posted_at_the_next_review_and_not_before() {
     let mut app = garrison_app(&[WEST, MIDDLE], &[WEST, MIDDLE], 100);
@@ -592,44 +433,25 @@ fn a_new_defender_is_posted_at_the_next_review_and_not_before() {
 }
 
 #[test]
-fn a_muster_defender_gathers_in_the_muster_cell_of_the_objective() {
-    let mut scene = muster_scene(2, 1, 12);
-    scene.review();
-    let objective = scene
-        .app
-        .world()
-        .resource::<Objectives>()
-        .get(SwarmId::PLAYER)
-        .expect("the claimed enemy cell is the Objective");
-    let muster = mustering(&scene.app, &scene.defenders);
-    assert!(!muster.is_empty());
-    for _ in 0..3 {
-        scene.app.update();
-    }
-    for defender in muster {
-        let destination = scene
-            .app
-            .world()
-            .get::<DirectMovementComponent>(defender)
-            .map(|movement| world_to_cell(movement.xy));
-        assert_eq!(destination, Some(objective.muster), "the Muster gathers");
-    }
-}
-
-#[test]
 fn a_wave_member_is_neither_posted_nor_called() {
-    let mut scene = muster_scene(2, 1, 12);
-    let out = scene.defenders[0];
-    scene
-        .app
-        .world_mut()
-        .entity_mut(out)
-        .remove::<GarrisonPost>()
-        .insert(WaveMember {
-            muster: EAST,
-            returning_to: None,
-        });
-    scene.review();
-    assert!(post(&scene.app, out).is_none());
-    assert!(scene.app.world().get::<MusterMember>(out).is_none());
+    let mut app = garrison_app(&[WEST, MIDDLE, EAST], &[WEST, MIDDLE, EAST], u32::MAX);
+    let defenders = stationary_in(&mut app, MIDDLE, 12);
+    let out = defenders[0];
+    app.world_mut().entity_mut(out).insert(WaveMember {
+        stronghold: EAST,
+        returning_to: None,
+    });
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
+    app.update();
+    assert!(post(&app, out).is_none());
+    assert!(app.world().get::<StrongholdMember>(out).is_none());
+    assert!(
+        defenders[1..]
+            .iter()
+            .all(|defender| post(&app, *defender).is_some()),
+        "the others are posted"
+    );
 }

@@ -4,7 +4,7 @@ use bevy::prelude::{IVec2, Vec2};
 
 use crate::{
     claim::ClaimGrid,
-    nanobot::{DefenderRoles, HeldCell, NanobotType, Objective, SwarmId},
+    nanobot::{DefenderRoles, HeldCell, NanobotType, SwarmId},
     navigation::Obstacle,
     reachability::SwarmReachabilityMap,
     tuning::Tuning,
@@ -25,14 +25,8 @@ pub struct SwarmState {
     pub gather_quota: u32,
     /// Population Demand in [`NanobotType::index`] order.
     pub demand: [u32; NanobotType::COUNT],
-    /// The cell the swarm is growing into, with its Muster Cell and whether it
-    /// is contested.
-    pub objective: Option<Objective>,
     /// Living Defenders by role, as agent control reports them.
     pub defenders: DefenderRoles,
-    /// While the Objective is contested, the gathered count that sets the
-    /// next group of its Wave out; otherwise zero.
-    pub wave_ready: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

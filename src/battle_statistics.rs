@@ -6,10 +6,10 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, Filament, GarrisonPost,
+        Attacks, AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, Filament, GarrisonPost,
         GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
-        Objectives, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, Swarm,
-        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, Waves, border_cells,
+        OwnerSwarm, PlannedStructure, ProductionFacility, Strongholds, Structure, Swarm,
+        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, border_cells,
         claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
@@ -256,22 +256,11 @@ pub struct SwarmSample {
     /// The swarm's Defender Target at sample time.
     #[serde(default)]
     pub defender_target: u64,
-    /// The Objective's Claim Grid cell, if any.
-    #[serde(default)]
-    pub objective: Option<[i32; 2]>,
-    #[serde(default)]
-    pub objective_contested: bool,
-    /// The Muster Cell's Claim Grid cell, while there is an Objective.
-    #[serde(default)]
-    pub muster_cell: Option<[i32; 2]>,
-    /// Living Defenders posted to Garrisons or awaiting a post, in the
-    /// Muster, of the Muster gathered in the Muster Cell, and out in a Wave,
-    /// returning ones included.
+    /// Living Defenders posted to Garrisons or awaiting a post, called by a
+    /// Stronghold and not out in a Wave, and out in a Wave, returning ones
+    /// included.
     #[serde(default)]
     pub garrison_defenders: u64,
-    #[serde(default)]
-    pub muster_defenders: u64,
-    /// Living Defenders called by a Stronghold, not out in a Wave.
     #[serde(default)]
     pub stronghold_defenders: u64,
     /// Living Defenders posted to a Front Cell, and to another Border Cell.
@@ -280,17 +269,26 @@ pub struct SwarmSample {
     #[serde(default)]
     pub border_posted_defenders: u64,
     #[serde(default)]
-    pub gathered_defenders: u64,
-    #[serde(default)]
     pub wave_defenders: u64,
-    /// Waves the swarm has sent out, and how many of them were broken or took
-    /// their Objective, since the match began.
+    /// The swarm's Strongholds, and the Defenders standing in them, at sample
+    /// time.
     #[serde(default)]
-    pub waves_set_out: u32,
+    pub strongholds: u64,
     #[serde(default)]
-    pub waves_broken: u32,
+    pub stronghold_standing_defenders: u64,
+    /// Attacks that are out at sample time.
     #[serde(default)]
-    pub waves_completed: u32,
+    pub attacks_out: u64,
+    /// Attacks the swarm has ordered, cancelled, won (the target held) and
+    /// lost (all members dead), since the match began.
+    #[serde(default)]
+    pub attacks_ordered: u32,
+    #[serde(default)]
+    pub attacks_cancelled: u32,
+    #[serde(default)]
+    pub attacks_won: u32,
+    #[serde(default)]
+    pub attacks_lost: u32,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
@@ -444,7 +442,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 23,
+                schema_version: 24,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -604,19 +602,18 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "automatic_claims": s.automatic_claims,
                 "idle_workers": s.idle_workers,
                 "defender_target": s.defender_target,
-                "objective": s.objective,
-                "objective_contested": s.objective_contested,
-                "muster_cell": s.muster_cell,
                 "garrison_defenders": s.garrison_defenders,
-                "muster_defenders": s.muster_defenders,
                 "stronghold_defenders": s.stronghold_defenders,
                 "front_posted_defenders": s.front_posted_defenders,
                 "border_posted_defenders": s.border_posted_defenders,
-                "gathered_defenders": s.gathered_defenders,
                 "wave_defenders": s.wave_defenders,
-                "waves_set_out": s.waves_set_out,
-                "waves_broken": s.waves_broken,
-                "waves_completed": s.waves_completed,
+                "strongholds": s.strongholds,
+                "stronghold_standing_defenders": s.stronghold_standing_defenders,
+                "attacks_out": s.attacks_out,
+                "attacks_ordered": s.attacks_ordered,
+                "attacks_cancelled": s.attacks_cancelled,
+                "attacks_won": s.attacks_won,
+                "attacks_lost": s.attacks_lost,
                 "filaments_built": c.filaments_built,
                 "filaments_lost": c.filaments_lost,
                 "construction_minerals_spent": c.construction_minerals_spent,
@@ -713,7 +710,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&GarrisonPost>,
     ), With<Nanobot>>();
     let mut posts = Vec::<(SwarmId, IVec2)>::new();
-    let objectives = world.get_resource::<Objectives>();
     for (owner, kind, cargo, health, posture, post) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
@@ -733,21 +729,16 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                     continue;
                 }
                 let standing = posture.standing();
-                if let Some(post) = post.filter(|_| !standing.out && !standing.mustering) {
+                if let Some(post) = post.filter(|_| !standing.out && !standing.stronghold) {
                     posts.push((owner.0, post.cell));
                 }
                 if standing.out {
                     s.wave_defenders += 1;
-                } else if standing.mustering {
-                    s.muster_defenders += 1;
                 } else if standing.stronghold {
                     s.stronghold_defenders += 1;
                 } else {
                     s.garrison_defenders += 1;
                 }
-                s.gathered_defenders += u64::from(
-                    standing.is_gathered(objectives.and_then(|objectives| objectives.get(owner.0))),
-                );
             }
         }
     }
@@ -803,7 +794,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         }
     }
     let held_ground = world.get_resource::<HeldGround>();
-    let objectives = world.get_resource::<Objectives>();
     let grid = world.get_resource::<ClaimGrid>();
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
@@ -827,16 +817,19 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 pending_cells(grid, ground, swarm_id).len() as u64
             });
         }
-        if let Some(objective) = objectives.and_then(|objectives| objectives.get(swarm_id)) {
-            swarm.objective = Some([objective.cell.x, objective.cell.y]);
-            swarm.objective_contested = objective.contested;
-            swarm.muster_cell = Some([objective.muster.x, objective.muster.y]);
+        if let Some(strongholds) = world.get_resource::<Strongholds>() {
+            for (_, stronghold) in strongholds.of(swarm_id) {
+                swarm.strongholds += 1;
+                swarm.stronghold_standing_defenders += u64::from(stronghold.standing);
+            }
         }
-        if let Some(waves) = world.get_resource::<Waves>() {
-            let counts = waves.counts(swarm_id);
-            swarm.waves_set_out = counts.set_out;
-            swarm.waves_broken = counts.broken;
-            swarm.waves_completed = counts.completed;
+        if let Some(attacks) = world.get_resource::<Attacks>() {
+            let counts = attacks.counts(swarm_id);
+            swarm.attacks_out = attacks.of(swarm_id).count() as u64;
+            swarm.attacks_ordered = counts.ordered;
+            swarm.attacks_cancelled = counts.cancelled;
+            swarm.attacks_won = counts.won;
+            swarm.attacks_lost = counts.lost;
         }
         swarm.deposit_extraction = deposits
             .iter()

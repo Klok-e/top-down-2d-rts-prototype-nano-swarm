@@ -6,9 +6,7 @@
 //! the swarm's own Filaments free to reuse; a path's new Filaments are planned
 //! all at once. Each review, per swarm:
 //!
-//! - the Objective is kept while it is a candidate, or chosen among the
-//!   swarm's contested candidates; every candidate no other swarm holds is a
-//!   growing cell;
+//! - every candidate no other swarm holds is a growing cell;
 //! - **Rejoin:** every group of its built Filaments that is not joined to its
 //!   live wire, and stands in a cell of live ground or beside one, gets the
 //!   cheapest path of Filaments to live wire, with new Filaments only in
@@ -43,21 +41,17 @@ use crate::{
     reachability::SwarmReachabilityMap,
     resources::{ResourceDeposit, Stockpile},
     terrain::RockFormation,
-    tuning::{Tuning, elapsed_fixed_ticks},
+    tuning::Tuning,
 };
 
 use super::{
     AutomaticClaims, Cargo, Commitment, Filament, GatherAssignment, HeldGround,
     LogisticsReservation, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
     ProductionFacility, RegionalLease, SpareGathering, Structure, SupportCondition, Swarm, SwarmId,
-    SwarmMember, Waves,
+    SwarmMember,
     allocation::{BusyNanobot, is_spare_gatherer, is_unassigned},
     choose_claims,
-    claims::{
-        DefendersByCell, GrowingCells, Objective, Objectives, choose_objective, is_contested,
-        muster_cell, weighed_defenders,
-    },
-    components::Health,
+    claims::GrowingCells,
     filament::{EDGE_NEIGHBOURS, footprint_cells, nav_cell_center},
     gather::world_to_cell,
 };
@@ -89,17 +83,6 @@ pub struct FilamentPlanningInputs<'w, 's> {
     >,
     deposits: Query<'w, 's, (&'static ResourceDeposit, &'static Transform)>,
     rocks: Query<'w, 's, (&'static RockFormation, &'static Transform)>,
-    defenders: Query<
-        'w,
-        's,
-        (
-            &'static Transform,
-            &'static SwarmMember,
-            &'static NanobotType,
-            &'static Health,
-        ),
-        With<Nanobot>,
-    >,
     workers: Query<
         'w,
         's,
@@ -213,28 +196,6 @@ impl CellMap<'_> {
                     )
                 })
             })
-    }
-
-    /// The share of Claim Grid cell `cell`'s navigation cells clear of
-    /// terrain: the room a Reserve has to gather in it.
-    fn room(&self, cell: IVec2) -> f32 {
-        let lower = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
-            .floor()
-            .as_ivec2();
-        let upper = ((cell + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
-            .ceil()
-            .as_ivec2();
-        let (mut clear, mut all) = (0_u32, 0_u32);
-        for y in lower.y..upper.y {
-            for x in lower.x..upper.x {
-                let nav = IVec2::new(x, y);
-                if stands_in(nav) == cell {
-                    all += 1;
-                    clear += u32::from(self.clear_of_terrain(nav));
-                }
-            }
-        }
-        clear as f32 / all.max(1) as f32
     }
 
     /// Record a Filament plan in `cell` for this swarm. Returns whether the
@@ -597,8 +558,8 @@ pub fn filament_planning_system(
     inputs: FilamentPlanningInputs,
     (grid, time, tuning): (Res<ClaimGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (reachability, mut automatic): (Option<Res<SwarmReachabilityMap>>, ResMut<AutomaticClaims>),
-    (ground, waves): (Option<Res<HeldGround>>, Option<Res<Waves>>),
-    (mut objectives, mut growing_cells): (Option<ResMut<Objectives>>, Option<ResMut<GrowingCells>>),
+    ground: Option<Res<HeldGround>>,
+    mut growing_cells: Option<ResMut<GrowingCells>>,
     mut planning: Local<FilamentPlanning>,
 ) {
     let now = time.elapsed();
@@ -659,18 +620,6 @@ pub fn filament_planning_system(
                 .map(|(rock, transform)| rock.obstacle(transform)),
         )
         .collect::<Vec<_>>();
-    // Living Defenders by the cell they stand in and their swarm.
-    let mut defended = DefendersByCell::new();
-    for (transform, member, ..) in inputs
-        .defenders
-        .iter()
-        .filter(|(_, _, kind, health)| **kind == NanobotType::Defender && health.current > 0)
-    {
-        *defended
-            .entry((world_to_cell(transform.translation.truncate()), member.0))
-            .or_default() += 1;
-    }
-
     // Counted at the first swarm that needs it.
     let idle_workers = OnceCell::new();
     // A cell another swarm holds is no longer refused to a swarm's Automatic
@@ -695,9 +644,6 @@ pub fn filament_planning_system(
         // Idle Workers are counted for a swarm with no Growing Cell only.
         automatic.record_idle_workers(swarm, 0);
         let Some(lines) = lines.get(&swarm) else {
-            if let Some(objectives) = objectives.as_deref_mut() {
-                objectives.set(swarm, None);
-            }
             if let Some(growing_cells) = growing_cells.as_deref_mut() {
                 growing_cells.set(swarm, Vec::new());
             }
@@ -750,13 +696,6 @@ pub fn filament_planning_system(
         };
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
-        let contested = |cell| is_contested(&defended, ground, swarm, cell);
-        let tick = elapsed_fixed_ticks(&time);
-        let barred = |cell| {
-            waves
-                .as_deref()
-                .is_some_and(|waves| waves.is_barred(swarm, cell, tick))
-        };
         let pending = super::claims::pending_cells(&grid, ground, swarm);
         let (mut candidates, explored) =
             candidates(&map, &held_rule, &live_start, &pending, &live_ground);
@@ -810,55 +749,6 @@ pub fn filament_planning_system(
                 }
                 *automatic_claims.borrow_mut() = chosen;
             }
-        }
-        let objective = (|| {
-            let current = objectives
-                .as_deref()
-                .and_then(|objectives| objectives.get(swarm));
-            // A new Objective is a contested candidate; one already chosen
-            // stays while it is a candidate, contested or clear. A cell a
-            // broken Wave left is barred from being the Objective only.
-            let eligible = candidates
-                .iter()
-                .copied()
-                .filter(|&cell| {
-                    !barred(cell)
-                        && (contested(cell) || current.is_some_and(|current| current.cell == cell))
-                })
-                .collect::<Vec<_>>();
-            // A Wave that has set out commits the swarm to its Objective.
-            let committed = current.filter(|current| {
-                waves
-                    .as_deref()
-                    .and_then(|waves| waves.out(swarm))
-                    .is_some_and(|wave| wave.objective == current.cell)
-            });
-            let cell = match committed {
-                // Erasing the claim under a Wave keeps the cell the Objective
-                // until it is clear.
-                Some(current) if !claimed(current.cell) && contested(current.cell) => current.cell,
-                _ => choose_objective(
-                    current.map(|current| current.cell),
-                    &eligible,
-                    claim_order,
-                    committed.is_some(),
-                )?,
-            };
-            let muster = muster_cell(cell, live_ground, |cell| map.room(cell)).or(committed
-                .filter(|current| current.cell == cell)
-                .map(|current| current.muster))?;
-            Some((cell, muster))
-        })();
-        if let Some(objectives) = objectives.as_deref_mut() {
-            objectives.set(
-                swarm,
-                objective.map(|(cell, muster)| Objective {
-                    cell,
-                    contested: contested(cell),
-                    hostile_defenders: weighed_defenders(&defended, swarm, cell),
-                    muster,
-                }),
-            );
         }
         // Every candidate no other swarm holds grows at once.
         let growing = candidates

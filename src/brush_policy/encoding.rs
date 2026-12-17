@@ -79,8 +79,6 @@ layout!(
         OwnHeld,
         HostileHeld,
         OwnCutOff,
-        OwnObjective,
-        OwnMuster,
     }
 );
 
@@ -121,17 +119,13 @@ layout!(
         ActsFirst,
         OwnHeld,
         HostileHeld,
-        OwnContested,
-        OwnGathered,
-        OwnWaveReady,
-        OwnWave,
     }
 );
 
 /// Planes a model may read that the game does not encode, fed as zeros.
-pub const RETIRED_PLANES: &[&str] = &[];
+pub const RETIRED_PLANES: &[&str] = &["OwnObjective", "OwnMuster"];
 /// Scalars a model may read that the game does not encode, fed as zeros.
-pub const RETIRED_SCALARS: &[&str] = &[];
+pub const RETIRED_SCALARS: &[&str] = &["OwnContested", "OwnGathered", "OwnWaveReady", "OwnWave"];
 
 /// The names of the inputs an observation encodes, in storage order, and of
 /// the retired inputs a model may still name.
@@ -285,8 +279,7 @@ impl Encoder {
         input.0
     }
 
-    /// Both swarms' Held Cells, the observer's cut-off cells, and its Objective
-    /// and Muster Cell.
+    /// Both swarms' Held Cells and the observer's cut-off cells.
     fn encode_ground(
         &self,
         owner: SwarmId,
@@ -311,21 +304,6 @@ impl Encoder {
             );
             if own && held.cut_off {
                 input.set(Plane::OwnCutOff, index, 255);
-            }
-        }
-        let objective = observation
-            .swarms
-            .iter()
-            .find(|swarm| swarm.id == owner)
-            .and_then(|swarm| swarm.objective);
-        for (plane, cell) in objective.into_iter().flat_map(|it| {
-            [
-                (Plane::OwnObjective, it.cell),
-                (Plane::OwnMuster, it.muster),
-            ]
-        }) {
-            if let Some(index) = self.board.index(cell) {
-                input.set(plane, index, 255);
             }
         }
     }
@@ -641,16 +619,6 @@ fn encode_scalars(
     let acts_first = observation.swarms.iter().all(|swarm| owner <= swarm.id);
     input.scalar(Scalar::ActsFirst, share(f32::from(acts_first)));
     if let Some(me) = observation.swarms.iter().find(|swarm| swarm.id == owner) {
-        let contested = me.objective.is_some_and(|objective| objective.contested);
-        input.scalar(Scalar::OwnContested, share(f32::from(contested)));
-        let roles = me.defenders;
-        for (scalar, count) in [
-            (Scalar::OwnGathered, roles.gathered),
-            (Scalar::OwnWaveReady, me.wave_ready),
-            (Scalar::OwnWave, roles.wave),
-        ] {
-            input.scalar(scalar, log(count as f32, 200.0));
-        }
         let demand = me.demand.map(|demand| log(demand as f32, 200.0));
         input.scalars_from(Scalar::WorkerDemand, &demand);
         input.scalar(Scalar::GatherQuota, log(me.gather_quota as f32, 200.0));
@@ -694,7 +662,7 @@ mod tests {
         ai::get_world_from_zone,
         brush_policy::SwarmState,
         claim::ClaimGrid,
-        nanobot::{DefenderRoles, HeldCell, Objective},
+        nanobot::{DefenderRoles, HeldCell},
         reachability::SwarmReachabilityMap,
         tuning::Tuning,
     };
@@ -704,7 +672,7 @@ mod tests {
     const PLAYER_HOME: IVec2 = IVec2::new(0, 0);
     const OPPONENT_HOME: IVec2 = IVec2::new(24, 24);
 
-    fn swarm(id: SwarmId, home: IVec2, objective: IVec2) -> SwarmState {
+    fn swarm(id: SwarmId, home: IVec2) -> SwarmState {
         SwarmState {
             id,
             home: get_world_from_zone(home),
@@ -713,14 +681,7 @@ mod tests {
             production_idle: false,
             gather_quota: 0,
             demand: [0; NanobotType::COUNT],
-            objective: Some(Objective {
-                cell: objective,
-                contested: false,
-                hostile_defenders: 0,
-                muster: home,
-            }),
             defenders: DefenderRoles::default(),
-            wave_ready: 0,
         }
     }
 
@@ -773,10 +734,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let swarms = [
-            swarm(PLAYER, PLAYER_HOME, IVec2::new(1, 0)),
-            swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 22)),
-        ];
+        let swarms = [swarm(PLAYER, PLAYER_HOME), swarm(OPPONENT, OPPONENT_HOME)];
         let player_ground = held(PLAYER, &[(0, 0, false), (0, 1, true)]);
         let opponent_ground = held(
             OPPONENT,
@@ -817,11 +775,6 @@ mod tests {
             assert_eq!(shown(&input, "OwnHeld"), cells(own, false));
             assert_eq!(shown(&input, "HostileHeld"), cells(hostile, false));
             assert_eq!(shown(&input, "OwnCutOff"), cells(own, true));
-            let objective = swarms[owner.0 as usize].objective.unwrap();
-            assert_eq!(
-                shown(&input, "OwnObjective"),
-                indices(board, [objective.cell])
-            );
             let count = |ground: &[(IVec2, HeldCell)]| log(ground.len() as f32, CELLS as f32);
             assert_eq!(scalar(&input, "OwnHeld"), count(own));
             assert_eq!(scalar(&input, "HostileHeld"), count(hostile));
@@ -831,73 +784,5 @@ mod tests {
             home_indices[0], home_indices[1],
             "the opponent's rotated board shows its home where the player's shows the player's"
         );
-    }
-
-    #[test]
-    fn each_swarm_sees_only_its_own_muster_cell_and_wave() {
-        let grid = ClaimGrid::new(64, 64);
-        let reachability = SwarmReachabilityMap::new(
-            &grid,
-            [],
-            [
-                (PLAYER, get_world_from_zone(PLAYER_HOME)),
-                (OPPONENT, get_world_from_zone(OPPONENT_HOME)),
-            ],
-        )
-        .unwrap();
-        let mut player = swarm(PLAYER, PLAYER_HOME, IVec2::new(2, 0));
-        player.objective.as_mut().unwrap().muster = IVec2::new(1, 0);
-        player.defenders = DefenderRoles {
-            garrison: 8,
-            wave: 0,
-            muster: 5,
-            gathered: 3,
-            stronghold: 0,
-        };
-        let mut opponent = swarm(OPPONENT, OPPONENT_HOME, IVec2::new(24, 21));
-        let objective = opponent.objective.as_mut().unwrap();
-        objective.muster = IVec2::new(24, 22);
-        objective.contested = true;
-        opponent.defenders = DefenderRoles {
-            garrison: 4,
-            wave: 13,
-            muster: 11,
-            gathered: 7,
-            stronghold: 0,
-        };
-        opponent.wave_ready = 9;
-        let swarms = [player, opponent];
-        let tuning = Tuning::default();
-        let observation = Observation {
-            tick: 0,
-            grid: &grid,
-            reachability: &reachability,
-            terrain: &[],
-            swarms: &swarms,
-            bots: &[],
-            structures: &[],
-            deposits: &[],
-            held: &[],
-            tuning: &tuning,
-        };
-        for own in swarms {
-            let mut encoder = Encoder::new(own.id, &observation).unwrap();
-            let board = encoder.board();
-            let input = encoder.encode(own.id, &observation);
-            let objective = own.objective.unwrap();
-            assert_eq!(
-                shown(&input, "OwnMuster"),
-                indices(board, [objective.muster])
-            );
-            let count = |value: u32| log(value as f32, 200.0);
-            let roles = own.defenders;
-            assert_eq!(scalar(&input, "OwnGathered"), count(roles.gathered));
-            assert_eq!(scalar(&input, "OwnWaveReady"), count(own.wave_ready));
-            assert_eq!(scalar(&input, "OwnWave"), count(roles.wave));
-            assert_eq!(
-                scalar(&input, "OwnContested"),
-                share(f32::from(objective.contested))
-            );
-        }
     }
 }

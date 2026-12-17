@@ -138,7 +138,7 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     app.world_mut().entity_mut(intruder).insert((
         SwarmMember::new(opponent_id),
         top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
-            muster: IVec2::ZERO,
+            stronghold: IVec2::ZERO,
             returning_to: None,
         },
     ));

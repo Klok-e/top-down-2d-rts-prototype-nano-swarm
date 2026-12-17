@@ -1,0 +1,372 @@
+//! Attacks: a Stronghold's called Defenders walk into a cell another swarm
+//! holds.
+//!
+//! An Attack is ordered from a Stronghold at a cell another swarm holds,
+//! however deep. The Stronghold's called Defenders standing in its cell at the
+//! next tick set out as the Attack's Wave, and its ordinary posts stay;
+//! Defenders arriving later wait in the Stronghold until a second order from it
+//! sends them to join. A Stronghold has one Attack at a time, and a swarm as
+//! many Attacks as Strongholds.
+//!
+//! A member of a Wave stays out, for every rule, until it has arrived back in
+//! the Stronghold it set out from, or on live ground if that Stronghold is gone.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bevy::{math::FloatOrd, prelude::*};
+
+use super::strongholds::{Strongholds, is_standing_in};
+use crate::{
+    ai::get_world_from_zone,
+    nanobot::{
+        DefenderRout, Health, HeldGround, Nanobot, NanobotType, StrongholdMember, SwarmId,
+        SwarmMember, world_to_cell,
+    },
+};
+
+/// A Defender out in a Wave: the Stronghold whose Attack it set out in and,
+/// once the Attack has ended, the cell it is returning to.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaveMember {
+    pub stronghold: IVec2,
+    pub returning_to: Option<IVec2>,
+}
+
+/// Why an order to attack was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackRefusal {
+    /// The cell is not a Stronghold of the swarm.
+    NotAStronghold,
+    /// No other swarm holds the target.
+    TargetNotHostile,
+    /// No called Defender stands in the Stronghold.
+    NobodyStanding,
+    /// The Stronghold's Attack is at another cell: it has one Attack at a time.
+    AttackUnderWay,
+    /// The swarm has no Attack at the cell.
+    NoAttack,
+}
+
+impl AttackRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotAStronghold => "not_a_stronghold",
+            Self::TargetNotHostile => "target_not_hostile",
+            Self::NobodyStanding => "nobody_standing",
+            Self::AttackUnderWay => "attack_under_way",
+            Self::NoAttack => "no_attack",
+        }
+    }
+
+    /// What a player is told.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotAStronghold => "That cell is not a Stronghold",
+            Self::TargetNotHostile => "Attack a cell another swarm holds",
+            Self::NobodyStanding => "No Defender stands in the Stronghold yet",
+            Self::AttackUnderWay => "This Stronghold is attacking elsewhere: cancel that first",
+            Self::NoAttack => "No Attack is out at that cell",
+        }
+    }
+}
+
+/// An Attack that is out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attack {
+    /// The cell another swarm holds that it attacks.
+    pub target: IVec2,
+    /// Defenders that have set out in its Wave, those that joined later too.
+    pub set_out: u32,
+    /// Living members of the Wave that have not been sent back.
+    pub alive: u32,
+    /// An order whose Defenders set out at the next fixed tick.
+    ordered: bool,
+}
+
+/// How many Attacks a swarm has ordered, cancelled, won (the target held) and
+/// lost (all members dead).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AttackCounts {
+    pub ordered: u32,
+    pub cancelled: u32,
+    pub won: u32,
+    pub lost: u32,
+}
+
+type Key = (SwarmId, (i32, i32));
+
+fn key(swarm: SwarmId, stronghold: IVec2) -> Key {
+    (swarm, (stronghold.y, stronghold.x))
+}
+
+fn cell_of(key: (i32, i32)) -> IVec2 {
+    IVec2::new(key.1, key.0)
+}
+
+/// Each swarm's Attacks, by Stronghold, and its Attack counts.
+#[derive(Resource, Debug, Default)]
+pub struct Attacks {
+    by_stronghold: BTreeMap<Key, Attack>,
+    counts: HashMap<SwarmId, AttackCounts>,
+}
+
+impl Attacks {
+    /// An Attack out from `swarm`'s Stronghold in `from`, with its counts, for
+    /// tests of what reads Attacks.
+    #[cfg(test)]
+    pub(crate) fn with_attack(
+        swarm: SwarmId,
+        from: IVec2,
+        target: IVec2,
+        set_out: u32,
+        alive: u32,
+    ) -> Self {
+        Self {
+            by_stronghold: BTreeMap::from([(
+                key(swarm, from),
+                Attack {
+                    target,
+                    set_out,
+                    alive,
+                    ordered: false,
+                },
+            )]),
+            counts: HashMap::new(),
+        }
+    }
+
+    /// The Attack out from `swarm`'s Stronghold in `stronghold`.
+    pub fn get(&self, swarm: SwarmId, stronghold: IVec2) -> Option<Attack> {
+        self.by_stronghold.get(&key(swarm, stronghold)).copied()
+    }
+
+    /// The cell `swarm`'s Attack from `stronghold` is at, while it is out.
+    pub fn target_of(&self, swarm: SwarmId, stronghold: IVec2) -> Option<IVec2> {
+        self.get(swarm, stronghold).map(|attack| attack.target)
+    }
+
+    /// `swarm`'s Attacks by Stronghold, row then column.
+    pub fn of(&self, swarm: SwarmId) -> impl Iterator<Item = (IVec2, Attack)> + '_ {
+        self.by_stronghold
+            .range(key(swarm, IVec2::splat(i32::MIN))..=key(swarm, IVec2::splat(i32::MAX)))
+            .map(|(&(_, stronghold), &attack)| (cell_of(stronghold), attack))
+    }
+
+    /// Every swarm's Attacks, by swarm, then Stronghold.
+    pub fn iter(&self) -> impl Iterator<Item = (SwarmId, IVec2, Attack)> + '_ {
+        self.by_stronghold
+            .iter()
+            .map(|(&(swarm, stronghold), &attack)| (swarm, cell_of(stronghold), attack))
+    }
+
+    pub fn counts(&self, swarm: SwarmId) -> AttackCounts {
+        self.counts.get(&swarm).copied().unwrap_or_default()
+    }
+
+    /// Order an Attack from `swarm`'s Stronghold `from` at `target`, a cell
+    /// another swarm holds: the write path of the player's menu, agent control
+    /// and the scripted plans. The called Defenders standing in the Stronghold
+    /// set out at the next fixed tick; from a Stronghold whose Attack is under
+    /// way, the ones standing there then join it.
+    pub fn order(
+        &mut self,
+        strongholds: &Strongholds,
+        ground: &HeldGround,
+        swarm: SwarmId,
+        from: IVec2,
+        target: IVec2,
+    ) -> Result<(), AttackRefusal> {
+        let Some(stronghold) = strongholds.get(swarm, from) else {
+            return Err(AttackRefusal::NotAStronghold);
+        };
+        if !ground.holder(target).is_some_and(|holder| holder != swarm) {
+            return Err(AttackRefusal::TargetNotHostile);
+        }
+        if let Some(attack) = self.by_stronghold.get(&key(swarm, from))
+            && attack.target != target
+        {
+            return Err(AttackRefusal::AttackUnderWay);
+        }
+        if stronghold.standing == 0 {
+            return Err(AttackRefusal::NobodyStanding);
+        }
+        self.by_stronghold
+            .entry(key(swarm, from))
+            .and_modify(|attack| attack.ordered = true)
+            .or_insert(Attack {
+                target,
+                set_out: 0,
+                alive: 0,
+                ordered: true,
+            });
+        Ok(())
+    }
+}
+
+/// A living Defender out in a Wave.
+#[derive(Clone, Copy)]
+struct OutDefender {
+    entity: Entity,
+    position: Vec2,
+    member: WaveMember,
+}
+
+/// Where a member whose Attack has ended returns: the Stronghold it set out
+/// from while its swarm still has it, otherwise the nearest cell of live
+/// ground, or nowhere without live ground.
+fn return_cell(
+    ground: &HeldGround,
+    strongholds: &Strongholds,
+    swarm: SwarmId,
+    stronghold: IVec2,
+    position: Vec2,
+) -> Option<IVec2> {
+    if strongholds.get(swarm, stronghold).is_some() && ground.is_held_by(stronghold, swarm) {
+        return Some(stronghold);
+    }
+    ground
+        .held_cells(swarm)
+        .into_iter()
+        .filter(|&(_, cut_off)| !cut_off)
+        .map(|(cell, _)| cell)
+        .min_by_key(|&cell| {
+            (
+                FloatOrd(get_world_from_zone(cell).distance_squared(position)),
+                cell.y,
+                cell.x,
+            )
+        })
+}
+
+/// Set out the Defenders of ordered Attacks, count each Attack's living
+/// members, and bring members home once their Attack has ended.
+#[allow(clippy::type_complexity)]
+pub(super) fn attack_system(
+    mut commands: Commands,
+    ground: Option<Res<HeldGround>>,
+    strongholds: Res<Strongholds>,
+    mut attacks: ResMut<Attacks>,
+    defenders: Query<
+        (
+            Entity,
+            &Transform,
+            &NanobotType,
+            &SwarmMember,
+            Option<&Health>,
+            Option<&WaveMember>,
+            Option<&StrongholdMember>,
+            Has<DefenderRout>,
+        ),
+        With<Nanobot>,
+    >,
+) {
+    let empty_ground = HeldGround::default();
+    let ground = ground.as_deref().unwrap_or(&empty_ground);
+    let attacks = &mut *attacks;
+
+    // Called Defenders standing in their Stronghold, and the Wave's members.
+    let mut standing = HashMap::<Key, Vec<Entity>>::new();
+    let mut out = BTreeMap::<SwarmId, Vec<OutDefender>>::new();
+    for (entity, transform, kind, member, health, wave_member, called, routing) in &defenders {
+        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
+            continue;
+        }
+        let position = transform.translation.truncate();
+        if let Some(&wave_member) = wave_member {
+            out.entry(member.0).or_default().push(OutDefender {
+                entity,
+                position,
+                member: wave_member,
+            });
+        } else if let Some(called) = called
+            && !routing
+            && is_standing_in(position, called.cell)
+        {
+            standing
+                .entry(key(member.0, called.cell))
+                .or_default()
+                .push(entity);
+        }
+    }
+
+    // Ordered Attacks: the called Defenders standing in the Stronghold now set
+    // out, the others stay.
+    for (&attack_key, attack) in &mut attacks.by_stronghold {
+        if !std::mem::take(&mut attack.ordered) {
+            continue;
+        }
+        let (swarm, stronghold) = (attack_key.0, cell_of(attack_key.1));
+        let setting_out = standing.remove(&attack_key).unwrap_or_default();
+        let first = attack.set_out == 0;
+        attack.set_out += setting_out.len() as u32;
+        if first && !setting_out.is_empty() {
+            attacks.counts.entry(swarm).or_default().ordered += 1;
+        }
+        let member = WaveMember {
+            stronghold,
+            returning_to: None,
+        };
+        for entity in setting_out {
+            commands
+                .entity(entity)
+                .remove::<StrongholdMember>()
+                .insert(member);
+            // Counted as out from now on.
+            out.entry(swarm).or_default().push(OutDefender {
+                entity,
+                position: Vec2::ZERO,
+                member,
+            });
+        }
+    }
+    // An order that set nobody out ordered nothing.
+    attacks.by_stronghold.retain(|_, attack| attack.set_out > 0);
+
+    for attack in attacks.by_stronghold.values_mut() {
+        attack.alive = 0;
+    }
+    for (&swarm, members) in &out {
+        for out in members {
+            let Some(returning_to) = out.member.returning_to else {
+                if let Some(attack) = attacks
+                    .by_stronghold
+                    .get_mut(&key(swarm, out.member.stronghold))
+                {
+                    attack.alive += 1;
+                }
+                continue;
+            };
+            // Its Attack has ended: it returns to the Stronghold it set out
+            // from, or to the nearest live ground when that is gone.
+            let Some(cell) = return_cell(
+                ground,
+                &strongholds,
+                swarm,
+                out.member.stronghold,
+                out.position,
+            ) else {
+                commands.entity(out.entity).remove::<WaveMember>();
+                continue;
+            };
+            let to_stronghold = cell == out.member.stronghold;
+            let arrived = if to_stronghold {
+                is_standing_in(out.position, cell)
+            } else {
+                world_to_cell(out.position) == cell
+            };
+            if arrived {
+                commands.entity(out.entity).remove::<WaveMember>();
+                if to_stronghold {
+                    commands
+                        .entity(out.entity)
+                        .insert(StrongholdMember { cell });
+                }
+            } else if returning_to != cell {
+                commands.entity(out.entity).insert(WaveMember {
+                    returning_to: Some(cell),
+                    ..out.member
+                });
+            }
+        }
+    }
+}

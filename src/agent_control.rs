@@ -32,9 +32,9 @@ use crate::{
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
         DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells, HaulQuotas,
-        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, Objectives, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState,
-        SwarmId, SwarmMember, Waves, claimed_cells, pending_cells, reported_wave_ready,
+        Health, HeldGround, MatchOutcome, Nanobot, NanobotType, OpponentSwarm, OwnerSwarm,
+        PopulationDemand, ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId,
+        SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
@@ -1218,12 +1218,11 @@ fn collect_agent_state(
     };
     let held_ground = world.get_resource::<HeldGround>();
     let defender_targets = world.get_resource::<DefenderTargets>();
-    let objectives = world.get_resource::<Objectives>();
     let growing_cells = world.get_resource::<GrowingCells>();
     let automatic = world.get_resource::<crate::nanobot::AutomaticClaims>();
-    let waves = world.get_resource::<Waves>();
+    let strongholds = world.get_resource::<crate::nanobot::Strongholds>();
+    let attacks = world.get_resource::<crate::nanobot::Attacks>();
     let grid = world.get_resource::<ClaimGrid>();
-    let tuning = world.get_resource::<crate::tuning::Tuning>();
     let ground = |id| {
         let cells = held_ground.map_or_else(Vec::new, |ground| ground.held_cells(id));
         let held = |cut_off_only: bool| {
@@ -1243,18 +1242,13 @@ fn collect_agent_state(
         let pending = grid
             .zip(held_ground)
             .map_or_else(Vec::new, |(grid, ground)| pending_cells(grid, ground, id));
-        let objective = objectives.and_then(|objectives| objectives.get(id));
         let mut roles = DefenderRoles::default();
         for (_, standing) in defenders.iter().filter(|(swarm, _)| *swarm == id) {
-            roles.count(objective, *standing);
+            roles.count(*standing);
         }
-        let counts = waves.map(|waves| waves.counts(id)).unwrap_or_default();
-        let wave_ready = tuning.map_or(0, |tuning| {
-            let called = world
-                .get_resource::<crate::nanobot::MusterCalls>()
-                .map_or(0, |calls| calls.get(id));
-            reported_wave_ready(objective, called, tuning)
-        });
+        let counts = attacks
+            .map(|attacks| attacks.counts(id))
+            .unwrap_or_default();
         serde_json::json!({
             "held_cells": held(false),
             "cut_off_cells": held(true),
@@ -1264,24 +1258,42 @@ fn collect_agent_state(
             "growing_cells": coordinates(
                 growing_cells.map_or_else(Vec::new, |growing| growing.get(id).to_vec())
             ),
-            "objective": objective.map(|objective| {
-                serde_json::json!({
-                    "cell": [objective.cell.x, objective.cell.y],
-                    "contested": objective.contested,
-                })
+            "strongholds": strongholds.map_or_else(Vec::new, |strongholds| {
+                strongholds
+                    .of(id)
+                    .map(|(cell, stronghold)| {
+                        serde_json::json!({
+                            "cell": [cell.x, cell.y],
+                            "share": stronghold.share,
+                            "called": stronghold.called,
+                            "standing": stronghold.standing,
+                        })
+                    })
+                    .collect()
             }),
-            "muster_cell": objective.map(|objective| [objective.muster.x, objective.muster.y]),
+            "attacks": attacks.map_or_else(Vec::new, |attacks| {
+                attacks
+                    .of(id)
+                    .map(|(from, attack)| {
+                        serde_json::json!({
+                            "from": [from.x, from.y],
+                            "target": [attack.target.x, attack.target.y],
+                            "alive": attack.alive,
+                            "set_out": attack.set_out,
+                        })
+                    })
+                    .collect()
+            }),
             "defenders": {
                 "garrison": roles.garrison,
-                "muster": roles.muster,
-                "gathered": roles.gathered,
+                "stronghold": roles.stronghold,
                 "wave": roles.wave,
-                "wave_ready": wave_ready,
             },
-            "waves": {
-                "set_out": counts.set_out,
-                "broken": counts.broken,
-                "completed": counts.completed,
+            "attack_counts": {
+                "ordered": counts.ordered,
+                "cancelled": counts.cancelled,
+                "won": counts.won,
+                "lost": counts.lost,
             },
         })
     };

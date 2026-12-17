@@ -49,7 +49,7 @@ pub use automatic_claims::{AutomaticClaims, choose_claims};
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
-pub use claims::{GrowingCells, Objective, Objectives, claimed_cells, pending_cells};
+pub use claims::{GrowingCells, claimed_cells, pending_cells};
 pub use combat::*;
 pub(crate) use combat_identity::combat_key;
 pub use combat_identity::{CombatIdentity, CombatIdentityPlugin};
@@ -224,7 +224,6 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<HaulQuotas>(world);
     reset_resource::<ProductionPressure>(world);
     reset_resource::<HeldGround>(world);
-    reset_resource::<Objectives>(world);
     reset_resource::<GrowingCells>(world);
     reset_resource::<AutomaticClaims>(world);
     reset_resource::<DefenderTargets>(world);

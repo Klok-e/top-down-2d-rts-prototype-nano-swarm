@@ -200,7 +200,7 @@ pub fn spawn_scene(world: &mut World, scene: Scene, variant: Variant) {
             ));
             if swarm == SwarmId::PLAYER {
                 defender.insert(WaveMember {
-                    muster: world_to_cell(center),
+                    stronghold: world_to_cell(center),
                     returning_to: None,
                 });
             }

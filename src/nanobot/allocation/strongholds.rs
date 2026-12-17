@@ -52,7 +52,8 @@ pub struct StrongholdMember {
 pub struct Stronghold {
     /// Percent of the swarm's living Defenders it calls.
     pub share: u32,
-    /// Living Defenders it has called, those out in its Wave included.
+    /// Living Defenders it has called, those out in its Wave included, which
+    /// count toward its share while they are out.
     pub called: u32,
     /// Called Defenders standing in its cell, not in a Rout.
     pub standing: u32,
@@ -182,6 +183,22 @@ impl Strongholds {
         removed.map(|_| ()).ok_or(StrongholdRefusal::NotAStronghold)
     }
 
+    /// Set what `swarm`'s Stronghold in `cell` has called and has standing, as
+    /// the system that counts them would, for tests of what reads them.
+    #[cfg(test)]
+    pub(crate) fn with_counts(
+        mut self,
+        swarm: SwarmId,
+        cell: IVec2,
+        called: u32,
+        standing: u32,
+    ) -> Self {
+        let stronghold = self.counts_mut(swarm, cell).unwrap();
+        stronghold.called = called;
+        stronghold.standing = standing;
+        self
+    }
+
     fn counts_mut(&mut self, swarm: SwarmId, cell: IVec2) -> Option<&mut Stronghold> {
         self.by_swarm.get_mut(&swarm)?.get_mut(&key(cell))
     }
@@ -201,11 +218,14 @@ pub(super) fn strongholds_system(
             &Transform,
             &NanobotType,
             &SwarmMember,
-            &StrongholdMember,
+            (Option<&StrongholdMember>, Option<&super::WaveMember>),
             Option<&Health>,
             Has<DefenderRout>,
         ),
-        With<Nanobot>,
+        (
+            With<Nanobot>,
+            Or<(With<StrongholdMember>, With<super::WaveMember>)>,
+        ),
     >,
 ) {
     if let Some(ground) = ground.as_deref() {
@@ -224,12 +244,21 @@ pub(super) fn strongholds_system(
             stronghold.standing = 0;
         }
     }
-    for (entity, transform, kind, swarm, member, health, routing) in &members {
+    for (entity, transform, kind, swarm, (called, out), health, routing) in &members {
+        let living =
+            *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0);
+        if let Some(out) = out {
+            if living && let Some(stronghold) = strongholds.counts_mut(swarm.0, out.stronghold) {
+                stronghold.called += 1;
+            }
+            continue;
+        }
+        let Some(member) = called else { continue };
         let Some(stronghold) = strongholds.counts_mut(swarm.0, member.cell) else {
             commands.entity(entity).remove::<StrongholdMember>();
             continue;
         };
-        if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
+        if !living {
             continue;
         }
         stronghold.called += 1;
