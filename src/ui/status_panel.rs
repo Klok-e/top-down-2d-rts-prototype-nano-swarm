@@ -6,11 +6,11 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 use crate::{
     claim::ClaimGrid,
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, Filament, Health, HeldGround, MatchOutcome,
-        MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType, Objectives, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact, SupportCondition,
-        Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember, Waves, enemy_held_claims,
-        reported_wave_ready, swarm_presentation_color,
+        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, Health,
+        HeldGround, MatchOutcome, MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType,
+        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
+        ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
+        WaveMember, Waves, enemy_held_claims, reported_wave_ready, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -22,6 +22,9 @@ use super::ui_setup::FontsResource;
 
 const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
 const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
+/// Shown beside the player's Defenders: the keys that lower and raise the
+/// Defender Target.
+const DEFENDER_TARGET_KEYS: &str = "   [-] [=]";
 
 #[derive(Debug, Component)]
 pub(super) enum StatusPanelText {
@@ -49,6 +52,8 @@ struct SwarmHudState {
     worker_demand: u32,
     hauler_demand: u32,
     defender_demand: u32,
+    /// The swarm's Defender Target.
+    defender_target: u32,
     roles: DefenderRoles,
     /// Defenders the claims on enemy-held cells call to the Muster, and the
     /// share of the army that is.
@@ -105,7 +110,7 @@ fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> Stri
         state.worker_demand,
         state.haulers,
         state.hauler_demand,
-        format_defenders(state),
+        format_defenders(state, true),
         format_production(state),
     )
 }
@@ -117,26 +122,30 @@ fn format_spectator_details(state: SwarmHudState) -> String {
         state.worker_demand,
         state.haulers,
         state.hauler_demand,
-        format_defenders(state),
+        format_defenders(state, false),
         state.minerals,
         state.facilities,
     )
 }
 
-/// Defenders against demand, the Defenders on posts, the
+/// Living Defenders against the Defender Target, with the keys that change
+/// it beside the player's own, the Defenders on posts, the
 /// Muster against what the claims call and the share of the army that is, and
 /// while the Objective is contested, the gathered Muster against the count
 /// that sets the Wave out and what it lacks.
-fn format_defenders(state: SwarmHudState) -> String {
-    let mut text = format!(
-        "Defenders: {} / {}\n  Garrisons: {}\n  Muster: {} / {} ({:.0}%)",
-        state.defenders,
-        state.defender_demand,
+fn format_defenders(state: SwarmHudState, keys: bool) -> String {
+    let living = state.roles.garrison + state.roles.muster + state.roles.wave;
+    let mut text = format!("Defenders {living} / {}", state.defender_target);
+    if keys {
+        text.push_str(DEFENDER_TARGET_KEYS);
+    }
+    text.push_str(&format!(
+        "\n  Garrisons: {}\n  Muster: {} / {} ({:.0}%)",
         state.roles.garrison,
         state.roles.muster,
         state.muster_called,
         state.muster_share * 100.0,
-    );
+    ));
     if state.wave_out {
         text.push_str(&format!("\n  Wave: out, {} alive", state.roles.wave));
     }
@@ -303,9 +312,10 @@ pub(super) fn update_status_panel_system(
         Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
         Query<&OwnerSwarm, With<Filament>>,
     ),
-    (ledger, population_demand, territory, outcome, generation): (
+    (ledger, population_demand, targets, territory, outcome, generation): (
         Res<ResourceLedger>,
         Option<Res<PopulationDemand>>,
+        Option<Res<DefenderTargets>>,
         Option<Res<TerritorySnapshot>>,
         Option<Res<MatchOutcome>>,
         Option<Res<SessionGeneration>>,
@@ -372,6 +382,10 @@ pub(super) fn update_status_panel_system(
             worker_demand: demand(NanobotType::Worker),
             hauler_demand: demand(NanobotType::Hauler),
             defender_demand: demand(NanobotType::Defender),
+            defender_target: targets
+                .as_deref()
+                .and_then(|targets| targets.get(id))
+                .unwrap_or(tuning.combat.defender_target_start),
             contested: objective.is_some_and(|objective| objective.contested),
             wave_out: waves
                 .as_deref()
@@ -763,7 +777,9 @@ mod tests {
     fn the_panel_shows_the_garrisons_the_muster_and_the_share_the_claims_call() {
         let text = panel_with_objective(false, false);
         assert!(
-            text.contains("\nDefenders: 3 / 0\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n\n"),
+            text.contains(
+                "\nDefenders 3 / 16   [-] [=]\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n\n"
+            ),
             "one claim on an enemy-held cell calls a tenth of the army: {text}"
         );
         assert!(
@@ -786,7 +802,7 @@ mod tests {
         let text = panel_with_objective(true, true);
         assert!(
             text.contains(
-                "\nDefenders: 5 / 0\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
+                "\nDefenders 5 / 16   [-] [=]\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
             ),
             "{text}"
         );

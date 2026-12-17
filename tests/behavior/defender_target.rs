@@ -1,13 +1,18 @@
 //! The Defender Target: Defender demand is the swarm's target, or its active
 //! Threat count if that is greater, whatever ground the swarm holds.
 
-use bevy::prelude::*;
+use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
+    Presentation, build_app_with_presentation,
     claim::ClaimGrid,
     nanobot::{
         DefenderTargets, HeldGroundPlugin, NanobotType, PopulationDemand, SwarmId, SwarmMember,
     },
+    scenario_selection::{Scenario, ScenarioSelection},
+    session::SessionRules,
+    session_lifecycle::StartScenario,
     tuning::Tuning,
+    ui::{NanoswarmUiSetupPlugin, tuning_panel::TuningEditor},
 };
 
 #[path = "../common/mod.rs"]
@@ -141,4 +146,149 @@ fn a_swarm_gets_the_starting_target_when_it_appears_and_a_later_change_does_not_
         Some(30),
         "a swarm that appears later starts at the new value"
     );
+}
+
+/// An app with the game's keyboard handling and a player swarm.
+fn keyboard_app() -> App {
+    let mut app = common::sim_app_with_population_demand();
+    app.add_plugins((
+        bevy::app::TaskPoolPlugin::default(),
+        bevy::asset::AssetPlugin::default(),
+        bevy::diagnostic::FrameCountPlugin,
+    ))
+    .init_asset::<Font>()
+    .init_asset_loader::<bevy::text::FontLoader>()
+    .init_resource::<ButtonInput<KeyCode>>()
+    .add_plugins(NanoswarmUiSetupPlugin);
+    common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    app.update();
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(16));
+    app
+}
+
+/// Press `keys` together for one frame.
+fn press(app: &mut App, keys: &[KeyCode]) {
+    {
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &key in keys {
+            input.press(key);
+        }
+    }
+    app.update();
+    let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    for &key in keys {
+        input.release(key);
+    }
+    input.clear();
+}
+
+#[test]
+fn equals_and_minus_change_the_players_target_by_ten_and_with_shift_by_fifty() {
+    let mut app = keyboard_app();
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(26));
+    press(&mut app, &[KeyCode::Equal, KeyCode::ShiftLeft]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(76));
+    press(&mut app, &[KeyCode::Minus]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(66));
+    press(&mut app, &[KeyCode::Minus, KeyCode::ShiftRight]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(16));
+    press(&mut app, &[KeyCode::NumpadAdd]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(26));
+    press(&mut app, &[KeyCode::NumpadSubtract]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(16));
+}
+
+#[test]
+fn the_target_never_goes_below_zero() {
+    let mut app = keyboard_app();
+    press(&mut app, &[KeyCode::Minus]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(6));
+    press(&mut app, &[KeyCode::Minus]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(0));
+    press(&mut app, &[KeyCode::Minus, KeyCode::ShiftLeft]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(0));
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(10));
+}
+
+#[test]
+fn the_keys_change_only_the_players_target() {
+    let mut app = keyboard_app();
+    app.world_mut().spawn((
+        top_down_2d_rts_prototype_nano_swarm::nanobot::Swarm {},
+        OPPONENT,
+    ));
+    app.update();
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(26));
+    assert_eq!(target(&app, OPPONENT), Some(16));
+}
+
+#[test]
+fn the_keys_do_nothing_while_a_tuning_field_has_the_keyboard_or_with_no_player() {
+    let mut app = keyboard_app();
+    {
+        let mut editor = app.world_mut().resource_mut::<TuningEditor>();
+        editor.open = true;
+        editor.focused = Some("rout_radius");
+    }
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(16), "a field has focus");
+    {
+        let mut editor = app.world_mut().resource_mut::<TuningEditor>();
+        editor.focused = None;
+    }
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(
+        target(&app, SwarmId::PLAYER),
+        Some(26),
+        "the panel alone does not"
+    );
+
+    app.world_mut().resource_mut::<SessionRules>().player_swarm = None;
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(
+        target(&app, SwarmId::PLAYER),
+        Some(26),
+        "a spectator has no army"
+    );
+}
+
+#[test]
+fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
+    let mut app = build_app_with_presentation(Presentation::SimulationOnly);
+    let mut selection = ScenarioSelection::default();
+    selection.current = Scenario::Standard;
+    app.insert_resource(selection)
+        .insert_resource(Tuning::default())
+        .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    app.finish();
+    app.cleanup();
+    for _ in 0..3 {
+        app.update();
+    }
+    for swarm in [SwarmId::PLAYER, SwarmId(1)] {
+        assert!(target(&app, swarm).is_some(), "{swarm:?} has a target");
+    }
+    app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 99);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 25;
+    assert_eq!(
+        target(&app, SwarmId::PLAYER),
+        Some(99),
+        "the running match keeps its target"
+    );
+
+    app.world_mut()
+        .write_message(StartScenario(Scenario::Standard));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(25));
+    assert_eq!(target(&app, SwarmId(1)), Some(25));
 }

@@ -168,6 +168,36 @@ pub fn hud_defender_production(ctx: &mut TestContext) -> TestFlow {
     TestFlow::Continue
 }
 
+/// The player raises the Defender Target with `=`: the panel's Defenders
+/// line shows the living Defenders against the new target and the two keys.
+pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
+    use bevy::input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    };
+
+    match ctx.frame {
+        1 => {
+            assert!(hud_shows_text(ctx.world, "Defenders 3 / 16   [-] [=]"));
+            ctx.world.write_message(KeyboardInput {
+                key_code: KeyCode::Equal,
+                logical_key: Key::Character("=".into()),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        4 => {
+            assert!(hud_shows_text(ctx.world, "Defenders 3 / 26   [-] [=]"));
+            return TestFlow::Screenshot("hud_defender_target".into());
+        }
+        5 => return TestFlow::Exit,
+        _ => {}
+    }
+    TestFlow::Continue
+}
+
 fn visible_combat_alert(world: &mut World) -> Option<BackgroundColor> {
     world
         .query::<(&Name, &Node, &BackgroundColor)>()

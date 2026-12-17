@@ -103,7 +103,7 @@ fn shown_panels(app: &mut App) -> Vec<String> {
             }
             shown
         })
-        .filter(|shown| shown.contains("Defenders: "))
+        .filter(|shown| shown.contains("\nDefenders "))
         .collect()
 }
 
