@@ -80,6 +80,10 @@ pub struct ClaimGrid {
     revision: u64,
     /// The revision that made each current claim, which orders claims.
     claims: HashMap<(SwarmId, IVec2), u64>,
+    /// Cells whose claim a swarm's controller released: refused to that
+    /// swarm's Automatic Claims until the controller claims them again or
+    /// another swarm comes to hold them.
+    refused: HashSet<(SwarmId, IVec2)>,
     cells: Vec<ClaimCell>,
     /// Claimed cells in deterministic `(y, x)` order. Simulation systems use
     /// this sparse index instead of scanning the million-cell map every tick.
@@ -99,6 +103,7 @@ impl ClaimGrid {
             height: height.max(0),
             revision: 0,
             claims: HashMap::new(),
+            refused: HashSet::new(),
             cells: vec![ClaimCell::default(); size],
             active_cells: Vec::new(),
             render_dirty: HashSet::new(),
@@ -176,6 +181,7 @@ impl ClaimGrid {
             self.mark_dirty(point);
             self.claims.insert((swarm, point), self.revision);
         }
+        self.refused.remove(&(swarm, point));
         true
     }
 
@@ -192,8 +198,32 @@ impl ClaimGrid {
             }
             self.mark_dirty(point);
             self.claims.remove(&(swarm, point));
+            self.refused.insert((swarm, point));
         }
         true
+    }
+
+    /// Whether `swarm`'s controller released its claim on `point` and has not
+    /// claimed it since, so the swarm's Automatic Claims leave it alone.
+    pub fn is_refused(&self, point: IVec2, swarm: SwarmId) -> bool {
+        self.refused.contains(&(swarm, point))
+    }
+
+    /// The cells refused to `swarm`'s Automatic Claims, by row then column.
+    pub fn refused_to(&self, swarm: SwarmId) -> Vec<IVec2> {
+        let mut cells = self
+            .refused
+            .iter()
+            .filter(|(owner, _)| *owner == swarm)
+            .map(|&(_, cell)| cell)
+            .collect::<Vec<_>>();
+        cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+        cells
+    }
+
+    /// Lift the refusal of `point` to `swarm`'s Automatic Claims.
+    pub fn lift_refusal(&mut self, point: IVec2, swarm: SwarmId) {
+        self.refused.remove(&(swarm, point));
     }
 
     /// Number of changed cells awaiting the render mirror.
@@ -318,6 +348,22 @@ mod tests {
         grid.release(first, A);
         grid.claim(first, A);
         assert!(grid.claim_order(A, first) > grid.claim_order(A, second));
+    }
+
+    #[test]
+    fn a_released_claim_is_refused_until_it_is_claimed_again() {
+        let mut grid = ClaimGrid::new(4, 4);
+        let cell = IVec2::new(1, 1);
+        grid.release(cell, A);
+        assert!(!grid.is_refused(cell, A), "nothing was released");
+        grid.claim(cell, A);
+        grid.claim(cell, B);
+        grid.release(cell, A);
+        assert!(grid.is_refused(cell, A));
+        assert!(!grid.is_refused(cell, B), "refusals are per swarm");
+        assert_eq!(grid.refused_to(A), vec![cell]);
+        grid.claim(cell, A);
+        assert!(!grid.is_refused(cell, A));
     }
 
     #[test]
