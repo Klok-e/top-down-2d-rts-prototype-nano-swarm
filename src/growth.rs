@@ -12,6 +12,7 @@ pub use field::{
 
 use bevy::{
     asset::Asset,
+    color::{LinearRgba, Oklcha},
     ecs::system::SystemParam,
     prelude::*,
     reflect::TypePath,
@@ -275,9 +276,19 @@ struct GrowthLayer {
     material: Handle<GrowthMaterial>,
 }
 
-fn linear(color: Color) -> Vec4 {
-    let color = color.to_linear();
-    Vec4::new(color.red, color.green, color.blue, 1.0)
+/// Lightness and chroma, in Oklch, of the colour each swarm's ground is
+/// drawn in: the same for every swarm, so that no swarm's ground outweighs
+/// another's.
+const GROUND_LIGHTNESS: f32 = 0.75;
+const GROUND_CHROMA: f32 = 0.15;
+
+/// The colour `swarm`'s ground is drawn in: its swarm's hue at the shared
+/// lightness and chroma, in linear RGB.
+fn ground_tone(swarm: SwarmId) -> Vec4 {
+    let hue = Oklcha::from(swarm_presentation_color(swarm)).hue;
+    let color = LinearRgba::from(Oklcha::new(GROUND_LIGHTNESS, GROUND_CHROMA, hue, 1.0));
+    let clamp = |channel: f32| channel.clamp(0.0, 1.0);
+    Vec4::new(clamp(color.red), clamp(color.green), clamp(color.blue), 1.0)
 }
 
 fn rect_param(rect: GridRect) -> IVec4 {
@@ -295,8 +306,8 @@ fn spawn_growth_layer(
     let mut params = GrowthParams {
         cell_rect: rect_param(field.cell_rect),
         nav_rect: rect_param(field.nav_rect),
-        player: linear(swarm_presentation_color(SwarmId::PLAYER)),
-        other: linear(swarm_presentation_color(SwarmId(1))),
+        player: ground_tone(SwarmId::PLAYER),
+        other: ground_tone(SwarmId(1)),
         playable: crate::scenario::playable_area(),
         ..default()
     };

@@ -16,7 +16,10 @@ use bevy::{
 };
 
 use crate::{
-    GAMEPLAY_SPRITE_Z, nanobot::PresentedNanobot, navigation::STRUCTURE_SPRITE_SIZE, tuning::Tuning,
+    GAMEPLAY_SPRITE_Z,
+    nanobot::{PresentedNanobot, SwarmMember, swarm_presentation_color},
+    navigation::STRUCTURE_SPRITE_SIZE,
+    tuning::Tuning,
 };
 
 use super::{
@@ -83,8 +86,14 @@ struct EffectExtraction<'w, 's> {
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
     nanobots: Extract<'w, 's, Query<'static, 'static, &'static PresentedNanobot>>,
+    members:
+        Extract<'w, 's, Query<'static, 'static, (&'static PresentedNanobot, &'static SwarmMember)>>,
     cameras: CombatCameras<'w, 's>,
 }
+
+/// Screen pixels across the dot in its swarm's colour that marks each
+/// Nanobot from the far zoom, where its sprite is a speck.
+const FAR_DOT_PIXELS: f32 = 4.5;
 
 fn extract_effect_sprites(
     mut commands: Commands,
@@ -102,8 +111,10 @@ fn extract_effect_sprites(
         tuning,
         atlas_layouts,
         nanobots,
+        members,
         cameras,
     } = extraction;
+    let draw_far_dots = view.tier == CombatZoomTier::Far && !members.is_empty();
     let draw_casualties = view.tier == CombatZoomTier::Far && !effects.casualties.is_empty();
     let draw_arcs = draw_scaled_health_arc(&view) && indicators.iter().len() > 0;
     if bolts.is_empty()
@@ -115,6 +126,7 @@ fn extract_effect_sprites(
         && !draw_arcs
         && rings.iter().next().is_none()
         && filaments.iter().len() == 0
+        && !draw_far_dots
     {
         return;
     }
@@ -204,6 +216,19 @@ fn extract_effect_sprites(
             batch.sized(decal.position, size, 0.0, color, art);
         }
         batch.begin_layer(EFFECT_Z);
+
+        if draw_far_dots {
+            let size = Vec2::splat(FAR_DOT_PIXELS * view.world_per_pixel);
+            for (bot, member) in &members {
+                batch.sized(
+                    bot.sprite_translation().truncate(),
+                    size,
+                    0.0,
+                    swarm_presentation_color(member.0),
+                    Art::Disc,
+                );
+            }
+        }
 
         for bolt in bolts.iter() {
             if intensity == 0.0 || !view.contains_with_margin(bolt.position, 36.0) {

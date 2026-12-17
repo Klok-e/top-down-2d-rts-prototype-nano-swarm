@@ -1,8 +1,8 @@
 //! Offscreen evidence of how a long match looks, on real simulation state
 //! built directly rather than played out:
 //!
-//! - `long_match_ground`: two equal blocks of wired ground side by side, each
-//!   with its swarm's Nanobots on it, from far out; then the player claims all
+//! - `long_match_ground`: two equal blocks of wired ground side by side, from
+//!   far out, then with each swarm's Nanobots on it; then the player claims all
 //!   forty cells of the Opponent Swarm's block, with its Defenders standing in
 //!   them, and a lone pending cell of its own, at close and far zoom.
 //! - `claims_at_map_edge`: the player's start with claimed, held and pending
@@ -70,6 +70,9 @@ fn lay_blocks(world: &mut World) {
     clear_scene(world);
     layer(world, true).comb(PLAYER_BLOCK, 11);
     layer(world, false).comb(OPPONENT_BLOCK, 11);
+}
+
+fn populate_blocks(world: &mut World) {
     let workers = [
         NanobotType::Worker,
         NanobotType::Hauler,
@@ -113,6 +116,9 @@ fn ground_steps() -> Vec<Step> {
         Step::Act(assert_blocks_held),
         Step::Shot("swarms_far", centre, FAR),
         Step::Shot("swarms_whole_map", Vec2::splat(6400.0), WHOLE_MAP),
+        Step::Act(populate_blocks),
+        Step::Shot("nanobots_far", centre, FAR),
+        Step::Shot("nanobots_whole_map", Vec2::splat(6400.0), WHOLE_MAP),
         Step::Act(claim_enemy_block),
         Step::RunUntil(GROWN_AT + 0.5),
         Step::Shot("pending_close", border, CLOSE),
@@ -158,45 +164,91 @@ fn screen_rect(
     )
 }
 
-/// How far the pixels of `rect` lie, on average, from the colour `floor`.
-fn mean_lift(frame: &image::RgbaImage, rect: (u32, u32, u32, u32), floor: [f32; 3]) -> f32 {
+/// A pixel in Oklab: lightness, then the two colour axes.
+fn oklab(pixel: [u8; 4]) -> [f32; 3] {
+    let linear = |channel: u8| {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let [r, g, b] = [0, 1, 2].map(|index| linear(pixel[index]));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// How far the pixels of `rect` lie, on average, from the colour `floor`:
+/// in lightness, and in colour.
+fn mean_lift(frame: &image::RgbaImage, rect: (u32, u32, u32, u32), floor: [f32; 3]) -> (f32, f32) {
     let (x0, y0, x1, y1) = rect;
-    let mut total = 0.0;
-    let mut count = 0.0_f32;
+    let (mut lightness, mut colour, mut count) = (0.0, 0.0, 0.0_f32);
     for y in y0..y1 {
         for x in x0..x1 {
-            let pixel = frame.get_pixel(x, y).0;
-            total += (0..3)
-                .map(|channel| (f32::from(pixel[channel]) - floor[channel]).powi(2))
-                .sum::<f32>()
-                .sqrt();
+            let [l, a, b] = oklab(frame.get_pixel(x, y).0);
+            lightness += (l - floor[0]).abs();
+            colour += (a - floor[1]).hypot(b - floor[2]);
             count += 1.0;
         }
     }
-    total / count.max(1.0)
+    (lightness / count.max(1.0), colour / count.max(1.0))
 }
 
-/// At the far zoom the two swarms' ground stands out from the floor by about
-/// as much.
+/// At the far zoom and over the whole map the two swarms' equal ground
+/// stands out from the floor by about as much, in lightness and in colour.
 pub fn validate_long_match_ground(_last: &Path) -> Result<(), String> {
-    let frame = image::open(Path::new(SCREENSHOT_DIR).join("long_match_swarms_far.png"))
+    for (name, centre, zoom) in [
+        ("swarms_far", blocks_centre(), FAR),
+        ("swarms_whole_map", Vec2::splat(6400.0), WHOLE_MAP),
+    ] {
+        let frame = image::open(Path::new(SCREENSHOT_DIR).join(format!("long_match_{name}.png")))
+            .map_err(|error| error.to_string())?
+            .to_rgba8();
+        let size = frame.dimensions();
+        let floor = oklab(frame.get_pixel(size.0 / 2, size.1 - 4).0);
+        let [player, opponent] = [PLAYER_BLOCK, OPPONENT_BLOCK]
+            .map(|block| mean_lift(&frame, screen_rect(block, centre, zoom, size), floor));
+        for (aspect, player, opponent) in [
+            ("lightness", player.0, opponent.0),
+            ("colour", player.1, opponent.1),
+        ] {
+            let ratio = player / opponent;
+            if !(0.8..=1.25).contains(&ratio) {
+                return Err(format!(
+                    "{name}: the player's ground stands out in {aspect} by {player:.4} and the opponent's by {opponent:.4}"
+                ));
+            }
+        }
+    }
+    let frame = image::open(Path::new(SCREENSHOT_DIR).join("long_match_nanobots_whole_map.png"))
         .map_err(|error| error.to_string())?
         .to_rgba8();
     let size = frame.dimensions();
-    let floor_pixel = frame.get_pixel(size.0 / 2, size.1 - 4).0;
-    let floor = [0, 1, 2].map(|channel| f32::from(floor_pixel[channel]));
-    let [player, opponent] = [PLAYER_BLOCK, OPPONENT_BLOCK].map(|block| {
-        mean_lift(
-            &frame,
-            screen_rect(block, blocks_centre(), FAR, size),
-            floor,
-        )
-    });
-    let ratio = player / opponent;
-    if !(0.85..=1.0 / 0.85).contains(&ratio) {
-        return Err(format!(
-            "at the far zoom the player's ground stands out by {player:.1} and the opponent's by {opponent:.1}"
-        ));
+    for (block, colour) in [
+        (PLAYER_BLOCK, [88, 200, 248]),
+        (OPPONENT_BLOCK, [255, 110, 174]),
+    ] {
+        let (x0, y0, x1, y1) = screen_rect(block, Vec2::splat(6400.0), WHOLE_MAP, size);
+        let marked = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let pixel = frame.get_pixel(x, y).0;
+                (0..3).all(|channel| pixel[channel].abs_diff(colour[channel]) < 40)
+            })
+            .count();
+        // Two Nanobots stand in each of the block's forty cells.
+        if marked < 80 {
+            return Err(format!(
+                "over the whole map only {marked} pixels of a block show its Nanobots in their swarm's colour"
+            ));
+        }
     }
     Ok(())
 }
