@@ -12,6 +12,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     fly_camera::CameraZoom2d,
     nanobot::{Nanobot, NanobotVisual, SwarmId},
+    tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
@@ -33,6 +34,9 @@ const SPECTATOR_VIEW: f32 = 1.0;
 const PLAYER_HELD_VIEW: f32 = 2.0;
 const SPECTATOR_HELD_VIEW: f32 = 3.0;
 const STRIPS: f32 = 4.0;
+/// Where the strips are shown: well inside the playable map, outside which
+/// the claim overlay draws nothing.
+const DISPLAY_CENTRE: Vec2 = Vec2::new(4096.0, 4096.0);
 const BACKGROUND: [u8; 3] = [20, 20, 26];
 const CAPTURE_FRAME: u32 = 60;
 const FRAMING_SCALE: f32 = 2.8;
@@ -40,7 +44,6 @@ const STRIP_HEIGHT: f32 = ZONE_BLOCK_SIZE * 0.75;
 const PATCH_SIZE: u32 = 24;
 const PIXEL_TOLERANCE: u8 = 9;
 const MIN_SOLID_MATCHING_PIXELS: usize = 530;
-const MIN_STRIPE_MATCHING_PIXELS: usize = 106;
 
 pub fn zone_binary_overlay(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 2 {
@@ -91,7 +94,7 @@ pub fn validate_zone_binary_overlay(path: &Path) -> Result<(), String> {
     };
 
     // Where nobody holds ground a claim waits, hatched.
-    let pending = ([29, 43, 65], [49, 84, 128]);
+    let pending = ([24, 31, 46], [35, 57, 87]);
     for (row, viewer) in [(PLAYER_VIEW, "player"), (SPECTATOR_VIEW, "spectator")] {
         require_solid_patch(
             &image,
@@ -239,11 +242,16 @@ fn require_striped_patch(
     label: &str,
 ) -> Result<(), String> {
     let pixels = patch_pixels(image, center);
+    // The stripe colour covers the shipped stripe width's share of a patch,
+    // about 69 of its 576 pixels. Pixels on the antialiased edges of a
+    // stripe fall outside the tolerance, so at least 60% of that must match.
+    let stripe_width = Tuning::default().claim_look.stripe_width;
+    let min_stripe_matching = (pixels.len() as f32 * stripe_width * 0.6) as usize;
     let first_matching = matching_pixels(&pixels, first);
     let second_matching = matching_pixels(&pixels, second);
-    if first_matching < MIN_STRIPE_MATCHING_PIXELS || second_matching < MIN_STRIPE_MATCHING_PIXELS {
+    if first_matching < min_stripe_matching || second_matching < min_stripe_matching {
         return Err(format!(
-            "{label} did not render both stripe colors: expected at least {MIN_STRIPE_MATCHING_PIXELS}/{} pixels near {first:?} and {second:?} within ±{PIXEL_TOLERANCE}, got {first_matching} and {second_matching}",
+            "{label} did not render both stripe colors: expected at least {min_stripe_matching}/{} pixels near {first:?} and {second:?} within ±{PIXEL_TOLERANCE}, got {first_matching} and {second_matching}",
             pixels.len()
         ));
     }
@@ -320,12 +328,16 @@ fn spawn_binary_display(world: &mut World, y: f32, viewer: Option<SwarmId>, held
 
     world.spawn((
         Sprite::from_color(Color::srgb(0.08, 0.08, 0.1), Vec2::new(width, STRIP_HEIGHT)),
-        Transform::from_xyz(0.0, y, 0.0),
+        Transform::from_xyz(DISPLAY_CENTRE.x, DISPLAY_CENTRE.y + y, 0.0),
     ));
     world.spawn((
         Mesh2d(mesh),
         MeshMaterial2d(material),
-        Transform::from_xyz(0.0, y, 1.0).with_scale(Vec3::new(width, STRIP_HEIGHT, 1.0)),
+        Transform::from_xyz(DISPLAY_CENTRE.x, DISPLAY_CENTRE.y + y, 1.0).with_scale(Vec3::new(
+            width,
+            STRIP_HEIGHT,
+            1.0,
+        )),
     ));
 }
 
@@ -356,8 +368,8 @@ fn assert_mirror(world: &mut World) {
 fn focus_camera(world: &mut World) {
     let mut query = world.query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>();
     for (mut transform, mut projection, mut zoom) in query.iter_mut(world) {
-        transform.translation.x = 0.0;
-        transform.translation.y = 0.0;
+        transform.translation.x = DISPLAY_CENTRE.x;
+        transform.translation.y = DISPLAY_CENTRE.y;
         zoom.zoom = FRAMING_SCALE;
         if let Projection::Orthographic(ortho) = &mut *projection {
             ortho.scale = FRAMING_SCALE;

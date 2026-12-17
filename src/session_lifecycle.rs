@@ -177,6 +177,7 @@ fn frame_home(world: &mut World, layout: crate::scenario::LayoutSetup) {
         .iter_mut(world)
     {
         movement.home = center;
+        movement.fit_start = true;
         set_camera_view(
             &mut transform,
             &mut projection,

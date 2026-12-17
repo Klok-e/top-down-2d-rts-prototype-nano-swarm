@@ -29,8 +29,8 @@ use crate::{
 mod layout;
 mod map;
 pub use layout::LayoutSetup;
-pub use map::default_rock_geometry;
 pub(crate) use map::{clamp_to_map, map_bounds, map_floor_mesh, rock_surface_mesh};
+pub use map::{default_rock_geometry, playable_area};
 
 pub const PLAYER_CELL: IVec2 = IVec2::new(0, 0);
 pub const PLAYER_FLANK_CELL: IVec2 = IVec2::new(0, 1);

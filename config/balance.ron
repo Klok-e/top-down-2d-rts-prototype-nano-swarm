@@ -71,6 +71,14 @@
         capture_seconds: 10.0,
         capture_strength: 0.05,
         wither_strength: 0.8,
+        interior_wire_dimming: 0.0,
+        interior_growth_dimming: 0.0,
+    ),
+    claim_look: (
+        stripe_brightness: 0.1,
+        fill_brightness: 0.02,
+        outline_brightness: 0.7,
+        stripe_width: 0.12,
     ),
     maintenance: (
         buffer_ticks: 3600,

@@ -306,6 +306,8 @@ fn every_key_of_the_look_reaches_the_drawn_growth_through_a_live_edit() {
         ("growth.capture_seconds", 20.0),
         ("growth.capture_strength", 12.0),
         ("growth.wither_strength", 40.0),
+        ("growth.interior_wire_dimming", 30.0),
+        ("growth.interior_growth_dimming", 20.0),
     ];
     for (key, value) in edits {
         set_value(app.world_mut(), key, value).unwrap();

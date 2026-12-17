@@ -27,6 +27,9 @@ pub struct FlyCamera2d {
     /// Key used to move down. Defaults to <kbd>S</kbd>
     pub key_down: KeyCode,
     pub enabled: bool,
+    /// The opening view still waits to be fitted inside the map, once the
+    /// viewport's size is known.
+    pub fit_start: bool,
 }
 
 impl Default for FlyCamera2d {
@@ -44,7 +47,61 @@ impl Default for FlyCamera2d {
             key_up: KeyCode::KeyW,
             key_down: KeyCode::KeyS,
             enabled: true,
+            fit_start: false,
         }
+    }
+}
+
+/// World units of void beyond the map's edge that the opening view may show.
+const START_VIEW_MARGIN: f32 = 64.0;
+
+/// Where to centre an opening view of half size `half_view` that should show
+/// `start`: as near `start` as keeps the view within `bounds` and
+/// [`START_VIEW_MARGIN`] beyond them, or the middle of `bounds` along an axis
+/// the view is wider than.
+pub fn fit_start_view(start: Vec2, half_view: Vec2, bounds: Rect) -> Vec2 {
+    let low = bounds.min + half_view - Vec2::splat(START_VIEW_MARGIN);
+    let high = bounds.max - half_view + Vec2::splat(START_VIEW_MARGIN);
+    let fit = |start: f32, low: f32, high: f32, middle: f32| {
+        if low > high {
+            middle
+        } else {
+            start.clamp(low, high)
+        }
+    };
+    let middle = bounds.center();
+    Vec2::new(
+        fit(start.x, low.x, high.x, middle.x),
+        fit(start.y, low.y, high.y, middle.y),
+    )
+}
+
+/// Fits the opening view inside the map once the camera knows its viewport,
+/// before the frame is drawn. Home keeps the unfitted start and is fitted to
+/// the viewport each time it is used.
+pub fn fit_start_view_system(
+    mut cameras: Query<(&Camera, &Projection, &mut Transform, &mut FlyCamera2d)>,
+) {
+    for (camera, projection, mut transform, mut movement) in &mut cameras {
+        if !movement.fit_start {
+            continue;
+        }
+        let (Some(size), Projection::Orthographic(orthographic)) =
+            (camera.logical_viewport_size(), projection)
+        else {
+            continue;
+        };
+        let start = transform.translation.truncate();
+        let fitted = fit_start_view(
+            start,
+            size * orthographic.scale / 2.0,
+            crate::scenario::map_bounds(),
+        );
+        let applied = move_camera_to(&mut transform, fitted);
+        if applied != start {
+            movement.view_revision = movement.view_revision.wrapping_add(1);
+        }
+        movement.fit_start = false;
     }
 }
 
@@ -84,6 +141,47 @@ pub fn set_camera_view(
     Ok((applied_position, applied_zoom))
 }
 
+#[cfg(test)]
+mod start_view_tests {
+    use super::*;
+
+    const BOUNDS: Rect = Rect {
+        min: Vec2::new(-768.0, -768.0),
+        max: Vec2::new(13568.0, 13568.0),
+    };
+
+    #[test]
+    fn a_start_in_the_corner_is_framed_with_the_map_filling_the_view() {
+        let half = Vec2::new(1280.0, 720.0);
+        let start = Vec2::new(0.0, -400.0);
+        let fitted = fit_start_view(start, half, BOUNDS);
+        assert_eq!(
+            fitted,
+            BOUNDS.min + half - Vec2::splat(START_VIEW_MARGIN),
+            "the view reaches no further than the margin beyond the map's corner"
+        );
+        assert!(
+            ((fitted - start).abs()).cmple(half).all(),
+            "the start stays in view"
+        );
+    }
+
+    #[test]
+    fn a_start_away_from_the_edges_is_left_where_it_is() {
+        let start = Vec2::new(6000.0, 7000.0);
+        assert_eq!(
+            fit_start_view(start, Vec2::new(1280.0, 720.0), BOUNDS),
+            start
+        );
+    }
+
+    #[test]
+    fn a_view_wider_than_the_map_is_centred_on_it() {
+        let fitted = fit_start_view(Vec2::ZERO, Vec2::new(9000.0, 720.0), BOUNDS);
+        assert_eq!(fitted, Vec2::new(BOUNDS.center().x, 0.0));
+    }
+}
+
 pub(super) fn move_camera_to(transform: &mut Transform, position: Vec2) -> Vec2 {
     let position = clamp_to_map(position, 0.0);
     transform.translation.x = position.x;
@@ -104,6 +202,7 @@ pub fn camera_2d_movement_system(
         &mut Transform,
         Option<&mut Projection>,
         Option<&mut CameraZoom2d>,
+        Option<&Camera>,
     )>,
     menu: Option<Res<crate::ui::scenario_menu::ScenarioMenu>>,
     editor: Option<Res<crate::ui::tuning_panel::TuningEditor>>,
@@ -139,13 +238,23 @@ pub fn camera_2d_movement_system(
         })
     };
 
-    for (mut options, mut transform, projection, zoom) in &mut query {
+    for (mut options, mut transform, projection, zoom, camera) in &mut query {
         if blocked || !options.enabled {
             options.velocity = Vec2::ZERO;
             continue;
         }
         if !keyboard_captured && keyboard_input.just_pressed(KeyCode::Home) {
-            let home = options.home;
+            // Fitted to the viewport as it is now, which a resize may have changed.
+            let home =
+                camera
+                    .and_then(Camera::logical_viewport_size)
+                    .map_or(options.home, |size| {
+                        fit_start_view(
+                            options.home,
+                            size * DEFAULT_CAMERA_ZOOM / 2.0,
+                            crate::scenario::map_bounds(),
+                        )
+                    });
             if let Some((mut projection, mut zoom)) = projection.zip(zoom) {
                 let _ = set_camera_view(
                     &mut transform,

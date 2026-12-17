@@ -12,6 +12,8 @@ struct GrowthParams {
     brightness: vec4<f32>,
     // Strength of the capture change in x and of the withering change in y.
     change: vec4<f32>,
+    // The playable map: centre in xy, half side in z, corner radius in w.
+    playable: vec4<f32>,
 }
 
 @group(2) @binding(0) var<storage, read> cells: array<u32>;
@@ -26,6 +28,7 @@ const LINK_N: u32 = 8u;
 const LINKS: u32 = 60u;
 const LIVE: u32 = 64u;
 const CUT_OFF: u32 = 4u;
+const INTERIOR: u32 = 8u;
 const MAX_SEGMENTS: u32 = 12u;
 // Width of a Filament's trunk, in world units.
 const TRUNK_WIDTH: f32 = 10.0;
@@ -36,6 +39,15 @@ const FULL_REACH: f32 = 440.0;
 const MEET_BAND: f32 = 170.0;
 
 // ---------------------------------------------------------------- lookups
+
+// Coverage of world point `p` by the playable map, a rounded square: one
+// inside, zero outside, with an edge a pixel `px` wide.
+fn playable_cover(p: vec2<f32>, px: f32) -> f32 {
+    let q = abs(p - params.playable.xy) - vec2<f32>(params.playable.z - params.playable.w);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - params.playable.w;
+    return 1.0 - smoothstep(-px * 0.5, px * 0.5, distance);
+}
+
 
 fn cell_index(c: vec2<i32>) -> i32 {
     let l = c - params.cell_rect.xy;
@@ -51,6 +63,33 @@ fn holder_at(c: vec2<i32>) -> u32 {
         return 0u;
     }
     return cells[u32(i) * 2u] & 3u;
+}
+
+// How deep `p` lies inside interior ground: zero outside it and at its edge,
+// rising to one over `INTERIOR_RAMP` world units inward.
+const INTERIOR_RAMP: f32 = 200.0;
+
+fn interior_depth(p: vec2<f32>) -> f32 {
+    let c = vec2<i32>(floor(p / CELL));
+    let i = cell_index(c);
+    if i < 0 || (cells[u32(i) * 2u] & INTERIOR) == 0u {
+        return 0.0;
+    }
+    let local = p - vec2<f32>(c) * CELL;
+    var d = INTERIOR_RAMP;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let n = cell_index(c + vec2<i32>(dx, dy));
+            if (dx == 0 && dy == 0) || (n >= 0 && (cells[u32(n) * 2u] & INTERIOR) != 0u) {
+                continue;
+            }
+            // Distance from `local` to the neighbour's cell.
+            let lo = vec2<f32>(f32(dx), f32(dy)) * CELL;
+            let gap = max(max(lo - local, local - (lo + vec2<f32>(CELL))), vec2<f32>(0.0));
+            d = min(d, length(gap));
+        }
+    }
+    return smoothstep(0.0, INTERIOR_RAMP, d);
 }
 
 fn nav_index(n: vec2<i32>) -> i32 {
@@ -473,6 +512,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy;
     let px = max(length(fwidth(p)) * 0.70710678, 0.01);
     let now = params.clock.x;
+    let playable = playable_cover(p, px);
+    if playable <= 0.0 {
+        return vec4<f32>(0.0);
+    }
     // Detail finer than about two pixels fades out, so the far view is steady.
     let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
     // Detail drawn close up: full close up, about half at middle zoom, none
@@ -587,7 +630,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var base = colour_of(holder);
         let grey = vec3<f32>(dot(base, vec3<f32>(0.3, 0.55, 0.15))) * 0.75 + vec3<f32>(0.08);
         base = mix(base, grey, smoothstep(0.0, 0.2, faded) * (0.55 + 0.45 * faded));
-        let decay = 1.0 - 0.6 * faded;
+        let decay = (1.0 - 0.6 * faded) * (1.0 - params.change.w * interior_depth(p));
 
         if inside > 0.0 {
             // Threads, filling in behind the front while the cell spreads.
@@ -664,7 +707,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var tcol = colour_of(trunks.trunk_slot);
         let live = trunks.trunk_live;
         tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
-        let opacity = mix(params.brightness.w, params.brightness.z, live);
+        let opacity = mix(params.brightness.w, params.brightness.z, live)
+            * (1.0 - params.change.z * interior_depth(p));
         let halo = line_cover(trunks.trunk_d, TRUNK_WIDTH + 4.0, px);
         out = over(out, vec3<f32>(0.0), halo * 0.3 * opacity);
         let trunk = line_cover(trunks.trunk_d, TRUNK_WIDTH, px);
@@ -674,5 +718,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if out.a <= 0.0005 {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(out.col / out.a, out.a);
+    return vec4<f32>(out.col / out.a, out.a * playable);
 }

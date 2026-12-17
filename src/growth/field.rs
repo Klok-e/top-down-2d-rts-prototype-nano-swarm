@@ -3,7 +3,8 @@
 //!
 //! - `cells`: two words per Claim Grid cell of the map. Word 0 holds the
 //!   holder slot in bits 0-1 (0 unheld, 1 [`SwarmId::PLAYER`], 2 any other
-//!   swarm), whether the cell is cut off in bit 2, and the cover at the last
+//!   swarm), whether the cell is cut off in bit 2, whether it is interior
+//!   ground (see [`interior_cells`]) in bit 3, and the cover at the last
 //!   change of state in bits 8-15. Word 1 holds the simulation time of that
 //!   change in seconds, as `f32` bits.
 //! - `nav`: one word per navigation cell of the map where a Filament
@@ -48,6 +49,7 @@ const LIVE: u32 = 1 << 6;
 const DEPTH_SHIFT: u32 = 8;
 const MAX_DEPTH: u32 = 0xffff;
 const CUT_OFF: u32 = 1 << 2;
+const INTERIOR: u32 = 1 << 3;
 const START_SHIFT: u32 = 8;
 
 /// Which of the two growth colours a swarm is drawn in.
@@ -314,6 +316,22 @@ impl GrowthField {
         refresh_near(self.nav_rect, &self.nav, &mut self.near, &reshaped);
     }
 
+    /// Mark `cells` as interior ground until the next update.
+    pub fn mark_interior(&mut self, cells: impl IntoIterator<Item = IVec2>) {
+        for cell in cells {
+            if let Some(index) = self.cell_rect.index(cell) {
+                self.cells[index * 2] |= INTERIOR;
+            }
+        }
+    }
+
+    /// Whether the growth draws Claim Grid `cell` as interior ground.
+    pub fn is_interior(&self, cell: IVec2) -> bool {
+        self.cell_rect
+            .index(cell)
+            .is_some_and(|index| self.cells[index * 2] & INTERIOR != 0)
+    }
+
     /// The colour and cut-off state the growth shows at Claim Grid `cell`.
     pub fn shown_at(&self, cell: IVec2) -> Option<(Colour, bool)> {
         let word = self.cells[self.cell_rect.index(cell)? * 2];
@@ -354,6 +372,27 @@ impl GrowthField {
     pub fn near_words(&self) -> &[u32] {
         &self.near
     }
+}
+
+/// The Held Cells of `held` that lie inside their holder's ground: no edge
+/// neighbour the holder could reach is unheld by it, so the cell is no Border
+/// Cell, and none is one of the holder's Growing Cells. Rock and the map's
+/// edge, where `reachable` is false, make no border.
+pub fn interior_cells(
+    held: &HashMap<IVec2, SwarmId>,
+    reachable: impl Fn(SwarmId, IVec2) -> bool,
+    growing: impl Fn(SwarmId, IVec2) -> bool,
+) -> Vec<IVec2> {
+    held.iter()
+        .filter(|&(&cell, &holder)| {
+            STEPS.iter().all(|&(step, _)| {
+                let neighbour = cell + step;
+                let own = held.get(&neighbour) == Some(&holder);
+                (own || !reachable(holder, neighbour)) && !growing(holder, neighbour)
+            })
+        })
+        .map(|(&cell, _)| cell)
+        .collect()
 }
 
 const STEPS: [(IVec2, u32); 4] = [
@@ -628,6 +667,71 @@ mod tests {
 
     fn map() -> Rect {
         Rect::new(-1024.0, -1024.0, 2048.0, 2048.0)
+    }
+
+    #[test]
+    fn interior_cells_are_neither_border_cells_nor_beside_a_growing_cell() {
+        // The player holds a 4 by 3 block; the column x = 4 is rock; the
+        // enemy holds (1, 3) above it; the player grows into (2, -1).
+        let mut held = HashMap::new();
+        for y in 0..3 {
+            for x in 0..4 {
+                held.insert(IVec2::new(x, y), SwarmId::PLAYER);
+            }
+        }
+        held.insert(IVec2::new(1, 3), ENEMY);
+        let reachable = |_: SwarmId, cell: IVec2| cell.x != 4;
+        let growing =
+            |swarm: SwarmId, cell: IVec2| swarm == SwarmId::PLAYER && cell == IVec2::new(2, -1);
+        let mut interior = interior_cells(&held, reachable, growing);
+        interior.sort_by_key(|cell| (cell.y, cell.x));
+        assert_eq!(
+            interior,
+            vec![IVec2::new(1, 1), IVec2::new(2, 1), IVec2::new(3, 1)],
+            "rock makes no border; every other cell borders unheld ground, \
+             the enemy, or a Growing Cell"
+        );
+
+        for x in 0..4 {
+            held.insert(IVec2::new(x, 3), SwarmId::PLAYER);
+            held.insert(IVec2::new(x, -1), SwarmId::PLAYER);
+        }
+        let mut interior = interior_cells(&held, reachable, |_, _| false);
+        interior.sort_by_key(|cell| (cell.y, cell.x));
+        assert_eq!(
+            interior,
+            vec![
+                IVec2::new(1, 0),
+                IVec2::new(2, 0),
+                IVec2::new(3, 0),
+                IVec2::new(1, 1),
+                IVec2::new(2, 1),
+                IVec2::new(3, 1),
+                IVec2::new(1, 2),
+                IVec2::new(2, 2),
+                IVec2::new(3, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_interior_cell_is_shown_as_such() {
+        let mut field = GrowthField::build(map(), &GroundHistory::default(), &[]);
+        let mut history = GroundHistory::default();
+        history.record(
+            [IVec2::new(0, 0), IVec2::new(1, 0)].map(|cell| (cell, held(SwarmId::PLAYER, false))),
+            0.0,
+            PACE,
+        );
+        field.update(&history, &[]);
+        field.mark_interior([IVec2::new(1, 0)]);
+        assert!(!field.is_interior(IVec2::new(0, 0)));
+        assert!(field.is_interior(IVec2::new(1, 0)));
+        field.update(&history, &[]);
+        assert!(
+            !field.is_interior(IVec2::new(1, 0)),
+            "an update clears the marks"
+        );
     }
 
     #[test]

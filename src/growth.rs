@@ -7,11 +7,13 @@
 mod field;
 
 pub use field::{
-    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthPace, Member, MemberKind, Trunk,
+    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthPace, Member, MemberKind,
+    Trunk, interior_cells,
 };
 
 use bevy::{
     asset::Asset,
+    color::{LinearRgba, Oklcha},
     ecs::system::SystemParam,
     prelude::*,
     reflect::TypePath,
@@ -24,10 +26,12 @@ use bevy::{
 };
 
 use crate::{
+    claim::ClaimGrid,
     nanobot::{
-        Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, ProductionFacility,
-        Swarm, SwarmId, footprint_cells, swarm_presentation_color,
+        Filament, GrowingCells, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure,
+        ProductionFacility, Swarm, SwarmId, footprint_cells, swarm_presentation_color,
     },
+    reachability::SwarmReachabilityMap,
     scenario::map_bounds,
     tuning::{GrowthTuning, Tuning},
 };
@@ -39,9 +43,9 @@ fn pace(tuning: &Tuning) -> GrowthPace {
     }
 }
 
-/// Between the floor and the paint, so paint, structures and Nanobots draw
-/// over the growth.
-pub const GROWTH_Z: f32 = -99.5;
+/// Above the claims and below the Objective markers, structures and
+/// Nanobots, so a pending claim lies under the wire it is drawn over.
+pub const GROWTH_Z: f32 = crate::ZONE_OVERLAY_Z + 0.25;
 
 /// Records held ground on the simulation clock and keeps [`GrowthField`]
 /// current. Needs no renderer.
@@ -153,10 +157,26 @@ fn rebuild_growth_field(
         ),
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
+    mut interior: InteriorSources,
     mut field: ResMut<GrowthField>,
 ) {
     let turned_over = turnover.happened();
-    if !history.is_changed() && !ground.is_changed() && !turned_over {
+    let ground_changed = history.is_changed() || ground.is_changed() || turned_over;
+    let enabled = interior.enabled();
+    // While no key dims interior ground nothing reads its marks, so they are
+    // neither computed nor compared; switching a key on marks them at once.
+    let switched = enabled != *interior.was_enabled;
+    if !ground_changed && !switched && !(enabled && interior.may_have_changed()) {
+        return;
+    }
+    *interior.was_enabled = enabled;
+    let mut interior_now = if enabled {
+        interior.cells(&ground)
+    } else {
+        Vec::new()
+    };
+    interior_now.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    if !ground_changed && !switched && interior_now == *interior.shown {
         return;
     }
     let members = members
@@ -178,6 +198,61 @@ fn rebuild_growth_field(
         })
         .collect::<Vec<_>>();
     field.update(&history, &members);
+    field.mark_interior(interior_now.iter().copied());
+    *interior.shown = interior_now;
+}
+
+/// What decides which held ground is interior: Border Cells need the
+/// Swarm-Reachable Map, and ground beside a Growing Cell is not interior.
+#[derive(SystemParam)]
+struct InteriorSources<'w, 's> {
+    grid: Option<Res<'w, ClaimGrid>>,
+    reachability: Option<Res<'w, SwarmReachabilityMap>>,
+    growing: Option<Res<'w, GrowingCells>>,
+    tuning: Res<'w, Tuning>,
+    /// The interior cells the field shows, by row then column.
+    shown: Local<'s, Vec<IVec2>>,
+    /// Whether a key dimmed interior ground when the field was last built.
+    was_enabled: Local<'s, bool>,
+}
+
+impl InteriorSources<'_, '_> {
+    /// Whether a key dims interior ground.
+    fn enabled(&self) -> bool {
+        let look = &self.tuning.growth;
+        look.interior_wire_dimming > 0.0 || look.interior_growth_dimming > 0.0
+    }
+
+    /// Whether a source changed, or was written to unchanged.
+    fn may_have_changed(&self) -> bool {
+        self.reachability
+            .as_ref()
+            .is_some_and(|map| map.is_changed())
+            || self
+                .growing
+                .as_ref()
+                .is_some_and(|growing| growing.is_changed())
+    }
+
+    fn cells(&self, ground: &HeldGround) -> Vec<IVec2> {
+        let held = ground
+            .cells()
+            .map(|(cell, held)| (cell, held.holder))
+            .collect();
+        interior_cells(
+            &held,
+            |swarm, cell| match (&self.grid, &self.reachability) {
+                (Some(grid), Some(map)) => grid.in_bounds(cell) && map.contains(swarm, cell, grid),
+                (Some(grid), None) => grid.in_bounds(cell),
+                _ => true,
+            },
+            |swarm, cell| {
+                self.growing
+                    .as_ref()
+                    .is_some_and(|growing| growing.get(swarm).contains(&cell))
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -194,8 +269,11 @@ pub struct GrowthParams {
     /// The brightness of threads, wash, live wires and withering wires.
     brightness: Vec4,
     /// The strength of the capture change in `x` and of the withering change
-    /// in `y`.
+    /// in `y`, and how much interior ground dims its wire in `z` and its
+    /// threads and wash in `w`.
     change: Vec4,
+    /// The playable map as [`crate::scenario::playable_area`] gives it.
+    playable: Vec4,
 }
 
 impl GrowthParams {
@@ -208,7 +286,12 @@ impl GrowthParams {
             look.wire_brightness,
             look.withering_wire_brightness,
         );
-        self.change = Vec4::new(look.capture_strength, look.wither_strength, 0.0, 0.0);
+        self.change = Vec4::new(
+            look.capture_strength,
+            look.wither_strength,
+            look.interior_wire_dimming,
+            look.interior_growth_dimming,
+        );
     }
 }
 
@@ -254,6 +337,8 @@ impl GrowthMaterial {
             capture_seconds: clock.z,
             capture_strength: change.x,
             wither_strength: change.y,
+            interior_wire_dimming: change.z,
+            interior_growth_dimming: change.w,
         }
     }
 }
@@ -273,9 +358,19 @@ struct GrowthLayer {
     material: Handle<GrowthMaterial>,
 }
 
-fn linear(color: Color) -> Vec4 {
-    let color = color.to_linear();
-    Vec4::new(color.red, color.green, color.blue, 1.0)
+/// Lightness and chroma, in Oklch, of the colour each swarm's ground is
+/// drawn in: the same for every swarm, so that no swarm's ground outweighs
+/// another's.
+const GROUND_LIGHTNESS: f32 = 0.75;
+const GROUND_CHROMA: f32 = 0.15;
+
+/// The colour `swarm`'s ground is drawn in: its swarm's hue at the shared
+/// lightness and chroma, in linear RGB.
+fn ground_tone(swarm: SwarmId) -> Vec4 {
+    let hue = Oklcha::from(swarm_presentation_color(swarm)).hue;
+    let color = LinearRgba::from(Oklcha::new(GROUND_LIGHTNESS, GROUND_CHROMA, hue, 1.0));
+    let clamp = |channel: f32| channel.clamp(0.0, 1.0);
+    Vec4::new(clamp(color.red), clamp(color.green), clamp(color.blue), 1.0)
 }
 
 fn rect_param(rect: GridRect) -> IVec4 {
@@ -293,8 +388,9 @@ fn spawn_growth_layer(
     let mut params = GrowthParams {
         cell_rect: rect_param(field.cell_rect),
         nav_rect: rect_param(field.nav_rect),
-        player: linear(swarm_presentation_color(SwarmId::PLAYER)),
-        other: linear(swarm_presentation_color(SwarmId(1))),
+        player: ground_tone(SwarmId::PLAYER),
+        other: ground_tone(SwarmId(1)),
+        playable: crate::scenario::playable_area(),
         ..default()
     };
     params.set_look(pace(&tuning), &tuning.growth);

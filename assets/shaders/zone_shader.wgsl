@@ -10,6 +10,21 @@ var<uniform> height: u32;
 var<uniform> color: vec4<f32>;
 @group(2) @binding(6)
 var<uniform> spectator: u32;
+// A pending claim's stripe, fill and outline opacities, and the share of the
+// stripes' spacing a stripe covers.
+@group(2) @binding(7)
+var<uniform> pending: vec4<f32>;
+// The playable map: centre in xy, half side in z, corner radius in w.
+@group(2) @binding(8)
+var<uniform> playable: vec4<f32>;
+
+// Coverage of world point `p` by the playable map, a rounded square: one
+// inside, zero outside, with an edge a pixel `px` wide.
+fn playable_cover(p: vec2<f32>, px: f32) -> f32 {
+    let q = abs(p - playable.xy) - vec2<f32>(playable.z - playable.w);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - playable.w;
+    return 1.0 - smoothstep(-px * 0.5, px * 0.5, distance);
+}
 
 // A cell's word: whether the first swarm claims the cell and whether another
 // swarm does (for spectators), and above those whether the first row's swarm
@@ -44,7 +59,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let x = min(u32(grid.x), width - 1u);
     let y = min(u32(grid.y), height - 1u);
     let value = zone_map[y * width + x];
-    if (value & CLAIMS) == 0u {
+    let world = in.world_position.xy;
+    let inside = playable_cover(world, length(fwidth(world)) * 0.70710678);
+    if (value & CLAIMS) == 0u || inside <= 0.0 {
         return vec4<f32>(0.0);
     }
 
@@ -67,9 +84,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     } else {
         // A pending claim: hatched, an order still waiting.
         let stripe = abs(fract((local.x + local.y * direction) * 5.0) - 0.5);
-        let hatch = 1.0 - smoothstep(0.17 - soft, 0.17 + soft, stripe);
-        alpha = max(mix(0.05, 0.24, hatch), border * 0.6);
+        let half_width = pending.w * 0.5;
+        let hatch = 1.0 - smoothstep(half_width - soft, half_width + soft, stripe);
+        alpha = max(mix(pending.y, pending.x, hatch), border * pending.z);
     }
     let divider = select(0.0, 1.0 - smoothstep(pixel.y * 0.55, pixel.y * 1.55, abs(local.y - 0.5)), overlap);
-    return vec4<f32>(mix(color.rgb, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider));
+    return vec4<f32>(mix(color.rgb, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider) * inside);
 }

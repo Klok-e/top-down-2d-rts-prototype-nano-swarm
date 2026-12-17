@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use bevy::{
     asset::Asset,
     math::vec2,
-    prelude::{Assets, Color, DetectChanges, Handle, IVec2, Query, Res, ResMut, Vec2, Vec4},
+    prelude::{
+        App, Assets, Color, DetectChanges, Handle, IVec2, Plugin, PostUpdate, Query, Res, ResMut,
+        Vec2, Vec4,
+    },
     reflect::TypePath,
     render::{render_resource::AsBindGroup, storage::ShaderStorageBuffer},
     shader::ShaderRef,
@@ -16,6 +19,7 @@ use crate::{
     nanobot::{HeldGround, MatchOutcome, SwarmId},
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     session::SessionRules,
+    tuning::{ClaimLookTuning, Tuning},
 };
 
 /// The colour of a claim.
@@ -37,6 +41,13 @@ pub struct ZoneMaterial {
     color: Vec4,
     #[uniform(6)]
     spectator: u32,
+    /// A pending claim's stripe, fill and outline opacities, and the share of
+    /// the stripes' spacing a stripe covers.
+    #[uniform(7)]
+    pending: Vec4,
+    /// The playable map as [`crate::scenario::playable_area`] gives it.
+    #[uniform(8)]
+    playable: Vec4,
     /// The session's player swarm, or `None` when a spectator views every swarm.
     viewer: Option<SwarmId>,
     /// Holder of each held cell by storage index, so that each row of claims
@@ -62,9 +73,17 @@ impl ZoneMaterial {
                 Vec4::new(color.red, color.green, color.blue, color.alpha)
             },
             spectator: 0,
+            pending: pending_look(&ClaimLookTuning::default()),
+            playable: crate::scenario::playable_area(),
             viewer: Some(SwarmId::PLAYER),
             held: HashMap::new(),
         }
+    }
+
+    /// The pending claim's look the shader draws: stripe, fill and outline
+    /// opacities and the stripe width.
+    pub fn pending_look(&self) -> Vec4 {
+        self.pending
     }
 
     /// What the overlay shows at claim-grid `point`, or `None` off the map.
@@ -285,6 +304,44 @@ pub fn mirror_claims_to_zone_material_system(
     material.upload(&mut buffers);
 }
 
+fn pending_look(look: &ClaimLookTuning) -> Vec4 {
+    Vec4::new(
+        look.stripe_brightness,
+        look.fill_brightness,
+        look.outline_brightness,
+        look.stripe_width,
+    )
+}
+
+/// Keeps the claim overlay's look current with the tuning.
+pub struct ClaimLookPlugin;
+
+impl Plugin for ClaimLookPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PostUpdate, update_claim_look);
+    }
+}
+
+fn update_claim_look(
+    tuning: Res<Tuning>,
+    zone_handle: Query<&ZoneMaterialHandleComponent>,
+    mut zone_mats: ResMut<Assets<ZoneMaterial>>,
+) {
+    let Ok(handle) = zone_handle.single() else {
+        return;
+    };
+    let pending = pending_look(&tuning.claim_look);
+    if zone_mats
+        .get(&handle.handle)
+        .is_none_or(|material| material.pending == pending)
+    {
+        return;
+    }
+    if let Some(material) = zone_mats.get_mut(&handle.handle) {
+        material.pending = pending;
+    }
+}
+
 pub fn get_zone_pos_from_world(world_pos: Vec2) -> IVec2 {
     vec2(
         (world_pos.x / ZONE_BLOCK_SIZE).floor(),
@@ -365,7 +422,7 @@ mod tests {
         let source = include_str!("../../assets/shaders/zone_shader.wgsl").replace(
             "#import bevy_sprite::mesh2d_vertex_output::VertexOutput",
             "struct VertexOutput { @builtin(position) position: vec4<f32>, \
-             @location(2) uv: vec2<f32> }",
+             @location(0) world_position: vec4<f32>, @location(2) uv: vec2<f32> }",
         );
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
@@ -514,6 +571,54 @@ mod tests {
             Err(ClaimError::Unreachable)
         );
         assert!(grid.iter_active_cells().next().is_none());
+    }
+
+    #[test]
+    fn the_pending_claim_look_follows_its_tuning_keys() {
+        use bevy::prelude::*;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<ShaderStorageBuffer>()
+            .init_asset::<ZoneMaterial>()
+            .init_resource::<crate::tuning::Tuning>()
+            .add_plugins(ClaimLookPlugin);
+        let material = {
+            let world = app.world_mut();
+            let mut buffers = world.resource_mut::<Assets<ShaderStorageBuffer>>();
+            let material = ZoneMaterial::new(2, 2, &mut buffers);
+            world.resource_mut::<Assets<ZoneMaterial>>().add(material)
+        };
+        app.world_mut().spawn(ZoneMaterialHandleComponent {
+            handle: material.clone(),
+        });
+        let drawn = |app: &App| {
+            app.world()
+                .resource::<Assets<ZoneMaterial>>()
+                .get(&material)
+                .unwrap()
+                .pending_look()
+        };
+
+        app.update();
+        let look = crate::tuning::Tuning::default().claim_look;
+        assert_eq!(
+            drawn(&app),
+            Vec4::new(
+                look.stripe_brightness,
+                look.fill_brightness,
+                look.outline_brightness,
+                look.stripe_width,
+            )
+        );
+
+        let mut tuning = app.world_mut().resource_mut::<crate::tuning::Tuning>();
+        tuning.claim_look.stripe_brightness = 0.5;
+        tuning.claim_look.fill_brightness = 0.2;
+        tuning.claim_look.outline_brightness = 0.3;
+        tuning.claim_look.stripe_width = 0.1;
+        app.update();
+        assert_eq!(drawn(&app), Vec4::new(0.5, 0.2, 0.3, 0.1));
     }
 
     #[test]
