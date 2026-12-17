@@ -109,8 +109,12 @@ A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A cl
 _Avoid_: Owned cell, Swarm Tile
 
 **Garrison**:
-The Defenders posted to one Border Cell. Every Defender that is not in the Muster or out in a Wave holds a post, and the swarm is owed `garrison_size` Defenders for each cell it has claimed and holds, cut off or not; a pending cell is owed none. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
+The Defenders posted to one Border Cell. Every Defender that is not in the Muster or out in a Wave holds a post, and the Defenders alive are divided among the Border Cells, however many the swarm has. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
 _Avoid_: Squad, guard post, defend group
+
+**Defender Target**:
+The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
+_Avoid_: Garrison size, army cap, Defender quota
 
 **Muster**:
 The Defenders a swarm has called from their posts for its contested Objective, from the time they leave their Garrisons until they set out as a Wave or return to a post. Each cell the swarm claims that another swarm holds calls `muster_share_per_claim` of its Defenders, up to all of them, and the nearest Garrisons give first; releasing such a claim sends its share back to posts.
@@ -238,7 +242,7 @@ One-off work a swarm has queued: Planned Structures to build, structures to main
 _Avoid_: Temporary demand, transient demand, work queue
 
 **Population Demand**:
-The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is `garrison_size` for each cell the swarm claims and holds, or its active Threat count if that is greater. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
+The per-Nanobot-Type capacity justified by actionable workload: Workers cover the Gather Quota and the Work Backlog's construction and Maintenance, Haulers cover the Haul Quota or the Work Backlog's owed minerals, whichever needs more, and Defender demand is the swarm's Defender Target, or its active Threat count if that is greater. A facility starts production only for a shortage. Every swarm serves the greatest relative shortage among Workers and Haulers before any Defender shortage, breaking equal ratios by the larger missing count and then stable type order; existing and committed capacity counts only for its own type, excess nanobots remain, and a pending Production Facility may increase Worker demand.
 _Avoid_: Population cap, unit quota
 
 **Income**:

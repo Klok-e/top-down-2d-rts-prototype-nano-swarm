@@ -10,8 +10,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     build_app_with_presentation,
     claim::ClaimGrid,
     nanobot::{
-        DefenderTargets, HeldGround, HeldGroundPlugin, NanobotType, PopulationDemand, SwarmId,
-        SwarmMember, garrisoned_cells,
+        DefenderTargets, GarrisonPost, HeldGround, HeldGroundPlugin, NanobotType, PopulationDemand,
+        PopulationDemandPlugin, SwarmId, SwarmMember, garrisoned_cells,
     },
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
@@ -398,4 +398,50 @@ fn a_swarm_whose_controller_never_sets_a_target_is_given_the_plans_rule() {
     });
     let set = targets_set_at_each_decision(&mut driven, SwarmId(1), 1_000);
     assert!(set.iter().all(|count| count % 4 == 0), "{set:?}");
+}
+
+#[test]
+fn lowering_the_target_removes_no_defender_and_the_surplus_stays_posted() {
+    let mut app = common::sim_app_with_held_ground();
+    app.add_plugins(PopulationDemandPlugin);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let (west, middle) = (IVec2::new(0, 1), IVec2::new(1, 1));
+    common::hold_cells(&mut app, swarm, &[west, middle]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [west, middle]);
+    let defenders = (0..6)
+        .map(|index| {
+            common::spawn_stationary_defender_at(
+                &mut app,
+                common::cell_world_center(west) + Vec2::new(index as f32 * 24.0, 0.0),
+                SwarmId::PLAYER,
+            )
+        })
+        .collect::<Vec<_>>();
+    app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 6);
+    for _ in 0..10 {
+        app.update();
+    }
+    app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 2);
+    for _ in 0..30 {
+        app.update();
+    }
+    assert_eq!(defender_demand(&app, SwarmId::PLAYER), 2);
+    for defender in &defenders {
+        assert!(
+            app.world().get_entity(*defender).is_ok(),
+            "no Defender is removed"
+        );
+        assert!(
+            app.world().get::<GarrisonPost>(*defender).is_some(),
+            "the surplus stays posted"
+        );
+    }
 }
