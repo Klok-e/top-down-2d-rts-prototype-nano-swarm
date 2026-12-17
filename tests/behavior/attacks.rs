@@ -542,7 +542,7 @@ fn when_no_other_swarm_holds_the_target_it_is_claimed_the_wave_stays_until_it_is
 }
 
 #[test]
-fn a_target_the_wire_cannot_reach_is_held_by_the_wave() {
+fn a_target_the_wire_cannot_reach_is_held_by_the_wave_until_the_attack_is_cancelled() {
     // DEEP shares no edge with the player's ground: claimed, it is no
     // candidate for the swarm's Filaments.
     let mut scene = scene_with(50, false, &[DEEP]);
@@ -576,4 +576,172 @@ fn a_target_the_wire_cannot_reach_is_held_by_the_wave() {
     assert_eq!((attack.target, attack.alive), (DEEP, members.len() as u32));
     let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
     assert_eq!((counts.won, counts.lost, counts.cancelled), (0, 0, 0));
+
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<Attacks>()
+        .cancel(PLAYER, DEEP)
+        .unwrap();
+    scene.advance(3);
+    assert!(scene.attack().is_none(), "only a cancel ends it");
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.won, counts.lost, counts.cancelled), (0, 0, 1));
+}
+
+#[test]
+fn cancelling_sends_the_wave_back_to_the_stronghold_where_it_waits() {
+    let mut scene = scene(50, false);
+    let members = scene.walkers_called_at(STRONGHOLD, 4);
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(600);
+    assert_eq!(scene.wave().len(), 4);
+
+    assert_eq!(
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<Attacks>()
+            .cancel(PLAYER, DEEP),
+        Err(AttackRefusal::NoAttack),
+        "no Attack is out at that cell"
+    );
+    assert_eq!(
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<Attacks>()
+            .cancel(PLAYER, TARGET),
+        Ok(())
+    );
+    scene.advance(3);
+    assert!(scene.attack().is_none(), "the Attack is over");
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!(
+        (counts.ordered, counts.cancelled, counts.won, counts.lost),
+        (1, 1, 0, 0)
+    );
+    for &member in &members {
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<WaveMember>(member)
+                .map(|m| m.returning_to),
+            Some(Some(STRONGHOLD)),
+            "it is out in the Wave until it arrives"
+        );
+    }
+    scene.advance(900);
+    for &member in &members {
+        assert!(!scene.has::<WaveMember>(member));
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<StrongholdMember>(member)
+                .map(|m| m.cell),
+            Some(STRONGHOLD),
+            "it waits in the Stronghold, called"
+        );
+    }
+    let stronghold = scene
+        .app
+        .world()
+        .resource::<Strongholds>()
+        .get(PLAYER, STRONGHOLD)
+        .unwrap();
+    assert_eq!((stronghold.called, stronghold.standing), (4, 4));
+    assert_eq!(scene.order(TARGET), Ok(()), "it can attack again");
+}
+
+#[test]
+fn clearing_a_share_cancels_its_attack_and_returns_everyone_to_the_ordinary_division() {
+    let mut scene = scene(50, false);
+    let walkers = scene.walkers_called_at(STRONGHOLD, 4);
+    let waiting = scene.called_at(STRONGHOLD, 2);
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(2);
+    assert_eq!(scene.wave().len(), 6);
+    // Two more called Defenders arrive after the Attack set out.
+    let later = scene.called_at(STRONGHOLD, 2);
+    scene.advance(2);
+
+    assert_eq!(
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<Strongholds>()
+            .clear(PLAYER, STRONGHOLD),
+        Ok(())
+    );
+    scene.advance(3);
+    assert!(scene.attack().is_none(), "its Attack is cancelled");
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.cancelled, counts.won, counts.lost), (1, 0, 0));
+    for &defender in &later {
+        assert!(
+            !scene.has::<StrongholdMember>(defender),
+            "no Stronghold calls it any more"
+        );
+    }
+    // The Wave returns to live ground and then the next review posts it.
+    scene.advance(900);
+    for &defender in walkers.iter().chain(&waiting) {
+        assert!(
+            !scene.has::<WaveMember>(defender) && !scene.has::<StrongholdMember>(defender),
+            "everyone is out of the Wave and uncalled"
+        );
+    }
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
+    scene.advance(2);
+    for &defender in walkers.iter().chain(&waiting).chain(&later) {
+        assert!(
+            scene.has::<GarrisonPost>(defender),
+            "the review posts it over the Border Cells"
+        );
+    }
+}
+
+#[test]
+fn losing_the_strongholds_cell_cancels_its_attack() {
+    let mut scene = scene(50, false);
+    scene.called_at(STRONGHOLD, 3);
+    scene.advance(2);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(2);
+    assert_eq!(scene.wave().len(), 3);
+
+    scene.player.release(&mut scene.app, STRONGHOLD);
+    scene.advance(3);
+    assert!(
+        scene
+            .app
+            .world()
+            .resource::<Strongholds>()
+            .get(PLAYER, STRONGHOLD)
+            .is_none()
+    );
+    assert!(scene.attack().is_none());
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.cancelled, counts.won, counts.lost), (1, 0, 0));
+    for member in scene.wave() {
+        assert!(
+            scene
+                .app
+                .world()
+                .get::<WaveMember>(member)
+                .unwrap()
+                .returning_to
+                .is_some(),
+            "the Wave goes back to live ground"
+        );
+    }
 }

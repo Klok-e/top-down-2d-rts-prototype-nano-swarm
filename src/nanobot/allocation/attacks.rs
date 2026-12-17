@@ -110,6 +110,8 @@ fn cell_of(key: (i32, i32)) -> IVec2 {
 pub struct Attacks {
     by_stronghold: BTreeMap<Key, Attack>,
     counts: HashMap<SwarmId, AttackCounts>,
+    /// Attacks to cancel at the next fixed tick, by swarm and target.
+    cancelling: Vec<(SwarmId, (i32, i32))>,
 }
 
 impl Attacks {
@@ -134,6 +136,7 @@ impl Attacks {
                 },
             )]),
             counts: HashMap::new(),
+            cancelling: Vec::new(),
         }
     }
 
@@ -159,6 +162,17 @@ impl Attacks {
         self.by_stronghold
             .iter()
             .map(|(&(swarm, stronghold), &attack)| (swarm, cell_of(stronghold), attack))
+    }
+
+    /// Cancel `swarm`'s Attacks at `target`: the write path of the player's
+    /// button, agent control and the scripted plans. Their Waves go back to
+    /// their Strongholds at the next fixed tick and wait there.
+    pub fn cancel(&mut self, swarm: SwarmId, target: IVec2) -> Result<(), AttackRefusal> {
+        if !self.of(swarm).any(|(_, attack)| attack.target == target) {
+            return Err(AttackRefusal::NoAttack);
+        }
+        self.cancelling.push((swarm, (target.y, target.x)));
+        Ok(())
     }
 
     pub fn counts(&self, swarm: SwarmId) -> AttackCounts {
@@ -341,7 +355,8 @@ pub(super) fn attack_system(
         }
     }
 
-    // An Attack never gives up by itself. It ends when its swarm holds the
+    // An Attack never gives up by itself. It ends when its swarm cancels it
+    // or clears or loses its Stronghold (cancelled), when its swarm holds the
     // target (won) or when all its members are dead (lost). When no other
     // swarm holds the target any more, the swarm claims it, and the Wave
     // stays in it until the swarm holds it: a target its wire cannot reach is
@@ -349,7 +364,14 @@ pub(super) fn attack_system(
     let mut ended = HashSet::<Key>::new();
     for (&attack_key, attack) in &attacks.by_stronghold {
         let swarm = attack_key.0;
-        if ground.is_held_by(attack.target, swarm) {
+        let cancelled = attacks
+            .cancelling
+            .contains(&(swarm, (attack.target.y, attack.target.x)))
+            || strongholds.get(swarm, cell_of(attack_key.1)).is_none();
+        if cancelled {
+            attacks.counts.entry(swarm).or_default().cancelled += 1;
+            ended.insert(attack_key);
+        } else if ground.is_held_by(attack.target, swarm) {
             attacks.counts.entry(swarm).or_default().won += 1;
             ended.insert(attack_key);
         } else if attack.alive == 0 {
@@ -379,6 +401,7 @@ pub(super) fn attack_system(
     attacks
         .by_stronghold
         .retain(|attack_key, _| !ended.contains(attack_key));
+    attacks.cancelling.clear();
 
     for (&swarm, members) in &out {
         for out in members {
