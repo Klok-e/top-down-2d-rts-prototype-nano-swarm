@@ -3,6 +3,7 @@
 use crate::harness::{
     TestContext, TestFlow, assert_logistics_operational, clear_claims,
     clear_nanobots_and_sprite_entities, hold_ground, paint_logistics_footprint,
+    refuse_automatic_claims_beside_claims,
 };
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
@@ -103,6 +104,7 @@ pub fn exterior_work(ctx: &mut TestContext) -> TestFlow {
             .id();
         paint_logistics_footprint(ctx.world, stockpile);
         hold_ground(ctx.world, owner, IVec2::new(6, 6), &[]);
+        refuse_automatic_claims_beside_claims(ctx.world, SwarmId::PLAYER);
         let worker = ctx
             .world
             .spawn((

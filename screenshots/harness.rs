@@ -72,6 +72,24 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
 /// cell a Filament stands in gets the swarm's claim, which a Filament needs to
 /// operate. Held ground is published by the next fixed tick. Call it after
 /// clearing the scene's structures and claims.
+/// Refuse the cells beside `swarm`'s claims to its Automatic Claims, as if its
+/// controller had released them, so that a scene whose Workers are there for
+/// another purpose does not see them build new wire.
+pub fn refuse_automatic_claims_beside_claims(world: &mut World, swarm: SwarmId) {
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    let beside = grid
+        .claimed_by(swarm)
+        .flat_map(|cell| {
+            [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y].map(move |step| cell + step)
+        })
+        .filter(|&cell| !grid.is_claimed_by(cell, swarm))
+        .collect::<Vec<_>>();
+    for cell in beside {
+        grid.claim(cell, swarm);
+        grid.release(cell, swarm);
+    }
+}
+
 pub fn hold_ground(world: &mut World, owner: Entity, start: IVec2, waypoints: &[IVec2]) {
     let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
     let tuning = world.resource::<Tuning>().clone();
