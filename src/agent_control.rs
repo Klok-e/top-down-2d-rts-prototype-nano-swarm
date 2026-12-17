@@ -33,12 +33,12 @@ use crate::{
     nanobot::{
         Attacks, DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells,
         HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType, OpponentSwarm,
-        OwnerSwarm, PopulationDemand, ProductionFacility, Strongholds, Structure, Swarm,
-        SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
+        OwnerSwarm, PlannedStructure, PopulationDemand, ProductionFacility, Strongholds, Structure,
+        Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
-    resources::{ResourceKind, ResourceLedger},
+    resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     strategic_runtime::StrategicController,
@@ -1330,10 +1330,22 @@ fn collect_agent_state(
             })
             .collect::<Vec<_>>()
     };
+    let sources = {
+        let mut query = world
+            .query_filtered::<(&Stockpile, &OwnerSwarm, &StockpileRole), Without<PlannedStructure>>(
+            );
+        query
+            .iter(world)
+            .filter(|(stockpile, _, role)| {
+                stockpile.kind == ResourceKind::Minerals && **role == StockpileRole::Source
+            })
+            .map(|(_, owner, _)| owner.0)
+            .collect::<Vec<_>>()
+    };
     let ledger = world.get_resource::<ResourceLedger>().cloned();
     let gather = world.get_resource::<GatherQuotas>();
     let haul = world.get_resource::<HaulQuotas>();
-    let economy = |id| {
+    let economy = |id, swarm_entity| {
         let gather = gather.and_then(|quotas| quotas.economy(id));
         let haul = haul.and_then(|quotas| quotas.economy(id));
         serde_json::json!({
@@ -1341,6 +1353,7 @@ fn collect_agent_state(
             "spending_capacity": gather.map(|gather| gather.spending_capacity),
             "reserve_target": gather.map(|gather| gather.reserve_target),
             "reserve_stock": gather.map(|gather| gather.reserve_stock),
+            "source_stockpiles": sources.iter().filter(|owner| **owner == swarm_entity).count(),
             "gather_rate": gather.map(|gather| gather.gather_rate),
             "gathering_workers": gather.map(|gather| gather.gathering_workers),
             "gather_quota": gather.map(|gather| gather.gather_quota),
@@ -1510,7 +1523,7 @@ fn collect_agent_state(
                     .map(|ledger| ledger.total_for(id, ResourceKind::Minerals))
                     .unwrap_or_default(),
                 "facilities": { "total": facility_count, "active": active_facilities },
-                "economy": economy(id),
+                "economy": economy(id, swarm_entity),
                 "ground": ground(id),
             })
         })

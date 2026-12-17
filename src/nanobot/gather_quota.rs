@@ -7,9 +7,10 @@ use bevy::prelude::*;
 
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
-    ActionableProjection, Cargo, DirectMovementComponent, ExtractProgress, GatherAssignment,
-    Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedStructure, ProductionFacility,
-    ReturningToStockpile, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
+    ActionableProjection, Cargo, DefenderTargets, DirectMovementComponent, ExtractProgress,
+    GatherAssignment, Health, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind,
+    PlannedStructure, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId,
+    SwarmMember, TerritorySnapshot,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -207,10 +208,13 @@ pub fn gather_quota_system(
     mut quotas: ResMut<GatherQuotas>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
+    defender_targets: Option<Res<DefenderTargets>>,
+    plans: Query<(&PlannedStructure, &OwnerSwarm)>,
     bots: Query<
         (
             &NanobotType,
             &SwarmMember,
+            Option<&Health>,
             Option<&GatherAssignment>,
             Has<ReturningToStockpile>,
             Has<Cargo>,
@@ -268,7 +272,11 @@ pub fn gather_quota_system(
     let mut productive = BTreeMap::<SwarmId, u32>::new();
     // Workers holding each deposit's Work Positions.
     let mut assigned = BTreeMap::<Entity, u32>::new();
-    for (kind, member, gather, returning, loaded, extracting, moving) in &bots {
+    let mut defenders = BTreeMap::<SwarmId, u32>::new();
+    for (kind, member, health, gather, returning, loaded, extracting, moving) in &bots {
+        if *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0) {
+            *defenders.entry(member.0).or_default() += 1;
+        }
         if *kind == NanobotType::Worker
             && let Some(gather) = gather
         {
@@ -307,6 +315,14 @@ pub fn gather_quota_system(
     // Where each swarm spends minerals: its facilities.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
+    let planned_facilities = plans
+        .iter()
+        .filter_map(|(plan, owner)| {
+            (plan.kind == PlannedKind::ProductionFacility)
+                .then(|| swarm_ids.get(owner.0).ok().copied())
+                .flatten()
+        })
+        .collect::<BTreeSet<_>>();
     for &(_, swarm, position, facility, _, _) in &operational {
         if facility.is_some() {
             consumers.entry(swarm).or_default().push(position);
@@ -403,6 +419,10 @@ pub fn gather_quota_system(
             .round() as u32;
         let deposits = gather_deposits.remove(&swarm).unwrap_or_default();
         let floor = deposits.len() as u32;
+        let defender_shortage = defender_targets
+            .as_ref()
+            .and_then(|targets| targets.get(swarm))
+            .is_some_and(|target| target > defenders.get(&swarm).copied().unwrap_or_default());
         // Gatherers beyond the full loads Source Stockpiles can still take
         // only split that room into smaller loads.
         let loads = source_room
@@ -456,7 +476,15 @@ pub fn gather_quota_system(
             reserve_seconds,
             tuning.production.backlog_horizon_seconds,
             gather_rate,
-            floor,
+            if spending == 0.0
+                && reserve_stock > 0
+                && !planned_facilities.contains(&swarm)
+                && !defender_shortage
+            {
+                0
+            } else {
+                floor
+            },
             ceiling,
         );
         swarms.insert(

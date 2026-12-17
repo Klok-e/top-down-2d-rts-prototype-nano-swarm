@@ -1,5 +1,5 @@
 ---
-status: superseded in part by ADR-0071
+status: superseded in part by ADR-0071; amended in part by ADR-0080
 ---
 
 # Economy-driven gathering and throughput-ranked logistics

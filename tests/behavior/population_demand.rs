@@ -221,6 +221,69 @@ fn a_full_reserve_drops_gathering_to_one_per_deposit() {
 }
 
 #[test]
+fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    assert_eq!(quota(&app), 0);
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .next_target = Some(NanobotType::Defender);
+    app.update();
+    assert!(quota(&app) > 0);
+}
+
+#[test]
+fn planning_a_facility_restarts_gathering_after_idle() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    assert_eq!(quota(&app), 0);
+    common::spawn_planned_production_facility_at_cell(&mut app, IVec2::ZERO);
+    app.update();
+    assert!(quota(&app) > 0);
+}
+
+#[test]
 fn gatherers_are_capped_by_full_loads_of_source_room() {
     let (mut app, _, source) = gather_quota_app();
     let carry = Tuning::default().logistics.worker_carry_capacity;

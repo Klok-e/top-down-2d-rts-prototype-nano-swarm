@@ -7,10 +7,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
-        Cargo, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin, MaintenanceAssignment,
-        MaintenancePlugin, MaintenanceProgress, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
-        ProductionPlugin, Structure, SwarmId, configure_structure_lifecycle,
+        Cargo, DefenderTargets, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin,
+        MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, PlannedStructurePlugin, PopulationDemand,
+        PopulationDemandPlugin, ProductionFacility, ProductionPlugin, Structure, SwarmId,
+        configure_structure_lifecycle,
     },
     tuning::Tuning,
 };
@@ -236,6 +237,515 @@ enum Job {
 
 /// A Filament plan beside the Workers, nearer to them than any other work.
 const BESIDE: Vec2 = Vec2::new(-200.0, -150.0);
+
+#[test]
+fn idle_swarm_does_not_expand_full_source_storage() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 0;
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    let source = common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(0.0, 180.0),
+        40,
+        60,
+    );
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(2, BESIDE);
+    for i in 0..10 {
+        common::spawn_hauler_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(-300.0, i as f32 * 40.0),
+        );
+    }
+
+    fixture.app.update();
+
+    let demand = fixture.app.world().resource::<PopulationDemand>();
+    assert_eq!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Defender
+        ),
+        0
+    );
+    assert!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Worker
+        ) <= 2
+    );
+    assert!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Hauler
+        ) <= 10
+    );
+    for _ in 0..2_400 {
+        fixture.app.update();
+    }
+    assert_eq!(fixture.quota(), 0);
+    let settled = fixture
+        .app
+        .world()
+        .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+        .unwrap()
+        .amount;
+    for _ in 0..1_200 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    let stockpiles = world
+        .query::<&top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>()
+        .iter(world)
+        .map(|stockpile| stockpile.amount)
+        .collect::<Vec<_>>();
+    let stock: u32 = stockpiles.iter().sum();
+    let plans = world
+        .query::<&PlannedStructure>()
+        .iter(world)
+        .filter(|plan| plan.kind == PlannedKind::SourceStockpile)
+        .count();
+    assert_eq!(
+        stockpiles.len() + plans,
+        1,
+        "idle swarm should not add a Source"
+    );
+    assert_eq!(stock, settled, "idle stock should level off");
+    assert!(
+        settled <= 40,
+        "the Source still has room for a full Worker load"
+    );
+}
+
+#[test]
+fn gatherer_already_assigned_when_demand_ends_does_not_expand_storage() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 1_000);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    let deposit = fixture.app.world_mut().query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>>().single(fixture.app.world()).unwrap();
+    let worker = fixture.workers(1, BESIDE)[0];
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(GROUND, deposit));
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    let plans = world
+        .query::<&PlannedStructure>()
+        .iter(world)
+        .filter(|plan| plan.kind == PlannedKind::SourceStockpile)
+        .count();
+    assert_eq!(plans, 0);
+}
+
+#[test]
+fn full_source_expands_when_a_facility_has_unmet_demand() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture
+        .app
+        .add_plugins((PlannedStructurePlugin, ProductionPlugin));
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    fixture.deposit(Fixture::center() + Vec2::new(120.0, 0.0));
+    fixture.plan(PlannedKind::Filament, BESIDE, 100_000);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 1_000);
+    let facility = common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    let deposit = fixture.app.world_mut().query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>>().iter(fixture.app.world()).next().unwrap();
+    let worker = fixture.workers(1, BESIDE)[0];
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(GROUND, deposit));
+    for _ in 0..2 {
+        fixture.app.update();
+    }
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .next_target,
+        Some(top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Hauler)
+    );
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    assert!(
+        world
+            .query::<&PlannedStructure>()
+            .iter(world)
+            .any(|plan| plan.kind == PlannedKind::SourceStockpile)
+    );
+}
+
+fn idle_restart_fixture() -> (Fixture, Entity, Entity) {
+    let mut app = common::sim_app_with_gather();
+    app.add_plugins(ProductionPlugin);
+    let mut fixture = Fixture::with_app(app).with_deposit(false);
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 1);
+    let defender =
+        common::spawn_defender_at(&mut fixture.app, Fixture::center() + Vec2::new(0.0, -200.0));
+    let source = fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 40);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(2, BESIDE);
+    for i in 0..10 {
+        common::spawn_hauler_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(-300.0, i as f32 * 40.0),
+        );
+    }
+    for _ in 0..90 {
+        fixture.app.update();
+    }
+    assert_eq!(fixture.quota(), 0);
+    let demand = fixture.app.world().resource::<PopulationDemand>();
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+    assert_eq!(
+        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        1
+    );
+    assert!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker) <= 2);
+    assert!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler) <= 10);
+    (fixture, defender, source)
+}
+
+fn assert_restarts(mut fixture: Fixture, source: Entity) {
+    fixture.app.update();
+    assert!(
+        fixture.quota() > 0,
+        "renewed demand must raise quota at the next review"
+    );
+    let before = fixture
+        .app
+        .world()
+        .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+        .unwrap()
+        .amount;
+    let mut gathered = false;
+    for _ in 0..1_200 {
+        fixture.app.update();
+        let world = fixture.app.world_mut();
+        gathered |= world.query_filtered::<&GatherAssignment, Without<top_down_2d_rts_prototype_nano_swarm::nanobot::SpareGathering>>().iter(world).next().is_some();
+        if gathered
+            && world
+                .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+                .unwrap()
+                .amount
+                > before
+        {
+            return;
+        }
+    }
+    panic!("no gathering and delivery after renewed demand");
+}
+
+#[test]
+fn raising_defender_target_restarts_gathering_and_delivery() {
+    let (mut fixture, _, source) = idle_restart_fixture();
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 2);
+    assert_restarts(fixture, source);
+}
+
+#[test]
+fn losing_a_defender_restarts_gathering_and_delivery() {
+    let (mut fixture, defender, source) = idle_restart_fixture();
+    fixture.app.add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(defender)
+        .unwrap()
+        .current = 0;
+    fixture.app.update();
+    assert!(fixture.app.world().get_entity(defender).is_err());
+    assert_restarts(fixture, source);
+}
+
+#[test]
+fn losing_a_worker_restarts_gathering_through_facility_demand() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Health, NanobotType};
+    let (mut fixture, _, source) = idle_restart_fixture();
+    fixture.workers(1, BESIDE + Vec2::new(0.0, 80.0));
+    let horizon = (fixture
+        .app
+        .world()
+        .resource::<Tuning>()
+        .production
+        .backlog_horizon_seconds
+        * top_down_2d_rts_prototype_nano_swarm::SIMULATION_HZ as f32) as u32;
+    fixture.plan(PlannedKind::Filament, BESIDE, 2 * horizon + horizon / 2);
+    for _ in 0..30 {
+        fixture.app.update();
+    }
+    assert_eq!(fixture.quota(), 0);
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Worker),
+        3
+    );
+    let world = fixture.app.world_mut();
+    let worker = world
+        .query::<(Entity, &NanobotType)>()
+        .iter(world)
+        .find_map(|(e, kind)| (*kind == NanobotType::Worker).then_some(e))
+        .unwrap();
+    fixture.app.add_systems(
+        FixedLast,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
+    );
+    fixture
+        .app
+        .world_mut()
+        .get_mut::<Health>(worker)
+        .unwrap()
+        .current = 0;
+    fixture.app.update();
+    assert!(fixture.app.world().get_entity(worker).is_err());
+    let facility = fixture
+        .app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(fixture.app.world())
+        .unwrap();
+    for _ in 0..3 {
+        fixture.app.update();
+        if fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .next_target
+            == Some(NanobotType::Worker)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .next_target,
+        Some(NanobotType::Worker)
+    );
+    assert_restarts(fixture, source);
+}
+
+#[test]
+fn threats_above_target_restart_gathering_through_facility_demand() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{NanobotType, Swarm, SwarmMember};
+    let (mut fixture, _, source) = idle_restart_fixture();
+    let enemy = SwarmId(7);
+    fixture.app.world_mut().spawn((Swarm::default(), enemy));
+    for i in 0..2 {
+        let threat = common::spawn_worker_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(100.0, i as f32 * 60.0),
+        );
+        fixture
+            .app
+            .world_mut()
+            .entity_mut(threat)
+            .insert(SwarmMember(enemy));
+    }
+    let facility = fixture
+        .app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(fixture.app.world())
+        .unwrap();
+    for _ in 0..10 {
+        fixture.app.update();
+        if fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .next_target
+            == Some(NanobotType::Defender)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        2
+    );
+    assert_eq!(
+        fixture
+            .app
+            .world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .next_target,
+        Some(NanobotType::Defender)
+    );
+    assert_restarts(fixture, source);
+}
+
+#[test]
+fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{NanobotType, OwnerSwarm},
+        resources::{ResourceKind, ResourceLedger, Stockpile},
+    };
+    let mut fixture = Fixture::with_app(common::sim_app_with_gather_haul()).with_deposit(false);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .material_work_ticks = 24;
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .hauler_carry_capacity = 10;
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    let source = common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(0.0, 180.0),
+        2,
+        60,
+    );
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<ResourceLedger>()
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 2);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(2, BESIDE);
+    let hauler =
+        common::spawn_hauler_at(&mut fixture.app, Fixture::center() + Vec2::new(0.0, 250.0));
+    fixture.app.update();
+    assert_eq!(fixture.quota(), 0);
+    let plan = fixture.plan(PlannedKind::SinkStockpile, Vec2::new(-50.0, -100.0), 10_000);
+    fixture
+        .app
+        .world_mut()
+        .entity_mut(plan)
+        .insert(OwnerSwarm(fixture.swarm));
+    let mut structure = fixture
+        .app
+        .world_mut()
+        .get_mut::<PlannedStructure>(plan)
+        .unwrap();
+    *structure = structure.with_mineral_cost(5);
+    let mut emptied = false;
+    let mut restarted = false;
+    for _ in 0..900 {
+        fixture.app.update();
+        emptied |= fixture.app.world().get::<Stockpile>(source).unwrap().amount == 0;
+        if fixture.quota() > 0 {
+            assert!(emptied, "stock drained before gathering restarted");
+            restarted = true;
+        }
+        if fixture
+            .app
+            .world()
+            .get::<PlannedStructure>(plan)
+            .is_some_and(|plan| plan.minerals() == 5)
+        {
+            assert!(
+                emptied && restarted,
+                "stock drained and gathering restarted"
+            );
+            return;
+        }
+    }
+    let plan = fixture.app.world().get::<PlannedStructure>(plan).unwrap();
+    panic!(
+        "plan received {} of 5 minerals; emptied={emptied}, restarted={restarted}, hauler={:?}, worker demand={}",
+        plan.minerals(),
+        fixture
+            .app
+            .world()
+            .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::HaulerAssignment>(hauler),
+        fixture
+            .app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Worker)
+    );
+}
 
 #[test]
 fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
