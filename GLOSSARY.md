@@ -49,7 +49,7 @@ A resource or hostile for which the swarm has no suitable approach on its Swarm-
 _Avoid_: Deferred target, exterior objective, blocked target
 
 **Claim**:
-A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints: the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims in the order they were made. A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed.
+A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims in the order they were made. A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed.
 _Avoid_: Defend Zone, Defend paint, Intent Zone, order, zone
 
 **Stockpile**:
@@ -99,6 +99,10 @@ _Avoid_: Supplied ground, connected ground, main group, home ground
 **Held Ground buff**:
 The attack and defense bonus a Defender has while it stands on its swarm's live ground, set by `held_attack_bonus` and `held_defense_bonus`. It applies on every tick the Defender stands there, and nothing carries over: it ends when the Defender leaves live ground or the ground under it is cut off.
 _Avoid_: Charge, aura, ground power
+
+**Automatic Claim**:
+A claim a swarm makes for itself. A swarm with no Growing Cell makes one for each of its idle Workers, on the clear cell beside its live ground that touches its own ground on most edges, where rock it cannot reach and the map's edge count as its own ground. A cell whose claim its controller released is not claimed this way until the controller claims it again or another swarm has held it. It is a claim like any other: it has no marker, takes its place in the claim order by when it was made, and can be released.
+_Avoid_: Auto-expand, expansion order
 
 **Claimed cell**:
 A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A claimed cell is pending until the swarm holds it. Releasing a claim gives its Filaments up: they wither and are removed unless the cell is claimed again in time.
@@ -181,7 +185,7 @@ Worker time that repairs damage and prevents aging structures from collapsing. A
 _Avoid_: Permanent buildings, fire-and-forget construction
 
 **Claim Placement**:
-The moment-to-moment act of steering the swarm by choosing which cells to claim and which to release; players do not prioritize individual tasks or control population composition directly. Autonomous allocation weighs useful work, distance, type fit, crowding, and commitments, making Claim Placement the primary player skill rather than individual nanobot management.
+The moment-to-moment act of steering the swarm by choosing which cells to claim and which to release, while the swarm fills in the cells beside its ground by itself when nothing is growing; players do not prioritize individual tasks or control population composition directly. Autonomous allocation weighs useful work, distance, type fit, crowding, and commitments, making Claim Placement the primary player skill rather than individual nanobot management.
 _Avoid_: Intent Allocation, unit micro, direct control
 
 **Soft Work Slot**:
@@ -204,7 +208,7 @@ A specialization of nanobot with different capabilities or efficiency. The playe
 _Avoid_: Class, role, group role
 
 **Worker**:
-A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed. Upkeep comes before growth: a Worker goes to a Planned Structure only while its swarm has no structure due for Maintenance that lacks a Worker and no gathering it could take up to the smaller of its Gather Quota and all its Workers but one, so with a plan to work on, one Worker always builds. Work no Worker can take holds none back, so a swarm with no Source Stockpile yet, or with every Work Position taken, builds. Each Planned Structure a Worker can work on now asks for one Worker, however much work it has left.
+A nanobot type that performs direct work at resource deposits and construction sites, and can carry small resource amounts when needed. Upkeep comes before growth: a Worker goes to a Planned Structure only while its swarm has no structure due for Maintenance that lacks a Worker and no gathering it could take up to the smaller of its Gather Quota and all its Workers but one, so with a plan to work on, one Worker always builds. Work no Worker can take holds none back, so a swarm with no Source Stockpile yet, or with every Work Position taken, builds. Each Planned Structure a Worker can work on now asks for one Worker, however much work it has left. A Worker is idle when allocation could give it work and has none, or when it gathers beyond the Gather Quota with nothing in its hands; each idle Worker lets its swarm make an Automatic Claim.
 _Avoid_: Harvester, builder, gatherer
 
 **Hauler**:

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0076
 ---
 
 # The Claim is the only paint
