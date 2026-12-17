@@ -4,6 +4,7 @@ use crate::{ZONE_BLOCK_SIZE, ui::NoPointerCapture};
 
 const UNREACHABLE_NOTICE: &str = "Cannot paint an unreachable cell";
 const HELD_BY_ANOTHER_NOTICE: &str = "Cannot paint a cell another swarm holds";
+const PROMPT_COLOR: Color = Color::WHITE;
 const UNREACHABLE_COLOR: Color = Color::srgb(1.0, 0.73, 0.38);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,11 @@ pub struct BrushFeedback {
     pub unreachable: bool,
     /// A claim on a cell another swarm holds was refused this frame.
     pub held_by_another: bool,
+    /// A refusal to tell the player this frame, in the notice's place.
+    pub notice: Option<&'static str>,
+    /// A line that stays while the player is in a mode, such as choosing the
+    /// cell to attack.
+    pub prompt: Option<&'static str>,
     pub(crate) active_gesture: bool,
 }
 
@@ -82,6 +88,19 @@ pub(super) fn setup_brush_feedback(mut commands: Commands, assets: Res<AssetServ
         });
 }
 
+fn show_notice(
+    text: &mut Query<(&mut Text, &mut TextColor), With<BrushNoticeText>>,
+    message: &str,
+    color: Color,
+) {
+    if let Ok((mut text, mut text_color)) = text.single_mut() {
+        if text.0 != message {
+            text.0 = message.to_string();
+        }
+        text_color.set_if_neq(TextColor(color));
+    }
+}
+
 #[allow(clippy::type_complexity)]
 pub(super) fn update_brush_feedback(
     feedback: Res<BrushFeedback>,
@@ -91,7 +110,7 @@ pub(super) fn update_brush_feedback(
     mut outline: Query<(&mut Node, &mut BorderColor, &mut Visibility), With<BrushOutline>>,
     (mut notice, mut notice_text): (
         Query<&mut Visibility, (With<BrushNotice>, Without<BrushOutline>)>,
-        Query<&mut Text, With<BrushNoticeText>>,
+        Query<(&mut Text, &mut TextColor), With<BrushNoticeText>>,
     ),
     mut notice_seconds: Local<f32>,
 ) {
@@ -138,18 +157,20 @@ pub(super) fn update_brush_feedback(
 
     if !feedback.enabled {
         *notice_seconds = 0.0;
+    } else if let Some(message) = feedback.notice {
+        *notice_seconds = 2.0;
+        show_notice(&mut notice_text, message, UNREACHABLE_COLOR);
     } else if feedback.unreachable || feedback.held_by_another {
         *notice_seconds = 2.0;
-        if let Ok(mut text) = notice_text.single_mut() {
-            let wanted = if feedback.held_by_another {
-                HELD_BY_ANOTHER_NOTICE
-            } else {
-                UNREACHABLE_NOTICE
-            };
-            if text.0 != wanted {
-                text.0 = wanted.to_string();
-            }
-        }
+        let message = if feedback.held_by_another {
+            HELD_BY_ANOTHER_NOTICE
+        } else {
+            UNREACHABLE_NOTICE
+        };
+        show_notice(&mut notice_text, message, UNREACHABLE_COLOR);
+    } else if let Some(prompt) = feedback.prompt {
+        *notice_seconds = 0.01;
+        show_notice(&mut notice_text, prompt, PROMPT_COLOR);
     } else {
         *notice_seconds -= time.delta_secs();
     }

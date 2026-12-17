@@ -53,6 +53,7 @@ mod production_exits;
 mod regional_allocation;
 mod scenario_menu;
 mod smoke;
+mod stronghold_controls;
 mod tuning_panel;
 mod zone_binary_overlay;
 
@@ -228,6 +229,14 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("build_zone_placement", || {
             run(build_zone_placement::build_zone_placement)
+        })
+        .with_ignored_flag(true),
+        Trial::test("stronghold_menu", || {
+            run(stronghold_controls::stronghold_menu)
+        })
+        .with_ignored_flag(true),
+        Trial::test("stronghold_attack", || {
+            run(stronghold_controls::stronghold_attack)
         })
         .with_ignored_flag(true),
         Trial::test("border_garrisons", || {

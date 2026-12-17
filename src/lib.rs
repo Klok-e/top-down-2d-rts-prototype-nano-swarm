@@ -221,6 +221,7 @@ fn build_app_with_logging(
             .add_plugins(Material2dPlugin::<BackgroundMaterial>::default())
             .add_plugins(terrain_presentation::TerrainPresentationPlugin)
             .add_plugins(deposit_presentation::DepositPresentationPlugin)
+            .add_plugins(bevy::ui_render::UiMaterialPlugin::<ui::RadialMenuMaterial>::default())
             .add_plugins(NanoswarmUiSetupPlugin)
             .add_plugins(ui::scenario_menu::ScenarioMenuPlugin)
             .add_plugins(ZonesPlugin::default());

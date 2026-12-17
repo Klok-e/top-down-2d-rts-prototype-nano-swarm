@@ -127,5 +127,6 @@
         effect_min_screen_px: 3.0,
         battle_marker_heat: 20.0,
         camera_shake_intensity: 1.0,
+        wheel_hold_seconds: 0.35,
     ),
 )

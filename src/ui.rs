@@ -5,18 +5,23 @@ mod fps_count;
 pub mod match_banner;
 pub mod scenario_menu;
 mod status_panel;
+mod stronghold_controls;
 pub mod tuning_panel;
 mod ui_interaction_system;
 mod ui_setup;
 
+pub use stronghold_controls::{Pill, PillKind, RadialMenuMaterial};
 pub use ui_interaction_system::*;
 pub use ui_setup::*;
 
 use bevy::{
+    camera::CameraUpdateSystems,
     diagnostic::FrameTimeDiagnosticsPlugin,
     prelude::{
-        App, IntoScheduleConfigs, Plugin, Startup, SystemCondition, Update, resource_exists,
+        App, IntoScheduleConfigs, Plugin, PostUpdate, Startup, SystemCondition, Update,
+        resource_exists,
     },
+    ui::UiSystems,
 };
 
 use crate::{nanobot::DefenderTargets, tuning::Tuning};
@@ -27,6 +32,10 @@ use self::{
     fps_count::fps_ui_system,
     match_banner::{setup_match_banner, update_match_banner_system},
     status_panel::{setup_status_panel, update_status_panel_system},
+    stronghold_controls::{
+        setup_stronghold_controls, stronghold_pill_click_system, update_radial_menu,
+        update_stronghold_pills,
+    },
 };
 
 #[derive(Debug, Default)]
@@ -35,12 +44,19 @@ pub struct NanoswarmUiSetupPlugin;
 impl Plugin for NanoswarmUiSetupPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(UiHandling::default())
+            .init_resource::<crate::zones::StrongholdGesture>()
             .add_plugins(tuning_panel::TuningPanelPlugin)
             .init_resource::<crate::session::SessionRules>()
             .add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(
                 Startup,
-                (setup_ui_system, setup_status_panel, setup_match_banner).chain(),
+                (
+                    setup_ui_system,
+                    setup_status_panel,
+                    setup_match_banner,
+                    setup_stronghold_controls,
+                )
+                    .chain(),
             )
             .add_systems(Update, check_ui_interaction)
             .add_systems(Update, fps_ui_system)
@@ -51,6 +67,14 @@ impl Plugin for NanoswarmUiSetupPlugin {
             )
             .add_systems(Update, update_status_panel_system)
             .add_systems(Update, update_match_banner_system)
+            .add_systems(Update, stronghold_pill_click_system)
+            .add_systems(
+                PostUpdate,
+                (update_radial_menu, update_stronghold_pills)
+                    .after(crate::zones::stronghold_gesture_system)
+                    .after(CameraUpdateSystems)
+                    .before(UiSystems::Layout),
+            )
             .add_systems(Update, button_background_system);
     }
 }

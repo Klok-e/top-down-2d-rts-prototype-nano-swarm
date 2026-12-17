@@ -1,6 +1,9 @@
 use bevy::prelude::*;
 
-use super::{BrushFeedback, BrushHover, ClaimError, apply_player_claim, get_zone_pos_from_world};
+use super::{
+    BrushFeedback, BrushHover, ClaimError, StrongholdGesture, apply_player_claim,
+    get_zone_pos_from_world,
+};
 use crate::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimAction, ClaimGrid},
@@ -31,6 +34,7 @@ pub fn zone_brush_system(
     rules: Res<SessionRules>,
     mut previous: Local<Option<BrushSample>>,
     mut feedback: Option<ResMut<BrushFeedback>>,
+    mut gesture: Option<ResMut<StrongholdGesture>>,
 ) {
     let previous_sample = previous.take();
     let outcome = outcome.as_deref().copied().unwrap_or_default();
@@ -40,6 +44,8 @@ pub fn zone_brush_system(
     if let Some(feedback) = feedback.as_deref_mut() {
         *feedback = BrushFeedback {
             enabled,
+            notice: feedback.notice,
+            prompt: feedback.prompt,
             ..default()
         };
     }
@@ -66,12 +72,26 @@ pub fn zone_brush_system(
     if !grid.in_bounds(cell) {
         return;
     }
+    // A press on a cell the player holds waits for a Stronghold gesture to
+    // take it or leave it to the brush, which then paints from the press.
+    let (blocks_left, blocks_right, paint_from, click) =
+        gesture
+            .as_deref_mut()
+            .map_or((false, false, None, None), |gesture| {
+                (
+                    gesture.blocks_left(),
+                    gesture.blocks_right(),
+                    gesture.take_paint_from(),
+                    gesture.take_click(),
+                )
+            });
     let gesture = [
-        (MouseButton::Left, ClaimAction::Claim),
-        (MouseButton::Right, ClaimAction::Release),
+        (MouseButton::Left, ClaimAction::Claim, blocks_left),
+        (MouseButton::Right, ClaimAction::Release, blocks_right),
     ]
     .into_iter()
-    .find(|(button, _)| mouse.pressed(*button));
+    .find(|(button, _, blocked)| !blocked && mouse.pressed(*button))
+    .map(|(button, action, _)| (button, action));
     if let Some(feedback) = feedback.as_deref_mut() {
         feedback.hover = Some(BrushHover {
             cell,
@@ -83,44 +103,64 @@ pub fn zone_brush_system(
         });
         feedback.active_gesture = gesture.is_some();
     }
-    let Some((button, action)) = gesture else {
-        return;
-    };
-
-    let view_revision = movement.map_or(0, |movement| movement.view_revision);
-    let start = previous_sample
-        .filter(|sample| {
-            sample.action == action
-                && sample.view_revision == view_revision
-                && !mouse.just_pressed(button)
-                && !reachability.is_changed()
-        })
-        .map_or(position, |sample| sample.position);
-    *previous = Some(BrushSample {
-        position,
-        action,
-        view_revision,
-    });
-
-    let (mut unreachable, mut held_by_another) = (false, false);
-    for cell in crossed_cells(start, position) {
-        match apply_player_claim(
-            &mut grid,
+    let mut refusals = Refusals::default();
+    let mut apply = |grid: &mut ClaimGrid, cell: IVec2, action: ClaimAction| {
+        refusals.note(apply_player_claim(
+            grid,
             &reachability,
             ground.as_deref(),
             outcome,
             *rules,
             cell,
             action,
-        ) {
-            Err(ClaimError::Unreachable) => unreachable = true,
-            Err(ClaimError::HeldByAnother) => held_by_another = true,
-            _ => {}
+        ));
+    };
+    // A press released before the hold time paints its cell.
+    if let Some(click) = click {
+        apply(
+            &mut grid,
+            get_zone_pos_from_world(click),
+            ClaimAction::Claim,
+        );
+    }
+    if let Some((button, action)) = gesture {
+        let view_revision = movement.map_or(0, |movement| movement.view_revision);
+        let start = previous_sample
+            .filter(|sample| {
+                sample.action == action
+                    && sample.view_revision == view_revision
+                    && !mouse.just_pressed(button)
+                    && !reachability.is_changed()
+            })
+            .map_or(paint_from.unwrap_or(position), |sample| sample.position);
+        *previous = Some(BrushSample {
+            position,
+            action,
+            view_revision,
+        });
+        for cell in crossed_cells(start, position) {
+            apply(&mut grid, cell, action);
         }
     }
     if let Some(mut feedback) = feedback {
-        feedback.unreachable |= unreachable;
-        feedback.held_by_another |= held_by_another;
+        feedback.unreachable |= refusals.unreachable;
+        feedback.held_by_another |= refusals.held_by_another;
+    }
+}
+
+#[derive(Default)]
+struct Refusals {
+    unreachable: bool,
+    held_by_another: bool,
+}
+
+impl Refusals {
+    fn note(&mut self, result: Result<bool, ClaimError>) {
+        match result {
+            Err(ClaimError::Unreachable) => self.unreachable = true,
+            Err(ClaimError::HeldByAnother) => self.held_by_another = true,
+            _ => {}
+        }
     }
 }
 

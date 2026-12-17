@@ -194,5 +194,7 @@ mod claims_on_hostile_ground;
 mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
+#[path = "behavior/stronghold_buttons.rs"]
+mod stronghold_buttons;
 #[path = "behavior/strongholds.rs"]
 mod strongholds;

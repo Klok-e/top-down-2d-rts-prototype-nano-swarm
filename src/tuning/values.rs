@@ -265,5 +265,6 @@ tuning_schema! {
         effect_min_screen_px: f32 = 3.0 => ("Minimum combat effect size", "px", 1.0, 0.5, 0.0, 12.0);
         battle_marker_heat: f32 = 20.0 => ("Battle marker heat threshold", "", 1.0, 1.0, 0.0, 80.0);
         camera_shake_intensity: f32 = 1.0 => ("Camera shake intensity", "", 1.0, 0.1, 0.0, 4.0);
+        wheel_hold_seconds: f32 = 0.35 => ("Hold to open the Stronghold menu", "s", 1.0, 0.05, 0.05, 5.0);
     }
 }

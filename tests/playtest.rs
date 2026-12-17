@@ -34,6 +34,8 @@ mod regional_allocation;
 mod shared_navigation;
 #[path = "playtest/skirmish_end.rs"]
 mod skirmish_end;
+#[path = "playtest/stronghold_gestures.rs"]
+mod stronghold_gestures;
 #[path = "playtest/typed_population_demand.rs"]
 mod typed_population_demand;
 #[path = "playtest/world_space_nanobots.rs"]
