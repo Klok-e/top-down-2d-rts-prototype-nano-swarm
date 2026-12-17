@@ -676,6 +676,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "claimed_cells": [[0, 0], [1, 0]],
             "pending_cells": [],
             "growing_cells": [],
+            "automatic_claims": 0,
             "objective": null,
             "muster_cell": null,
             "defenders": { "garrison": 0, "muster": 0, "gathered": 0, "wave": 0, "wave_ready": 0 },

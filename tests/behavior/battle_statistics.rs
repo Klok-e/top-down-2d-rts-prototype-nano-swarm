@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 20);
+    assert_eq!(payload["summary"]["schema_version"], 21);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 20);
+    assert_eq!(payload["summary"]["schema_version"], 21);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1044,7 +1044,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 20);
+    assert_eq!(payload["summary"]["schema_version"], 21);
 }
 
 #[test]
@@ -1394,6 +1394,32 @@ fn a_destroyed_filament_is_counted_separately_from_other_structures() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["filaments_lost"], 1);
     assert_eq!(row["structures_lost"], 0);
+}
+
+#[test]
+fn samples_count_each_swarms_automatic_claims_and_idle_workers() {
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, nanobot::HeldGroundPlugin};
+
+    let mut app = common::minimal_app();
+    app.add_plugins(HeldGroundPlugin);
+    record_battle(&mut app);
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 4_000., &[]);
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
+    common::hold_cells(&mut app, player, &[IVec2::ZERO]);
+    for _ in 0..2 {
+        common::spawn_worker_at(&mut app, Vec2::new(-3_000.0, -3_000.0));
+    }
+    advance(&mut app, 60);
+
+    let row = latest_row(&mut app, 0);
+    assert_eq!(row["automatic_claims"], 2);
+    assert_eq!(row["idle_workers"], 2);
+    assert_eq!(row["claimed_cells"], 3);
+    let other = latest_row(&mut app, 1);
+    assert_eq!(other["automatic_claims"], 0);
 }
 
 #[test]

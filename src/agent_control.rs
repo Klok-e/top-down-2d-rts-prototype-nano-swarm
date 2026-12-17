@@ -1195,6 +1195,7 @@ fn collect_agent_state(
     let held_ground = world.get_resource::<HeldGround>();
     let objectives = world.get_resource::<Objectives>();
     let growing_cells = world.get_resource::<GrowingCells>();
+    let automatic = world.get_resource::<crate::nanobot::AutomaticClaims>();
     let waves = world.get_resource::<Waves>();
     let grid = world.get_resource::<ClaimGrid>();
     let tuning = world.get_resource::<crate::tuning::Tuning>();
@@ -1234,6 +1235,7 @@ fn collect_agent_state(
             "cut_off_cells": held(true),
             "claimed_cells": coordinates(claimed),
             "pending_cells": coordinates(pending),
+            "automatic_claims": automatic.map_or(0, |automatic| automatic.made(id)),
             "growing_cells": coordinates(
                 growing_cells.map_or_else(Vec::new, |growing| growing.get(id).to_vec())
             ),

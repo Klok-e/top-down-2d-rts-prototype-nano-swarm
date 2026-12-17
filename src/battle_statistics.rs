@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost, GatherQuotas, HaulQuotas,
-        Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType, Objectives,
-        OwnerSwarm, PlannedStructure, ProductionFacility, Structure, Swarm, SwarmEliminationSet,
-        SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, border_cells,
-        claimed_cells, pending_cells, world_to_cell,
+        AutomaticClaims, Cargo, DefenderRout, DefenderStanding, Filament, GarrisonPost,
+        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember, Nanobot,
+        NanobotType, Objectives, OwnerSwarm, PlannedStructure, ProductionFacility, Structure,
+        Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves,
+        border_cells, claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     reachability::SwarmReachabilityMap,
@@ -247,6 +247,12 @@ pub struct SwarmSample {
     pub claimed_cells: u64,
     #[serde(default)]
     pub pending_cells: u64,
+    /// Claims the swarm made for itself since the match began, and its idle
+    /// Workers at its latest Filament planning review.
+    #[serde(default)]
+    pub automatic_claims: u64,
+    #[serde(default)]
+    pub idle_workers: u64,
     /// The Objective's Claim Grid cell, if any.
     #[serde(default)]
     pub objective: Option<[i32; 2]>,
@@ -432,7 +438,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 20,
+                schema_version: 21,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -589,6 +595,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "withering_filaments": s.withering_filaments,
                 "claimed_cells": s.claimed_cells,
                 "pending_cells": s.pending_cells,
+                "automatic_claims": s.automatic_claims,
+                "idle_workers": s.idle_workers,
                 "objective": s.objective,
                 "objective_contested": s.objective_contested,
                 "muster_cell": s.muster_cell,
@@ -805,6 +813,10 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             let cells = ground.held_cells(swarm_id);
             swarm.held_cells = cells.len() as u64;
             swarm.cut_off_cells = cells.iter().filter(|(_, cut_off)| *cut_off).count() as u64;
+        }
+        if let Some(automatic) = world.get_resource::<AutomaticClaims>() {
+            swarm.automatic_claims = u64::from(automatic.made(swarm_id));
+            swarm.idle_workers = u64::from(automatic.idle_workers(swarm_id));
         }
         if let Some(grid) = grid {
             swarm.claimed_cells = claimed_cells(grid, swarm_id).len() as u64;
