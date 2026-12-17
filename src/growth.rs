@@ -157,8 +157,7 @@ fn rebuild_growth_field(
         ),
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
-    interior: InteriorSources,
-    mut shown_interior: Local<Vec<IVec2>>,
+    mut interior: InteriorSources,
     mut field: ResMut<GrowthField>,
 ) {
     let turned_over = turnover.happened();
@@ -168,7 +167,7 @@ fn rebuild_growth_field(
     }
     let mut interior_now = interior.cells(&ground);
     interior_now.sort_unstable_by_key(|cell| (cell.y, cell.x));
-    if !ground_changed && interior_now == *shown_interior {
+    if !ground_changed && interior_now == *interior.shown {
         return;
     }
     let members = members
@@ -191,19 +190,21 @@ fn rebuild_growth_field(
         .collect::<Vec<_>>();
     field.update(&history, &members);
     field.mark_interior(interior_now.iter().copied());
-    *shown_interior = interior_now;
+    *interior.shown = interior_now;
 }
 
 /// What decides which held ground is interior: Border Cells need the
 /// Swarm-Reachable Map, and ground beside a Growing Cell is not interior.
 #[derive(SystemParam)]
-struct InteriorSources<'w> {
+struct InteriorSources<'w, 's> {
     grid: Option<Res<'w, ClaimGrid>>,
     reachability: Option<Res<'w, SwarmReachabilityMap>>,
     growing: Option<Res<'w, GrowingCells>>,
+    /// The interior cells the field shows, by row then column.
+    shown: Local<'s, Vec<IVec2>>,
 }
 
-impl InteriorSources<'_> {
+impl InteriorSources<'_, '_> {
     /// Whether a source changed, or was written to unchanged.
     fn may_have_changed(&self) -> bool {
         self.reachability
