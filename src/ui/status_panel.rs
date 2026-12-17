@@ -23,6 +23,8 @@ const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// Shown beside the player's Defenders: the keys that lower and raise the
 /// Defender Target.
 const DEFENDER_TARGET_KEYS: &str = "   [-] [=]";
+/// Lines of Strongholds and Attacks, legends included, the panel shows.
+const ARMY_LINES: usize = 8;
 
 #[derive(Debug, Component)]
 pub(super) enum StatusPanelText {
@@ -129,17 +131,34 @@ fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
     text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
+    // One short line each, under a legend, and no more than `ARMY_LINES` of
+    // them, so twenty Strongholds do not run off the window.
+    let mut lines = Vec::new();
+    if !state.strongholds.is_empty() {
+        lines.push("  S cell share standing/called".to_string());
+    }
     for (cell, stronghold) in &state.strongholds {
-        text.push_str(&format!(
-            "\n  Stronghold {},{} {}%: {} standing / {} called",
+        lines.push(format!(
+            "  S {},{} {}% {}/{}",
             cell.x, cell.y, stronghold.share, stronghold.standing, stronghold.called,
         ));
     }
+    if !state.attacks.is_empty() {
+        lines.push("  A from>target alive/set out".to_string());
+    }
     for (from, attack) in &state.attacks {
-        text.push_str(&format!(
-            "\n  Attack {},{} to {},{}: {} alive / {} set out",
+        lines.push(format!(
+            "  A {},{}>{},{} {}/{}",
             from.x, from.y, attack.target.x, attack.target.y, attack.alive, attack.set_out,
         ));
+    }
+    let more = lines.len().saturating_sub(ARMY_LINES);
+    for line in lines.into_iter().take(ARMY_LINES) {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    if more > 0 {
+        text.push_str(&format!("\n  +{more} more"));
     }
     text
 }
@@ -695,11 +714,11 @@ mod tests {
         let text = panel_with_stronghold(false);
         assert!(
             text.contains(
-                "\nDefenders 4 / 16   [-] [=]\n  Garrisons: 1\n  Stronghold 0,0 20%: 2 standing / 3 called\n\n"
+                "\nDefenders 4 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
             ),
             "{text}"
         );
-        assert!(!text.contains("Attack"), "no Attack is out: {text}");
+        assert!(!text.contains("  A "), "no Attack is out: {text}");
     }
 
     #[test]
@@ -707,7 +726,7 @@ mod tests {
         let text = panel_with_stronghold(true);
         assert!(
             text.contains(
-                "\nDefenders 6 / 16   [-] [=]\n  Garrisons: 1\n  Stronghold 0,0 20%: 2 standing / 3 called\n  Attack 0,0 to 1,0: 2 alive / 3 set out\n"
+                "\nDefenders 6 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
             ),
             "{text}"
         );

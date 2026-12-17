@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     agent_control::{AgentControlHandle, AgentResponse},
-    nanobot::{Attacks, Strongholds, SwarmId},
+    nanobot::{Attacks, MatchOutcome, Strongholds, SwarmId},
     scenario::OPPONENT_CELL,
 };
 
@@ -239,6 +239,52 @@ fn a_swarm_left_to_an_outside_driver_is_ordered_too_and_another_is_not() {
         "swarm_not_driven",
         "the opponent plays for itself"
     );
+}
+
+#[test]
+fn no_army_order_is_taken_once_the_match_has_ended() {
+    for (outside, swarm) in [(false, 0), (true, 1)] {
+        let (mut app, control) = standard(outside);
+        for _ in 0..30 {
+            app.update();
+        }
+        let home = if swarm == 0 { HOME } else { OPPONENT_CELL };
+        assert!(set(&mut app, &control, swarm, home, 10).error.is_none());
+        app.insert_resource(MatchOutcome::Winner(SwarmId(swarm)));
+        let target = cell(home + IVec2::X);
+        let orders = [
+            (
+                "stronghold.set",
+                format!(r#"{{"swarm":{swarm},"cell":{},"share":5}}"#, cell(home)),
+            ),
+            (
+                "stronghold.clear",
+                format!(r#"{{"swarm":{swarm},"cell":{}}}"#, cell(home)),
+            ),
+            (
+                "attack.order",
+                format!(
+                    r#"{{"swarm":{swarm},"from":{},"target":{target}}}"#,
+                    cell(home)
+                ),
+            ),
+            (
+                "attack.cancel",
+                format!(r#"{{"swarm":{swarm},"target":{target}}}"#),
+            ),
+        ];
+        for (method, params) in orders {
+            let response = order(&mut app, &control, method, &params);
+            assert_eq!(error_code(&response), "match_finished", "{method}");
+        }
+        assert!(
+            app.world()
+                .resource::<Strongholds>()
+                .get(SwarmId(swarm), home)
+                .is_some_and(|stronghold| stronghold.share == 10),
+            "nothing changed"
+        );
+    }
 }
 
 /// A Standard match whose Opponent Swarm plays Expand, with no neutral

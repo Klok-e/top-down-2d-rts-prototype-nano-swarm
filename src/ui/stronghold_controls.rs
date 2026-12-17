@@ -16,8 +16,8 @@ use crate::{
     nanobot::{Attacks, Strongholds, SwarmId, swarm_presentation_color},
     session::SessionRules,
     zones::{
-        BrushFeedback, MENU_CHOICES, MENU_HALF_SIZE, MENU_INNER_RADIUS, MENU_OUTER_RADIUS,
-        MenuChoice, StrongholdGesture,
+        MENU_CHOICES, MENU_HALF_SIZE, MENU_INNER_RADIUS, MENU_OUTER_RADIUS, MenuChoice,
+        StrongholdGesture,
     },
 };
 
@@ -105,6 +105,69 @@ fn bar(parent: &mut ChildSpawnerCommands, length: f32, thickness: f32, color: Co
     ));
 }
 
+/// The mark of an Attack, as the menu's icon draws it: a ring with four ticks
+/// and a dot, in a box of `size` pixels.
+fn spawn_reticle(parent: &mut ChildSpawnerCommands, size: f32, color: Color) {
+    let ring = size * 0.62;
+    let tick = size * 0.3;
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(size),
+                height: Val::Px(size),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            FocusPolicy::Pass,
+        ))
+        .with_children(|reticle| {
+            reticle.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Px(ring),
+                    height: Val::Px(ring),
+                    border: UiRect::all(Val::Px(1.8)),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BorderColor::all(color),
+                FocusPolicy::Pass,
+            ));
+            reticle.spawn((
+                Node {
+                    width: Val::Px(2.5),
+                    height: Val::Px(2.5),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(color),
+                FocusPolicy::Pass,
+            ));
+            for (width, height, top, bottom, left, right) in [
+                (2.0, tick, Some(0.0), None, None, None),
+                (2.0, tick, None, Some(0.0), None, None),
+                (tick, 2.0, None, None, Some(0.0), None),
+                (tick, 2.0, None, None, None, Some(0.0)),
+            ] {
+                reticle.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Px(width),
+                        height: Val::Px(height),
+                        top: top.map_or(Val::Auto, Val::Px),
+                        bottom: bottom.map_or(Val::Auto, Val::Px),
+                        left: left.map_or(Val::Auto, Val::Px),
+                        right: right.map_or(Val::Auto, Val::Px),
+                        ..default()
+                    },
+                    BackgroundColor(color),
+                    FocusPolicy::Pass,
+                ));
+            }
+        });
+}
+
 /// A cross, drawn as two bars, in a box of `size` pixels.
 fn spawn_cross(
     parent: &mut ChildSpawnerCommands,
@@ -160,27 +223,20 @@ fn spawn_pill(commands: &mut Commands, fonts: &FontsResource, kind: PillKind) ->
             GlobalZIndex(6),
         ))
         .with_children(|pill| {
-            // A swatch in the swarm's colour, or a diamond for an Attack.
-            let mut swatch = pill.spawn((
-                Node {
-                    width: Val::Px(8.0),
-                    height: Val::Px(8.0),
-                    border_radius: BorderRadius::all(Val::Px(if kind == PillKind::Stronghold {
-                        2.0
-                    } else {
-                        0.0
-                    })),
-                    ..default()
-                },
-                BackgroundColor(if kind == PillKind::Attack {
-                    ATTACK_COLOR
-                } else {
-                    Color::WHITE
-                }),
-                FocusPolicy::Pass,
-            ));
+            // A swatch in the swarm's colour, or the Attack's reticle.
             if kind == PillKind::Attack {
-                swatch.insert(UiTransform::from_rotation(Rot2::degrees(45.0)));
+                spawn_reticle(pill, 16.0, ATTACK_COLOR);
+            } else {
+                pill.spawn((
+                    Node {
+                        width: Val::Px(8.0),
+                        height: Val::Px(8.0),
+                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::WHITE),
+                    FocusPolicy::Pass,
+                ));
             }
             label = pill
                 .spawn((
@@ -478,7 +534,7 @@ pub(super) fn stronghold_pill_click_system(
     rules: Res<SessionRules>,
     mut strongholds: Option<ResMut<Strongholds>>,
     mut attacks: Option<ResMut<Attacks>>,
-    mut feedback: Option<ResMut<BrushFeedback>>,
+    mut gesture: ResMut<StrongholdGesture>,
 ) {
     for (interaction, pill) in &pills {
         if *interaction != Interaction::Pressed || rules.player_swarm != Some(pill.swarm) {
@@ -494,8 +550,8 @@ pub(super) fn stronghold_pill_click_system(
                 .and_then(|attacks| attacks.cancel(pill.swarm, pill.cell).err())
                 .map(|refusal| refusal.message()),
         };
-        if let (Some(message), Some(feedback)) = (refusal, feedback.as_deref_mut()) {
-            feedback.notice = Some(message);
+        if let Some(message) = refusal {
+            gesture.refuse(message);
         }
     }
 }

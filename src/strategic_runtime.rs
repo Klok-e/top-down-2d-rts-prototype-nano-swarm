@@ -543,7 +543,12 @@ fn strategic_claim_system(
                             .filter_map(|action| action.edit(board, owner, &grid, &reachability))
                             .collect();
                         encoder.note_edits(&edits);
-                        orders = plan.orders(&input, board);
+                        let own = stronghold_states
+                            .iter()
+                            .filter(|state| state.owner == owner)
+                            .copied()
+                            .collect::<Vec<_>>();
+                        orders = plan.orders(&input, board, &own);
                     }
                     ControllerKind::Policy(model) => {
                         let board = encoder.board();

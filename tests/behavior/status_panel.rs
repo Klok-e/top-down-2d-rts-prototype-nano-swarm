@@ -26,6 +26,11 @@ const ENEMY: IVec2 = IVec2::new(3, 1);
 /// holds ENEMY. Posts are never reviewed, so every Defender is as the test
 /// makes it. The game's HUD shows the panel.
 fn scene() -> App {
+    scene_holding(&[WEST, MIDDLE, BORDER])
+}
+
+/// The player holds `cells`, a chain from the first, and the opponent holds ENEMY.
+fn scene_holding(cells: &[IVec2]) -> App {
     let mut app = common::sim_app_with_held_ground();
     app.add_plugins((
         bevy::app::TaskPoolPlugin::default(),
@@ -43,9 +48,9 @@ fn scene() -> App {
         .garrison_review_ticks = u32::MAX;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
-    common::hold_cells(&mut app, swarm, &[WEST, MIDDLE, BORDER]);
+    common::hold_cells(&mut app, swarm, cells);
     common::hold_cells(&mut app, opponent, &[ENEMY]);
-    common::claim_cells(&mut app, SwarmId::PLAYER, [WEST, MIDDLE, BORDER]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, cells.iter().copied());
     advance(&mut app, 12);
     app
 }
@@ -159,7 +164,7 @@ fn a_stronghold_shows_its_share_the_defenders_standing_in_it_and_those_it_called
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  Garrisons: 2\n  Stronghold 2,1 20%: 2 standing / 5 called\n\n"),
+        panel.contains("\n  Garrisons: 2\n  S cell share standing/called\n  S 2,1 20% 2/5\n\n"),
         "{panel}"
     );
 }
@@ -188,9 +193,7 @@ fn an_attack_out_shows_how_many_of_it_are_alive_and_how_many_set_out() {
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains(
-            "\n  Stronghold 2,1 50%: 0 standing / 3 called\n  Attack 2,1 to 3,1: 3 alive / 4 set out\n"
-        ),
+        panel.contains("\n  S 2,1 50% 0/3\n  A from>target alive/set out\n  A 2,1>3,1 3/4\n"),
         "{panel}"
     );
 }
@@ -209,10 +212,7 @@ fn a_spectator_sees_each_swarms_figures_under_its_name() {
         .iter()
         .find(|panel| panel.starts_with("Swarm 0\n"))
         .expect("the player's swarm has a panel");
-    assert!(
-        player.contains("\n  Stronghold 2,1 20%: 5 standing / 5 called\n"),
-        "{player}"
-    );
+    assert!(player.contains("\n  S 2,1 20% 5/5\n"), "{player}");
     let opponent = panels
         .iter()
         .find(|panel| !panel.starts_with("Swarm 0\n"))
@@ -222,4 +222,36 @@ fn a_spectator_sees_each_swarms_figures_under_its_name() {
         "the opponent has no Defenders: {opponent}"
     );
     assert!(!opponent.contains("Stronghold"), "{opponent}");
+}
+
+#[test]
+fn twenty_strongholds_and_an_attack_keep_the_panel_inside_the_screenshot_window() {
+    // A row of twenty cells, the fourth of which lies north of ENEMY.
+    let row = (0..20).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+    let border = ENEMY + IVec2::Y;
+    let mut app = scene_holding(&row);
+    for &cell in &row {
+        stronghold(&mut app, cell, 5);
+    }
+    stationary_in(&mut app, border, 2, Some(border));
+    advance(&mut app, 2);
+    attack(&mut app, border, ENEMY);
+    advance(&mut app, 2);
+
+    let panel = player_panel(&mut app);
+    assert!(
+        panel.contains("  +"),
+        "past the limit the rest are counted: {panel}"
+    );
+    assert!(panel.contains(" more"), "{panel}");
+    for line in panel.lines() {
+        assert!(
+            line.chars().count() <= 32,
+            "a line fits the 272 px panel: {line:?}"
+        );
+    }
+    // The panel's text is 16 px type; its lines stay within the 720 px the
+    // screenshot cases use.
+    let height = panel.lines().count() as f32 * 16.0 * 1.3;
+    assert!(height < 720.0, "{height} px for {panel}");
 }

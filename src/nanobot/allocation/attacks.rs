@@ -229,29 +229,44 @@ struct OutDefender {
 
 /// Where a member whose Attack has ended returns: the Stronghold it set out
 /// from while its swarm still has it, otherwise the nearest cell of live
-/// ground, or nowhere without live ground.
+/// ground, or nowhere without live ground. A member already on its way to a
+/// cell of live ground keeps it, and `live` holds the swarm's live ground
+/// once it is first needed in a tick.
 fn return_cell(
     ground: &HeldGround,
     strongholds: &Strongholds,
     swarm: SwarmId,
-    stronghold: IVec2,
+    member: &WaveMember,
     position: Vec2,
+    live: &mut Option<Vec<IVec2>>,
 ) -> Option<IVec2> {
+    let stronghold = member.stronghold;
     if strongholds.get(swarm, stronghold).is_some() && ground.is_held_by(stronghold, swarm) {
         return Some(stronghold);
     }
-    ground
-        .held_cells(swarm)
-        .into_iter()
-        .filter(|&(_, cut_off)| !cut_off)
-        .map(|(cell, _)| cell)
-        .min_by_key(|&cell| {
-            (
-                FloatOrd(get_world_from_zone(cell).distance_squared(position)),
-                cell.y,
-                cell.x,
-            )
-        })
+    if let Some(cell) = member
+        .returning_to
+        .filter(|&cell| cell != stronghold && ground.is_live_ground(cell, swarm))
+    {
+        return Some(cell);
+    }
+    live.get_or_insert_with(|| {
+        ground
+            .held_cells(swarm)
+            .into_iter()
+            .filter(|&(_, cut_off)| !cut_off)
+            .map(|(cell, _)| cell)
+            .collect()
+    })
+    .iter()
+    .copied()
+    .min_by_key(|&cell| {
+        (
+            FloatOrd(get_world_from_zone(cell).distance_squared(position)),
+            cell.y,
+            cell.x,
+        )
+    })
 }
 
 /// Set out the Defenders of ordered Attacks, count each Attack's living
@@ -404,6 +419,7 @@ pub(super) fn attack_system(
     attacks.cancelling.clear();
 
     for (&swarm, members) in &out {
+        let mut live = None;
         for out in members {
             // Members of an Attack that has ended return; so do the ones
             // already on their way.
@@ -418,8 +434,9 @@ pub(super) fn attack_system(
                 ground,
                 &strongholds,
                 swarm,
-                out.member.stronghold,
+                &out.member,
                 out.position,
+                &mut live,
             ) else {
                 commands.entity(out.entity).remove::<WaveMember>();
                 continue;

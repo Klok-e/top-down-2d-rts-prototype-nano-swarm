@@ -40,6 +40,7 @@ const CENTER: Vec2 = Vec2::new(640.0, 360.0);
 
 struct Scene {
     app: App,
+    player_ground: common::HeldCellsFixture,
     camera: Entity,
     window: Entity,
 }
@@ -70,7 +71,7 @@ fn start() -> Scene {
         .garrison_review_ticks = u32::MAX;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
-    common::hold_cells(&mut app, swarm, &[HELD[0], HELD[1], BEHIND]);
+    let player_ground = common::hold_cells(&mut app, swarm, &[HELD[0], HELD[1], BEHIND]);
     common::hold_cells(&mut app, opponent, &[HOSTILE]);
     for _ in 0..12 {
         app.update();
@@ -101,6 +102,7 @@ fn start() -> Scene {
     camera_component.computed.clip_from_view = projection.get_clip_from_view();
     let mut scene = Scene {
         app,
+        player_ground,
         camera,
         window,
     };
@@ -556,4 +558,95 @@ fn a_new_session_closes_the_menu_and_targeting() {
     scene.frames(2);
     assert!(scene.gesture().targeting.is_none());
     assert!(scene.gesture().menu.is_none());
+}
+
+#[test]
+fn a_hold_near_a_window_corner_released_without_moving_picks_nothing() {
+    for (corner, expected) in [
+        (Vec2::new(70.0, 70.0), "top left"),
+        (Vec2::new(WINDOW.x - 70.0, WINDOW.y - 70.0), "bottom right"),
+        (Vec2::new(40.0, 360.0), "left edge"),
+    ] {
+        let mut scene = start();
+        // Move the camera so that the first held cell lies under `corner`.
+        let offset = corner - CENTER;
+        scene
+            .app
+            .world_mut()
+            .get_mut::<Transform>(scene.camera)
+            .unwrap()
+            .translation =
+            (cell_world_center(HELD[0]) - Vec2::new(offset.x, -offset.y)).extend(0.0);
+        scene.cursor(corner);
+        scene.frame();
+        scene.press(MouseButton::Left);
+        scene.frames(30);
+        let menu = scene
+            .gesture()
+            .menu
+            .unwrap_or_else(|| panic!("{expected}: menu opens"));
+        assert!(
+            menu_segment_at(menu.center, corner).is_some(),
+            "{expected}: the clamped ring lies under the cursor, so a picking release would pick"
+        );
+        scene.release(MouseButton::Left);
+        scene.frames(2);
+        assert!(scene.gesture().menu.is_none(), "{expected}");
+        assert_eq!(scene.share(HELD[0]), None, "{expected}: nothing picked");
+        assert!(!scene.claimed(HELD[0]), "{expected}");
+    }
+}
+
+#[test]
+fn a_right_press_during_a_left_hold_releases_nothing() {
+    let mut scene = start();
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(HELD[0], PLAYER);
+    scene.press(MouseButton::Left);
+    scene.frames(3);
+    scene.press(MouseButton::Right);
+    scene.frames(3);
+    assert!(
+        scene.claimed(HELD[0]),
+        "the cell being pressed stays claimed"
+    );
+}
+
+#[test]
+fn a_hold_on_a_cell_that_is_no_longer_held_paints_it_as_an_ordinary_press() {
+    let mut scene = start();
+    scene.press(MouseButton::Left);
+    scene.frames(3);
+    // BEHIND hangs off the first cell, so the first cell is the one to lose.
+    scene.player_ground.release(&mut scene.app, HELD[0]);
+    scene.frames(30);
+    assert!(
+        scene.gesture().menu.is_none(),
+        "no menu on a cell nobody holds"
+    );
+    assert!(scene.claimed(HELD[0]), "the press painted the cell instead");
+}
+
+#[test]
+fn targeting_ends_when_its_stronghold_is_cleared() {
+    let mut scene = targeting();
+    scene.release(MouseButton::Left);
+    scene.frames(2);
+    assert_eq!(scene.gesture().targeting, Some(HELD[0]));
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<Strongholds>()
+        .clear(PLAYER, HELD[0])
+        .unwrap();
+    scene.frames(2);
+    assert!(scene.gesture().targeting.is_none());
+    assert_eq!(
+        scene.app.world().resource::<BrushFeedback>().prompt,
+        None,
+        "the prompt goes with it"
+    );
 }

@@ -8,7 +8,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 use bevy::prelude::IVec2;
 
-use super::{Board, BrushAction, CELLS, PLANES, SIDE};
+use super::{Board, BrushAction, CELLS, PLANES, SIDE, StrongholdState};
 
 /// A cell of the board as (row, column).
 type Position = (usize, usize);
@@ -78,8 +78,12 @@ pub struct View {
     pub attack_from: Vec<bool>,
     /// At each cell the swarm attacks: living members of the Wave and those
     /// that set out.
+    ///
+    /// Several Attacks at one target count together.
     pub attack_alive: Vec<u32>,
     pub set_out: Vec<u32>,
+    /// Cells the swarm attacks.
+    pub attacked: Vec<bool>,
     /// Hostile Defenders in each cell.
     pub hostile_count: Vec<u32>,
 }
@@ -132,6 +136,35 @@ fn edge_neighbours(cell: Position) -> impl Iterator<Item = Position> {
 }
 
 impl View {
+    /// The view with the counts the observation's planes saturate replaced by
+    /// the game's own, from the swarm's `own` Strongholds. `board` places
+    /// their cells.
+    pub fn with_exact_counts(mut self, own: &[StrongholdState], board: Board) -> Self {
+        for counts in [
+            &mut self.share_size,
+            &mut self.standing,
+            &mut self.attack_alive,
+            &mut self.set_out,
+        ] {
+            counts.fill(0);
+        }
+        self.attacked.fill(false);
+        for stronghold in own {
+            if let Some(at) = board.index(stronghold.cell) {
+                self.share_size[at] = stronghold.size;
+                self.standing[at] = stronghold.standing;
+            }
+            if let Some(attack) = stronghold.attack
+                && let Some(at) = board.index(attack.target)
+            {
+                self.attack_alive[at] += attack.alive;
+                self.set_out[at] += attack.set_out;
+                self.attacked[at] = true;
+            }
+        }
+        self
+    }
+
     /// The view of one encoded observation.
     pub fn decode(input: &[u8]) -> Option<Self> {
         let plane = |name: &str| {
@@ -159,6 +192,11 @@ impl View {
             attack_from: flags("OwnAttackFrom")?,
             attack_alive: counts("OwnAttack")?,
             set_out: counts("OwnSetOut")?,
+            attacked: counts("OwnAttack")?
+                .into_iter()
+                .zip(counts("OwnSetOut")?)
+                .map(|(alive, set_out)| alive > 0 || set_out > 0)
+                .collect(),
             hostile_count: counts("HostileCount")?,
             reachable: flags("Reachable")?,
             open_ground: plane("OpenGround")?
@@ -325,8 +363,12 @@ impl Plan {
 
     /// The Stronghold and Attack orders the plan gives for an encoded
     /// observation of `board`.
-    pub fn orders(self, input: &[u8], board: Board) -> Vec<ArmyOrder> {
+    ///
+    /// `own` is the swarm's Strongholds: the plan reads their counts from
+    /// them, not from the planes, which stop at 64.
+    pub fn orders(self, input: &[u8], board: Board, own: &[StrongholdState]) -> Vec<ArmyOrder> {
         View::decode(input).map_or_else(Vec::new, |view| {
+            let view = view.with_exact_counts(own, board);
             self.army(&view, |cell| board.cell(index(cell)))
         })
     }
@@ -352,7 +394,12 @@ impl Plan {
             .into_iter()
             .filter(|&cell| view.hostile_ground[index(cell)])
             .collect();
-        let from = wanted.first().and_then(|&first| {
+        // A Stronghold whose Attack is out stays where it is.
+        let attacking = (0..CELLS)
+            .find(|&cell| view.attack_from[cell])
+            .map(position);
+        let from = attacking.or_else(|| {
+            let first = *wanted.first()?;
             (0..CELLS)
                 .filter(|&cell| view.own_ground[cell])
                 .map(position)
@@ -396,7 +443,11 @@ impl Plan {
         let ready = (ATTACK_READY_FRACTION * f64::from(view.share_size[index(from)]))
             .max(ATTACK_HOSTILE_ODDS * f64::from(hostile_near));
         let standing = view.standing[index(from)];
-        if !view.attack_from[index(from)] && standing > 0 && f64::from(standing) >= ready {
+        if !view.attack_from[index(from)]
+            && !view.attacked[index(first)]
+            && standing > 0
+            && f64::from(standing) >= ready
+        {
             orders.push(ArmyOrder::Attack {
                 from: cell_of(from),
                 target: cell_of(first),
@@ -440,6 +491,7 @@ mod tests {
             attack_from: vec![false; CELLS],
             attack_alive: vec![0; CELLS],
             set_out: vec![0; CELLS],
+            attacked: vec![false; CELLS],
             hostile_count: vec![0; CELLS],
         }
     }
@@ -629,14 +681,107 @@ mod tests {
         view.stronghold[idle] = 5;
         view.stronghold[busy] = 5;
         view.attack_from[busy] = true;
+        view.stronghold[busy] = 10;
         view.set_out[index((14, 30))] = 4;
         view.attack_alive[index((14, 30))] = 4;
         assert_eq!(
             Plan::Expand.army(&view, at),
-            [ArmyOrder::Clear {
-                cell: IVec2::new(8, 14)
+            [
+                ArmyOrder::Clear {
+                    cell: IVec2::new(8, 14)
+                },
+                ArmyOrder::Clear {
+                    cell: IVec2::new(10, 14)
+                }
+            ],
+            "the Stronghold with the Attack out stays and the others go"
+        );
+    }
+
+    #[test]
+    fn a_stronghold_whose_attack_is_out_is_not_moved_and_no_second_attack_is_ordered_at_its_target()
+    {
+        // The Attack is out from a cell farther from the first wanted enemy
+        // cell than the nearest held one.
+        let mut view = stronghold_ready(20, 0);
+        let (busy, nearest, target) = (index((14, 8)), index((14, 10)), index((14, 20)));
+        view.stronghold[busy] = 10;
+        view.attack_from[busy] = true;
+        view.attacked[target] = true;
+        view.attack_alive[target] = 20;
+        view.set_out[target] = 20;
+        view.stronghold[nearest] = 0;
+        assert_eq!(Plan::Expand.army(&view, at), []);
+        // Nor does a Stronghold that is ready order at a target already attacked.
+        let mut view = stronghold_ready(20, 0);
+        view.attacked[target] = true;
+        assert_eq!(Plan::Expand.army(&view, at), []);
+    }
+
+    /// `front(1)`'s Stronghold with counts above those the planes show.
+    fn exact(size: u32, standing: u32, attack: Option<(u32, u32)>) -> View {
+        let board = Board::for_home(bevy::prelude::Vec2::ZERO);
+        let cell = board.cell(index((14, 10)));
+        let target = board.cell(index((14, 20)));
+        let state = StrongholdState {
+            owner: crate::nanobot::SwarmId::PLAYER,
+            cell,
+            share: 10,
+            size,
+            standing,
+            attack: attack.map(|(alive, set_out)| crate::brush_policy::AttackState {
+                target,
+                alive,
+                set_out,
+            }),
+        };
+        let mut view = front(1);
+        view.stronghold[index((14, 10))] = 10;
+        view.with_exact_counts(&[state], board)
+    }
+
+    #[test]
+    fn the_plan_reads_counts_above_the_planes_limit_exactly() {
+        let board = Board::for_home(bevy::prelude::Vec2::ZERO);
+        let at = |cell: Position| board.cell(index(cell));
+        // 150 Defenders at a share that asks for 75: ready at 56.25.
+        assert_eq!(Plan::Expand.army(&exact(75, 56, None), at), []);
+        assert_eq!(
+            Plan::Expand.army(&exact(75, 57, None), at),
+            [ArmyOrder::Attack {
+                from: at((14, 10)),
+                target: at((14, 20)),
             }]
         );
+        // A Wave of 75 is cancelled below 37.5 alive.
+        let cancel = [ArmyOrder::Cancel {
+            target: at((14, 20)),
+        }];
+        assert_eq!(Plan::Expand.army(&exact(75, 0, Some((37, 75))), at), cancel);
+        assert_eq!(Plan::Expand.army(&exact(75, 0, Some((38, 75))), at), []);
+    }
+
+    #[test]
+    fn attacks_at_one_target_count_together() {
+        let board = Board::for_home(bevy::prelude::Vec2::ZERO);
+        let target = board.cell(index((14, 20)));
+        let state = |cell: Position, alive, set_out| StrongholdState {
+            owner: crate::nanobot::SwarmId::PLAYER,
+            cell: board.cell(index(cell)),
+            share: 50,
+            size: 80,
+            standing: 0,
+            attack: Some(crate::brush_policy::AttackState {
+                target,
+                alive,
+                set_out,
+            }),
+        };
+        let view =
+            front(1).with_exact_counts(&[state((14, 8), 30, 40), state((14, 9), 50, 60)], board);
+        let at = index((14, 20));
+        assert_eq!((view.attack_alive[at], view.set_out[at]), (80, 100));
+        assert!(view.attacked[at]);
     }
 
     #[test]

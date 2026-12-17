@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
-from plans import CELLS, PLANS, SIDE, decode, edge_neighbours
+from plans import CELLS, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
@@ -443,6 +443,36 @@ def check_army_orders():
     board.mark("OwnShareSize", HOME, count_value(20))
     assert lance.orders(board.view()) == [("stronghold.clear", (1, 1))]
 
+    # The plan reads counts above the planes' limit of 64 from the game's state: 750 Defenders at a share of 10
+    # percent ask for 75, and the Attack waits for three quarters of that, 57.
+    def exact(standing, attacks=()):
+        board = Board()
+        board.mark("OwnStronghold", HOME, 26)
+        if attacks:
+            board.mark("OwnAttackFrom", HOME)
+        ground = {
+            "defenders": {"garrison": 750, "stronghold": 0, "wave": 0},
+            "strongholds": [{"cell": HOME, "share": 10, "standing": standing}],
+            "attacks": [{"target": ENEMY_HOME, "alive": alive, "set_out": set_out} for alive, set_out in attacks],
+        }
+        return lance.orders(with_exact_counts(board.view(), ground, lambda cell: tuple(cell)))
+
+    assert exact(56) == [] and exact(57) == attack
+    # A Wave of 75 is cancelled below 37.5 alive.
+    assert exact(0, [(38, 75)]) == [] and exact(0, [(37, 75)]) == [("attack.cancel", ENEMY_HOME)]
+    # Attacks at one target count together: two Waves of 75 and 25 with 50 and 20 alive are cancelled as one of 100
+    # with 70 alive is not, and one with 49 alive is, once.
+    assert exact(0, [(50, 75), (20, 25)]) == []
+    assert exact(0, [(30, 75), (19, 25)]) == [("attack.cancel", ENEMY_HOME)]
+    # A Stronghold whose Attack is out stays where it is, and an Attack at the target is not ordered again.
+    board = Board()
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnStronghold", (HOME[0], HOME[1] + 1), 26)
+    board.mark("OwnAttackFrom", (HOME[0], HOME[1] + 1))
+    board.mark("OwnAttack", ENEMY_HOME, count_value(20))
+    board.mark("OwnSetOut", ENEMY_HOME, count_value(20))
+    assert lance.orders(board.view()) == [("stronghold.clear", HOME)], lance.orders(board.view())
+
 
 def check_targets():
     # A plan's Defender Target is four for each cell the swarm claims and holds: a claim on ground it does not
@@ -475,9 +505,13 @@ def check_driver_sets_the_target():
                 result = {"session": 1, "tick": 30, "planes": list(PLANES), "input": board.raw.tobytes().hex(),
                           "board": {"first_cell": [0, 0], "step": 1, "side": SIDE}}
                 return {"ok": True, "result": result}
+            if method == "state.get":
+                ground = {"defenders": {"garrison": 12, "stronghold": 0, "wave": 0}, "strongholds": [], "attacks": []}
+                return {"ok": True, "result": {"swarms": [{"id": 1, "ground": ground}]}}
             return {"ok": True, "result": {}}
 
     Recorded(None, "expand", 1, log=lambda _: None).step()
+    assert ("state.get", {"cell_limit": 1}) in sent, "the driver reads the swarm's exact counts"
     targets = [params for method, params in sent if method == "army.target"]
     assert targets == [{"swarm": 1, "count": 12}], targets
     assert sent.index(("army.target", targets[0])) > max(

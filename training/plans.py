@@ -6,7 +6,7 @@ claim edits a player has. `src/brush_policy/plan.rs` plays Expand the same way.
 `View`, so a change to what the observation shows changes `decode` alone.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import heapq
 import math
 
@@ -51,8 +51,9 @@ class View:
     share_size: np.ndarray  # int [SIDE, SIDE]: the Defenders each Stronghold's share asks for
     standing: np.ndarray  # int [SIDE, SIDE]: the called Defenders standing in each Stronghold
     attack_from: np.ndarray  # bool [SIDE, SIDE]: Strongholds with an Attack out
-    attack_alive: np.ndarray  # int [SIDE, SIDE]: at each cell the swarm attacks, living members of the Wave
-    set_out: np.ndarray  # int [SIDE, SIDE]: and the members that set out
+    attack_alive: np.ndarray  # int [SIDE, SIDE]: at each cell the swarm attacks, living members of its Waves
+    set_out: np.ndarray  # int [SIDE, SIDE]: and the members that set out; Attacks at one cell count together
+    attacked: np.ndarray  # bool [SIDE, SIDE]: the cells the swarm attacks
     hostile_count: np.ndarray  # int [SIDE, SIDE]: hostile Defenders in each cell
 
 
@@ -104,7 +105,35 @@ def decode(raw, planes):
         attack_from=plane("OwnAttackFrom") > 0,
         attack_alive=count("OwnAttack"),
         set_out=count("OwnSetOut"),
+        attacked=(count("OwnAttack") > 0) | (count("OwnSetOut") > 0),
         hostile_count=count("HostileCount"),
+    )
+
+
+def with_exact_counts(view, ground, at):
+    """`view` with the counts the observation's planes saturate at 64 replaced by the game's own.
+
+    `ground` is the swarm's `ground` of a `state.get` result, which reports its Strongholds, Attacks and Defenders
+    without limit; `at` maps a game cell `(x, y)` to its board `(row, column)`, or to None off the board. The size of a
+    Stronghold is its share of the swarm's living Defenders, rounded up, as the game counts it.
+    """
+    living = sum(ground["defenders"].values())
+    share_size, standing = np.zeros_like(view.share_size), np.zeros_like(view.standing)
+    attack_alive, set_out = np.zeros_like(view.attack_alive), np.zeros_like(view.set_out)
+    attacked = np.zeros_like(view.attacked)
+    for stronghold in ground["strongholds"]:
+        cell = at(tuple(stronghold["cell"]))
+        if cell is not None:
+            share_size[cell] = -(-living * stronghold["share"] // 100)
+            standing[cell] = stronghold["standing"]
+    for attack in ground["attacks"]:
+        cell = at(tuple(attack["target"]))
+        if cell is not None:
+            attack_alive[cell] += attack["alive"]
+            set_out[cell] += attack["set_out"]
+            attacked[cell] = True
+    return replace(
+        view, share_size=share_size, standing=standing, attack_alive=attack_alive, set_out=set_out, attacked=attacked
     )
 
 
@@ -179,8 +208,10 @@ def army_orders(view, wanted):
         for cell in zip(*np.nonzero((view.set_out > 0) & (view.attack_alive < CANCEL_BELOW_FRACTION * view.set_out)))
     ]
     enemy = [cell for cell in wanted if inside(cell) and view.enemy_ground[cell]]
-    origin = None
-    if enemy:
+    # A Stronghold whose Attack is out stays where it is.
+    attacking = next((tuple(map(int, cell)) for cell in zip(*np.nonzero(view.attack_from))), None)
+    origin = attacking
+    if origin is None and enemy:
         held = [tuple(map(int, cell)) for cell in zip(*np.nonzero(view.own_ground))]
         origin = min(held, key=lambda cell: (abs(cell[0] - enemy[0][0]) + abs(cell[1] - enemy[0][1]), cell[0] * SIDE + cell[1]), default=None)
     orders += [
@@ -188,7 +219,7 @@ def army_orders(view, wanted):
         for cell in zip(*np.nonzero((view.stronghold > 0) & ~view.attack_from))
         if tuple(map(int, cell)) != origin
     ]
-    if origin is None:
+    if origin is None or not enemy:
         return orders
     needed = SHARE_PER_WANTED_CELL * len(enemy)
     share = next((share for share in STRONGHOLD_SHARES if share >= needed), STRONGHOLD_SHARES[-1])
@@ -199,7 +230,7 @@ def army_orders(view, wanted):
                                   max(first[1] - NEAR_TARGET_CELLS, 0) : first[1] + NEAR_TARGET_CELLS + 1].sum())
     ready = max(ATTACK_READY_FRACTION * int(view.share_size[origin]), ATTACK_HOSTILE_ODDS * near)
     standing = int(view.standing[origin])
-    if not view.attack_from[origin] and standing > 0 and standing >= ready:
+    if not view.attack_from[origin] and not view.attacked[first] and standing > 0 and standing >= ready:
         orders.append(("attack.order", origin, first))
     return orders
 

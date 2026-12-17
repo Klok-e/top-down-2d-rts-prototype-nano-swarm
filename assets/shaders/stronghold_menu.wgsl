@@ -48,12 +48,14 @@ fn triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
     return -sqrt(d.x) * sign(d.y);
 }
 
-// Two crossed blades with round hilts.
+// A reticle: a ring with four ticks and a dot, the mark of an Attack.
 fn attack_icon(q: vec2<f32>) -> f32 {
-    var d = capsule(q, vec2<f32>(-13.0, 13.0), vec2<f32>(13.0, -13.0), 2.4);
-    d = min(d, capsule(q, vec2<f32>(13.0, 13.0), vec2<f32>(-13.0, -13.0), 2.4));
-    d = min(d, length(q - vec2<f32>(-13.0, 13.0)) - 4.0);
-    d = min(d, length(q - vec2<f32>(13.0, 13.0)) - 4.0);
+    var d = abs(length(q) - 10.0) - 1.9;
+    d = min(d, capsule(q, vec2<f32>(0.0, -17.0), vec2<f32>(0.0, -6.5), 1.9));
+    d = min(d, capsule(q, vec2<f32>(0.0, 6.5), vec2<f32>(0.0, 17.0), 1.9));
+    d = min(d, capsule(q, vec2<f32>(-17.0, 0.0), vec2<f32>(-6.5, 0.0), 1.9));
+    d = min(d, capsule(q, vec2<f32>(6.5, 0.0), vec2<f32>(17.0, 0.0), 1.9));
+    d = min(d, length(q) - 2.4);
     return d;
 }
 

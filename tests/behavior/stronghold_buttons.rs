@@ -6,13 +6,18 @@
 use bevy::{
     camera::{CameraProjection, RenderTargetInfo},
     prelude::*,
+    ui::RelativeCursorPosition,
 };
 use top_down_2d_rts_prototype_nano_swarm::{
+    MAP_HEIGHT, MAP_WIDTH,
     claim::ClaimGrid,
-    nanobot::{Attacks, HeldGround, StrongholdMember, Strongholds, SwarmId},
+    nanobot::{Attacks, HeldGround, MatchOutcome, StrongholdMember, Strongholds, SwarmId},
+    reachability::SwarmReachabilityMap,
     session::SessionRules,
+    session_lifecycle::SessionGeneration,
     tuning::Tuning,
     ui::{NanoswarmUiSetupPlugin, Pill, PillKind},
+    zones::{BrushFeedback, StrongholdGesture, stronghold_gesture_system, zone_brush_system},
 };
 
 #[path = "../common/mod.rs"]
@@ -292,4 +297,154 @@ fn a_button_over_a_cell_off_screen_is_not_shown() {
         .translation = Vec3::new(40_000.0, 40_000.0, 0.0);
     advance(&mut app, 2);
     assert!(shown(&mut app).is_empty());
+}
+
+/// The scene with the player's mouse gestures and brush, as the game runs
+/// them, and the cursor over the free cell north of EAST.
+fn scene_with_brush() -> (App, IVec2) {
+    let mut app = scene();
+    let grid = ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32);
+    let reachability = SwarmReachabilityMap::new(&grid, [], [(PLAYER, Vec2::ZERO)])
+        .expect("the empty map has a reachable player home");
+    app.insert_resource(reachability)
+        .insert_resource(MatchOutcome::InProgress)
+        .init_resource::<SessionGeneration>()
+        .init_resource::<BrushFeedback>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_systems(
+            PostUpdate,
+            (stronghold_gesture_system, zone_brush_system).chain(),
+        );
+    app.insert_resource(grid);
+    common::claim_cells(&mut app, PLAYER, [WEST, EAST]);
+    let free = EAST + IVec2::Y;
+    let looking = common::cell_world_center(free);
+    let camera = app
+        .world_mut()
+        .query_filtered::<Entity, With<Camera2d>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation = looking.extend(0.0);
+    let window = app
+        .world_mut()
+        .query_filtered::<Entity, With<Window>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(640.0, 360.0)));
+    advance(&mut app, 2);
+    (app, free)
+}
+
+fn frame(app: &mut App) {
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .clear();
+}
+
+fn claimed(app: &App, cell: IVec2) -> bool {
+    app.world()
+        .resource::<ClaimGrid>()
+        .is_claimed_by(cell, PLAYER)
+}
+
+#[test]
+fn a_press_on_a_button_held_for_frames_acts_and_claims_nothing() {
+    let (mut app, free) = scene_with_brush();
+    let pill = shown(&mut app)[0].0;
+    // The press begins on the button: it is hovered and pressed.
+    app.world_mut().entity_mut(pill).insert((
+        Interaction::Pressed,
+        RelativeCursorPosition {
+            cursor_over: true,
+            normalized: Some(Vec2::ZERO),
+        },
+    ));
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    frame(&mut app);
+    assert!(
+        app.world()
+            .resource::<Strongholds>()
+            .get(PLAYER, WEST)
+            .is_none(),
+        "the button acted"
+    );
+    // The button is gone from the next frame, and the left button stays down
+    // over a free cell.
+    app.world_mut()
+        .entity_mut(pill)
+        .insert((Interaction::None, RelativeCursorPosition::default()));
+    for _ in 0..8 {
+        frame(&mut app);
+    }
+    assert!(!claimed(&app, free), "the held press painted nothing");
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .release(MouseButton::Left);
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    assert!(!claimed(&app, free), "nor did its release");
+
+    // The next press paints as before.
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    frame(&mut app);
+    frame(&mut app);
+    assert!(claimed(&app, free));
+}
+
+#[test]
+fn targeting_ends_when_its_button_clears_the_stronghold() {
+    let (mut app, _) = scene_with_brush();
+    let pill = shown(&mut app)[0].0;
+    app.world_mut()
+        .resource_mut::<StrongholdGesture>()
+        .targeting = Some(WEST);
+    advance(&mut app, 2);
+    assert_eq!(
+        app.world().resource::<StrongholdGesture>().targeting,
+        Some(WEST)
+    );
+    click(&mut app, pill);
+    assert!(
+        app.world()
+            .resource::<Strongholds>()
+            .get(PLAYER, WEST)
+            .is_none()
+    );
+    assert!(
+        app.world()
+            .resource::<StrongholdGesture>()
+            .targeting
+            .is_none()
+    );
+}
+
+#[test]
+fn a_refusal_from_a_button_click_shows() {
+    let (mut app, _) = scene_with_brush();
+    // A click on a button whose Stronghold is already gone is refused.
+    let pill = shown(&mut app)[0].0;
+    app.world_mut()
+        .resource_mut::<Strongholds>()
+        .clear(PLAYER, WEST)
+        .unwrap();
+    app.world_mut()
+        .entity_mut(pill)
+        .insert(Interaction::Pressed);
+    app.update();
+    assert!(
+        app.world().resource::<BrushFeedback>().notice.is_some(),
+        "the notice reaches the panel in the frame of the click"
+    );
 }

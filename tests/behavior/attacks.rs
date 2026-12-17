@@ -432,6 +432,145 @@ fn a_wave_that_loses_most_of_its_members_fights_on() {
 }
 
 #[test]
+fn a_wave_that_a_real_fight_reduces_to_a_few_members_fights_on() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Health;
+    let mut scene = scene(50, true);
+    let enemy = scene.enemy;
+    // Ten members, eight of them weak, against hostile Defenders standing
+    // among them as they set out.
+    let members = scene.walkers_called_at(STRONGHOLD, 10);
+    for &member in &members[..8] {
+        scene
+            .app
+            .world_mut()
+            .get_mut::<Health>(member)
+            .unwrap()
+            .current = 2;
+    }
+    for index in 0..4 {
+        let defender = common::spawn_stationary_defender_at(
+            &mut scene.app,
+            common::cell_world_center(STRONGHOLD) + Vec2::new(index as f32 * 24.0 - 36.0, 24.0),
+            enemy,
+        );
+        let mut health = scene.app.world_mut().get_mut::<Health>(defender).unwrap();
+        health.current = 4_000;
+        health.max = 4_000;
+    }
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    for _ in 0..10_000 {
+        scene.advance(1);
+        let Some(attack) = scene.attack() else { break };
+        if attack.alive < 5 {
+            break;
+        }
+    }
+    let attack = scene.attack().expect("the Attack is still out");
+    assert!(
+        (1..5).contains(&attack.alive),
+        "a real fight left {} of 10",
+        attack.alive
+    );
+    scene.advance(10);
+    let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+    assert_eq!((counts.cancelled, counts.won), (0, 0));
+    for member in scene.wave() {
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<WaveMember>(member)
+                .unwrap()
+                .returning_to,
+            None,
+            "the survivors do not return"
+        );
+    }
+}
+
+#[test]
+fn a_cancel_at_a_target_ends_every_attack_of_the_swarm_there() {
+    let mut scene = scene(20, false);
+    assert_eq!(scene.set_stronghold(ROW[2], 20), Ok(()));
+    scene.called_at(STRONGHOLD, 2);
+    for index in 0..3 {
+        let defender = common::spawn_stationary_defender_at(
+            &mut scene.app,
+            common::cell_world_center(ROW[2]) + Vec2::X * (index as f32 * 24.0),
+            PLAYER,
+        );
+        scene
+            .app
+            .world_mut()
+            .entity_mut(defender)
+            .insert(StrongholdMember { cell: ROW[2] });
+    }
+    scene.advance(2);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    assert_eq!(scene.order_from(ROW[2], TARGET), Ok(()));
+    scene.advance(2);
+    assert_eq!(
+        scene.app.world().resource::<Attacks>().of(PLAYER).count(),
+        2
+    );
+    assert_eq!(
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<Attacks>()
+            .cancel(PLAYER, TARGET),
+        Ok(())
+    );
+    scene.advance(3);
+    let attacks = scene.app.world().resource::<Attacks>();
+    assert_eq!(attacks.of(PLAYER).count(), 0, "both ended");
+    assert_eq!(attacks.counts(PLAYER).cancelled, 2);
+}
+
+#[test]
+fn a_returning_wave_whose_stronghold_was_cleared_goes_to_the_nearest_live_ground() {
+    let mut scene = scene(50, false);
+    let members = scene.walkers_called_at(STRONGHOLD, 4);
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(5);
+    assert_eq!(scene.wave().len(), 4);
+    // The Wave is nearest the west end of the ground when its Stronghold goes.
+    for &member in &members {
+        scene
+            .app
+            .world_mut()
+            .get_mut::<Transform>(member)
+            .unwrap()
+            .translation = common::cell_world_center(ROW[0]).extend(0.0);
+    }
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<Strongholds>()
+        .clear(PLAYER, STRONGHOLD)
+        .unwrap();
+    scene.advance(3);
+    assert!(scene.attack().is_none());
+    for &member in &members {
+        let returning = scene
+            .app
+            .world()
+            .get::<WaveMember>(member)
+            .map(|member| member.returning_to);
+        assert!(
+            matches!(returning, None | Some(Some(IVec2 { x: 0, y: 1 }))),
+            "{returning:?}"
+        );
+        assert!(
+            !scene.has::<StrongholdMember>(member),
+            "no Stronghold calls it"
+        );
+    }
+}
+
+#[test]
 fn an_attack_whose_members_are_all_dead_ends_as_lost() {
     let mut scene = scene(50, false);
     let members = scene.called_at(STRONGHOLD, 3);

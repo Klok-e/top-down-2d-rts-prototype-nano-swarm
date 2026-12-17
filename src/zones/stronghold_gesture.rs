@@ -49,6 +49,8 @@ pub struct RadialMenu {
     pub cell: IVec2,
     /// Its centre in logical window pixels.
     pub center: Vec2,
+    /// The cursor where it opened.
+    pub cursor: Vec2,
     /// The real time at which it opened, in seconds.
     pub opened: f32,
 }
@@ -84,6 +86,11 @@ pub struct StrongholdGesture {
     pub targeting: Option<IVec2>,
     ignore_left: bool,
     ignore_right: bool,
+    /// Whether the cursor has moved since the menu opened, so a release that
+    /// has not moved picks nothing.
+    menu_moved: bool,
+    /// A refusal from a button click, shown by the next frame's notice.
+    pending_notice: Option<&'static str>,
     /// Whether each button was down at the previous frame, so a press is
     /// the frame it is first seen down however the input reached the game.
     left_was_down: bool,
@@ -103,7 +110,12 @@ impl StrongholdGesture {
     }
 
     pub fn blocks_right(&self) -> bool {
-        self.menu.is_some() || self.targeting.is_some() || self.ignore_right
+        self.press.is_some() || self.menu.is_some() || self.targeting.is_some() || self.ignore_right
+    }
+
+    /// Tell the player of a refusal, at the next frame.
+    pub fn refuse(&mut self, message: &'static str) {
+        self.pending_notice = Some(message);
     }
 
     /// Escape closes the menu or leaves targeting, and does nothing else.
@@ -196,7 +208,18 @@ pub fn stronghold_gesture_system(
     if !right_down {
         gesture.ignore_right = false;
     }
-    let mut notice = None;
+    let mut notice = gesture.pending_notice.take();
+    // A press that began on a button of the overlay is the button's: neither
+    // the brush nor a gesture takes it, even once the button is gone.
+    if left_began && ui_handling.is_pointer_over_ui {
+        gesture.ignore_left = true;
+    }
+    // Targeting ends with its Stronghold.
+    if let Some(from) = gesture.targeting
+        && strongholds.get(owner, from).is_none()
+    {
+        gesture.targeting = None;
+    }
 
     let window = windows.single().ok();
     let cursor = window.and_then(Window::cursor_position);
@@ -220,7 +243,12 @@ pub fn stronghold_gesture_system(
             gesture.ignore_left = true;
             gesture.ignore_right = true;
         } else if let Some(open) = gesture.menu {
-            let hover = cursor.and_then(|cursor| menu_segment_at(open.center, cursor));
+            // The cursor is where the press put it until it has moved: a
+            // release that has not moved picks nothing.
+            gesture.menu_moved |= cursor.is_some_and(|cursor| cursor != open.cursor);
+            let hover = cursor
+                .filter(|_| gesture.menu_moved)
+                .and_then(|cursor| menu_segment_at(open.center, cursor));
             gesture.hover = hover;
             if !mouse.pressed(MouseButton::Left) {
                 gesture.close();
@@ -270,10 +298,13 @@ pub fn stronghold_gesture_system(
             .tuning
             .as_deref()
             .map_or(0.35, |tuning| tuning.presentation.wheel_hold_seconds);
+        if right_began {
+            gesture.ignore_right = true;
+        }
         if !mouse.pressed(MouseButton::Left) {
             gesture.press = None;
             gesture.click_at = Some(press.world);
-        } else if cursor_cell != Some(press.cell) {
+        } else if cursor_cell != Some(press.cell) || !ground.is_held_by(press.cell, owner) {
             gesture.press = None;
             gesture.paint_from = Some(press.world);
         } else if real.elapsed_secs() - press.since >= hold
@@ -288,9 +319,11 @@ pub fn stronghold_gesture_system(
             gesture.menu = Some(RadialMenu {
                 cell: press.cell,
                 center,
+                cursor,
                 opened: real.elapsed_secs(),
             });
-            gesture.hover = menu_segment_at(center, cursor);
+            gesture.menu_moved = false;
+            gesture.hover = None;
         }
     } else if left_began
         && !gesture.ignore_left

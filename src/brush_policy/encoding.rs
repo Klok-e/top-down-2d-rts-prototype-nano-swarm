@@ -5,7 +5,7 @@
 /// training tool built for another version cannot play.
 pub const SCHEMA_VERSION: u32 = 2;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use bevy::prelude::{IVec2, Vec2};
 
@@ -314,22 +314,27 @@ impl Encoder {
                 index,
                 root(stronghold.standing as f32, FULL_BOTS),
             );
-            let Some(attack) = stronghold.attack else {
-                continue;
-            };
-            input.set(Plane::OwnAttackFrom, index, 255);
-            if let Some(target) = self.board.index(attack.target) {
-                input.set(
-                    Plane::OwnAttack,
-                    target,
-                    root(attack.alive as f32, FULL_BOTS),
-                );
-                input.set(
-                    Plane::OwnSetOut,
-                    target,
-                    root(attack.set_out as f32, FULL_BOTS),
-                );
+            if stronghold.attack.is_some() {
+                input.set(Plane::OwnAttackFrom, index, 255);
             }
+        }
+        // Attacks of one swarm at one target show their sums.
+        let mut at_target = BTreeMap::<usize, (u32, u32)>::new();
+        for attack in observation
+            .strongholds
+            .iter()
+            .filter(|it| it.owner == owner)
+            .filter_map(|it| it.attack)
+        {
+            if let Some(target) = self.board.index(attack.target) {
+                let sums = at_target.entry(target).or_default();
+                sums.0 = sums.0.saturating_add(attack.alive);
+                sums.1 = sums.1.saturating_add(attack.set_out);
+            }
+        }
+        for (target, (alive, set_out)) in at_target {
+            input.set(Plane::OwnAttack, target, root(alive as f32, FULL_BOTS));
+            input.set(Plane::OwnSetOut, target, root(set_out as f32, FULL_BOTS));
         }
     }
 
@@ -944,5 +949,59 @@ mod tests {
         assert_eq!(scalar(&input, "OwnAttacks"), share(1.0 / 20.0));
         // The opponent's Stronghold is not shown to the player.
         assert_eq!(shown(&input, "OwnStronghold").len(), 1);
+    }
+
+    #[test]
+    fn attacks_of_one_swarm_at_one_target_show_their_sums() {
+        use crate::brush_policy::{AttackState, StrongholdState};
+        let grid = ClaimGrid::new(64, 64);
+        let reachability = SwarmReachabilityMap::new(
+            &grid,
+            [],
+            [
+                (PLAYER, get_world_from_zone(PLAYER_HOME)),
+                (OPPONENT, get_world_from_zone(OPPONENT_HOME)),
+            ],
+        )
+        .unwrap();
+        let swarms = [swarm(PLAYER, PLAYER_HOME), swarm(OPPONENT, OPPONENT_HOME)];
+        let target = IVec2::new(3, 0);
+        let stronghold = |cell: IVec2, alive, set_out| StrongholdState {
+            owner: PLAYER,
+            cell,
+            share: 50,
+            size: 40,
+            standing: 0,
+            attack: Some(AttackState {
+                target,
+                alive,
+                set_out,
+            }),
+        };
+        let strongholds = [
+            stronghold(IVec2::new(1, 0), 4, 8),
+            stronghold(IVec2::new(2, 0), 3, 5),
+        ];
+        let tuning = Tuning::default();
+        let observation = Observation {
+            tick: 0,
+            grid: &grid,
+            reachability: &reachability,
+            terrain: &[],
+            swarms: &swarms,
+            bots: &[],
+            structures: &[],
+            deposits: &[],
+            strongholds: &strongholds,
+            held: &[],
+            tuning: &tuning,
+        };
+        let mut encoder = Encoder::new(PLAYER, &observation).unwrap();
+        let board = encoder.board();
+        let input = encoder.encode(PLAYER, &observation);
+        let beyond = board.index(target).unwrap();
+        assert_eq!(plane(&input, "OwnAttack")[beyond], root(7.0, FULL_BOTS));
+        assert_eq!(plane(&input, "OwnSetOut")[beyond], root(13.0, FULL_BOTS));
+        assert_eq!(shown(&input, "OwnAttackFrom").len(), 2);
     }
 }
