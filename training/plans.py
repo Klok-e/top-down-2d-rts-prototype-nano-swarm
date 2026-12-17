@@ -153,7 +153,7 @@ class Plan:
         """Brush actions that claim the first wanted cells not yet claimed."""
         out = []
         for cell in self.wanted(view):
-            if inside(cell) and view.reachable[cell] and not view.claimed[cell]:
+            if inside(cell) and view.reachable[cell] and not view.claimed[cell] and not view.enemy_ground[cell]:
                 out.append(cell[0] * SIDE + cell[1])
                 if len(out) == EDITS_PER_DECISION:
                     break

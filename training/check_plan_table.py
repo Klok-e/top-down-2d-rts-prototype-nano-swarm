@@ -20,6 +20,8 @@ PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDe
 HOME, LINK, HOME_DEPOSIT, FLANK = (2, 2), (1, 2), (1, 1), (3, 2)
 STARTING_CELLS = {HOME, LINK, HOME_DEPOSIT}
 ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
+# The cells the opponent holds from the start, which no plan claims.
+ENEMY_CELLS = {ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT}
 
 
 def row(names, winner, ticks, layout="standard", seed=0, draw=False, sent=(0, 0), applied=(0, 0), ground=None):
@@ -303,7 +305,9 @@ def check_plans():
     board.settle(lance)
     line = lance.claims(board.view())
     assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49
-    assert claimed(board) == set(line) | STARTING_CELLS | {FLANK}
+    # A cell another swarm holds is not claimed: its wanted cells there go to the attack rule.
+    assert ENEMY_CELLS & set(line)
+    assert claimed(board) == (set(line) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
 
     # A rock-filled cell is avoided when open ground costs no more steps.
     board = Board()
@@ -323,7 +327,7 @@ def check_plans():
     spine = lance.claims(board.view())
     wide = {(r + dr, c + dc) for r, c in spine for dr in (-1, 0, 1) for dc in (-1, 0, 1)
             if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE}
-    assert claimed(board) == wide | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
+    assert claimed(board) == (wide - ENEMY_CELLS) | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
 
     # Expand: a one-cell-wide line to the nearest neutral deposit, then from there to the next once it holds the
     # first, then from the nearest of home and both deposits to the enemy home.
@@ -335,14 +339,14 @@ def check_plans():
     target = first[-1]
     other = ({(2, 12), (12, 2)} - {target}).pop()
     assert target in ((2, 12), (12, 2)) and is_line(first, HOME, target) and len(first) == distance(HOME, target) + 1
-    assert claimed(board) == set(first) | STARTING_CELLS | {FLANK}
+    assert claimed(board) == (set(first) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
     board.mark("OwnHeld", target)
     board.settle(expand)
     claims = expand.claims(board.view())
     second = claims[len(first):]
     assert claims[:len(first)] == first and is_line(second, target, other), second
     assert len(second) == distance(target, other) + 1
-    assert claimed(board) == set(claims) | STARTING_CELLS | {FLANK}
+    assert claimed(board) == (set(claims) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
     # Held ground that is cut off still counts as held.
     board.mark("OwnHeld", other)
     board.mark("OwnCutOff", other)
@@ -350,7 +354,7 @@ def check_plans():
     third = expand.claims(board.view())[len(claims):]
     assert is_line(third, (2, 12), ENEMY_HOME) and len(third) == distance((2, 12), ENEMY_HOME) + 1, \
         "the line to the enemy home starts at the deposit nearest it, ties by lower row"
-    assert ENEMY_HOME in claimed(board)
+    assert ENEMY_HOME not in claimed(board), "a cell the enemy holds is not claimed"
 
     # Cutter claims exactly the enemy Held Cells beside its live ground that at most two enemy Held Cells border.
     board = Board()

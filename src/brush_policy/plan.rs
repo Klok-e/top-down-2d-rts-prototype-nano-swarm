@@ -39,6 +39,8 @@ pub struct View {
     pub claimed: Vec<bool>,
     /// The swarm's Held Cells.
     pub own_ground: Vec<bool>,
+    /// The Held Cells of another swarm, which a claim may not be made on.
+    pub hostile_ground: Vec<bool>,
     pub home: Position,
     /// The cells the swarm starts with claimed: its home cell, its home
     /// deposit's cell and the link cell between them.
@@ -94,6 +96,7 @@ impl View {
             home,
             home_cells: starting_cells(home, first("OwnDeposit"), &own_ground),
             own_ground,
+            hostile_ground: flags("HostileHeld")?,
             enemy_home: first("HostileHome"),
             neutral_deposits: (0..CELLS)
                 .filter(|&cell| deposit[cell] && !own_deposit[cell] && !hostile_deposit[cell])
@@ -250,7 +253,11 @@ impl Plan {
     fn claim(self, view: &View) -> Vec<BrushAction> {
         self.wanted(view)
             .into_iter()
-            .filter(|&cell| view.reachable[index(cell)] && !view.claimed[index(cell)])
+            .filter(|&cell| {
+                view.reachable[index(cell)]
+                    && !view.claimed[index(cell)]
+                    && !view.hostile_ground[index(cell)]
+            })
             .take(EDITS_PER_DECISION)
             .map(|cell| BrushAction::new(index(cell)))
             .collect()
@@ -267,6 +274,7 @@ mod tests {
             open_ground: vec![1.0; CELLS],
             claimed: vec![false; CELLS],
             own_ground: vec![false; CELLS],
+            hostile_ground: vec![false; CELLS],
             home,
             home_cells: vec![home],
             enemy_home: None,
@@ -329,6 +337,15 @@ mod tests {
         view.claimed[index((14, 15))] = true;
         let chosen = cells(Plan::Expand.claim(&view));
         assert_eq!(chosen, [(14, 16), (14, 17), (14, 18), (14, 19)]);
+    }
+
+    #[test]
+    fn a_plan_does_not_claim_a_cell_another_swarm_holds() {
+        let mut view = open_view((14, 14));
+        view.neutral_deposits = vec![(14, 18)];
+        view.hostile_ground[index((14, 16))] = true;
+        let chosen = cells(Plan::Expand.claim(&view));
+        assert_eq!(chosen, [(14, 14), (14, 15), (14, 17), (14, 18)]);
     }
 
     #[test]

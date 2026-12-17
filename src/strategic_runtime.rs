@@ -24,7 +24,7 @@ use crate::{
         Swarm, SwarmId, SwarmMember, claimed_cells, garrisoned_cells,
     },
     navigation::Obstacle,
-    reachability::{SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     resources::{ResourceDeposit, ResourceLedger, Stockpile, StockpileRole, buffered_minerals},
     terrain::RockFormation,
 };
@@ -569,9 +569,19 @@ fn strategic_claim_system(
         profile.reviews += 1;
         profile.edits += edits.len() as u64;
         for edit in edits {
-            match apply_reachable_claim(&mut grid, &reachability, owner, edit.cell, edit.action) {
+            match apply_claim(
+                &mut grid,
+                &reachability,
+                ground.as_deref(),
+                owner,
+                edit.cell,
+                edit.action,
+            ) {
                 Ok(true) if edit.action == ClaimAction::Release => profile.claims_released += 1,
                 Ok(_) => {}
+                // A claim on a cell another swarm holds is an ordinary
+                // refusal: a plan's wanted cells there go to its attack rule.
+                Err(ClaimWriteError::HeldByAnother) => {}
                 Err(error) => {
                     log::error!("Strategic Controller emitted rejected claim edit: {error}")
                 }

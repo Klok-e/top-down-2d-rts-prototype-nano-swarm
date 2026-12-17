@@ -169,16 +169,30 @@ fn with_the_outside_opponent_the_strategic_controller_makes_no_edits_for_the_opp
 fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players_claims_alone() {
     let (mut app, control) = standard(true);
     let player = claims(&app, SwarmId::PLAYER);
-    let (x, y) = (PLAYER_CELL.x, PLAYER_CELL.y);
-    assert!(player.contains(&(x, y)));
+    // The player holds its home cell and claims the one beside it without holding it yet.
+    let claimed_not_held = IVec2::new(0, 1);
+    assert!(player.contains(&(PLAYER_CELL.x, PLAYER_CELL.y)));
+    assert!(player.contains(&(claimed_not_held.x, claimed_not_held.y)));
+
+    // A claim on a cell the player holds is refused.
+    let held = apply(&mut app, &control, "claim", PLAYER_CELL, 1);
+    assert_eq!(error_code(&held), "cell_held_by_another");
+    assert!(
+        !app.world()
+            .resource::<ClaimGrid>()
+            .cell(PLAYER_CELL)
+            .unwrap()
+            .is_claimed_by(OPPONENT)
+    );
+    assert_eq!(claims(&app, SwarmId::PLAYER), player);
 
     // Claiming over the player's claim adds the opponent's own and releasing removes only that.
-    let painted = apply(&mut app, &control, "claim", PLAYER_CELL, 1);
+    let painted = apply(&mut app, &control, "claim", claimed_not_held, 1);
     assert_eq!(painted.result.unwrap()["changed"], true);
     let cell = app
         .world()
         .resource::<ClaimGrid>()
-        .cell(PLAYER_CELL)
+        .cell(claimed_not_held)
         .unwrap()
         .clone();
     assert!(cell.is_claimed_by(OPPONENT));
@@ -187,18 +201,18 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
         app.update();
     }
     let served = observe(&mut app, &control);
-    assert!(shown(&served, "OwnClaim").contains(&PLAYER_CELL));
+    assert!(shown(&served, "OwnClaim").contains(&claimed_not_held));
     assert_eq!(
         shown(&served, "RecentClaim"),
-        [PLAYER_CELL],
+        [claimed_not_held],
         "the swarm's next observation shows the edit as its own"
     );
-    let erased = apply(&mut app, &control, "release", PLAYER_CELL, 1);
+    let erased = apply(&mut app, &control, "release", claimed_not_held, 1);
     assert_eq!(erased.result.unwrap()["changed"], true);
     assert!(
         !app.world()
             .resource::<ClaimGrid>()
-            .cell(PLAYER_CELL)
+            .cell(claimed_not_held)
             .unwrap()
             .is_claimed_by(OPPONENT)
     );

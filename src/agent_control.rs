@@ -37,7 +37,7 @@ use crate::{
         SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
-    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     resources::{ResourceKind, ResourceLedger},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
@@ -891,6 +891,7 @@ fn execute_agent_command(
                     "SwarmReachabilityMap resource is unavailable",
                 );
             };
+            let ground = world.get_resource::<HeldGround>().cloned();
             let Some(mut grid) = world.get_resource_mut::<ClaimGrid>() else {
                 return AgentResponse::failure(
                     request.id,
@@ -902,6 +903,7 @@ fn execute_agent_command(
             match apply_player_claim(
                 &mut grid,
                 &reachability,
+                ground.as_ref(),
                 outcome,
                 rules,
                 IVec2::new(x, y),
@@ -938,6 +940,14 @@ fn execute_agent_command(
                         clock,
                         "unreachable_claim_cell",
                         ClaimError::Unreachable.to_string(),
+                    );
+                }
+                Err(ClaimError::HeldByAnother) => {
+                    return AgentResponse::failure(
+                        request.id,
+                        clock,
+                        "cell_held_by_another",
+                        ClaimError::HeldByAnother.to_string(),
                     );
                 }
             }
@@ -986,17 +996,26 @@ fn apply_outside_claim(
         .get_resource::<SwarmReachabilityMap>()
         .cloned()
         .ok_or_else(|| unavailable("SwarmReachabilityMap"))?;
+    let ground = world.get_resource::<HeldGround>().cloned();
     let mut grid = world
         .get_resource_mut::<ClaimGrid>()
         .ok_or_else(|| unavailable("ClaimGrid"))?;
-    let changed =
-        apply_reachable_claim(&mut grid, &reachability, swarm, cell, action).map_err(|error| {
-            let code = match error {
-                ClaimWriteError::OutOfBounds => "out_of_bounds",
-                ClaimWriteError::Unreachable => "unreachable_claim_cell",
-            };
-            (code, error.to_string())
-        })?;
+    let changed = apply_claim(
+        &mut grid,
+        &reachability,
+        ground.as_ref(),
+        swarm,
+        cell,
+        action,
+    )
+    .map_err(|error| {
+        let code = match error {
+            ClaimWriteError::OutOfBounds => "out_of_bounds",
+            ClaimWriteError::Unreachable => "unreachable_claim_cell",
+            ClaimWriteError::HeldByAnother => "cell_held_by_another",
+        };
+        (code, error.to_string())
+    })?;
     if changed {
         outside_controller(world, swarm)?.note_outside_edit(ClaimEdit { cell, action });
     }

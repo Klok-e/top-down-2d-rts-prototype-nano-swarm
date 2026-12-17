@@ -850,3 +850,58 @@ fn ai_battle_agent_claim_edits_are_rejected_without_modifying_claims() {
         );
     }
 }
+
+#[test]
+fn scripted_mouse_paint_refuses_a_cell_another_swarm_holds_and_says_so() {
+    let mut app = common::sim_app_with_held_ground();
+    let grid = ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32);
+    let reachability = SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
+        .expect("the empty paint-playtest map has a reachable player home");
+    app.insert_resource(grid)
+        .insert_resource(reachability)
+        .insert_resource(UiHandling::default())
+        .insert_resource(MatchOutcome::InProgress)
+        .insert_resource(SessionRules::default())
+        .init_resource::<BrushFeedback>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_systems(Update, check_ui_interaction)
+        .add_systems(PostUpdate, zone_brush_system);
+    let target = IVec2::new(1, 0);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .holder(target),
+        Some(SwarmId(1))
+    );
+    let window = spawn_window(&mut app);
+    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+    spawn_camera(&mut app, cell_world_center(target));
+
+    app.update();
+    assert_eq!(
+        app.world().resource::<BrushFeedback>().hover,
+        Some(BrushHover {
+            cell: target,
+            accepts_action: false,
+        }),
+        "hover marks the cell as one the paint refuses"
+    );
+    press_mouse(&mut app, MouseButton::Left);
+    app.update();
+    let feedback = app.world().resource::<BrushFeedback>();
+    assert!(feedback.held_by_another && !feedback.unreachable);
+    assert!(
+        !app.world()
+            .resource::<ClaimGrid>()
+            .cell(target)
+            .unwrap()
+            .is_claimed_by(SwarmId::PLAYER),
+        "no claim is painted on hostile ground"
+    );
+}

@@ -188,6 +188,8 @@ mod hitch_recorder;
 
 #[path = "behavior/attacks.rs"]
 mod attacks;
+#[path = "behavior/claims_on_hostile_ground.rs"]
+mod claims_on_hostile_ground;
 #[path = "behavior/defender_target.rs"]
 mod defender_target;
 #[path = "behavior/garrisons.rs"]

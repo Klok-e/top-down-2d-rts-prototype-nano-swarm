@@ -2,6 +2,8 @@ use bevy::{prelude::*, ui::FocusPolicy};
 
 use crate::{ZONE_BLOCK_SIZE, ui::NoPointerCapture};
 
+const UNREACHABLE_NOTICE: &str = "Cannot paint an unreachable cell";
+const HELD_BY_ANOTHER_NOTICE: &str = "Cannot paint a cell another swarm holds";
 const UNREACHABLE_COLOR: Color = Color::srgb(1.0, 0.73, 0.38);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub struct BrushFeedback {
     pub(super) enabled: bool,
     pub hover: Option<BrushHover>,
     pub unreachable: bool,
+    /// A claim on a cell another swarm holds was refused this frame.
+    pub held_by_another: bool,
     pub(crate) active_gesture: bool,
 }
 
@@ -23,6 +27,9 @@ pub(super) struct BrushOutline;
 
 #[derive(Component)]
 pub(super) struct BrushNotice;
+
+#[derive(Component)]
+pub(super) struct BrushNoticeText;
 
 pub(super) fn setup_brush_feedback(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn((
@@ -63,7 +70,8 @@ pub(super) fn setup_brush_feedback(mut commands: Commands, assets: Res<AssetServ
                     BackgroundColor(Color::srgba(0.04, 0.05, 0.06, 0.95)),
                 ))
                 .with_child((
-                    Text::new("Cannot paint an unreachable cell"),
+                    BrushNoticeText,
+                    Text::new(UNREACHABLE_NOTICE),
                     TextFont {
                         font: assets.load("fonts/fira_sans/FiraSans-Bold.ttf"),
                         font_size: 16.0,
@@ -81,7 +89,10 @@ pub(super) fn update_brush_feedback(
     scale: Res<UiScale>,
     cameras: Query<(&Camera, &Transform)>,
     mut outline: Query<(&mut Node, &mut BorderColor, &mut Visibility), With<BrushOutline>>,
-    mut notice: Query<&mut Visibility, (With<BrushNotice>, Without<BrushOutline>)>,
+    (mut notice, mut notice_text): (
+        Query<&mut Visibility, (With<BrushNotice>, Without<BrushOutline>)>,
+        Query<&mut Text, With<BrushNoticeText>>,
+    ),
     mut notice_seconds: Local<f32>,
 ) {
     let rect = feedback.hover.and_then(|hover| {
@@ -127,8 +138,18 @@ pub(super) fn update_brush_feedback(
 
     if !feedback.enabled {
         *notice_seconds = 0.0;
-    } else if feedback.unreachable {
+    } else if feedback.unreachable || feedback.held_by_another {
         *notice_seconds = 2.0;
+        if let Ok(mut text) = notice_text.single_mut() {
+            let wanted = if feedback.held_by_another {
+                HELD_BY_ANOTHER_NOTICE
+            } else {
+                UNREACHABLE_NOTICE
+            };
+            if text.0 != wanted {
+                text.0 = wanted.to_string();
+            }
+        }
     } else {
         *notice_seconds -= time.delta_secs();
     }

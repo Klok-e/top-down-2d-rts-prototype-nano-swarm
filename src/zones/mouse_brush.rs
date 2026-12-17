@@ -5,7 +5,7 @@ use crate::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimAction, ClaimGrid},
     fly_camera::FlyCamera2d,
-    nanobot::MatchOutcome,
+    nanobot::{HeldGround, MatchOutcome},
     reachability::SwarmReachabilityMap,
     session::SessionRules,
     ui::{UiHandling, scenario_menu::ScenarioMenu},
@@ -26,7 +26,7 @@ pub fn zone_brush_system(
     outcome: Option<Res<MatchOutcome>>,
     cameras: Query<(&Transform, &Camera, Option<&FlyCamera2d>)>,
     mut grid: ResMut<ClaimGrid>,
-    reachability: Option<Res<SwarmReachabilityMap>>,
+    (reachability, ground): (Option<Res<SwarmReachabilityMap>>, Option<Res<HeldGround>>),
     menu: Option<Res<ScenarioMenu>>,
     rules: Res<SessionRules>,
     mut previous: Local<Option<BrushSample>>,
@@ -76,7 +76,10 @@ pub fn zone_brush_system(
         feedback.hover = Some(BrushHover {
             cell,
             accepts_action: gesture.is_some_and(|(_, action)| action == ClaimAction::Release)
-                || reachability.contains(owner, cell, &grid),
+                || (reachability.contains(owner, cell, &grid)
+                    && !ground.as_deref().is_some_and(|ground| {
+                        ground.holder(cell).is_some_and(|holder| holder != owner)
+                    })),
         });
         feedback.active_gesture = gesture.is_some();
     }
@@ -99,13 +102,25 @@ pub fn zone_brush_system(
         view_revision,
     });
 
-    let mut unreachable = false;
+    let (mut unreachable, mut held_by_another) = (false, false);
     for cell in crossed_cells(start, position) {
-        unreachable |= apply_player_claim(&mut grid, &reachability, outcome, *rules, cell, action)
-            == Err(ClaimError::Unreachable);
+        match apply_player_claim(
+            &mut grid,
+            &reachability,
+            ground.as_deref(),
+            outcome,
+            *rules,
+            cell,
+            action,
+        ) {
+            Err(ClaimError::Unreachable) => unreachable = true,
+            Err(ClaimError::HeldByAnother) => held_by_another = true,
+            _ => {}
+        }
     }
-    if unreachable && let Some(mut feedback) = feedback {
-        feedback.unreachable = true;
+    if let Some(mut feedback) = feedback {
+        feedback.unreachable |= unreachable;
+        feedback.held_by_another |= held_by_another;
     }
 }
 
