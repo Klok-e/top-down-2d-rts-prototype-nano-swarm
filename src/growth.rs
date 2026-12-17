@@ -7,7 +7,8 @@
 mod field;
 
 pub use field::{
-    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthPace, Member, MemberKind, Trunk,
+    Colour, GridRect, GroundHistory, GrowthCell, GrowthField, GrowthPace, Member, MemberKind,
+    Trunk, interior_cells,
 };
 
 use bevy::{
@@ -25,10 +26,12 @@ use bevy::{
 };
 
 use crate::{
+    claim::ClaimGrid,
     nanobot::{
-        Filament, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure, ProductionFacility,
-        Swarm, SwarmId, footprint_cells, swarm_presentation_color,
+        Filament, GrowingCells, HeldGround, HeldGroundSet, OwnerSwarm, PlannedStructure,
+        ProductionFacility, Swarm, SwarmId, footprint_cells, swarm_presentation_color,
     },
+    reachability::SwarmReachabilityMap,
     scenario::map_bounds,
     tuning::{GrowthTuning, Tuning},
 };
@@ -154,10 +157,18 @@ fn rebuild_growth_field(
         ),
     >,
     swarms: Query<&SwarmId, With<Swarm>>,
+    interior: InteriorSources,
+    mut shown_interior: Local<Vec<IVec2>>,
     mut field: ResMut<GrowthField>,
 ) {
     let turned_over = turnover.happened();
-    if !history.is_changed() && !ground.is_changed() && !turned_over {
+    let ground_changed = history.is_changed() || ground.is_changed() || turned_over;
+    if !ground_changed && !interior.may_have_changed() {
+        return;
+    }
+    let mut interior_now = interior.cells(&ground);
+    interior_now.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    if !ground_changed && interior_now == *shown_interior {
         return;
     }
     let members = members
@@ -179,6 +190,50 @@ fn rebuild_growth_field(
         })
         .collect::<Vec<_>>();
     field.update(&history, &members);
+    field.mark_interior(interior_now.iter().copied());
+    *shown_interior = interior_now;
+}
+
+/// What decides which held ground is interior: Border Cells need the
+/// Swarm-Reachable Map, and ground beside a Growing Cell is not interior.
+#[derive(SystemParam)]
+struct InteriorSources<'w> {
+    grid: Option<Res<'w, ClaimGrid>>,
+    reachability: Option<Res<'w, SwarmReachabilityMap>>,
+    growing: Option<Res<'w, GrowingCells>>,
+}
+
+impl InteriorSources<'_> {
+    /// Whether a source changed, or was written to unchanged.
+    fn may_have_changed(&self) -> bool {
+        self.reachability
+            .as_ref()
+            .is_some_and(|map| map.is_changed())
+            || self
+                .growing
+                .as_ref()
+                .is_some_and(|growing| growing.is_changed())
+    }
+
+    fn cells(&self, ground: &HeldGround) -> Vec<IVec2> {
+        let held = ground
+            .cells()
+            .map(|(cell, held)| (cell, held.holder))
+            .collect();
+        interior_cells(
+            &held,
+            |swarm, cell| match (&self.grid, &self.reachability) {
+                (Some(grid), Some(map)) => grid.in_bounds(cell) && map.contains(swarm, cell, grid),
+                (Some(grid), None) => grid.in_bounds(cell),
+                _ => true,
+            },
+            |swarm, cell| {
+                self.growing
+                    .as_ref()
+                    .is_some_and(|growing| growing.get(swarm).contains(&cell))
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -195,7 +250,8 @@ pub struct GrowthParams {
     /// The brightness of threads, wash, live wires and withering wires.
     brightness: Vec4,
     /// The strength of the capture change in `x` and of the withering change
-    /// in `y`.
+    /// in `y`, and how much interior ground dims its wire in `z` and its
+    /// threads and wash in `w`.
     change: Vec4,
     /// The playable map as [`crate::scenario::playable_area`] gives it.
     playable: Vec4,
@@ -211,7 +267,12 @@ impl GrowthParams {
             look.wire_brightness,
             look.withering_wire_brightness,
         );
-        self.change = Vec4::new(look.capture_strength, look.wither_strength, 0.0, 0.0);
+        self.change = Vec4::new(
+            look.capture_strength,
+            look.wither_strength,
+            look.interior_wire_dimming,
+            look.interior_growth_dimming,
+        );
     }
 }
 
@@ -257,6 +318,8 @@ impl GrowthMaterial {
             capture_seconds: clock.z,
             capture_strength: change.x,
             wither_strength: change.y,
+            interior_wire_dimming: change.z,
+            interior_growth_dimming: change.w,
         }
     }
 }

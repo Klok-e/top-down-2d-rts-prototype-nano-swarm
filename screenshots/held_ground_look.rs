@@ -64,6 +64,8 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             capture_seconds: 16.0,
             capture_strength: 0.02,
             wither_strength: 0.5,
+            interior_wire_dimming: 0.0,
+            interior_growth_dimming: 0.0,
         },
     ),
     (
@@ -76,6 +78,8 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             capture_seconds: 10.0,
             capture_strength: 0.05,
             wither_strength: 0.8,
+            interior_wire_dimming: 0.0,
+            interior_growth_dimming: 0.0,
         },
     ),
     (
@@ -88,6 +92,8 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             capture_seconds: 6.0,
             capture_strength: 0.1,
             wither_strength: 1.0,
+            interior_wire_dimming: 0.0,
+            interior_growth_dimming: 0.0,
         },
     ),
 ];

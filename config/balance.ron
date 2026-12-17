@@ -75,6 +75,8 @@
         capture_seconds: 10.0,
         capture_strength: 0.05,
         wither_strength: 0.8,
+        interior_wire_dimming: 0.0,
+        interior_growth_dimming: 0.0,
     ),
     claim_look: (
         stripe_brightness: 0.1,
