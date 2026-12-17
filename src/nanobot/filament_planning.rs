@@ -25,10 +25,15 @@
 //! in id order and each plan of the review is occupied ground for every plan
 //! made after it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam,
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
 
 use crate::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
@@ -164,6 +169,9 @@ struct CellMap<'a> {
     /// This swarm's built and planned Filament cells.
     own_lines: HashSet<IVec2>,
     terrain: &'a [Obstacle],
+    /// Whether terrain clears each navigation cell asked about, which the
+    /// terrain of one review leaves as it is.
+    terrain_clear: RefCell<HashMap<IVec2, bool>>,
 }
 
 /// The Claim Grid cells a path of Filaments may use.
@@ -185,9 +193,19 @@ impl CellMap<'_> {
 
     /// Whether no terrain overlaps navigation cell `cell`.
     fn clear_of_terrain(&self, cell: IVec2) -> bool {
-        self.terrain.iter().all(|obstacle| {
-            !obstacle.overlaps_rectangle(nav_cell_center(cell), Vec2::splat(CELL_WIDTH / 2.0), 0.0)
-        })
+        *self
+            .terrain_clear
+            .borrow_mut()
+            .entry(cell)
+            .or_insert_with(|| {
+                self.terrain.iter().all(|obstacle| {
+                    !obstacle.overlaps_rectangle(
+                        nav_cell_center(cell),
+                        Vec2::splat(CELL_WIDTH / 2.0),
+                        0.0,
+                    )
+                })
+            })
     }
 
     /// The share of Claim Grid cell `cell`'s navigation cells clear of
@@ -406,16 +424,18 @@ fn mix(key: u64) -> u64 {
 /// then from there into the centre of `deposit`, around `occupied` cells and
 /// `terrain`. `None` when either step finds no path.
 pub(crate) fn starting_filaments(
-    occupied: &HashSet<IVec2>,
+    occupied: &std::collections::HashSet<IVec2>,
     terrain: &[Obstacle],
     origin: &[IVec2],
     [home, link, deposit]: [IVec2; 3],
 ) -> Option<Vec<IVec2>> {
+    let occupied = occupied.iter().copied().collect::<HashSet<_>>();
     let mut map = CellMap {
-        occupied,
+        occupied: &occupied,
         planned: HashSet::new(),
         own_lines: HashSet::new(),
         terrain,
+        terrain_clear: default(),
     };
     let into_link = |cell| cell == home || cell == link;
     let rule = PathRule {
@@ -696,6 +716,7 @@ pub fn filament_planning_system(
                     .flat_map(|line| line.cells.iter().copied())
                     .collect(),
                 terrain: &terrain,
+                terrain_clear: default(),
             };
             let live_start = lines
                 .iter()
@@ -849,7 +870,7 @@ pub fn filament_planning_system(
                 let near_live_ground =
                     group
                         .iter()
-                        .filter(|cell| built_cells.contains(cell))
+                        .filter(|cell| built_cells.contains(*cell))
                         .any(|&cell| {
                             let claim = stands_in(cell);
                             live_ground(claim)
@@ -957,6 +978,7 @@ mod tests {
             planned: HashSet::new(),
             own_lines: lines.iter().copied().collect(),
             terrain: &[],
+            terrain_clear: default(),
         }
     }
 

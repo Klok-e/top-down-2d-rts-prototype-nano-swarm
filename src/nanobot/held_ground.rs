@@ -4,9 +4,13 @@
 //! network withers. Held Ground is published after the fixed
 //! tick's construction and losses.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::SystemParam,
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
 
 use super::PlannedStructure;
 use super::build::StructureKind;
