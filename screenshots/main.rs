@@ -48,13 +48,13 @@ mod long_match_look;
 mod match_banner;
 mod nanobot_presentation;
 mod navigation_geometry;
-mod objective_markers;
 mod opponent_gameplay_loop;
 mod physical_logistics;
 mod production_exits;
 mod regional_allocation;
 mod scenario_menu;
 mod smoke;
+mod stronghold_controls;
 mod tuning_panel;
 mod zone_binary_overlay;
 
@@ -232,6 +232,14 @@ fn main() -> std::process::ExitCode {
             run(build_zone_placement::build_zone_placement)
         })
         .with_ignored_flag(true),
+        Trial::test("stronghold_menu", || {
+            run(stronghold_controls::stronghold_menu)
+        })
+        .with_ignored_flag(true),
+        Trial::test("stronghold_attack", || {
+            run(stronghold_controls::stronghold_attack)
+        })
+        .with_ignored_flag(true),
         Trial::test("border_garrisons", || {
             run(border_garrisons::border_garrisons)
         })
@@ -251,10 +259,6 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("fill_indicators", || run(fill_indicators::fill_indicators))
             .with_ignored_flag(true),
-        Trial::test("objective_markers", || {
-            run(objective_markers::objective_markers)
-        })
-        .with_ignored_flag(true),
         Trial::test("growth", || {
             run_with_validation(growth::growth, growth::compose_strip)
         })

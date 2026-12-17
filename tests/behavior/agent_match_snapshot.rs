@@ -717,10 +717,10 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "pending_cells": [],
             "growing_cells": [],
             "automatic_claims": 0,
-            "objective": null,
-            "muster_cell": null,
-            "defenders": { "garrison": 0, "muster": 0, "gathered": 0, "wave": 0, "wave_ready": 0 },
-            "waves": { "set_out": 0, "broken": 0, "completed": 0 },
+            "strongholds": [],
+            "attacks": [],
+            "defenders": { "garrison": 0, "stronghold": 0, "wave": 0 },
+            "attack_counts": { "ordered": 0, "cancelled": 0, "won": 0, "lost": 0 },
         })
     );
 
@@ -741,14 +741,8 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
         json!([[2, 0]])
     );
     assert_eq!(
-        state["swarms"][0]["ground"]["objective"],
-        json!(null),
-        "growth into a clear claim has no Objective"
-    );
-    assert_eq!(state["swarms"][0]["ground"]["muster_cell"], json!(null));
-    assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
-        json!({ "garrison": 3, "muster": 0, "gathered": 0, "wave": 0, "wave_ready": 0 }),
+        json!({ "garrison": 3, "stronghold": 0, "wave": 0 }),
         "three Defenders spread over two Garrisons of four"
     );
 
@@ -768,63 +762,97 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
 }
 
 #[test]
-fn state_get_reports_each_swarms_waves_and_wave_members() {
+fn state_get_reports_each_swarms_strongholds_attacks_and_wave_members() {
     use bevy::prelude::*;
     use serde_json::json;
-    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimGrid,
+        nanobot::{Attacks, HeldGround, StrongholdMember, Strongholds},
+    };
 
     let mut app = common::sim_app_with_held_ground();
     app.insert_resource(ClaimGrid::new(32, 32));
-    {
-        let mut tuning = app
-            .world_mut()
-            .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
-        tuning.combat.garrison_review_ticks = u32::MAX;
-        tuning.combat.wave_ready_fraction = 1.0;
-    }
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = u32::MAX;
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
-    let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
-    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
-    common::hold_cells(&mut app, opponent, &[objective]);
-    common::claim_cells(
-        &mut app,
-        SwarmId::PLAYER,
-        [IVec2::new(0, 1), muster, objective],
-    );
+    let (stronghold, target) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), stronghold]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::new(0, 1), stronghold]);
     let (control, plugin) = AgentControlCorePlugin::channel(4);
     app.add_plugins(plugin);
     for _ in 0..12 {
         app.update();
     }
-    for index in 0..5 {
-        let defender = common::spawn_stationary_defender_at(
-            &mut app,
-            common::cell_world_center(muster) + Vec2::X * (index as f32 * 20.0 - 40.0),
-            SwarmId::PLAYER,
-        );
-        app.world_mut()
-            .entity_mut(defender)
-            .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
-    }
     app.world_mut()
-        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::MusterCalls>()
-        .set(SwarmId::PLAYER, 5);
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    50,
+                )
+                .unwrap();
+        });
+    let standing = (0..5)
+        .map(|index| {
+            let defender = common::spawn_stationary_defender_at(
+                &mut app,
+                common::cell_world_center(stronghold) + Vec2::X * (index as f32 * 20.0 - 40.0),
+                SwarmId::PLAYER,
+            );
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(StrongholdMember { cell: stronghold });
+            defender
+        })
+        .collect::<Vec<_>>();
     app.update();
-
     let state = state_get(&mut app, &control, 1, 0, None, false);
     let ground = &state["swarms"][0]["ground"];
     assert_eq!(
-        ground["objective"],
-        json!({ "cell": [2, 1], "contested": true })
+        ground["strongholds"],
+        json!([{ "cell": [1, 1], "share": 50, "called": 5, "standing": 5 }])
+    );
+    assert_eq!(ground["attacks"], json!([]));
+
+    app.world_mut()
+        .resource_scope(|world, mut attacks: Mut<Attacks>| {
+            attacks
+                .order(
+                    world.resource::<Strongholds>(),
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    target,
+                )
+                .unwrap();
+        });
+    for _ in 0..3 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(
+        ground["strongholds"],
+        json!([{ "cell": [1, 1], "share": 50, "called": 5, "standing": 0 }]),
+        "the Wave counts toward the share while it is out"
+    );
+    assert_eq!(
+        ground["attacks"],
+        json!([{ "from": [1, 1], "target": [2, 1], "alive": 5, "set_out": 5 }])
     );
     assert_eq!(
         ground["defenders"],
-        json!({ "garrison": 0, "muster": 0, "gathered": 0, "wave": 5, "wave_ready": 5 }),
-        "all five gathered set out together, and the next group would set out at five"
+        json!({ "garrison": 0, "stronghold": 0, "wave": 5 })
     );
     assert_eq!(
-        ground["waves"],
-        json!({ "set_out": 1, "broken": 0, "completed": 0 })
+        ground["attack_counts"],
+        json!({ "ordered": 1, "cancelled": 0, "won": 0, "lost": 0 })
     );
+    drop(standing);
 }

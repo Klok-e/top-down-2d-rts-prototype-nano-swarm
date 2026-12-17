@@ -78,10 +78,12 @@ fn menu_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<ScenarioMenu>,
     editor: Option<Res<super::tuning_panel::TuningEditor>>,
+    gesture: Option<Res<crate::zones::StrongholdGesture>>,
 ) {
     menu.blocks_world_input = menu.open;
     if keys.just_pressed(KeyCode::Escape)
         && !editor.is_some_and(|editor| editor.keyboard_captured())
+        && !gesture.is_some_and(|gesture| gesture.captures_escape())
     {
         menu.toggle();
     }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
-    brush_policy::{BrushAction, defender_target},
+    brush_policy::BrushAction,
     build_app_with_presentation,
     claim::ClaimGrid,
     nanobot::{
@@ -21,7 +21,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         DriveBrush,
     },
     tuning::Tuning,
-    ui::{NanoswarmUiSetupPlugin, tuning_panel::TuningEditor},
+    ui::{NanoswarmUiSetupPlugin, scenario_menu::ScenarioMenu, tuning_panel::TuningEditor},
 };
 
 use crate::brush_policy::{model, unfinished_match_app};
@@ -267,6 +267,21 @@ fn the_keys_do_nothing_while_a_tuning_field_has_the_keyboard_or_with_no_player()
 }
 
 #[test]
+fn the_keys_do_nothing_while_the_scenario_menu_is_open() {
+    let mut app = keyboard_app();
+    app.init_resource::<ScenarioMenu>();
+    app.world_mut().resource_mut::<ScenarioMenu>().toggle();
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(16), "the menu is open");
+    app.world_mut().resource_mut::<ScenarioMenu>().toggle();
+    app.world_mut()
+        .resource_mut::<ScenarioMenu>()
+        .blocks_world_input = false;
+    press(&mut app, &[KeyCode::Equal]);
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(26), "the menu is shut");
+}
+
+#[test]
 fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
     // The opponent is left to a driver that sets no target, so that only the
     // start value gives it one.
@@ -285,6 +300,9 @@ fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
         .resource_mut::<DefenderTargets>()
         .set(SwarmId::PLAYER, 99);
     app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set_by_driver(SwarmId(1), 99);
+    app.world_mut()
         .resource_mut::<Tuning>()
         .combat
         .defender_target_start = 25;
@@ -300,7 +318,12 @@ fn a_restarted_match_resets_each_swarms_target_to_the_start_value() {
         app.update();
     }
     assert_eq!(target(&app, SwarmId::PLAYER), Some(25));
-    assert_eq!(target(&app, SwarmId(1)), Some(25));
+    let targets = app.world().resource::<DefenderTargets>();
+    assert!(
+        !targets.is_driven(SwarmId(1)),
+        "a restart forgets that the driver set a target"
+    );
+    assert_ne!(targets.get(SwarmId(1)), Some(99));
 }
 
 /// A driver that makes no edits, as a trained driver outside the game may.
@@ -331,8 +354,12 @@ fn decisions(app: &App, swarm: SwarmId) -> u64 {
 
 /// Run `app` for `ticks` and check that at each decision of `swarm` its
 /// target became four for each cell it claimed and held the tick before.
-/// Returns the targets it set.
-fn targets_set_at_each_decision(app: &mut App, swarm: SwarmId, ticks: usize) -> BTreeSet<u32> {
+/// Returns the cells held and the target set at each decision.
+fn targets_set_at_each_decision(
+    app: &mut App,
+    swarm: SwarmId,
+    ticks: usize,
+) -> BTreeSet<(usize, u32)> {
     let mut set = BTreeSet::new();
     let mut before = (decisions(app, swarm), claimed_and_held(app, swarm));
     let mut seen = 0;
@@ -340,9 +367,9 @@ fn targets_set_at_each_decision(app: &mut App, swarm: SwarmId, ticks: usize) -> 
         app.update();
         let now = decisions(app, swarm);
         if now > before.0 {
-            let expected = defender_target(before.1);
+            let expected = 4 * before.1 as u32;
             assert_eq!(target(app, swarm), Some(expected), "decision {now}");
-            set.insert(expected);
+            set.insert((before.1, expected));
             seen += 1;
         }
         before = (now, claimed_and_held(app, swarm));
@@ -368,14 +395,14 @@ fn standard_app(configure: impl FnOnce(&mut App)) -> App {
 fn a_scripted_plans_target_is_four_for_each_cell_it_claims_and_holds_at_each_decision() {
     let mut app = standard_app(|_| {});
     let opponent = SwarmId(1);
-    let set = targets_set_at_each_decision(&mut app, opponent, 1_500);
+    let set = targets_set_at_each_decision(&mut app, opponent, 9_000);
     assert!(
-        set.len() >= 2,
-        "the target followed the ground as it grew: {set:?}"
+        set.contains(&(3, 12)),
+        "three cells claimed and held set 12: {set:?}"
     );
     assert!(
-        set.iter().all(|count| count % 4 == 0),
-        "four for each cell: {set:?}"
+        set.contains(&(5, 20)),
+        "five cells claimed and held set 20: {set:?}"
     );
     assert_eq!(
         target(&app, SwarmId::PLAYER),
@@ -390,14 +417,55 @@ fn a_swarm_whose_controller_never_sets_a_target_is_given_the_plans_rule() {
     policy.finish();
     policy.cleanup();
     let set = targets_set_at_each_decision(&mut policy, SwarmId(1), 1_000);
-    assert!(set.iter().all(|count| count % 4 == 0), "{set:?}");
+    assert!(set.contains(&(3, 12)), "{set:?}");
 
     let mut driven = standard_app(|app| {
         app.insert_resource(DefaultController(ControllerKind::Driven))
             .insert_resource(BrushDriver::new(NoEdits));
     });
     let set = targets_set_at_each_decision(&mut driven, SwarmId(1), 1_000);
-    assert!(set.iter().all(|count| count % 4 == 0), "{set:?}");
+    assert!(set.contains(&(3, 12)), "{set:?}");
+}
+
+#[test]
+fn a_target_set_on_a_scripted_swarm_is_replaced_by_its_plan_at_its_next_decision() {
+    let mut app = standard_app(|_| {});
+    let opponent = SwarmId(1);
+    targets_set_at_each_decision(&mut app, opponent, 200);
+    app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set_by_driver(opponent, 999);
+    assert_eq!(target(&app, opponent), Some(999));
+    let before = decisions(&app, opponent);
+    while decisions(&app, opponent) == before {
+        app.update();
+    }
+    assert_eq!(
+        target(&app, opponent),
+        Some(4 * claimed_and_held(&app, opponent) as u32),
+        "the plan owns the target"
+    );
+}
+
+#[test]
+fn a_target_a_scenario_sets_in_its_own_setup_is_kept_when_the_swarm_appears() {
+    let mut app = common::sim_app_with_population_demand();
+    app.world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 7);
+    common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    app.update();
+    assert_eq!(target(&app, SwarmId::PLAYER), Some(7));
+    assert_eq!(defender_demand(&app, SwarmId::PLAYER), 7);
+    app.world_mut().spawn((
+        top_down_2d_rts_prototype_nano_swarm::nanobot::Swarm {},
+        OPPONENT,
+    ));
+    assert_eq!(
+        target(&app, OPPONENT),
+        Some(16),
+        "a swarm whose setup set none starts at the start value, before any tick"
+    );
 }
 
 #[test]

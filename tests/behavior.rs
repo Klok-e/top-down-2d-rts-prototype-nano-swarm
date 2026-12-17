@@ -68,8 +68,6 @@ mod nanobot_death_cleanup;
 mod nanobot_presentation;
 #[path = "behavior/no_instant_spawning.rs"]
 mod no_instant_spawning;
-#[path = "behavior/objective_markers.rs"]
-mod objective_markers;
 #[path = "behavior/opponent_swarm.rs"]
 mod opponent_swarm;
 #[path = "behavior/outside_opponent.rs"]
@@ -188,9 +186,17 @@ mod tuning_transaction;
 #[path = "behavior/hitch_recorder.rs"]
 mod hitch_recorder;
 
+#[path = "behavior/army_orders.rs"]
+mod army_orders;
+#[path = "behavior/attacks.rs"]
+mod attacks;
+#[path = "behavior/claims_on_hostile_ground.rs"]
+mod claims_on_hostile_ground;
 #[path = "behavior/defender_target.rs"]
 mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
-#[path = "behavior/waves.rs"]
-mod waves;
+#[path = "behavior/stronghold_buttons.rs"]
+mod stronghold_buttons;
+#[path = "behavior/strongholds.rs"]
+mod strongholds;

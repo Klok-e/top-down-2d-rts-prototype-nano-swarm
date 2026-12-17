@@ -25,7 +25,7 @@ An individual autonomous agent within the swarm. It may choose tasks its swarm's
 _Avoid_: Unit, soldier, worker
 
 **Threat**:
-A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. A claim alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in a contested Objective are Threats to the swarm's Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
+A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. A claim alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in an Attack's target cell are Threats to its Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only
 
 **Pursuit Halo**:
@@ -105,20 +105,16 @@ A claim a swarm makes for itself. A swarm with no Growing Cell makes one for eac
 _Avoid_: Auto-expand, expansion order
 
 **Claimed cell**:
-A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A claimed cell is pending until the swarm holds it. Releasing a claim gives its Filaments up: they wither and are removed unless the cell is claimed again in time.
+A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A cell another swarm holds cannot be claimed; a swarm takes it with an Attack, and a claim whose cell another swarm later takes stays pending and sends nobody. A claimed cell is pending until the swarm holds it. Releasing a claim gives its Filaments up: they wither and are removed unless the cell is claimed again in time.
 _Avoid_: Owned cell, Swarm Tile
 
 **Garrison**:
-The Defenders posted to one Border Cell. Every Defender that is not in the Muster or out in a Wave holds a post, and the Defenders alive are divided among the Border Cells, however many the swarm has. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
+The Defenders posted to one Border Cell. Every Defender that no Stronghold has called and that is not out in a Wave holds a post, and the Defenders alive are divided among the Border Cells, however many the swarm has. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
 _Avoid_: Squad, guard post, defend group
 
 **Defender Target**:
-The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
+The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
 _Avoid_: Garrison size, army cap, Defender quota
-
-**Muster**:
-The Defenders a swarm has called from their posts for its contested Objective, from the time they leave their Garrisons until they set out as a Wave or return to a post. Each cell the swarm claims that another swarm holds calls `muster_share_per_claim` of its Defenders, up to all of them, and the nearest Garrisons give first; releasing such a claim sends its share back to posts.
-_Avoid_: Reserve, spare Defenders, idle army
 
 **Border Cell**:
 A Held Cell with an edge-neighbour in its holder's Swarm-Reachable Map that the holder does not hold. Rock and the map's edge make no border, and a diagonal neighbour does not count.
@@ -128,20 +124,20 @@ _Avoid_: Frontier cell, edge cell, perimeter
 A Border Cell with an edge-neighbour that a hostile swarm holds.
 _Avoid_: Front line, contact cell, contested border
 
-**Muster Cell**:
-The cell of a swarm's live ground beside its Objective, sharing an edge with it, in which its Muster gathers: the roomiest, ties by lower row and then lower column. A Defender of the Muster not in a Rout counts as gathered when it stands in the Muster Cell, or outside the Objective within a quarter of a cell of the Muster Cell's edge: these are the Defenders that set a Wave out, and the count reported to players and agents.
-_Avoid_: Rally point, staging cell
+**Stronghold**:
+A Held Cell its swarm's controller has given a share of the swarm's Defenders: 5, 10, 20 or 50 percent of all its living Defenders, rounded up, recomputed at each review. A swarm's shares sum to at most 100 percent, and a share that would pass it is refused. The Defenders a Stronghold calls stand in its cell, the nearest posts giving first; a Stronghold that is a Border Cell keeps its ordinary posts beside its share, which are divided among the Defenders it has not called. A Wave counts toward its Stronghold's share while it is out, so the Stronghold calls replacements only for those that die. The player makes one with the radial menu a held left press opens, and clears it with that menu's Reset icon or the button above it; agent control and the scripted plans make and clear them by the same operations. A Stronghold whose cell the swarm no longer holds loses its share.
+_Avoid_: Muster, rally point, gather cell
+
+**Attack**:
+An order from a Stronghold at a cell another swarm holds, however deep: its called Defenders standing in its cell at that moment set out as the Attack's Wave, and its ordinary posts stay. A Stronghold has one Attack at a time, and a second order from it sends the Defenders now standing there to join the first; a swarm has as many Attacks as Strongholds. The Attack never gives up by itself. When no other swarm holds the target the swarm claims it, and the Wave stays in it until the swarm holds it; then the Attack ends and its members go back to the Stronghold. A target the swarm's wire cannot reach is held by the Wave until the Attack is cancelled. The Attack also ends when all its members are dead. Cancelling it, from the button above the attacked cell or by agent control or a plan, sends the Wave back to the Stronghold, where it waits; clearing the Stronghold's share or losing its cell cancels it and returns its Defenders to the ordinary division.
+_Avoid_: Objective, push, retreat order
 
 **Wave**:
-The Defenders that have set out together for a contested Objective. While the Objective is contested, the Muster gathered in the Muster Cell sets out once it reaches the ready count: `wave_ready_fraction` of the Muster's full size, or `wave_odds` times the hostile Defenders it weighs if greater: those standing within two cells of the Objective, counted every tick. A Muster too small for those odds waits. Later groups of the same size join the Wave. A Wave is committed: it stays in the Objective until the Objective ends, and it is broken once fewer than half of the Defenders that set out in it are alive and not in a Rout. When the Objective ends its members return to posts, and stay out in the Wave, for every rule, until they arrive.
-_Avoid_: Attack group, assault, push
-
-**Objective**:
-The one contested candidate a swarm musters for and sends its Waves to. Its candidates are the pending cells that share an edge with its live ground and that its Filaments could reach. Among the contested candidates it is the one claimed earliest, so a cell the swarm held and lost comes before a newer claim. A swarm with no Objective and no contested candidate has none, and grows into its Growing Cells alone. Another contested candidate replaces it only if it was claimed earlier and no Wave has set out. An Objective that turns clear stays the Objective and grows like any Growing Cell, its Filaments ending on its growth point. It ends when the swarm holds it, when it stops being a candidate, or when its Wave is broken; releasing the claim under a Wave that has set out keeps the cell the Objective until it is clear. A cell that stopped being the Objective while a Wave was out, and that the swarm does not hold, cannot become the Objective for `objective_retry_ticks`, though it keeps growing if no other swarm holds it. It is contested while a living hostile Defender stands in it or another swarm holds it, and clear otherwise, as it stands each tick; the swarm lays no Filament in a cell another swarm holds, and takes a contested Objective with a Wave.
-_Avoid_: Target, attack order
+The Defenders an Attack has sent out. A Wave walks to the target and acts on every hostile Nanobot, and on a hostile structure in the target cell. A member stays out in the Wave, for every rule, until it has arrived back at its Stronghold, or at live ground if the Stronghold is gone. A Wave that loses most of its members fights on.
+_Avoid_: Attack group, assault, Muster
 
 **Growing Cell**:
-A candidate that no other swarm holds: the swarm grows into every one at once, contested by a hostile Defender or not, the earliest claim first, each path ending on the cell's growth point. A contested Growing Cell may also be the Objective.
+A candidate that no other swarm holds: the swarm grows into every one at once, contested by a hostile Defender or not, the earliest claim first, each path ending on the cell's growth point.
 _Avoid_: Expansion target, frontier cell
 
 **Growth**:
@@ -230,7 +226,7 @@ Shared space between Nanobots of the same swarm during ordinary travel or depart
 A soft route cost based on paths other Nanobots in the same swarm are currently following. A busy route remains usable.
 
 **Defender**:
-A nanobot that protects its swarm by pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It acts on a hostile, that is fires at it, engages it and counts it toward a Rout, only when the hostile stands in one of its swarm's Held Cells, is the Threat it is answering, or is a Defender out in a Wave; a Defender out in a Wave acts on every hostile Nanobot, and on a hostile structure only in its Wave's Objective. A Defender in the Muster also acts on a hostile Defender in a Muster, so two Musters gathering for each other fight when they meet. It ignores every other hostile, so two Garrisons do not fight across a border and Workers are safe beside one. It holds a fighting distance from nearby hostile Defenders it acts on and otherwise, when free, roams in its Garrison's cell or in its Wave's Objective, or moves with the Muster. It has the Held Ground buff while it stands on its swarm's live ground.
+A nanobot that protects its swarm by pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It acts on a hostile, that is fires at it, engages it and counts it toward a Rout, only when the hostile stands in one of its swarm's Held Cells, is the Threat it is answering, or is a Defender out in a Wave; a Defender out in a Wave acts on every hostile Nanobot, and on a hostile structure only in its Wave's target cell. It ignores every other hostile, so two Garrisons do not fight across a border and Workers are safe beside one. It holds a fighting distance from nearby hostile Defenders it acts on and otherwise, when free, roams in its Garrison's cell, stands in its Stronghold's cell or walks with its Wave. It has the Held Ground buff while it stands on its swarm's live ground.
 _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:

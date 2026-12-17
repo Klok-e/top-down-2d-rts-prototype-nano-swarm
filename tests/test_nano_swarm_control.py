@@ -21,6 +21,24 @@ class ClaimCommandTests(unittest.TestCase):
         args = nano_swarm_control.build_parser().parse_args(argv)
         return nano_swarm_control.command_request(args)
 
+    def test_army_orders_name_their_swarm_and_cells(self):
+        self.assertEqual(
+            self.request("stronghold-set", "3", "4", "20", "--swarm", "1"),
+            ("stronghold.set", {"swarm": 1, "cell": [3, 4], "share": 20}),
+        )
+        self.assertEqual(
+            self.request("stronghold-clear", "3", "4", "--swarm", "1"),
+            ("stronghold.clear", {"swarm": 1, "cell": [3, 4]}),
+        )
+        self.assertEqual(
+            self.request("attack-order", "3", "4", "5", "4", "--swarm", "0"),
+            ("attack.order", {"swarm": 0, "from": [3, 4], "target": [5, 4]}),
+        )
+        self.assertEqual(
+            self.request("attack-cancel", "5", "4", "--swarm", "0"),
+            ("attack.cancel", {"swarm": 0, "target": [5, 4]}),
+        )
+
     def test_claim_and_release_name_their_swarm(self):
         self.assertEqual(self.request("claim", "2", "-3", "--swarm", "1"), ("claim", {"x": 2, "y": -3, "swarm": 1}))
         self.assertEqual(self.request("release", "2", "-3", "--swarm", "0"), ("release", {"x": 2, "y": -3, "swarm": 0}))

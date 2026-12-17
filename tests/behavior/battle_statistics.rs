@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 22);
+    assert_eq!(payload["summary"]["schema_version"], 24);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 22);
+    assert_eq!(payload["summary"]["schema_version"], 24);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -619,9 +619,8 @@ fn battle_samples_measure_unfunded_demand_per_swarm() {
     );
     common::spawn_defender_at(&mut app, Vec2::splat(128.0));
     app.world_mut()
-        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
-        .combat
-        .defender_target_start = 4;
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 4);
     let opponent_id = *app.world().get::<SwarmId>(opponent).unwrap();
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
@@ -1044,7 +1043,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 22);
+    assert_eq!(payload["summary"]["schema_version"], 24);
 }
 
 #[test]
@@ -1446,10 +1445,10 @@ fn samples_count_the_idle_workers_of_a_swarm_with_no_growing_cell() {
 }
 
 #[test]
-fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
+fn ground_samples_count_cells_filaments_claims_and_stronghold_defenders_per_swarm() {
     use top_down_2d_rts_prototype_nano_swarm::{
         claim::ClaimGrid,
-        nanobot::{GarrisonPost, HeldGroundPlugin, MusterMember, nav_cell_center},
+        nanobot::{GarrisonPost, HeldGroundPlugin, StrongholdMember, nav_cell_center},
     };
 
     let mut app = common::minimal_app();
@@ -1479,13 +1478,6 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     assert_eq!(row["withering_filaments"], 0);
     assert_eq!(row["claimed_cells"], 3);
     assert_eq!(row["pending_cells"], 1);
-    assert_eq!(
-        row["objective"],
-        serde_json::Value::Null,
-        "growth into a clear claim has no Objective"
-    );
-    assert_eq!(row["objective_contested"], false);
-    assert_eq!(row["muster_cell"], serde_json::Value::Null);
 
     let posted = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
     app.world_mut()
@@ -1493,7 +1485,9 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
         .insert(GarrisonPost { cell: IVec2::ZERO });
     for cell in [IVec2::X, IVec2::ZERO] {
         let called = common::spawn_defender_at(&mut app, common::cell_world_center(cell));
-        app.world_mut().entity_mut(called).insert(MusterMember);
+        app.world_mut()
+            .entity_mut(called)
+            .insert(StrongholdMember { cell });
     }
     // The opponent's Filament holds the cell north of (1, 0), which makes that
     // cell a Front Cell, and (0, 0) is another Border Cell.
@@ -1504,13 +1498,9 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
     assert_eq!(row["garrison_defenders"], 2);
-    assert_eq!(row["muster_defenders"], 2);
+    assert_eq!(row["stronghold_defenders"], 2);
     assert_eq!(row["front_posted_defenders"], 1);
     assert_eq!(row["border_posted_defenders"], 1);
-    assert_eq!(
-        row["gathered_defenders"], 0,
-        "without a Muster Cell nobody is gathered"
-    );
 
     app.world_mut()
         .resource_mut::<ClaimGrid>()
@@ -1525,81 +1515,91 @@ fn ground_samples_count_cells_filaments_claims_and_the_objective_per_swarm() {
     assert_eq!(other["held_cells"], 1);
     assert_eq!(other["cut_off_cells"], 1);
     assert_eq!(other["claimed_cells"], 0);
-    assert_eq!(other["objective"], serde_json::Value::Null);
 }
 
 #[test]
-fn wave_samples_count_waves_set_out_broken_and_their_living_members() {
-    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, nanobot::WaveMember};
+fn stronghold_and_attack_samples_count_strongholds_standing_defenders_and_attacks_per_swarm() {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimGrid,
+        nanobot::{Attacks, HeldGround, StrongholdMember, Strongholds},
+    };
 
     let mut app = common::sim_app_with_held_ground();
     app.insert_resource(ClaimGrid::new(32, 32));
     record_battle(&mut app);
-    {
-        let mut tuning = app
-            .world_mut()
-            .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>();
-        tuning.combat.garrison_review_ticks = u32::MAX;
-        tuning.combat.wave_ready_fraction = 1.0;
-    }
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = u32::MAX;
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
-    let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
-    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
-    common::hold_cells(&mut app, opponent, &[objective]);
-    common::claim_cells(
-        &mut app,
-        SwarmId::PLAYER,
-        [IVec2::new(0, 1), muster, objective],
-    );
+    let (stronghold, target) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), stronghold]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::new(0, 1), stronghold]);
     advance(&mut app, 12);
-    let wave = (0..4)
+    app.world_mut()
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    50,
+                )
+                .unwrap();
+        });
+    let called = (0..4)
         .map(|index| {
             let defender = common::spawn_stationary_defender_at(
                 &mut app,
-                common::cell_world_center(muster) + Vec2::X * (index as f32 * 20.0 - 30.0),
+                common::cell_world_center(stronghold) + Vec2::X * (index as f32 * 20.0 - 30.0),
                 SwarmId::PLAYER,
             );
             app.world_mut()
                 .entity_mut(defender)
-                .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
+                .insert(StrongholdMember { cell: stronghold });
             defender
         })
         .collect::<Vec<_>>();
     advance(&mut app, 60);
-    assert!(app.world().get::<WaveMember>(wave[0]).is_some());
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["waves_set_out"], 1);
-    assert_eq!(row["wave_defenders"], 4);
-    assert_eq!(row["muster_defenders"], 0);
-    assert_eq!(
-        row["gathered_defenders"], 0,
-        "a Wave member is not gathered"
-    );
+    assert_eq!(row["strongholds"], 1);
+    assert_eq!(row["stronghold_defenders"], 4);
+    assert_eq!(row["stronghold_standing_defenders"], 4);
+    assert_eq!(row["attacks_out"], 0);
+    assert_eq!(latest_row(&mut app, 1)["strongholds"], 0);
 
-    // The survivor stands in the Objective, away from the Muster Cell.
     app.world_mut()
-        .get_mut::<Transform>(wave[3])
-        .unwrap()
-        .translation = common::cell_world_center(objective).extend(0.0);
-    for member in &wave[..3] {
-        app.world_mut().despawn(*member);
-    }
+        .resource_scope(|world, mut attacks: Mut<Attacks>| {
+            attacks
+                .order(
+                    world.resource::<Strongholds>(),
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    target,
+                )
+                .unwrap();
+        });
     advance(&mut app, 60);
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["waves_broken"], 1);
-    assert_eq!(row["waves_completed"], 0);
-    assert_eq!(
-        row["wave_defenders"], 1,
-        "a returning member is out in the Wave until it arrives"
-    );
+    assert_eq!(row["attacks_out"], 1);
+    assert_eq!(row["attacks_ordered"], 1);
+    assert_eq!(row["attacks_cancelled"], 0);
+    assert_eq!(row["wave_defenders"], 4);
+    assert_eq!(row["stronghold_defenders"], 0);
+    assert_eq!(row["stronghold_standing_defenders"], 0);
+    drop(called);
 }
 
 #[test]
-fn a_muster_defender_in_a_rout_is_not_gathered() {
+fn a_stronghold_defender_in_a_rout_is_not_standing() {
     use top_down_2d_rts_prototype_nano_swarm::{
         claim::ClaimGrid,
-        nanobot::{CombatPlugin, DefenderRout, WaveMember},
+        nanobot::{
+            CombatPlugin, DefenderRout, HeldGround, StrongholdMember, Strongholds, WaveMember,
+        },
     };
 
     let mut app = common::sim_app_with_held_ground();
@@ -1613,28 +1613,35 @@ fn a_muster_defender_in_a_rout_is_not_gathered() {
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
     let enemy = *app.world().get::<SwarmId>(opponent).unwrap();
-    let (muster, objective) = (IVec2::new(1, 1), IVec2::new(2, 1));
-    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), muster]);
-    common::hold_cells(&mut app, opponent, &[objective]);
-    common::claim_cells(&mut app, enemy, [objective]);
-    common::claim_cells(
-        &mut app,
-        SwarmId::PLAYER,
-        [IVec2::new(0, 1), muster, objective],
-    );
+    let (stronghold, target) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), stronghold]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, enemy, [target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::new(0, 1), stronghold]);
     advance(&mut app, 12);
-    // A Reserve Defender in the Muster Cell, 200 units from three hostile
+    app.world_mut()
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    50,
+                )
+                .unwrap();
+        });
+    // A called Defender in the Stronghold's cell, 200 units from three hostile
     // Wave members: engaged and outnumbered, out of their attack range.
-    let edge = common::cell_world_center(muster) + Vec2::X * 200.0;
+    let edge = common::cell_world_center(stronghold) + Vec2::X * 200.0;
     let routed = common::spawn_stationary_defender_at(&mut app, edge, SwarmId::PLAYER);
     app.world_mut()
         .entity_mut(routed)
-        .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
+        .insert(StrongholdMember { cell: stronghold });
     for dy in [-30.0, 0.0, 30.0] {
         let hostile =
             common::spawn_stationary_defender_at(&mut app, edge + Vec2::new(200.0, dy), enemy);
         app.world_mut().entity_mut(hostile).insert(WaveMember {
-            muster: objective,
+            stronghold: target,
             returning_to: None,
         });
     }
@@ -1642,14 +1649,14 @@ fn a_muster_defender_in_a_rout_is_not_gathered() {
     while app.world().get::<DefenderRout>(routed).is_none() {
         app.update();
         ticks += 1;
-        assert!(ticks < 300, "the Reserve Defender routs");
+        assert!(ticks < 300, "the called Defender routs");
     }
     advance(&mut app, 60);
     assert!(app.world().get::<DefenderRout>(routed).is_some());
     let row = latest_row(&mut app, 0);
-    assert_eq!(row["muster_defenders"], 1);
+    assert_eq!(row["stronghold_defenders"], 1);
     assert_eq!(
-        row["gathered_defenders"], 0,
-        "a Defender in a Rout does not set a Wave out, so it is not gathered"
+        row["stronghold_standing_defenders"], 0,
+        "a Defender in a Rout does not stand in the Stronghold"
     );
 }

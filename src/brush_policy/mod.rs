@@ -22,9 +22,13 @@ pub use encoding::{
 };
 pub use model::{BrushModel, ModelError, gameplay_balance};
 pub use observation::{
-    BotState, DepositState, Observation, StructureKind, StructureState, SwarmState,
+    AttackState, BotState, DepositState, Observation, StrongholdState, StructureKind,
+    StructureState, SwarmState,
 };
-pub use plan::{DEFENDERS_PER_HELD_CLAIM, Plan, defender_target};
+pub use plan::{
+    ATTACK_HOSTILE_ODDS, ATTACK_READY_FRACTION, ArmyOrder, CANCEL_BELOW_FRACTION,
+    DEFENDERS_PER_HELD_CLAIM, Plan, SHARE_PER_WANTED_CELL, defender_target,
+};
 
 /// Fixed ticks between a swarm's decisions.
 pub const DECISION_PERIOD_TICKS: u64 = 30;

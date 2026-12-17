@@ -23,7 +23,7 @@ const OPPONENT: SwarmId = SwarmId(1);
 /// A Standard match whose automatic swarms would play the fixture network,
 /// with agent control, and with its Opponent Swarm left to an outside driver
 /// when `outside` holds.
-fn standard(outside: bool) -> (App, AgentControlHandle) {
+pub(crate) fn standard(outside: bool) -> (App, AgentControlHandle) {
     let mut app = unfinished_match_app(Scenario::Standard, 3, model());
     if outside {
         app.insert_resource(OutsideOpponent);
@@ -36,7 +36,7 @@ fn standard(outside: bool) -> (App, AgentControlHandle) {
     (app, control)
 }
 
-fn request(app: &mut App, control: &AgentControlHandle, line: &str) -> AgentResponse {
+pub(crate) fn request(app: &mut App, control: &AgentControlHandle, line: &str) -> AgentResponse {
     let response = control
         .submit(parse_request_line(line.as_bytes()).unwrap())
         .unwrap();
@@ -61,7 +61,7 @@ fn apply(
     )
 }
 
-fn error_code(response: &AgentResponse) -> &str {
+pub(crate) fn error_code(response: &AgentResponse) -> &str {
     &response.error.as_ref().expect("the request fails").code
 }
 
@@ -169,16 +169,30 @@ fn with_the_outside_opponent_the_strategic_controller_makes_no_edits_for_the_opp
 fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players_claims_alone() {
     let (mut app, control) = standard(true);
     let player = claims(&app, SwarmId::PLAYER);
-    let (x, y) = (PLAYER_CELL.x, PLAYER_CELL.y);
-    assert!(player.contains(&(x, y)));
+    // The player holds its home cell and claims the one beside it without holding it yet.
+    let claimed_not_held = IVec2::new(0, 1);
+    assert!(player.contains(&(PLAYER_CELL.x, PLAYER_CELL.y)));
+    assert!(player.contains(&(claimed_not_held.x, claimed_not_held.y)));
+
+    // A claim on a cell the player holds is refused.
+    let held = apply(&mut app, &control, "claim", PLAYER_CELL, 1);
+    assert_eq!(error_code(&held), "cell_held_by_another");
+    assert!(
+        !app.world()
+            .resource::<ClaimGrid>()
+            .cell(PLAYER_CELL)
+            .unwrap()
+            .is_claimed_by(OPPONENT)
+    );
+    assert_eq!(claims(&app, SwarmId::PLAYER), player);
 
     // Claiming over the player's claim adds the opponent's own and releasing removes only that.
-    let painted = apply(&mut app, &control, "claim", PLAYER_CELL, 1);
+    let painted = apply(&mut app, &control, "claim", claimed_not_held, 1);
     assert_eq!(painted.result.unwrap()["changed"], true);
     let cell = app
         .world()
         .resource::<ClaimGrid>()
-        .cell(PLAYER_CELL)
+        .cell(claimed_not_held)
         .unwrap()
         .clone();
     assert!(cell.is_claimed_by(OPPONENT));
@@ -187,18 +201,18 @@ fn an_edit_for_the_outside_opponent_obeys_the_write_rules_and_leaves_the_players
         app.update();
     }
     let served = observe(&mut app, &control);
-    assert!(shown(&served, "OwnClaim").contains(&PLAYER_CELL));
+    assert!(shown(&served, "OwnClaim").contains(&claimed_not_held));
     assert_eq!(
         shown(&served, "RecentClaim"),
-        [PLAYER_CELL],
+        [claimed_not_held],
         "the swarm's next observation shows the edit as its own"
     );
-    let erased = apply(&mut app, &control, "release", PLAYER_CELL, 1);
+    let erased = apply(&mut app, &control, "release", claimed_not_held, 1);
     assert_eq!(erased.result.unwrap()["changed"], true);
     assert!(
         !app.world()
             .resource::<ClaimGrid>()
-            .cell(PLAYER_CELL)
+            .cell(claimed_not_held)
             .unwrap()
             .is_claimed_by(OPPONENT)
     );
@@ -353,8 +367,8 @@ fn army_target_sets_a_swarms_target_and_state_reports_it() {
     assert_eq!(target(&mut app, &control, 0), 16);
     assert_eq!(
         target(&mut app, &control, 1),
-        16,
-        "a driver outside the game sets its own target: the game sets none for it"
+        12,
+        "until its driver sets a target the game gives the plans' rule: four for each of the three cells it holds"
     );
 
     let set = request(
@@ -371,7 +385,7 @@ fn army_target_sets_a_swarms_target_and_state_reports_it() {
     assert_eq!(
         target(&mut app, &control, 1),
         40,
-        "the game does not undo it"
+        "once its driver has set a target the game never writes it again"
     );
 
     let player = request(

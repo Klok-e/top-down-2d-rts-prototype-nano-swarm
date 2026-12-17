@@ -4,13 +4,11 @@ use bevy::prelude::*;
 use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, UiRect};
 
 use crate::{
-    claim::ClaimGrid,
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, Health,
-        HeldGround, MatchOutcome, MusterCalls, MusterMember, Nanobot, NanobotSprites, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
-        ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-        WaveMember, Waves, enemy_held_claims, reported_wave_ready, swarm_presentation_color,
+        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, Health,
+        MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold, Strongholds,
+        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger},
     session::SessionRules,
@@ -25,6 +23,8 @@ const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// Shown beside the player's Defenders: the keys that lower and raise the
 /// Defender Target.
 const DEFENDER_TARGET_KEYS: &str = "   [-] [=]";
+/// Lines of Strongholds and Attacks, legends included, the panel shows.
+const ARMY_LINES: usize = 8;
 
 #[derive(Debug, Component)]
 pub(super) enum StatusPanelText {
@@ -43,7 +43,7 @@ pub(super) enum SpectatorSpan {
 #[derive(Component)]
 pub(super) struct CombatAlert;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct SwarmHudState {
     minerals: u32,
     workers: u32,
@@ -55,17 +55,9 @@ struct SwarmHudState {
     /// The swarm's Defender Target.
     defender_target: u32,
     roles: DefenderRoles,
-    /// Defenders the claims on enemy-held cells call to the Muster, and the
-    /// share of the army that is.
-    muster_called: u32,
-    muster_share: f32,
-    /// The gathered count that sets the Wave out; zero while no Objective is
-    /// contested.
-    wave_ready: u32,
-    /// Whether the swarm's Objective is contested.
-    contested: bool,
-    /// Whether the swarm has a Wave out.
-    wave_out: bool,
+    /// The swarm's Strongholds and Attacks, by row then column.
+    strongholds: Vec<(IVec2, Stronghold)>,
+    attacks: Vec<(IVec2, Attack)>,
     facilities: u32,
     filaments: u32,
     producing_workers: u32,
@@ -99,7 +91,7 @@ impl ProductionStatus {
     }
 }
 
-fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
+fn format_player_panel(state: &SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
         "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\n{}\n\nProduction: {}",
         state.minerals,
@@ -115,7 +107,7 @@ fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> Stri
     )
 }
 
-fn format_spectator_details(state: SwarmHudState) -> String {
+fn format_spectator_details(state: &SwarmHudState) -> String {
     format!(
         "\nWorkers: {} / {}    Haulers: {} / {}\n{}\nMinerals: {}    Facilities: {}",
         state.workers,
@@ -129,45 +121,53 @@ fn format_spectator_details(state: SwarmHudState) -> String {
 }
 
 /// Living Defenders against the Defender Target, with the keys that change
-/// it beside the player's own, the Defenders on posts, the
-/// Muster against what the claims call and the share of the army that is, and
-/// while the Objective is contested, the gathered Muster against the count
-/// that sets the Wave out and what it lacks.
-fn format_defenders(state: SwarmHudState, keys: bool) -> String {
-    let living = state.roles.garrison + state.roles.muster + state.roles.wave;
+/// it beside the player's own, the Defenders on posts, each Stronghold with
+/// its share, the Defenders standing in it and those it has called, and each
+/// Attack with its living members and those that set out.
+fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
+    let living = state.roles.garrison + state.roles.stronghold + state.roles.wave;
     let mut text = format!("Defenders {living} / {}", state.defender_target);
     if keys {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
-    text.push_str(&format!(
-        "\n  Garrisons: {}\n  Muster: {} / {} ({:.0}%)",
-        state.roles.garrison,
-        state.roles.muster,
-        state.muster_called,
-        state.muster_share * 100.0,
-    ));
-    if state.wave_out {
-        text.push_str(&format!("\n  Wave: out, {} alive", state.roles.wave));
+    text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
+    // One short line each, under a legend, and no more than `ARMY_LINES` of
+    // them, so twenty Strongholds do not run off the window.
+    let mut lines = Vec::new();
+    if !state.strongholds.is_empty() {
+        lines.push("  S cell share standing/called".to_string());
     }
-    if state.contested {
-        let label = if state.wave_out { "Next group" } else { "Wave" };
-        text.push_str(&format!(
-            "\n  {label}: gathering {} / {}",
-            state.roles.gathered, state.wave_ready,
+    for (cell, stronghold) in &state.strongholds {
+        lines.push(format!(
+            "  S {},{} {}% {}/{}",
+            cell.x, cell.y, stronghold.share, stronghold.standing, stronghold.called,
         ));
-        let lacking = state.wave_ready.saturating_sub(state.roles.gathered);
-        if lacking > 0 {
-            text.push_str(&format!("\n  lacks {lacking} to set out"));
-        }
+    }
+    if !state.attacks.is_empty() {
+        lines.push("  A from>target alive/set out".to_string());
+    }
+    for (from, attack) in &state.attacks {
+        lines.push(format!(
+            "  A {},{}>{},{} {}/{}",
+            from.x, from.y, attack.target.x, attack.target.y, attack.alive, attack.set_out,
+        ));
+    }
+    let more = lines.len().saturating_sub(ARMY_LINES);
+    for line in lines.into_iter().take(ARMY_LINES) {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    if more > 0 {
+        text.push_str(&format!("\n  +{more} more"));
     }
     text
 }
 
-fn format_filaments(state: SwarmHudState) -> String {
+fn format_filaments(state: &SwarmHudState) -> String {
     format!("Filaments: {}", state.filaments)
 }
 
-fn format_production(state: SwarmHudState) -> String {
+fn format_production(state: &SwarmHudState) -> String {
     match state.production_status {
         ProductionStatus::DemandMet => "idle, demand met".into(),
         ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
@@ -287,24 +287,10 @@ pub(super) fn setup_status_panel(
 pub(super) fn update_status_panel_system(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
     rules: Res<SessionRules>,
-    nanobots: Query<
-        (
-            &NanobotType,
-            &SwarmMember,
-            &Transform,
-            Has<MusterMember>,
-            Has<WaveMember>,
-            Has<DefenderRout>,
-            Option<&Health>,
-        ),
-        With<Nanobot>,
-    >,
-    (grid, ground, objectives, waves, calls, tuning): (
-        Option<Res<ClaimGrid>>,
-        Option<Res<HeldGround>>,
-        Option<Res<Objectives>>,
-        Option<Res<Waves>>,
-        Option<Res<MusterCalls>>,
+    nanobots: Query<(&NanobotType, &SwarmMember, DefenderPosture, Option<&Health>), With<Nanobot>>,
+    (strongholds, attacks, tuning): (
+        Option<Res<Strongholds>>,
+        Option<Res<Attacks>>,
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
@@ -374,9 +360,6 @@ pub(super) fn update_status_panel_system(
                 .as_deref()
                 .map_or(0, |demand| demand.desired_for(id, kind))
         };
-        let objective = objectives
-            .as_deref()
-            .and_then(|objectives| objectives.get(id));
         let mut state = SwarmHudState {
             minerals: ledger.total_for(id, ResourceKind::Minerals),
             worker_demand: demand(NanobotType::Worker),
@@ -386,13 +369,15 @@ pub(super) fn update_status_panel_system(
                 .as_deref()
                 .and_then(|targets| targets.get(id))
                 .unwrap_or(tuning.combat.defender_target_start),
-            contested: objective.is_some_and(|objective| objective.contested),
-            wave_out: waves
+            strongholds: strongholds
                 .as_deref()
-                .is_some_and(|waves| waves.out(id).is_some()),
+                .map_or_else(Vec::new, |strongholds| strongholds.of(id).collect()),
+            attacks: attacks
+                .as_deref()
+                .map_or_else(Vec::new, |attacks| attacks.of(id).collect()),
             ..default()
         };
-        for (kind, member, transform, mustering, out, routing, health) in &nanobots {
+        for (kind, member, posture, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
@@ -400,33 +385,13 @@ pub(super) fn update_status_panel_system(
                     NanobotType::Defender => {
                         state.defenders += 1;
                         if health.is_none_or(|health| health.current > 0) {
-                            state.roles.count(
-                                objective,
-                                DefenderStanding {
-                                    mustering,
-                                    out,
-                                    routing,
-                                    position: transform.translation.truncate(),
-                                },
-                            );
+                            state.roles.count(posture.standing());
                         }
                     }
                 }
             }
         }
 
-        let claims = grid
-            .as_deref()
-            .zip(ground.as_deref())
-            .map_or(0, |(grid, ground)| {
-                enemy_held_claims(grid, ground, id).len() as u32
-            });
-        let called = calls.as_deref().map_or(0, |calls| calls.get(id));
-        state.muster_share = (claims as f32 * tuning.combat.muster_share_per_claim).min(1.0);
-        if objective.is_some() {
-            state.muster_called = called;
-        }
-        state.wave_ready = reported_wave_ready(objective, called, tuning);
         for owner in &filaments {
             state.filaments += u32::from(owner.0 == swarm);
         }
@@ -509,7 +474,7 @@ pub(super) fn update_status_panel_system(
     for (kind, mut node, mut text, mut color, children) in &mut panel {
         let next = match kind {
             StatusPanelText::Player if !rules.spectator() => {
-                Some(format_player_panel(state, home_deposit_minerals))
+                Some(format_player_panel(&state, home_deposit_minerals))
             }
             StatusPanelText::NoNanobots if no_nanobots => Some("No nanobots remaining".into()),
             StatusPanelText::Spectator { opponent } if rules.spectator() => swarms
@@ -524,13 +489,13 @@ pub(super) fn update_status_panel_system(
                         };
                         let (content, next_color) = match span {
                             SpectatorSpan::Details => {
-                                (format_spectator_details(state), Color::WHITE)
+                                (format_spectator_details(&state), Color::WHITE)
                             }
                             SpectatorSpan::Filaments => {
-                                (format!("\n{}", format_filaments(state)), Color::WHITE)
+                                (format!("\n{}", format_filaments(&state)), Color::WHITE)
                             }
                             SpectatorSpan::Production => (
-                                format!("\nProduction: {}", format_production(state)),
+                                format!("\nProduction: {}", format_production(&state)),
                                 state.production_status.color(),
                             ),
                         };
@@ -566,6 +531,7 @@ pub(super) fn update_status_panel_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nanobot::{HeldGround, StrongholdMember, WaveMember};
 
     #[test]
     fn hud_minerals_use_complete_player_ledger() {
@@ -689,78 +655,48 @@ mod tests {
         );
     }
 
-    /// The player's panel with two held claims and one pending, one Defender
-    /// posted to a Garrison and two in the Reserve, one of them in the Muster
-    /// Cell of an Objective that is `contested` or clear, and with
-    /// `wave_out`, two out in a Wave.
-    fn panel_with_objective(contested: bool, wave_out: bool) -> String {
-        use crate::nanobot::Objective;
+    /// The player's panel with two held cells, one Defender posted to a
+    /// Garrison, three called by a Stronghold of 20 percent in the first cell
+    /// (two of them standing there) and, with `attacking`, two out in the
+    /// Stronghold's Attack at the cell beside them.
+    fn panel_with_stronghold(attacking: bool) -> String {
         let mut app = App::new();
         app.init_resource::<crate::resources::ResourceLedger>()
             .init_resource::<SessionRules>()
-            .init_resource::<Objectives>()
             .init_resource::<Tuning>()
             .add_systems(Update, update_status_panel_system);
-        let held = [IVec2::new(0, 0), IVec2::new(1, 0)];
-        let objective = Objective {
-            cell: IVec2::new(2, 0),
-            contested,
-            hostile_defenders: 0,
-            muster: IVec2::new(1, 0),
-        };
-        let mut grid = ClaimGrid::new(8, 8);
-        for cell in held.into_iter().chain([objective.cell]) {
-            grid.claim(cell, SwarmId::PLAYER);
-        }
-        app.insert_resource(grid)
-            .insert_resource(HeldGround::from_holders(
-                held.map(|cell| (cell, SwarmId::PLAYER))
-                    .into_iter()
-                    .chain([(objective.cell, SwarmId(1))]),
-            ));
-        app.world_mut()
-            .resource_mut::<Objectives>()
-            .set(SwarmId::PLAYER, Some(objective));
-        app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-        let mut calls = MusterCalls::default();
-        calls.set(SwarmId::PLAYER, 2);
-        app.insert_resource(calls);
-        if wave_out {
-            let wave = crate::nanobot::Wave {
-                objective: objective.cell,
-                set_out: 9,
-            };
-            app.insert_resource(Waves::with_out(SwarmId::PLAYER, wave, 2));
+        let (home, beside) = (IVec2::new(0, 0), IVec2::new(1, 0));
+        let ground = HeldGround::from_holders([(home, SwarmId::PLAYER), (beside, SwarmId(1))]);
+        let mut strongholds = Strongholds::default();
+        strongholds.set(&ground, SwarmId::PLAYER, home, 20).unwrap();
+        app.insert_resource(strongholds.with_counts(SwarmId::PLAYER, home, 3, 2));
+        if attacking {
+            app.insert_resource(Attacks::with_attack(SwarmId::PLAYER, home, beside, 3, 2));
             for _ in 0..2 {
                 app.world_mut().spawn((
                     Nanobot {},
                     NanobotType::Defender,
                     SwarmMember::new(SwarmId::PLAYER),
                     WaveMember {
-                        muster: objective.muster,
+                        stronghold: home,
                         returning_to: None,
                     },
-                    Transform::from_translation(
-                        crate::ai::get_world_from_zone(objective.cell).extend(0.0),
-                    ),
+                    Transform::from_translation(crate::ai::get_world_from_zone(beside).extend(0.0)),
                 ));
             }
         }
+        app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
         let at =
             |cell| Transform::from_translation(crate::ai::get_world_from_zone(cell).extend(0.0));
-        for (cell, mustering) in [
-            (IVec2::ZERO, false),
-            (objective.muster, true),
-            (IVec2::ZERO, true),
-        ] {
+        for called in [false, true, true, true] {
             let mut defender = app.world_mut().spawn((
                 Nanobot {},
                 NanobotType::Defender,
                 SwarmMember::new(SwarmId::PLAYER),
-                at(cell),
+                at(home),
             ));
-            if mustering {
-                defender.insert(MusterMember);
+            if called {
+                defender.insert(StrongholdMember { cell: home });
             }
         }
         let text = app
@@ -774,49 +710,31 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_shows_the_garrisons_the_muster_and_the_share_the_claims_call() {
-        let text = panel_with_objective(false, false);
+    fn the_panel_shows_the_garrisons_and_each_stronghold_with_its_share_standing_and_called() {
+        let text = panel_with_stronghold(false);
         assert!(
             text.contains(
-                "\nDefenders 3 / 16   [-] [=]\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n\n"
-            ),
-            "one claim on an enemy-held cell calls a tenth of the army: {text}"
-        );
-        assert!(
-            !text.contains("Wave"),
-            "no Wave is asked for while the Objective is clear"
-        );
-    }
-
-    #[test]
-    fn a_contested_objective_shows_the_gathered_muster_and_what_the_wave_lacks() {
-        let text = panel_with_objective(true, false);
-        assert!(
-            text.contains("  Muster: 2 / 2 (10%)\n  Wave: gathering 1 / 2\n  lacks 1 to set out\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_wave_out_shows_how_many_of_it_are_alive() {
-        let text = panel_with_objective(true, true);
-        assert!(
-            text.contains(
-                "\nDefenders 5 / 16   [-] [=]\n  Garrisons: 1\n  Muster: 2 / 2 (10%)\n  Wave: out, 2 alive\n  Next group: gathering 1 / 2\n  lacks 1 to set out\n"
+                "\nDefenders 4 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
             ),
             "{text}"
         );
-        let clear = panel_with_objective(false, true);
+        assert!(!text.contains("  A "), "no Attack is out: {text}");
+    }
+
+    #[test]
+    fn an_attack_out_shows_its_living_members_and_how_many_set_out() {
+        let text = panel_with_stronghold(true);
         assert!(
-            clear.contains("\n  Wave: out, 2 alive\n"),
-            "a Wave out on a clear Objective keeps its line: {clear}"
+            text.contains(
+                "\nDefenders 6 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
+            ),
+            "{text}"
         );
-        assert!(!clear.contains("gathering"), "{clear}");
     }
 
     #[test]
     fn the_panel_names_filaments_and_idle_production() {
-        let text = panel_with_objective(false, false);
+        let text = panel_with_stronghold(false);
         assert!(text.contains("\nFilaments: 0\n"), "{text}");
         assert!(text.ends_with("\nProduction: idle, demand met"), "{text}");
     }

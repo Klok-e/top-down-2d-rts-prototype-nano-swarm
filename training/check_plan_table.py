@@ -9,17 +9,22 @@ import tempfile
 import threading
 import time
 
+import math
+
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
-from plans import CELLS, PLANS, SIDE, decode, edge_neighbours
+from plans import CELLS, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
-          "OwnClaim", "OwnHeld", "HostileHeld", "OwnCutOff"]
+          "OwnClaim", "OwnHeld", "HostileHeld", "OwnCutOff", "HostileCount", "OwnStronghold", "OwnShareSize",
+          "OwnStanding", "OwnAttackFrom", "OwnAttack", "OwnSetOut"]
 HOME, LINK, HOME_DEPOSIT, FLANK = (2, 2), (1, 2), (1, 1), (3, 2)
 STARTING_CELLS = {HOME, LINK, HOME_DEPOSIT}
 ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT = (26, 26), (27, 26), (27, 27)
+# The cells the opponent holds from the start, which no plan claims.
+ENEMY_CELLS = {ENEMY_HOME, ENEMY_LINK, ENEMY_DEPOSIT}
 
 
 def row(names, winner, ticks, layout="standard", seed=0, draw=False, sent=(0, 0), applied=(0, 0), ground=None):
@@ -303,7 +308,9 @@ def check_plans():
     board.settle(lance)
     line = lance.claims(board.view())
     assert is_line(line, HOME, ENEMY_HOME) and len(line) == 49
-    assert claimed(board) == set(line) | STARTING_CELLS | {FLANK}
+    # A cell another swarm holds is not claimed: its wanted cells there go to the attack rule.
+    assert ENEMY_CELLS & set(line)
+    assert claimed(board) == (set(line) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
 
     # A rock-filled cell is avoided when open ground costs no more steps.
     board = Board()
@@ -323,7 +330,9 @@ def check_plans():
     spine = lance.claims(board.view())
     wide = {(r + dr, c + dc) for r, c in spine for dr in (-1, 0, 1) for dc in (-1, 0, 1)
             if 0 <= r + dr < SIDE and 0 <= c + dc < SIDE}
-    assert claimed(board) == wide | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
+    assert claimed(board) == (wide - ENEMY_CELLS) | STARTING_CELLS | {FLANK}, "the Lance line, three cells wide"
+
+    check_army_orders()
 
     # Expand: a one-cell-wide line to the nearest neutral deposit, then from there to the next once it holds the
     # first, then from the nearest of home and both deposits to the enemy home.
@@ -335,14 +344,14 @@ def check_plans():
     target = first[-1]
     other = ({(2, 12), (12, 2)} - {target}).pop()
     assert target in ((2, 12), (12, 2)) and is_line(first, HOME, target) and len(first) == distance(HOME, target) + 1
-    assert claimed(board) == set(first) | STARTING_CELLS | {FLANK}
+    assert claimed(board) == (set(first) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
     board.mark("OwnHeld", target)
     board.settle(expand)
     claims = expand.claims(board.view())
     second = claims[len(first):]
     assert claims[:len(first)] == first and is_line(second, target, other), second
     assert len(second) == distance(target, other) + 1
-    assert claimed(board) == set(claims) | STARTING_CELLS | {FLANK}
+    assert claimed(board) == (set(claims) - ENEMY_CELLS) | STARTING_CELLS | {FLANK}
     # Held ground that is cut off still counts as held.
     board.mark("OwnHeld", other)
     board.mark("OwnCutOff", other)
@@ -350,7 +359,7 @@ def check_plans():
     third = expand.claims(board.view())[len(claims):]
     assert is_line(third, (2, 12), ENEMY_HOME) and len(third) == distance((2, 12), ENEMY_HOME) + 1, \
         "the line to the enemy home starts at the deposit nearest it, ties by lower row"
-    assert ENEMY_HOME in claimed(board)
+    assert ENEMY_HOME not in claimed(board), "a cell the enemy holds is not claimed"
 
     # Cutter claims exactly the enemy Held Cells beside its live ground that at most two enemy Held Cells border.
     board = Board()
@@ -367,6 +376,102 @@ def check_plans():
     # (10, 21) has two enemy cells beside it and (14, 14) three; (6, 5), (9, 10), (10, 20) and (10, 22) lie beside no
     # own ground, and (20, 20) lies only beside ground that is cut off.
     assert set(cutter.claims(view)) - cuts == set(expand.claims(view)), "the rest is what Expand claims"
+
+
+def count_value(count):
+    """A count as the observation shows it, on a square-root scale that saturates at 64."""
+    return int(math.floor(min(math.sqrt(count / 64), 1.0) * 255 + 0.5))
+
+
+def check_army_orders():
+    # Every plan that wants enemy cells gives the same Stronghold and Attack orders.
+    for name in ("lance", "front"):
+        plan = PLANS[name](PLANES)
+        view = Board().view()
+        assert plan.orders(view)[0][0] == "stronghold.set", name
+    # A plan that wants no enemy cell gives none.
+    for name in ("idle", "turtle"):
+        assert PLANS[name](PLANES).orders(Board().view()) == [], name
+    lance = PLANS["lance"](PLANES)
+    # The held cell nearest the first wanted enemy cell becomes a Stronghold with a tenth for the one cell it wants.
+    board = Board()
+    view = board.view()
+    wanted = [cell for cell in lance.wanted(view) if view.enemy_ground[cell]]
+    assert wanted == [ENEMY_HOME], wanted
+    assert lance.orders(view) == [("stronghold.set", HOME, 10)], lance.orders(view)
+
+    # With the Stronghold made, the Attack waits for three quarters of its share of 20 Defenders: 15.
+    def ready(standing, hostile_near=0, far=0):
+        board = Board()
+        board.mark("OwnStronghold", HOME, 26)
+        board.mark("OwnShareSize", HOME, count_value(20))
+        board.mark("OwnStanding", HOME, count_value(standing))
+        board.mark("HostileCount", (ENEMY_HOME[0], ENEMY_HOME[1] - 1), count_value(hostile_near))
+        board.mark("HostileCount", (ENEMY_HOME[0] - 3, ENEMY_HOME[1]), count_value(far))
+        return lance.orders(board.view())
+
+    attack = [("attack.order", HOME, ENEMY_HOME)]
+    assert ready(14) == [] and ready(15) == attack
+    # Twice the hostile Defenders within two cells of the target, when that is more; those farther do not count.
+    assert ready(19, hostile_near=10) == [] and ready(20, hostile_near=10) == attack
+    assert ready(15, far=30) == attack
+
+    # An Attack out is not ordered again; one that has lost half its Wave is cancelled.
+    board = Board()
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnShareSize", HOME, count_value(20))
+    board.mark("OwnStanding", HOME, count_value(20))
+    board.mark("OwnAttackFrom", HOME)
+    board.mark("OwnSetOut", ENEMY_HOME, count_value(10))
+    board.mark("OwnAttack", ENEMY_HOME, count_value(5))
+    assert lance.orders(board.view()) == []
+    board.mark("OwnAttack", ENEMY_HOME, count_value(4))
+    assert lance.orders(board.view()) == [("attack.cancel", ENEMY_HOME)]
+
+    # The share grows with the wanted enemy cells, to half; a Stronghold no longer needed is cleared.
+    line = lance.claims(Board().view())
+    assert line[-1] == ENEMY_HOME
+    for wanted, share in ((1, 10), (2, 20), (3, 50), (4, 50), (9, 50)):
+        board = Board()
+        for cell in line[len(line) - wanted : -1]:
+            board.mark("HostileHeld", cell)
+        orders = lance.orders(board.view())
+        assert orders == [("stronghold.set", orders[0][1], share)], (wanted, orders)
+    board = Board()
+    board.mark("OwnStronghold", (1, 1), 13)
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnShareSize", HOME, count_value(20))
+    assert lance.orders(board.view()) == [("stronghold.clear", (1, 1))]
+
+    # The plan reads counts above the planes' limit of 64 from the game's state: 750 Defenders at a share of 10
+    # percent ask for 75, and the Attack waits for three quarters of that, 57.
+    def exact(standing, attacks=()):
+        board = Board()
+        board.mark("OwnStronghold", HOME, 26)
+        if attacks:
+            board.mark("OwnAttackFrom", HOME)
+        ground = {
+            "defenders": {"garrison": 750, "stronghold": 0, "wave": 0},
+            "strongholds": [{"cell": HOME, "share": 10, "standing": standing}],
+            "attacks": [{"target": ENEMY_HOME, "alive": alive, "set_out": set_out} for alive, set_out in attacks],
+        }
+        return lance.orders(with_exact_counts(board.view(), ground, lambda cell: tuple(cell)))
+
+    assert exact(56) == [] and exact(57) == attack
+    # A Wave of 75 is cancelled below 37.5 alive.
+    assert exact(0, [(38, 75)]) == [] and exact(0, [(37, 75)]) == [("attack.cancel", ENEMY_HOME)]
+    # Attacks at one target count together: two Waves of 75 and 25 with 50 and 20 alive are cancelled as one of 100
+    # with 70 alive is not, and one with 49 alive is, once.
+    assert exact(0, [(50, 75), (20, 25)]) == []
+    assert exact(0, [(30, 75), (19, 25)]) == [("attack.cancel", ENEMY_HOME)]
+    # A Stronghold whose Attack is out stays where it is, and an Attack at the target is not ordered again.
+    board = Board()
+    board.mark("OwnStronghold", HOME, 26)
+    board.mark("OwnStronghold", (HOME[0], HOME[1] + 1), 26)
+    board.mark("OwnAttackFrom", (HOME[0], HOME[1] + 1))
+    board.mark("OwnAttack", ENEMY_HOME, count_value(20))
+    board.mark("OwnSetOut", ENEMY_HOME, count_value(20))
+    assert lance.orders(board.view()) == [("stronghold.clear", HOME)], lance.orders(board.view())
 
 
 def check_targets():
@@ -400,9 +505,13 @@ def check_driver_sets_the_target():
                 result = {"session": 1, "tick": 30, "planes": list(PLANES), "input": board.raw.tobytes().hex(),
                           "board": {"first_cell": [0, 0], "step": 1, "side": SIDE}}
                 return {"ok": True, "result": result}
+            if method == "state.get":
+                ground = {"defenders": {"garrison": 12, "stronghold": 0, "wave": 0}, "strongholds": [], "attacks": []}
+                return {"ok": True, "result": {"swarms": [{"id": 1, "ground": ground}]}}
             return {"ok": True, "result": {}}
 
     Recorded(None, "expand", 1, log=lambda _: None).step()
+    assert ("state.get", {"cell_limit": 1}) in sent, "the driver reads the swarm's exact counts"
     targets = [params for method, params in sent if method == "army.target"]
     assert targets == [{"swarm": 1, "count": 12}], targets
     assert sent.index(("army.target", targets[0])) > max(

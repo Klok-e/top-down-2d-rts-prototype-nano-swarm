@@ -6,10 +6,10 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
 
 use crate::nanobot::{
-    CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround, HeldGroundBuff,
-    MusterMember, Nanobot, NanobotType, Objectives, OwnerSwarm, Structure, StructureKind, Swarm,
-    SwarmId, SwarmMember, WaveMember, Waves,
-    acts_on::{Actor, Hostile, acts_on, is_mustering},
+    Attacks, CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround,
+    HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId,
+    SwarmMember, WaveMember,
+    acts_on::{Actor, Hostile, acts_on},
     combat_key, effective_attack, effective_defense, world_to_cell,
 };
 use crate::spatial::PackedSpatialBuckets;
@@ -91,9 +91,9 @@ struct Combatant {
     cooldown: Option<DefenderAttackCooldown>,
     /// Out in a Wave, returning members included.
     wave: bool,
+    /// The target cell of the Attack its Wave is out in, while it is out.
+    attack_target: Option<IVec2>,
     answering: Option<Entity>,
-    /// A mustering Defender.
-    mustering: bool,
 }
 
 impl Combatant {
@@ -163,13 +163,9 @@ impl CombatTarget {
     /// The target as the rule of which hostiles a Defender acts on sees it.
     fn hostile(self, ground: &HeldGround) -> Hostile {
         let cell = world_to_cell(self.position());
-        let (structure, wave_defender, mustering) = match self {
-            Self::Nanobot(target) => (
-                false,
-                target.kind == NanobotType::Defender && target.wave,
-                target.mustering,
-            ),
-            Self::Structure(_) => (true, false, false),
+        let (structure, wave_defender) = match self {
+            Self::Nanobot(target) => (false, target.kind == NanobotType::Defender && target.wave),
+            Self::Structure(_) => (true, false),
         };
         Hostile {
             entity: match self {
@@ -180,7 +176,6 @@ impl CombatTarget {
             holder: ground.holder(cell),
             structure,
             wave_defender,
-            mustering,
         }
     }
 
@@ -284,11 +279,7 @@ pub fn defender_combat_system(
                 Has<HeldGroundBuff>,
                 Option<&mut DefenderAttackCooldown>,
                 Option<&CombatIdentity>,
-                (
-                    Has<WaveMember>,
-                    Option<&DefenderResponse>,
-                    Has<MusterMember>,
-                ),
+                (Option<&WaveMember>, Option<&DefenderResponse>),
             ),
             With<Nanobot>,
         >,
@@ -304,11 +295,7 @@ pub fn defender_combat_system(
         Query<&mut Structure>,
     )>,
     swarms: Query<&SwarmId, With<Swarm>>,
-    (ground, waves, objectives): (
-        Option<Res<HeldGround>>,
-        Option<Res<Waves>>,
-        Option<Res<Objectives>>,
-    ),
+    (ground, attacks): (Option<Res<HeldGround>>, Option<Res<Attacks>>),
     mut commands: Commands,
     (mut facts, mut counters): (
         MessageWriter<ResolvedCombatFact>,
@@ -321,17 +308,7 @@ pub fn defender_combat_system(
         .iter()
         .filter(|(_, _, _, _, health, ..)| health.current > 0)
         .map(
-            |(
-                entity,
-                transform,
-                member,
-                kind,
-                _,
-                buffed,
-                cooldown,
-                identity,
-                (wave, response, posted),
-            )| {
+            |(entity, transform, member, kind, _, buffed, cooldown, identity, (wave, response))| {
                 Combatant {
                     entity,
                     key: combat_key(entity, identity),
@@ -340,10 +317,13 @@ pub fn defender_combat_system(
                     kind: *kind,
                     buffed,
                     cooldown: cooldown.copied(),
-                    wave,
+                    wave: wave.is_some(),
+                    attack_target: wave.and_then(|wave| {
+                        attacks
+                            .as_deref()
+                            .and_then(|attacks| attacks.target_of(member.0, wave.stronghold))
+                    }),
                     answering: response.map(|response| response.target),
-                    mustering: *kind == NanobotType::Defender
-                        && is_mustering(objectives.as_deref(), member.0, posted, wave),
                 }
             },
         )
@@ -404,12 +384,8 @@ pub fn defender_combat_system(
                         Actor {
                             swarm: attacker.swarm,
                             wave: attacker.wave,
-                            objective: waves
-                                .as_deref()
-                                .and_then(|waves| waves.out(attacker.swarm))
-                                .map(|wave| wave.objective),
+                            target: attacker.attack_target,
                             answering: attacker.answering,
-                            mustering: attacker.mustering,
                         },
                         target.hostile(ground),
                     )

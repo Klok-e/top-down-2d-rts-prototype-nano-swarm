@@ -1,13 +1,12 @@
-//! Garrisons on the border, and the Muster.
+//! Garrisons on the border, and the Strongholds' calls.
 //!
-//! Every Defender that is not in the Muster or out in a Wave holds a post on a
-//! Border Cell: `front_share` of them is divided evenly among the
-//! Front Cells, the rest evenly among the other Border Cells. While the swarm
-//! has an Objective, each cell it claims that another swarm holds calls
-//! `muster_share_per_claim` of its Defenders to the Muster, the posts nearest
-//! the Muster Cell giving first. Posts and the Muster change only at a review,
-//! every `garrison_review_ticks`, which moves the fewest Defenders that
-//! restores these rules. A posted Defender keeps its post through Threat
+//! Every Defender that no Stronghold has called and that is not out in a Wave
+//! holds a post on a Border Cell: `front_share` of them is divided evenly among
+//! the Front Cells, the rest evenly among the other Border Cells. Each
+//! Stronghold calls its share of the swarm's Defenders to stand in its cell,
+//! the nearest posts giving first. Posts and the Strongholds' calls change only
+//! at a review, every `garrison_review_ticks`, which moves the fewest Defenders
+//! that restores these rules. A posted Defender keeps its post through Threat
 //! responses and Routs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,7 +17,7 @@ use crate::{
     ai::get_world_from_zone,
     claim::ClaimGrid,
     nanobot::{
-        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, Objective, SwarmId, SwarmMember,
+        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, SwarmId, SwarmMember,
         claimed_cells, combat_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
@@ -31,47 +30,37 @@ pub struct GarrisonPost {
     pub cell: IVec2,
 }
 
-/// A Defender called from its post to the Muster of its swarm's Objective,
-/// until it sets out in a Wave or returns to a post.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MusterMember;
+/// What a Defender is doing, read off its components: the one query that every
+/// count of Defender roles builds its [`DefenderStanding`] from.
+#[derive(bevy::ecs::query::QueryData)]
+pub struct DefenderPosture {
+    stronghold: Has<super::StrongholdMember>,
+    out: Has<super::WaveMember>,
+    routing: Has<crate::nanobot::DefenderRout>,
+    transform: &'static Transform,
+}
+
+impl DefenderPostureItem<'_, '_> {
+    pub fn standing(&self) -> DefenderStanding {
+        DefenderStanding {
+            stronghold: self.stronghold,
+            out: self.out,
+            routing: self.routing,
+            position: self.transform.translation.truncate(),
+        }
+    }
+}
 
 /// A living Defender as the counts of what Defenders are doing see it.
 #[derive(Debug, Clone, Copy)]
 pub struct DefenderStanding {
-    /// In the Muster.
-    pub mustering: bool,
+    /// Called by a Stronghold.
+    pub stronghold: bool,
     /// Out in a Wave, returning ones included.
     pub out: bool,
     /// In a Rout.
     pub routing: bool,
     pub position: Vec2,
-}
-
-/// How far beyond the Muster Cell's edge, outside the Objective, a Defender
-/// of the Muster still counts as gathered: rock and a crowd can keep it from
-/// standing in a cramped Muster Cell.
-pub const GATHER_MARGIN: f32 = crate::ZONE_BLOCK_SIZE / 4.0;
-
-impl DefenderStanding {
-    /// Whether it is gathered: a Defender of the Muster, neither out in a
-    /// Wave nor in a Rout, standing in the Muster Cell of its swarm's
-    /// `objective` or within [`GATHER_MARGIN`] of it outside the Objective,
-    /// so that it counts toward setting a Wave out.
-    pub fn is_gathered(self, objective: Option<Objective>) -> bool {
-        self.mustering
-            && !self.out
-            && !self.routing
-            && objective.is_some_and(|objective| {
-                let cell = world_to_cell(self.position);
-                let lower = objective.muster.as_vec2() * crate::ZONE_BLOCK_SIZE;
-                let upper = lower + Vec2::splat(crate::ZONE_BLOCK_SIZE);
-                cell == objective.muster
-                    || cell != objective.cell
-                        && self.position.distance(self.position.clamp(lower, upper))
-                            <= GATHER_MARGIN
-            })
-    }
 }
 
 /// `count` times `factor`, rounded up as their decimal product would be: a
@@ -84,94 +73,27 @@ pub(crate) fn ceil_product(count: u32, factor: f32) -> u32 {
         .max(0.0) as u32
 }
 
-/// The gathered count that sets a Wave out: `wave_ready_fraction` of the
-/// Muster's full size or `wave_odds` times the hostile Defenders it weighs,
-/// whichever is greater, each rounded up, and at least one Defender.
-pub fn wave_ready(muster_size: u32, hostile_defenders: u32, tuning: &Tuning) -> u32 {
-    let combat = &tuning.combat;
-    ceil_product(muster_size, combat.wave_ready_fraction)
-        .max(ceil_product(hostile_defenders, combat.wave_odds))
-        .max(1)
-}
-
-/// The gathered count that sets the next group of a swarm's Wave out for its
-/// contested `objective` now, as reports and the status panel show it, given
-/// the `called` size of its Muster; zero while no Objective is contested.
-pub fn reported_wave_ready(objective: Option<Objective>, called: u32, tuning: &Tuning) -> u32 {
-    objective
-        .filter(|objective| objective.contested)
-        .map_or(0, |objective| {
-            wave_ready(called, objective.hostile_defenders, tuning)
-        })
-}
-
-/// How many of `defenders` the claims on enemy-held cells call to the
-/// Muster: `muster_share_per_claim` of them for each such claim, rounded up,
-/// up to all of them.
-pub fn muster_call(enemy_held_claims: u32, defenders: u32, tuning: &Tuning) -> u32 {
-    ceil_product(
-        defenders.saturating_mul(enemy_held_claims),
-        tuning.combat.muster_share_per_claim,
-    )
-    .min(defenders)
-}
-
-/// The size of the Muster the claims call: the share counts all of a swarm's
-/// living Defenders, `idle` ones and those `out` in a Wave, and what is filled
-/// is capped at those not out.
-pub fn called_muster(enemy_held_claims: u32, idle: u32, out: u32, tuning: &Tuning) -> u32 {
-    muster_call(enemy_held_claims, idle.saturating_add(out), tuning).min(idle)
-}
-
-/// The size of each swarm's Muster as its latest review of posts called it:
-/// the full size that the ready count is a fraction of, however many of the
-/// Muster have died since.
-#[derive(Resource, Debug, Default)]
-pub struct MusterCalls(BTreeMap<SwarmId, u32>);
-
-impl MusterCalls {
-    /// The Muster `swarm`'s latest review called; zero without an Objective.
-    pub fn get(&self, swarm: SwarmId) -> u32 {
-        self.0.get(&swarm).copied().unwrap_or_default()
-    }
-
-    pub fn set(&mut self, swarm: SwarmId, size: u32) {
-        self.0.insert(swarm, size);
-    }
-}
-
-/// The cells of `swarm` that another swarm holds and that it claims, by row
-/// then column.
-pub fn enemy_held_claims(grid: &ClaimGrid, ground: &HeldGround, swarm: SwarmId) -> Vec<IVec2> {
-    let mut cells = claimed_cells(grid, swarm);
-    cells.retain(|&cell| ground.holder(cell).is_some_and(|holder| holder != swarm));
-    cells
-}
-
 /// A swarm's living Defenders by what they are doing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DefenderRoles {
     /// Posted to a Garrison, or awaiting a post.
     pub garrison: u32,
-    /// In the Muster.
-    pub muster: u32,
-    /// Of the Muster, gathered in the Muster Cell.
-    pub gathered: u32,
+    /// Called by a Stronghold, not out in its Wave.
+    pub stronghold: u32,
     /// Out in a Wave, returning ones included.
     pub wave: u32,
 }
 
 impl DefenderRoles {
-    /// Count a living Defender for its swarm's `objective`.
-    pub fn count(&mut self, objective: Option<Objective>, defender: DefenderStanding) {
+    /// Count a living Defender.
+    pub fn count(&mut self, defender: DefenderStanding) {
         if defender.out {
             self.wave += 1;
-        } else if defender.mustering {
-            self.muster += 1;
+        } else if defender.stronghold {
+            self.stronghold += 1;
         } else {
             self.garrison += 1;
         }
-        self.gathered += u32::from(defender.is_gathered(objective));
     }
 }
 
@@ -242,7 +164,8 @@ pub(crate) struct PostCandidate {
     pub combat_key: u64,
     pub position: Vec2,
     pub post: Option<IVec2>,
-    pub mustering: bool,
+    /// The Stronghold that has called it.
+    pub stronghold: Option<IVec2>,
 }
 
 impl PostCandidate {
@@ -259,10 +182,10 @@ impl PostCandidate {
         )
     }
 
-    /// The post nearest the Muster Cell `cell` gives first: by the distance
+    /// The post nearest the Stronghold in `cell` gives first: by the distance
     /// of the post, or of the cell the Defender stands in without one, then
     /// the same ties.
-    fn muster_key(&self, cell: IVec2) -> (FloatOrd, i32, i32, FloatOrd, u64) {
+    fn call_key(&self, cell: IVec2) -> (FloatOrd, i32, i32, FloatOrd, u64) {
         let from = self.post.unwrap_or_else(|| world_to_cell(self.position));
         let centre = get_world_from_zone(cell);
         (
@@ -280,15 +203,15 @@ impl PostCandidate {
 pub(crate) enum Posting {
     /// Posted to a Border Cell.
     Post(IVec2),
-    /// Called to the Muster.
-    Muster,
+    /// Called by the Stronghold in a cell.
+    Stronghold(IVec2),
     /// Neither: the swarm has no Border Cell.
     None,
 }
 
-/// The Muster a review fills: its Muster Cell and its full size.
+/// A Stronghold a review fills: its cell and the Defenders it calls.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MusterCall {
+pub(crate) struct StrongholdCall {
     pub cell: IVec2,
     pub size: usize,
 }
@@ -318,9 +241,10 @@ fn even_targets(cells: &[IVec2], total: usize, current: &HashMap<IVec2, usize>) 
 
 /// The postings after a review, in candidate order.
 ///
-/// The Muster is filled to `muster.size` from the posts nearest its cell, or
-/// emptied when there is none; the surplus of an over-full Muster, farthest
-/// from its cell, returns to the pool. The pool is then divided over the
+/// Each Stronghold is filled to its size, keeping the Defenders it has called,
+/// the nearest first, and then taking the posts nearest its cell; the surplus
+/// of an over-full Stronghold, farthest from its cell, returns to the pool, as
+/// do the Defenders of a Stronghold that is gone. The pool is then divided over the
 /// Border Cells: `front_share` of it, rounded up, evenly over the Front Cells
 /// and the rest evenly over the others, all over whichever kind there is when
 /// there is only one. The fewest Defenders move: a cell above its share gives
@@ -331,7 +255,7 @@ pub(crate) fn review_posts(
     border: &[BorderCell],
     candidates: &[PostCandidate],
     front_share: f32,
-    muster: Option<MusterCall>,
+    strongholds: &[StrongholdCall],
 ) -> Vec<Posting> {
     let mut postings = candidates
         .iter()
@@ -341,20 +265,39 @@ pub(crate) fn review_posts(
         })
         .collect::<Vec<_>>();
 
-    // The Muster.
-    let mut members = (0..candidates.len()).collect::<Vec<_>>();
-    if let Some(call) = muster {
-        members.sort_by_key(|&index| candidates[index].muster_key(call.cell));
-        members.truncate(call.size);
-    } else {
-        members.clear();
+    let mut taken = HashSet::new();
+
+    // The Strongholds. Each keeps the Defenders it has called, the nearest
+    // first, up to its size; then each short Stronghold takes the nearest
+    // posts among the Defenders left.
+    let mut kept = Vec::with_capacity(strongholds.len());
+    for call in strongholds {
+        let mut own = (0..candidates.len())
+            .filter(|index| {
+                !taken.contains(index) && candidates[*index].stronghold == Some(call.cell)
+            })
+            .collect::<Vec<_>>();
+        own.sort_by_key(|&index| candidates[index].call_key(call.cell));
+        own.truncate(call.size);
+        taken.extend(own.iter().copied());
+        kept.push(own);
     }
-    let mustered = members.iter().copied().collect::<HashSet<_>>();
-    for &index in &members {
-        postings[index] = Posting::Muster;
+    for (call, mut called) in strongholds.iter().zip(kept) {
+        if called.len() < call.size {
+            let mut others = (0..candidates.len())
+                .filter(|index| !taken.contains(index))
+                .collect::<Vec<_>>();
+            others.sort_by_key(|&index| candidates[index].call_key(call.cell));
+            others.truncate(call.size - called.len());
+            taken.extend(others.iter().copied());
+            called.extend(others);
+        }
+        for index in called {
+            postings[index] = Posting::Stronghold(call.cell);
+        }
     }
     let pool = (0..candidates.len())
-        .filter(|index| !mustered.contains(index))
+        .filter(|index| !taken.contains(index))
         .collect::<Vec<_>>();
 
     // The posts.
@@ -443,7 +386,7 @@ pub(crate) fn review_posts(
     postings
 }
 
-/// Review the posts and the Muster of every swarm's Defenders once every
+/// Review the posts and the Strongholds of every swarm's Defenders once every
 /// `garrison_review_ticks`, so claim edits and changes of held ground reach
 /// them only at a review.
 #[allow(clippy::type_complexity)]
@@ -452,12 +395,12 @@ pub(super) fn review_garrison_posts_system(
     time: Res<Time<Fixed>>,
     tuning: Res<Tuning>,
     grid: Res<ClaimGrid>,
-    (ground, objectives, reachability): (
+    (ground, reachability, strongholds): (
         Option<Res<HeldGround>>,
-        Option<Res<super::super::Objectives>>,
         Option<Res<SwarmReachabilityMap>>,
+        Option<Res<super::Strongholds>>,
     ),
-    (mut review, mut calls): (ResMut<GarrisonReview>, ResMut<MusterCalls>),
+    mut review: ResMut<GarrisonReview>,
     defenders: Query<
         (
             Entity,
@@ -467,7 +410,7 @@ pub(super) fn review_garrison_posts_system(
             Option<&Health>,
             Option<&GarrisonPost>,
             Option<&CombatIdentity>,
-            (Has<super::WaveMember>, Has<MusterMember>),
+            (Option<&super::WaveMember>, Option<&super::StrongholdMember>),
         ),
         With<Nanobot>,
     >,
@@ -481,17 +424,22 @@ pub(super) fn review_garrison_posts_system(
         return;
     }
     review.last_tick = Some(tick);
-    calls.0.clear();
 
     let mut by_swarm = BTreeMap::<SwarmId, Vec<PostCandidate>>::new();
+    // Living Defenders out in a Wave, by swarm and by the Stronghold whose
+    // Attack they set out in.
     let mut out_in_waves = BTreeMap::<SwarmId, u32>::new();
-    for (entity, transform, kind, member, health, post, identity, (out, mustering)) in &defenders {
+    let mut out_of = BTreeMap::<(SwarmId, (i32, i32)), u32>::new();
+    for (entity, transform, kind, member, health, post, identity, (out, called)) in &defenders {
         if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
             continue;
         }
-        // A Defender out in a Wave is neither posted nor mustering.
-        if out {
+        // A Defender out in a Wave is neither posted nor called.
+        if let Some(out) = out {
             *out_in_waves.entry(member.0).or_default() += 1;
+            *out_of
+                .entry((member.0, (out.stronghold.y, out.stronghold.x)))
+                .or_default() += 1;
             continue;
         }
         by_swarm.entry(member.0).or_default().push(PostCandidate {
@@ -499,19 +447,11 @@ pub(super) fn review_garrison_posts_system(
             combat_key: combat_key(entity, identity),
             position: transform.translation.truncate(),
             post: post.map(|post| post.cell),
-            mustering,
+            stronghold: called.map(|called| called.cell),
         });
     }
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
-    // An Objective the swarm has come to hold has ended, though it is
-    // published until the next Filament planning review.
-    let objective = |swarm| {
-        objectives
-            .as_deref()
-            .and_then(|objectives| objectives.get(swarm))
-            .filter(|objective| !ground.is_held_by(objective.cell, swarm))
-    };
     for (swarm, mut candidates) in by_swarm {
         candidates.sort_unstable_by_key(|candidate| candidate.combat_key);
         let border = border_cells(&grid, ground, reachability.as_deref(), swarm);
@@ -526,25 +466,39 @@ pub(super) fn review_garrison_posts_system(
         } else {
             border
         };
-        let muster = objective(swarm).map(|objective| MusterCall {
-            cell: objective.muster,
-            size: called_muster(
-                enemy_held_claims(&grid, ground, swarm).len() as u32,
-                candidates.len() as u32,
-                out_in_waves.get(&swarm).copied().unwrap_or_default(),
-                &tuning,
-            ) as usize,
-        });
-        if let Some(call) = muster {
-            calls.set(swarm, call.size as u32);
-        }
-        let postings = review_posts(&border, &candidates, tuning.combat.front_share, muster);
+        // A Stronghold's share counts all the swarm's living Defenders, those
+        // out in a Wave too, and its Wave counts toward the share while it is
+        // out.
+        let living =
+            candidates.len() as u32 + out_in_waves.get(&swarm).copied().unwrap_or_default();
+        let calls = strongholds
+            .as_deref()
+            .map(|strongholds| {
+                strongholds
+                    .of(swarm)
+                    .filter(|&(cell, _)| ground.is_held_by(cell, swarm))
+                    .map(|(cell, stronghold)| StrongholdCall {
+                        cell,
+                        size: super::share_of(living, stronghold.share).saturating_sub(
+                            out_of
+                                .get(&(swarm, (cell.y, cell.x)))
+                                .copied()
+                                .unwrap_or_default(),
+                        ) as usize,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let postings = review_posts(&border, &candidates, tuning.combat.front_share, &calls);
         for (candidate, posting) in candidates.iter().zip(postings) {
             let post = match posting {
                 Posting::Post(cell) => Some(cell),
                 _ => None,
             };
-            let mustering = posting == Posting::Muster;
+            let stronghold = match posting {
+                Posting::Stronghold(cell) => Some(cell),
+                _ => None,
+            };
             if candidate.post != post {
                 match post {
                     Some(cell) => commands
@@ -553,12 +507,15 @@ pub(super) fn review_garrison_posts_system(
                     None => commands.entity(candidate.entity).remove::<GarrisonPost>(),
                 };
             }
-            if candidate.mustering != mustering {
-                if mustering {
-                    commands.entity(candidate.entity).insert(MusterMember);
-                } else {
-                    commands.entity(candidate.entity).remove::<MusterMember>();
-                }
+            if candidate.stronghold != stronghold {
+                match stronghold {
+                    Some(cell) => commands
+                        .entity(candidate.entity)
+                        .insert(super::StrongholdMember { cell }),
+                    None => commands
+                        .entity(candidate.entity)
+                        .remove::<super::StrongholdMember>(),
+                };
             }
         }
     }
@@ -574,7 +531,7 @@ mod tests {
             combat_key: id,
             position,
             post,
-            mustering: false,
+            stronghold: None,
         }
     }
 
@@ -601,110 +558,6 @@ mod tests {
             .collect()
     }
 
-    fn posted(cells: &[IVec2], counts: &[usize]) -> Vec<PostCandidate> {
-        let mut id = 0;
-        let mut defenders = Vec::new();
-        for (&cell, &count) in cells.iter().zip(counts) {
-            for _ in 0..count {
-                id += 1;
-                defenders.push(defender(id, at(cell), Some(cell)));
-            }
-        }
-        defenders
-    }
-
-    #[test]
-    fn the_share_counts_the_defenders_out_in_a_wave_and_fills_only_those_that_are_not() {
-        let mut tuning = Tuning::default();
-        tuning.combat.muster_share_per_claim = 0.1;
-        // 100 living, 60 of them out: five claims call 50, of which the 40
-        // that are not out fill; two claims call 20.
-        assert_eq!(called_muster(5, 40, 60, &tuning), 40);
-        assert_eq!(called_muster(2, 40, 60, &tuning), 20);
-        assert_eq!(called_muster(2, 40, 0, &tuning), 8);
-    }
-
-    #[test]
-    fn a_review_picks_the_nearest_posts_for_a_new_muster_cell_among_all_candidates() {
-        let near = IVec2::new(4, 0);
-        let far = IVec2::new(0, 0);
-        let mut old_member = defender(1, at(far), None);
-        old_member.mustering = true;
-        let posted = defender(2, at(near), Some(near));
-        let postings = review_posts(
-            &border(&[(far, false), (near, false)]),
-            &[old_member, posted],
-            0.5,
-            Some(MusterCall {
-                cell: IVec2::new(5, 0),
-                size: 1,
-            }),
-        );
-        assert_eq!(postings[1], Posting::Muster, "the nearest post gives");
-        assert_eq!(
-            postings[0],
-            Posting::Post(far),
-            "the old member, far from the new Muster Cell, returns to a post"
-        );
-    }
-
-    #[test]
-    fn the_muster_share_of_each_enemy_held_claim_rounds_up_to_all_defenders() {
-        let tuning = Tuning::default();
-        assert_eq!(muster_call(0, 120, &tuning), 0);
-        assert_eq!(muster_call(1, 120, &tuning), 12);
-        assert_eq!(muster_call(5, 120, &tuning), 60);
-        assert_eq!(muster_call(10, 120, &tuning), 120);
-        assert_eq!(muster_call(30, 120, &tuning), 120, "up to all of them");
-        assert_eq!(muster_call(1, 5, &tuning), 1, "rounded up");
-    }
-
-    #[test]
-    fn a_wave_is_ready_at_the_fraction_of_the_muster_or_the_odds() {
-        let tuning = Tuning::default();
-        assert_eq!(wave_ready(12, 0, &tuning), 9);
-        assert_eq!(wave_ready(12, 2, &tuning), 9);
-        assert_eq!(
-            wave_ready(12, 10, &tuning),
-            20,
-            "twice the hostile Defenders"
-        );
-        assert_eq!(wave_ready(0, 0, &tuning), 1, "at least one Defender");
-    }
-
-    #[test]
-    fn the_roles_count_garrisons_the_muster_the_wave_and_who_has_gathered() {
-        let objective = Objective {
-            cell: IVec2::new(2, 0),
-            contested: true,
-            hostile_defenders: 0,
-            muster: IVec2::new(1, 0),
-        };
-        let mut roles = DefenderRoles::default();
-        let standing = |mustering, out, routing, cell| DefenderStanding {
-            mustering,
-            out,
-            routing,
-            position: at(cell),
-        };
-        let muster = IVec2::new(1, 0);
-        roles.count(Some(objective), standing(false, false, false, muster));
-        roles.count(Some(objective), standing(true, false, false, muster));
-        roles.count(Some(objective), standing(true, false, true, muster));
-        roles.count(Some(objective), standing(true, false, false, IVec2::ZERO));
-        roles.count(Some(objective), standing(false, true, false, muster));
-        roles.count(None, standing(true, false, false, muster));
-        assert_eq!(
-            roles,
-            DefenderRoles {
-                garrison: 1,
-                muster: 4,
-                gathered: 1,
-                wave: 1,
-            }
-        );
-    }
-
     #[test]
     fn half_the_posted_go_to_the_front_cells_and_the_rest_to_the_other_border_cells() {
         let cells = [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)];
@@ -712,7 +565,7 @@ mod tests {
         let defenders = (1..=12)
             .map(|id| defender(id, at(IVec2::new(5, 5)), None))
             .collect::<Vec<_>>();
-        let postings = review_posts(&layout, &defenders, 0.5, None);
+        let postings = review_posts(&layout, &defenders, 0.5, &[]);
         assert_eq!(counts(&cells, &postings), [6, 3, 3]);
     }
 
@@ -724,12 +577,12 @@ mod tests {
             .map(|id| defender(id, at(IVec2::new(5, 5)), None))
             .collect::<Vec<_>>();
         let none = border(&[(cells[0], false), (cells[1], false)]);
-        let postings = review_posts(&none, &defenders, 0.5, None);
+        let postings = review_posts(&none, &defenders, 0.5, &[]);
         let mut split = counts(&cells, &postings);
         split.sort();
         assert_eq!(split, [3, 4]);
         let fronts = border(&[(cells[0], true), (cells[1], true)]);
-        let postings = review_posts(&fronts, &defenders, 0.1, None);
+        let postings = review_posts(&fronts, &defenders, 0.1, &[]);
         let mut split = counts(&cells, &postings);
         split.sort();
         assert_eq!(split, [3, 4], "all of them, whatever the share");
@@ -744,7 +597,7 @@ mod tests {
             defender(2, at(IVec2::X), Some(cells[0])),
             defender(3, at(IVec2::ZERO), Some(cells[1])),
         ];
-        let postings = review_posts(&layout, &defenders, 0.5, None);
+        let postings = review_posts(&layout, &defenders, 0.5, &[]);
         assert_eq!(
             postings,
             [
@@ -761,7 +614,7 @@ mod tests {
             defender(3, at(cells[0]), Some(cells[0])),
             defender(4, at(cells[0]), Some(cells[0])),
         ];
-        let postings = review_posts(&layout, &defenders, 0.5, None);
+        let postings = review_posts(&layout, &defenders, 0.5, &[]);
         assert_eq!(counts(&cells, &postings), [2, 2]);
         assert_eq!(
             postings[0],
@@ -779,10 +632,10 @@ mod tests {
             defender(1, at(kept), Some(kept)),
             defender(2, at(gone), Some(gone)),
         ];
-        let postings = review_posts(&layout, &defenders, 0.5, None);
+        let postings = review_posts(&layout, &defenders, 0.5, &[]);
         assert_eq!(postings, [Posting::Post(kept), Posting::Post(kept)]);
         assert_eq!(
-            review_posts(&[], &defenders, 0.5, None),
+            review_posts(&[], &defenders, 0.5, &[]),
             [Posting::None, Posting::None],
             "with no Border Cell nobody is posted"
         );
@@ -797,7 +650,7 @@ mod tests {
             defender(4, at(IVec2::new(2, 1)), Some(IVec2::new(2, 1))),
             defender(3, at(IVec2::new(0, 1)), Some(IVec2::new(0, 1))),
         ];
-        let postings = review_posts(&layout, &defenders[2..], 0.5, None);
+        let postings = review_posts(&layout, &defenders[2..], 0.5, &[]);
         assert_eq!(postings, [Posting::Post(vacancy)]);
         // Two cells at the same distance from the vacancy.
         let both = border(&[(vacancy, false), (IVec2::new(1, 3), false)]);
@@ -805,59 +658,11 @@ mod tests {
             defender(7, at(IVec2::new(0, 1)), None),
             defender(6, at(IVec2::new(0, 1)), None),
         ];
-        let postings = review_posts(&both, &defenders, 0.5, None);
+        let postings = review_posts(&both, &defenders, 0.5, &[]);
         assert_eq!(
             postings,
             [Posting::Post(IVec2::new(1, 3)), Posting::Post(vacancy)],
             "the lower identity takes the nearer cell"
         );
-    }
-
-    #[test]
-    fn the_muster_takes_the_posts_nearest_its_cell_and_gives_them_back_when_it_shrinks() {
-        let cells = [IVec2::new(0, 1), IVec2::new(1, 1), IVec2::new(2, 1)];
-        let layout = border(&[(cells[0], false), (cells[1], false), (cells[2], false)]);
-        let muster = MusterCall {
-            cell: IVec2::new(2, 2),
-            size: 5,
-        };
-        let defenders = posted(&cells, &[4, 4, 4]);
-        let postings = review_posts(&layout, &defenders, 0.5, Some(muster));
-        assert_eq!(
-            postings.iter().filter(|p| **p == Posting::Muster).count(),
-            5
-        );
-        // The nearest post, the cell below the Muster Cell, gives all four,
-        // then the next gives one.
-        assert!(postings[8..].iter().all(|p| *p == Posting::Muster));
-        assert_eq!(
-            postings[..8]
-                .iter()
-                .filter(|p| **p == Posting::Muster)
-                .count(),
-            1
-        );
-
-        // A smaller call keeps the members nearest and sends the rest back.
-        let mut again = defenders.clone();
-        for (candidate, posting) in again.iter_mut().zip(&postings) {
-            candidate.mustering = *posting == Posting::Muster;
-            candidate.post = match posting {
-                Posting::Post(cell) => Some(*cell),
-                _ => None,
-            };
-        }
-        let smaller = MusterCall { size: 2, ..muster };
-        let postings = review_posts(&layout, &again, 0.5, Some(smaller));
-        assert_eq!(
-            postings.iter().filter(|p| **p == Posting::Muster).count(),
-            2
-        );
-        assert!(
-            postings.iter().all(|p| *p != Posting::None),
-            "the others hold posts again"
-        );
-        let released = review_posts(&layout, &again, 0.5, None);
-        assert!(released.iter().all(|p| matches!(p, Posting::Post(_))));
     }
 }

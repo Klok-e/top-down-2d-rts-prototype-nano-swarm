@@ -13,19 +13,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     brush_policy::{
-        Board, BotState, BrushAction, BrushModel, ClaimEdit, DECISION_PERIOD_TICKS, DepositState,
-        Encoder, Observation, Plan, StructureKind, StructureState, SwarmState, defender_target,
+        ArmyOrder, AttackState, Board, BotState, BrushAction, BrushModel, ClaimEdit,
+        DECISION_PERIOD_TICKS, DepositState, Encoder, Observation, Plan, StrongholdState,
+        StructureKind, StructureState, SwarmState, defender_target,
     },
     claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, Filament, GatherQuotas,
-        Health, HeldGround, HeldGroundBuff, MatchOutcome, MusterCalls, MusterMember, Nanobot,
-        NanobotType, Objectives, OwnerSwarm, PlannedKind, PlannedStructure, PopulationDemand,
-        ProductionFacility, RegionalAllocationSet, Structure, Swarm, SwarmId, SwarmMember,
-        WaveMember, claimed_cells, garrisoned_cells, reported_wave_ready,
+        Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas, Health,
+        HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet, Strongholds,
+        Structure, Swarm, SwarmId, SwarmMember, claimed_cells, garrisoned_cells, share_of,
     },
     navigation::Obstacle,
-    reachability::{SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     resources::{ResourceDeposit, ResourceLedger, Stockpile, StockpileRole, buffered_minerals},
     terrain::RockFormation,
 };
@@ -264,8 +264,7 @@ fn strategic_claim_system(
             &Transform,
             &Health,
             Has<HeldGroundBuff>,
-            Has<DefenderRout>,
-            (Has<MusterMember>, Has<WaveMember>),
+            DefenderPosture,
         ),
         With<Nanobot>,
     >,
@@ -289,18 +288,17 @@ fn strategic_claim_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, ground, objectives, calls): (
+    (ledger, gather_quotas, demand, outcome, driver, ground): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
         Option<Res<HeldGround>>,
-        Option<Res<Objectives>>,
-        Option<Res<MusterCalls>>,
     ),
     mut grid: ResMut<ClaimGrid>,
     mut targets: Option<ResMut<DefenderTargets>>,
+    (mut strongholds, mut attacks): (Option<ResMut<Strongholds>>, Option<ResMut<Attacks>>),
     reachability: Res<SwarmReachabilityMap>,
     time: Res<Time<Fixed>>,
     mut telemetry: ResMut<ControllerTelemetry>,
@@ -324,28 +322,19 @@ fn strategic_claim_system(
         return;
     }
 
-    let objective_of = |swarm: SwarmId| {
-        objectives
-            .as_ref()
-            .and_then(|objectives| objectives.get(swarm))
-    };
     // Counted as agent control counts them.
     let mut defender_roles = BTreeMap::<SwarmId, DefenderRoles>::new();
     let mut bot_states: Vec<BotState> = bots
         .iter()
         .map(
-            |(entity, member, kind, transform, health, buffed, routing, (mustering, out))| {
+            |(entity, member, kind, transform, health, buffed, posture)| {
                 let position = transform.translation.truncate();
+                let routing = posture.standing().routing;
                 if *kind == NanobotType::Defender && health.current > 0 {
-                    defender_roles.entry(member.0).or_default().count(
-                        objective_of(member.0),
-                        DefenderStanding {
-                            mustering,
-                            out,
-                            routing,
-                            position,
-                        },
-                    );
+                    defender_roles
+                        .entry(member.0)
+                        .or_default()
+                        .count(posture.standing());
                 }
                 BotState {
                     id: entity.to_bits(),
@@ -430,13 +419,7 @@ fn strategic_claim_system(
                     .as_ref()
                     .map_or(0, |demand| demand.desired_for(*id, kind))
             }),
-            objective: objective_of(*id),
             defenders: defender_roles.get(id).copied().unwrap_or_default(),
-            wave_ready: reported_wave_ready(
-                objective_of(*id),
-                calls.as_deref().map_or(0, |calls| calls.get(*id)),
-                &tuning,
-            ),
         })
         .collect();
     swarm_states.sort_by_key(|swarm| swarm.id);
@@ -466,6 +449,35 @@ fn strategic_claim_system(
         .unwrap_or_default();
     held.sort_unstable_by_key(|(cell, _)| (cell.y, cell.x));
 
+    let stronghold_states: Vec<StrongholdState> = strongholds
+        .as_deref()
+        .map(|strongholds| {
+            strongholds
+                .iter()
+                .map(|(owner, cell, stronghold)| {
+                    let living = defender_roles
+                        .get(&owner)
+                        .map_or(0, |roles| roles.garrison + roles.stronghold + roles.wave);
+                    StrongholdState {
+                        owner,
+                        cell,
+                        share: stronghold.share,
+                        size: share_of(living, stronghold.share),
+                        standing: stronghold.standing,
+                        attack: attacks
+                            .as_deref()
+                            .and_then(|attacks| attacks.get(owner, cell))
+                            .map(|attack| AttackState {
+                                target: attack.target,
+                                alive: attack.alive,
+                                set_out: attack.set_out,
+                            }),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let terrain: Vec<Obstacle> = rocks
         .iter()
         .map(|(rock, transform)| rock.obstacle(transform))
@@ -477,6 +489,7 @@ fn strategic_claim_system(
     ordered.sort();
     let mut decisions = Vec::with_capacity(ordered.len());
     let (mut seats, mut requests) = (Vec::new(), Vec::new());
+    let mut army_orders: Vec<(SwarmId, Vec<ArmyOrder>)> = Vec::new();
     let mut planned_targets = Vec::new();
     {
         let observation = Observation {
@@ -488,6 +501,7 @@ fn strategic_claim_system(
             bots: &bot_states,
             structures: &structure_states,
             deposits: &deposit_states,
+            strongholds: &stronghold_states,
             held: &held,
             tuning: &tuning,
         };
@@ -500,10 +514,10 @@ fn strategic_claim_system(
             }
             controller.last_decision = Some(tick);
             let controller = &mut *controller;
-            // A controller that makes no army decisions of its own is given
-            // the plans' rule: a driver outside the game sets its target
-            // through agent control.
-            if !controller.is_outside() {
+            // A controller that sets no target is given the plans' rule. The
+            // plan owns a scripted or policy swarm's target; a driver outside
+            // the game has the rule only until it first sets its own target.
+            if !controller.is_outside() || targets.as_deref().is_none_or(|t| !t.is_driven(owner)) {
                 planned_targets.push(owner);
             }
             let started = Instant::now();
@@ -511,6 +525,7 @@ fn strategic_claim_system(
                 controller.encoder = Encoder::new(owner, &observation);
             }
             let mut edits = Vec::new();
+            let mut orders = Vec::new();
             let mut outside_edits = 0;
             if let Some(encoder) = &mut controller.encoder {
                 if matches!(controller.kind, ControllerKind::Outside) {
@@ -528,6 +543,12 @@ fn strategic_claim_system(
                             .filter_map(|action| action.edit(board, owner, &grid, &reachability))
                             .collect();
                         encoder.note_edits(&edits);
+                        let own = stronghold_states
+                            .iter()
+                            .filter(|state| state.owner == owner)
+                            .copied()
+                            .collect::<Vec<_>>();
+                        orders = plan.orders(&input, board, &own);
                     }
                     ControllerKind::Policy(model) => {
                         let board = encoder.board();
@@ -549,6 +570,7 @@ fn strategic_claim_system(
             profile.planning_micros += started.elapsed().as_micros() as u64;
             profile.edits += outside_edits;
             decisions.push((owner, edits));
+            army_orders.push((owner, orders));
         }
     }
     if let Some(driver) = driver.filter(|_| !requests.is_empty()) {
@@ -583,14 +605,50 @@ fn strategic_claim_system(
             targets.set(owner, defender_target(held));
         }
     }
+    // A plan's orders go through the write functions the player's do. A
+    // refusal is an ordinary result: the plan asks again at its next decision.
+    if let (Some(strongholds), Some(attacks), Some(ground)) = (
+        strongholds.as_deref_mut(),
+        attacks.as_deref_mut(),
+        ground.as_deref(),
+    ) {
+        for (owner, orders) in army_orders {
+            for order in orders {
+                let _ = match order {
+                    ArmyOrder::Stronghold { cell, share } => strongholds
+                        .set(ground, owner, cell, share)
+                        .map_err(|refusal| refusal.code()),
+                    ArmyOrder::Clear { cell } => strongholds
+                        .clear(owner, cell)
+                        .map_err(|refusal| refusal.code()),
+                    ArmyOrder::Attack { from, target } => attacks
+                        .order(strongholds, ground, owner, from, target)
+                        .map_err(|refusal| refusal.code()),
+                    ArmyOrder::Cancel { target } => attacks
+                        .cancel(owner, target)
+                        .map_err(|refusal| refusal.code()),
+                };
+            }
+        }
+    }
     for (owner, edits) in decisions {
         let profile = telemetry.profiles.entry(owner.0).or_default();
         profile.reviews += 1;
         profile.edits += edits.len() as u64;
         for edit in edits {
-            match apply_reachable_claim(&mut grid, &reachability, owner, edit.cell, edit.action) {
+            match apply_claim(
+                &mut grid,
+                &reachability,
+                ground.as_deref(),
+                owner,
+                edit.cell,
+                edit.action,
+            ) {
                 Ok(true) if edit.action == ClaimAction::Release => profile.claims_released += 1,
                 Ok(_) => {}
+                // A claim on a cell another swarm holds is an ordinary
+                // refusal: a plan's wanted cells there go to its attack rule.
+                Err(ClaimWriteError::HeldByAnother) => {}
                 Err(error) => {
                     log::error!("Strategic Controller emitted rejected claim edit: {error}")
                 }
@@ -633,9 +691,7 @@ pub(crate) fn warm_policies(world: &mut World) {
                 production_idle: false,
                 gather_quota: 0,
                 demand: Default::default(),
-                objective: None,
                 defenders: Default::default(),
-                wave_ready: 0,
             }];
             let observation = Observation {
                 tick: 0,
@@ -646,6 +702,7 @@ pub(crate) fn warm_policies(world: &mut World) {
                 bots: &[],
                 structures: &[],
                 deposits: &[],
+                strongholds: &[],
                 held: &[],
                 tuning: &tuning,
             };

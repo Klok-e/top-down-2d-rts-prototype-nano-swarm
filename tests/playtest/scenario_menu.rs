@@ -14,7 +14,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::MatchOutcome,
     scenario_selection::{Scenario, ScenarioSelection},
     session_lifecycle::StartScenario,
-    ui::scenario_menu::{MenuAction, MenuRoot, ScenarioMenuPlugin},
+    ui::scenario_menu::{MenuAction, MenuRoot, ScenarioMenu, ScenarioMenuPlugin},
+    zones::StrongholdGesture,
 };
 
 struct SettingsDirectory(PathBuf);
@@ -358,5 +359,23 @@ fn ai_battle_selector_persists_for_next_launch_without_changing_current_match() 
     assert_eq!(
         ScenarioSelection::load(directory.path()).current,
         Scenario::AiBattle
+    );
+}
+
+#[test]
+fn escape_while_targeting_leaves_the_scenario_menu_closed_and_time_running() {
+    let mut app = menu_app(ScenarioSelection::default());
+    app.init_resource::<StrongholdGesture>();
+    app.world_mut()
+        .resource_mut::<StrongholdGesture>()
+        .targeting = Some(IVec2::new(1, 1));
+    let ticks = app.world().resource::<SimulatedTicks>().0;
+    press_escape(&mut app);
+    assert!(!visible(&mut app), "the Escape belongs to targeting");
+    assert!(!app.world().resource::<ScenarioMenu>().blocks_world_input);
+    app.update();
+    assert!(
+        app.world().resource::<SimulatedTicks>().0 > ticks,
+        "time was not paused"
     );
 }

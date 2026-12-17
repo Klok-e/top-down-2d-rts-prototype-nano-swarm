@@ -771,7 +771,7 @@ fn each_swarm_starts_with_its_home_facility_on_live_ground_and_no_power_station(
 fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input() {
     use common::{OPPONENT_LINK_CELL, PLAYER_LINK_CELL};
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Filament, HeldGround, Objectives},
+        nanobot::{Filament, HeldGround},
         scenario::{
             OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, OPPONENT_FLANK_CELL, PLAYER_CELL,
             PLAYER_DEPOSIT_CELL, PLAYER_FLANK_CELL,
@@ -848,13 +848,6 @@ fn each_swarm_starts_holding_three_cells_and_grows_into_its_flank_with_no_input(
             .get(SwarmId::PLAYER),
         [PLAYER_FLANK_CELL],
         "the home flank cell starts pending and grows"
-    );
-    assert!(
-        app.world()
-            .resource::<Objectives>()
-            .get(SwarmId::PLAYER)
-            .is_none(),
-        "with nothing contested there is no Objective"
     );
     for _ in 0..90 * 60 {
         app.update();

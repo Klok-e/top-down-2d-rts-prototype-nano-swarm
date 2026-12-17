@@ -49,6 +49,7 @@ fn apply_claim(app: &mut App, cell: IVec2, action: ClaimAction) {
         apply_player_claim(
             &mut app.world_mut().resource_mut::<ClaimGrid>(),
             &ground,
+            None,
             outcome,
             rules,
             cell,

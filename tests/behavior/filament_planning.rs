@@ -1,15 +1,14 @@
 //! Filament planning: Grow lays Filaments from the swarm's live Filaments
-//! into every uncontested candidate at once, and the Objective is the one
-//! contested candidate.
+//! into every candidate no other swarm holds at once.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     ai::get_world_from_zone,
     claim::ClaimGrid,
     nanobot::{
-        GrowingCells, HeldGround, HeldGroundPlugin, MaintenancePlugin, Objective, Objectives,
-        OwnerSwarm, PlannedKind, PlannedStructure, Structure, StructureKind, SwarmId,
-        configure_structure_lifecycle, growth_point, nav_cell_center, world_to_cell,
+        GrowingCells, HeldGround, HeldGroundPlugin, MaintenancePlugin, OwnerSwarm, PlannedKind,
+        PlannedStructure, Structure, StructureKind, SwarmId, configure_structure_lifecycle,
+        growth_point, nav_cell_center, world_to_cell,
     },
     navigation::CELL_WIDTH,
 };
@@ -83,10 +82,6 @@ fn stands_in(cell: IVec2) -> IVec2 {
     world_to_cell(nav_cell_center(cell))
 }
 
-fn objective(app: &App) -> Option<Objective> {
-    app.world().resource::<Objectives>().get(SwarmId::PLAYER)
-}
-
 fn growing(app: &App) -> Vec<IVec2> {
     app.world()
         .resource::<GrowingCells>()
@@ -109,10 +104,6 @@ fn player_holding_east(app: &mut App, claims: impl IntoIterator<Item = IVec2>) -
         filament(app, swarm, IVec2::new(x, 3));
     }
     swarm
-}
-
-fn hostile_defender_in(app: &mut App, cell: IVec2) -> Entity {
-    common::spawn_stationary_defender_at(app, get_world_from_zone(cell), OPPONENT)
 }
 
 /// A blocking structure on navigation cell `cell`.
@@ -144,11 +135,6 @@ fn growth_lays_one_path_from_live_filaments_to_the_claims_growth_point() {
     player(&mut app, [HOME, EAST]);
     settle(&mut app);
 
-    assert_eq!(
-        objective(&app),
-        None,
-        "an uncontested claim is no Objective"
-    );
     assert_eq!(growing(&app), [EAST]);
     let path = planned(&mut app);
     assert!(
@@ -279,7 +265,6 @@ fn every_uncontested_candidate_grows_in_the_same_review_and_is_held_without_wait
         "every candidate is planned for in the same review: {into:?}"
     );
     assert_eq!(growing(&app), [FAR_EAST, NORTH, corner]);
-    assert_eq!(objective(&app), None);
 
     build_planned(&mut app, swarm);
     settle(&mut app);
@@ -331,7 +316,7 @@ fn candidates_whose_paths_share_navigation_cells_plan_each_cell_once() {
 }
 
 #[test]
-fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
+fn a_claim_another_swarm_holds_is_not_grown_into_while_the_others_grow() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST, NORTH]);
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
@@ -339,10 +324,6 @@ fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
-    assert_eq!(
-        objective(&app).map(|objective| (objective.cell, objective.contested)),
-        Some((EAST, true))
-    );
     assert_eq!(growing(&app), [NORTH], "the held claim is not grown into");
     let into = planned_into(&mut app);
     assert!(
@@ -353,53 +334,6 @@ fn a_claim_another_swarm_holds_is_the_objective_while_the_others_grow() {
         into.contains(&NORTH),
         "the uncontested claim grows meanwhile"
     );
-}
-
-#[test]
-fn a_hostile_defender_makes_a_growing_cell_the_objective_only_when_there_is_none() {
-    let mut app = planning_app();
-    player(&mut app, [HOME, NORTH, EAST]);
-    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    settle(&mut app);
-    assert_eq!(objective(&app), None);
-
-    hostile_defender_in(&mut app, NORTH);
-    settle(&mut app);
-    assert_eq!(
-        objective(&app).map(|objective| (objective.cell, objective.contested)),
-        Some((NORTH, true)),
-        "a hostile Defender contests a growing cell, which becomes the Objective"
-    );
-    assert!(
-        planned_into(&mut app).contains(&NORTH),
-        "and it keeps growing"
-    );
-
-    hostile_defender_in(&mut app, EAST);
-    settle(&mut app);
-    assert_eq!(
-        objective(&app).map(|objective| objective.cell),
-        Some(NORTH),
-        "with an Objective, a later-claimed contested cell is not one"
-    );
-    assert!(growing(&app).contains(&EAST), "it goes on growing");
-}
-
-#[test]
-fn an_objective_that_turns_clear_stays_the_objective_and_grows() {
-    let mut app = planning_app();
-    player(&mut app, [HOME, EAST, NORTH]);
-    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    let intruder = hostile_defender_in(&mut app, NORTH);
-    settle(&mut app);
-    assert_eq!(objective(&app).map(|objective| objective.cell), Some(NORTH));
-
-    app.world_mut().despawn(intruder);
-    settle(&mut app);
-    let kept = objective(&app).expect("the Objective stays while it is clear");
-    assert_eq!((kept.cell, kept.contested), (NORTH, false));
-    assert!(growing(&app).contains(&NORTH));
-    assert!(planned_into(&mut app).contains(&NORTH));
 }
 
 #[test]
@@ -441,78 +375,6 @@ fn growing_cells_are_planned_oldest_claim_first() {
 }
 
 #[test]
-fn an_older_contested_claim_replaces_the_objective_only_before_a_wave_sets_out() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::Waves;
-
-    for committed in [false, true] {
-        let mut app = planning_app();
-        player(&mut app, [HOME, NORTH, EAST]);
-        common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-        hostile_defender_in(&mut app, EAST);
-        settle(&mut app);
-        assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
-        if committed {
-            for offset in [-30.0, 0.0, 30.0] {
-                let defender = common::spawn_stationary_defender_at(
-                    &mut app,
-                    common::cell_world_center(HOME) + Vec2::X * offset,
-                    SwarmId::PLAYER,
-                );
-                app.world_mut()
-                    .entity_mut(defender)
-                    .insert(top_down_2d_rts_prototype_nano_swarm::nanobot::MusterMember);
-            }
-            settle(&mut app);
-            assert!(
-                app.world()
-                    .resource::<Waves>()
-                    .out(SwarmId::PLAYER)
-                    .is_some()
-            );
-        }
-        hostile_defender_in(&mut app, NORTH);
-        settle(&mut app);
-        let expected = if committed { EAST } else { NORTH };
-        assert_eq!(
-            objective(&app).map(|objective| objective.cell),
-            Some(expected)
-        );
-    }
-}
-
-#[test]
-fn the_objective_is_the_earliest_claimed_contested_candidate() {
-    for (claims, expected) in [([HOME, EAST, NORTH], EAST), ([HOME, NORTH, EAST], NORTH)] {
-        let mut app = planning_app();
-        player(&mut app, claims);
-        common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-        hostile_defender_in(&mut app, EAST);
-        hostile_defender_in(&mut app, NORTH);
-        settle(&mut app);
-        assert_eq!(
-            objective(&app).map(|objective| objective.cell),
-            Some(expected),
-            "claimed in the order {claims:?}"
-        );
-    }
-}
-
-#[test]
-fn a_claim_made_again_after_a_release_is_the_newest() {
-    let mut app = planning_app();
-    player(&mut app, [HOME, NORTH, EAST]);
-    common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
-    app.world_mut()
-        .resource_mut::<ClaimGrid>()
-        .release(NORTH, SwarmId::PLAYER);
-    claim(&mut app, [NORTH]);
-    hostile_defender_in(&mut app, EAST);
-    hostile_defender_in(&mut app, NORTH);
-    settle(&mut app);
-    assert_eq!(objective(&app).map(|objective| objective.cell), Some(EAST));
-}
-
-#[test]
 fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
@@ -521,41 +383,22 @@ fn a_swarm_plans_no_filament_in_a_cell_another_swarm_holds() {
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(12, 3)));
     settle(&mut app);
 
-    assert_eq!(
-        objective(&app),
-        Some(Objective {
-            cell: EAST,
-            contested: true,
-            hostile_defenders: 0,
-            muster: HOME
-        }),
-        "the held claim is the Objective and is contested"
-    );
     assert!(
         planned(&mut app)
             .iter()
             .all(|cell| stands_in(*cell) != EAST),
-        "a contested Objective waits"
+        "a claim on a cell another swarm holds waits"
     );
 }
 
 #[test]
-fn a_hostile_defender_contests_the_objective_without_stopping_growth() {
+fn a_hostile_defender_in_a_claimed_cell_does_not_stop_growth() {
     let mut app = planning_app();
     player(&mut app, [HOME, EAST]);
     common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(2_000.0), &[]);
     common::spawn_stationary_defender_at(&mut app, get_world_from_zone(EAST), OPPONENT);
     settle(&mut app);
 
-    assert_eq!(
-        objective(&app),
-        Some(Objective {
-            cell: EAST,
-            contested: true,
-            hostile_defenders: 1,
-            muster: HOME
-        })
-    );
     assert!(
         planned(&mut app)
             .iter()
@@ -597,7 +440,6 @@ fn planned_filaments_are_cancelled_only_when_their_claim_is_erased() {
             .collect::<Vec<_>>(),
         "plans in claimed cells stay"
     );
-    assert_eq!(objective(&app), None);
 }
 
 /// Navigation cells of every planned Filament, with the swarm that owns it.

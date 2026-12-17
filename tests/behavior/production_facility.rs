@@ -613,8 +613,13 @@ fn a_defender_costs_ten_and_takes_three_seconds() {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.production.cost_per_bot = 5;
         tuning.production.ticks_per_bot = 120;
-        tuning.combat.defender_target_start = 1;
     }
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(
+            top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
+            1,
+        );
     app.update();
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));

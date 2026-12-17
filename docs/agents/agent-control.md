@@ -136,13 +136,17 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `claim`, `release` | `x`, `y`, `swarm` | Whether the named swarm's claim changed |
 | `observation.get` | `swarm` | The observation a trained model reads for a swarm left to an outside driver |
 | `army.target` | `swarm`, `count` | Sets the swarm's Defender Target to `count` and returns it; `unknown_swarm` when no such swarm is in the match |
+| `stronghold.set` | `swarm`, `cell` (`[x, y]`), `share` | Gives the Held Cell `share` percent (5, 10, 20 or 50) of the swarm's Defenders as a Stronghold; refused with `invalid_share`, `cell_not_held` or `shares_over_100` |
+| `stronghold.clear` | `swarm`, `cell` | Takes the cell's share away, which cancels its Attack; `not_a_stronghold` when it has none |
+| `attack.order` | `swarm`, `from`, `target` | Sends the called Defenders standing in the Stronghold `from` as a Wave to the cell `target`, which another swarm holds; refused with `not_a_stronghold`, `target_not_hostile`, `nobody_standing` or `attack_under_way` |
+| `attack.cancel` | `swarm`, `target` | Cancels the swarm's Attack at `target`, which sends its Wave back to the Stronghold; `no_attack` when none is out |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
 | `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
 | `screenshot.capture` | optional `name` | Absolute path, dimensions, and capture clocks |
 | `process.shutdown` | none | Requests a clean successful `AppExit` |
 
-Each swarm in a `state.get` result holds an `economy` object with its Income, Spending Capacity, Reserve Target and reserve stock, completed Source Stockpile count (`source_stockpiles`), and its Gather and Haul Quota figures. The Haul Quota's figures, `income` included, are null until its first 20-second window ends. Its `ground` object lists its Held Cells as `held_cells`, the cut-off ones among them as `cut_off_cells`, its claimed cells as `claimed_cells`, the claimed cells it does not hold as `pending_cells` and the cells it is growing into as `growing_cells`, each as `[x, y]` Claim Grid cells ordered by row, then column. `automatic_claims` counts the claims the swarm has made for itself since the match began. Its `objective` is null, as it is while the swarm only grows into clear cells, or holds the Objective's `cell` and whether it is `contested`, and `muster_cell` is null or the Muster Cell as `[x, y]`. Its `defenders` object counts the living Defenders posted on Border Cells or awaiting a post as `garrison`, those in the Muster as `muster`, the Muster Defenders gathered in the Muster Cell as `gathered`, and those out in a Wave, returning ones included, as `wave`; `wave_ready` is the gathered count that sets the next group of its Wave out while the Objective is contested, and zero otherwise. Its `waves` object counts the Waves the swarm has sent out as `set_out`, and those broken and completed as `broken` and `completed`.
+Each swarm in a `state.get` result holds an `economy` object with its Income, Spending Capacity, Reserve Target and reserve stock, completed Source Stockpile count (`source_stockpiles`), and its Gather and Haul Quota figures. The Haul Quota's figures, `income` included, are null until its first 20-second window ends. Its `ground` object lists its Held Cells as `held_cells`, the cut-off ones among them as `cut_off_cells`, its claimed cells as `claimed_cells`, the claimed cells it does not hold as `pending_cells` and the cells it is growing into as `growing_cells`, each as `[x, y]` Claim Grid cells ordered by row, then column. `automatic_claims` counts the claims the swarm has made for itself since the match began. Its `strongholds` lists each Stronghold as `cell`, `share` (percent), `called` (the Defenders it has called, those out in its Wave included) and `standing` (called Defenders standing in its cell, not in a Rout), and its `attacks` each Attack as `from` (the Stronghold), `target`, `alive` (living members of the Wave) and `set_out` (members that have set out, those that joined later included). Its `defenders` object counts the living Defenders posted on Border Cells or awaiting a post as `garrison`, those called by a Stronghold and not out as `stronghold`, and those out in a Wave, returning ones included, as `wave`. Its `attack_counts` object counts the Attacks the swarm has `ordered`, `cancelled`, `won` (the target held) and `lost` (all members dead).
 
 The Source Stockpile count includes damaged and suspended completed mineral Sources, but not plans or unmarked Stockpiles.
 
@@ -194,7 +198,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 6.
+`session.hello` reports protocol version 8.
 
 `state.get` returns:
 
@@ -221,15 +225,16 @@ These are observed component facts, which may coexist, rather than a guessed exc
 
 `--outside-opponent` leaves the Opponent Swarm of every Standard match the process starts, from the command line or the menu, to a driver outside the game. Its Strategic Controller then makes no edits: at each decision, every 30 fixed ticks, it only encodes the swarm's observation. Other scenarios are unaffected. `training/opponent_driver.py` is such a driver; it plays a scripted plan of the [plan table](../verification/plan-table.md).
 
-- `claim` and `release` with `swarm` naming the Opponent Swarm claim or release that swarm's own cell under the Strategic Controller's write rules: claiming needs ground the swarm can reach (`unreachable_claim_cell` otherwise), releasing removes only that swarm's claim, and other swarms' claims are never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
-- `army.target` sets any swarm's Defender Target, as the player's keys set the player's. The game sets no target for a swarm left to an outside driver: the driver sets it at each decision, as `training/opponent_driver.py` does with the plan's rule of four Defenders for each cell the swarm claims and holds. Like the edits above, it is refused while the menu is open and after the match.
+- `claim` and `release` with `swarm` naming the Opponent Swarm claim or release that swarm's own cell under the Strategic Controller's write rules: claiming needs ground the swarm can reach (`unreachable_claim_cell` otherwise) that no other swarm holds (`cell_held_by_another` otherwise), releasing removes only that swarm's claim, and other swarms' claims are never touched. An edit the grid accepts shows in the swarm's next observation as its own recent edit. Without `--outside-opponent`, or for any other swarm, the edit returns `swarm_not_driven`. A `swarm` naming the player's swarm keeps the Player Equivalence rules below. Edits are refused like the player's while the menu is open or after the match.
+- `stronghold.set`, `stronghold.clear`, `attack.order` and `attack.cancel` are the player's Stronghold menu and Attack clicks, and the scripted plans' orders, through the same write functions. They take the player's swarm, or a swarm left to an outside driver (`swarm_not_driven` for another, `spectator_only` in a spectated match), and are refused while the menu is open and after the match. A refusal fails with its reason as the `code`. An order that is accepted takes effect at the next fixed tick.
+- `army.target` sets any swarm's Defender Target, as the player's keys set the player's. A swarm left to an outside driver is given the plans' rule (four Defenders for each cell it claims and holds) at each decision until its driver first sends `army.target`; from then on the game never writes that swarm's target again in that match, and a restart forgets it. `training/opponent_driver.py` sends the rule's value after each decision. A scripted or policy swarm's plan owns its target, so `army.target` on it is overwritten at the swarm's next decision. Like the edits above, it is refused while the menu is open and after the match.
 - `observation.get` returns the swarm's observation as of its latest decision: `tick`, the decision's tick in the current match; `session`, which changes when a new match starts; `planes` and `scalars`, the input names in storage order; `input`, the encoded bytes as lowercase hex; and `board`, which maps board index `i` to the Claim Grid cell `first_cell + step * (i % side, i / side)`. It returns `swarm_not_driven` for a swarm no outside driver plays and `observation_unavailable` before the swarm's first decision.
 
 ## Player Equivalence
 
 Claim edits from the agent control interface call the same semantic path as the mouse's left and right buttons:
 
-- A claim adds the player's own claim, including over an enemy claim.
+- A claim adds the player's own claim, including over an enemy claim, but not on a cell another swarm holds: that returns `cell_held_by_another` and creates no claim. Take such a cell with an Attack.
 - A release removes only the player's claim and preserves all enemy claims.
 - Claiming a cell separated from the player's home by permanent terrain returns
   `unreachable_claim_cell`; it does not create a claim.

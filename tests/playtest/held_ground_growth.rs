@@ -188,13 +188,14 @@ fn two_claims_beside_the_start_are_each_held_and_posted_on() {
 }
 
 #[test]
-fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_two_defenders() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{NanobotType, Waves};
+fn a_wave_takes_a_cell_the_opponent_holds_with_two_defenders() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{Attacks, NanobotType, Strongholds};
 
     let mut app = sandbox(3600);
     // The opponent's Root stands in FAR_EAST, its Filaments reach into EAST,
-    // and it claims both cells; its target of two keeps its two Defenders posted on them. A Muster
-    // of four, a tenth of the player's forty Defenders, meets odds of 2.
+    // and it claims both cells; its target of two keeps its two Defenders
+    // posted on them. A Stronghold of 20 percent calls eight of the player's
+    // forty Defenders.
     let opponent = common::spawn_opponent_swarm_with_nanobots(
         &mut app,
         common::cell_world_center(EAST),
@@ -236,15 +237,54 @@ fn a_wave_takes_a_claimed_cell_the_opponent_holds_with_two_defenders() {
         );
     }
 
-    claim(&mut app, EAST);
+    let home = IVec2::ZERO;
+    app.world_mut()
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(world.resource::<HeldGround>(), SwarmId::PLAYER, home, 20)
+                .expect("the player holds its home cell");
+        });
+    let standing = |app: &App| {
+        app.world()
+            .resource::<Strongholds>()
+            .get(SwarmId::PLAYER, home)
+            .map_or(0, |stronghold| stronghold.standing)
+    };
+    assert!(
+        run_until(&mut app, 60, |app| standing(app) >= 8),
+        "the Stronghold's Defenders stand in its cell: {}",
+        standing(&app)
+    );
+    app.world_mut()
+        .resource_scope(|world, mut attacks: Mut<Attacks>| {
+            attacks
+                .order(
+                    world.resource::<Strongholds>(),
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    home,
+                    EAST,
+                )
+                .expect("eight stand in the Stronghold and the opponent holds EAST");
+        });
     let taken = run_until(&mut app, 300, |app| held(app, EAST) == live(false));
-    let counts = app.world().resource::<Waves>().counts(SwarmId::PLAYER);
+    let counts = app.world().resource::<Attacks>().counts(SwarmId::PLAYER);
     assert!(
         taken,
-        "the player holds EAST: {:?}, Waves {counts:?}",
+        "the Wave clears the opponent from EAST, the swarm claims it and grows into it: {:?}, {counts:?}",
         held(&app, EAST)
     );
-    assert!(counts.set_out >= 1, "a Wave took it: {counts:?}");
+    assert_eq!(
+        (counts.ordered, counts.won, counts.lost, counts.cancelled),
+        (1, 1, 0, 0),
+        "the Attack ends once the swarm holds the target"
+    );
+    assert!(
+        app.world()
+            .resource::<Attacks>()
+            .get(SwarmId::PLAYER, home)
+            .is_none()
+    );
 }
 
 #[test]

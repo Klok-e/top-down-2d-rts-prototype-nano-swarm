@@ -53,10 +53,6 @@
         defender_target_start: 16,
         garrison_review_ticks: 300,
         front_share: 0.5,
-        muster_share_per_claim: 0.1,
-        wave_ready_fraction: 0.75,
-        wave_odds: 2.0,
-        objective_retry_ticks: 3600,
     ),
     held_ground: (
         held_attack_bonus: 0.5,
@@ -139,5 +135,6 @@
         effect_min_screen_px: 3.0,
         battle_marker_heat: 20.0,
         camera_shake_intensity: 1.0,
+        wheel_hold_seconds: 0.35,
     ),
 )

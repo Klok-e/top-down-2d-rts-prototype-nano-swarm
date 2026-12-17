@@ -17,7 +17,7 @@ use crate::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimAction, ClaimCell, ClaimGrid},
     nanobot::{HeldGround, MatchOutcome, SwarmId},
-    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     session::SessionRules,
     tuning::{ClaimLookTuning, Tuning},
 };
@@ -230,6 +230,8 @@ pub enum ClaimError {
     OutOfBounds,
     #[error("claim cell is outside the swarm-reachable map")]
     Unreachable,
+    #[error("claim cell is held by another swarm")]
+    HeldByAnother,
 }
 
 /// Apply one player-owned claim edit from mouse or agent input.
@@ -237,6 +239,7 @@ pub enum ClaimError {
 pub fn apply_player_claim(
     claim_grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
+    ground: Option<&HeldGround>,
     outcome: MatchOutcome,
     rules: SessionRules,
     cell: IVec2,
@@ -246,10 +249,11 @@ pub fn apply_player_claim(
     if outcome != MatchOutcome::InProgress {
         return Err(ClaimError::MatchFinished);
     }
-    apply_reachable_claim(claim_grid, reachability, owner, cell, action).map_err(
+    apply_claim(claim_grid, reachability, ground, owner, cell, action).map_err(
         |error| match error {
             ClaimWriteError::OutOfBounds => ClaimError::OutOfBounds,
             ClaimWriteError::Unreachable => ClaimError::Unreachable,
+            ClaimWriteError::HeldByAnother => ClaimError::HeldByAnother,
         },
     )
 }
@@ -524,6 +528,7 @@ mod tests {
             apply_player_claim(
                 grid,
                 &reachability,
+                None,
                 MatchOutcome::InProgress,
                 SessionRules::default(),
                 cell,
@@ -557,6 +562,7 @@ mod tests {
             apply_player_claim(
                 &mut grid,
                 &reachability,
+                None,
                 MatchOutcome::InProgress,
                 SessionRules::default(),
                 IVec2::new(1, 0),

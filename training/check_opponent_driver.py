@@ -16,7 +16,7 @@ import time
 
 import numpy as np
 
-from opponent_driver import edits_for, nano_swarm_control, served
+from opponent_driver import edits_for, nano_swarm_control, orders_for, served
 from plans import PLANS, decode
 from worker import ROOT, Match, Pool
 
@@ -119,6 +119,8 @@ def main():
     for name, plan in PLANS.items():
         game_edits = edits_for(plan(planes), raw, planes, board)
         assert game_edits == edits_for(plan(worker_planes), worker_raw, worker_planes, board), name
+        assert orders_for(plan(planes), raw, planes, board, OPPONENT) == orders_for(
+            plan(worker_planes), worker_raw, worker_planes, board, OPPONENT), name
     print(f"opponent driver check passed: {len(held)} Held Cells at tick {first['tick']} where agent control "
           f"reports them, and the same view and edits as the worker at tick {later['tick']} with "
           f"{len(ground_cells(later))} Held Cells")

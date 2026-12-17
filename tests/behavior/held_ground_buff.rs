@@ -91,7 +91,7 @@ fn hostile_worker(app: &mut App, position: Vec2) -> Entity {
 fn out_in_a_wave(app: &mut App, defender: Entity) {
     app.world_mut().entity_mut(defender).insert(
         top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember {
-            muster: IVec2::new(-5, -5),
+            stronghold: IVec2::new(-5, -5),
             returning_to: None,
         },
     );

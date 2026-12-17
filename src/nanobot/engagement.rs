@@ -1,10 +1,9 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health, HeldGround,
-    HeldGroundBuff, MusterMember, Nanobot, NanobotType, Objectives, SwarmId, SwarmMember,
-    WaveMember, Waves,
-    acts_on::{Actor, Hostile, acts_on, is_mustering},
+    Attacks, ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health,
+    HeldGround, HeldGroundBuff, Nanobot, NanobotType, SwarmId, SwarmMember, WaveMember,
+    acts_on::{Actor, Hostile, acts_on},
     combat::combat_hash,
     combat_key, defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
@@ -209,19 +208,11 @@ pub fn defender_engagement_system(
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
             Option<&CombatIdentity>,
-            (
-                Option<&WaveMember>,
-                Option<&DefenderResponse>,
-                Has<MusterMember>,
-            ),
+            (Option<&WaveMember>, Option<&DefenderResponse>),
         ),
         With<Nanobot>,
     >,
-    (ground, waves, objectives): (
-        Option<Res<HeldGround>>,
-        Option<Res<Waves>>,
-        Option<Res<Objectives>>,
-    ),
+    (ground, attacks): (Option<Res<HeldGround>>, Option<Res<Attacks>>),
     mut engagements: ResMut<DefenderEngagements>,
     tuning: Res<Tuning>,
     time: Res<Time<Fixed>>,
@@ -243,22 +234,20 @@ pub fn defender_engagement_system(
                 evacuating,
                 routing,
                 identity,
-                (wave, response, posted),
+                (wave, response),
             )| {
                 let position = transform.translation.truncate();
                 let cell = world_to_cell(position);
-                let mustering =
-                    is_mustering(objectives.as_deref(), member.0, posted, wave.is_some());
                 let (actor, hostile) = ground.as_deref().map_or((None, None), |ground| {
                     let actor = Actor {
                         swarm: member.0,
                         wave: wave.is_some(),
-                        objective: waves
-                            .as_deref()
-                            .and_then(|waves| waves.out(member.0))
-                            .map(|wave| wave.objective),
+                        target: wave.and_then(|wave| {
+                            attacks
+                                .as_deref()
+                                .and_then(|attacks| attacks.target_of(member.0, wave.stronghold))
+                        }),
                         answering: response.map(|response| response.target),
-                        mustering,
                     };
                     let hostile = Hostile {
                         entity,
@@ -266,7 +255,6 @@ pub fn defender_engagement_system(
                         holder: ground.holder(cell),
                         structure: false,
                         wave_defender: wave.is_some(),
-                        mustering,
                     };
                     (Some(actor), Some(hostile))
                 });

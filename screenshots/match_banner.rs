@@ -97,7 +97,7 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
                 DefenderAttackCooldown::new(0),
                 // Out in a Wave, it acts on the Worker on the player's ground.
                 WaveMember {
-                    muster: world_to_cell(position.truncate()),
+                    stronghold: world_to_cell(position.truncate()),
                     returning_to: None,
                 },
             ));

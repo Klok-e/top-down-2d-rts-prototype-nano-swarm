@@ -4,8 +4,8 @@ The game must leave that swarm to an outside driver, as `--outside-opponent` doe
 match's Opponent Swarm. Each time the swarm decides, the driver reads the observation a trained
 model would read, lets the plan choose its edits from it as in the plan table, and claims them for
 the swarm and sets its Defender Target with `army.target`: one decision every 30 simulated ticks, at most four
-edits each. It plays every match
-the game starts, and ends when the game closes.
+edits each. It gives the Stronghold and Attack orders of the plan's rules too (`stronghold.set`, `stronghold.clear`,
+`attack.order`, `attack.cancel`). It plays every match the game starts, and ends when the game closes.
 """
 
 import argparse
@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from plans import PLANS, SIDE, decode
+from plans import PLANS, SIDE, decode, with_exact_counts
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import nano_swarm_control  # noqa: E402
@@ -47,6 +47,14 @@ class Board:
         row, column = divmod(index, self.side)
         return (self.first_cell[0] + self.step * column, self.first_cell[1] + self.step * row)
 
+    def at(self, cell):
+        """The board `(row, column)` of a game cell `(x, y)`, or None off the board."""
+        (dx, dy) = (cell[0] - self.first_cell[0], cell[1] - self.first_cell[1])
+        if dx % self.step or dy % self.step:
+            return None
+        column, row = dx // self.step, dy // self.step
+        return (row, column) if 0 <= row < self.side and 0 <= column < self.side else None
+
 
 @dataclass(frozen=True)
 class Edit:
@@ -61,6 +69,30 @@ def edits_for(plan, raw, planes, board):
         Edit("release" if view.claimed[divmod(index, SIDE)] else "claim", board.cell(index))
         for index in plan.edits(view)
     ]
+
+
+def orders_for(plan, raw, planes, board, swarm, ground=None):
+    """The Stronghold and Attack requests `plan` makes for one observation, as `(method, params)` pairs.
+
+    `ground` is the swarm's `ground` of a `state.get` result: the plan reads its counts from it, exactly, where the
+    observation's planes stop at 64.
+    """
+    cell = lambda at: list(board.cell(at[0] * SIDE + at[1]))
+    out = []
+    view = decode(raw, planes)
+    if ground is not None:
+        view = with_exact_counts(view, ground, board.at)
+    for order in plan.orders(view):
+        method, *cells = order
+        if method == "stronghold.set":
+            out.append((method, {"swarm": swarm, "cell": cell(cells[0]), "share": cells[1]}))
+        elif method == "stronghold.clear":
+            out.append((method, {"swarm": swarm, "cell": cell(cells[0])}))
+        elif method == "attack.order":
+            out.append((method, {"swarm": swarm, "from": cell(cells[0]), "target": cell(cells[1])}))
+        else:
+            out.append((method, {"swarm": swarm, "target": cell(cells[0])}))
+    return out
 
 
 def target_for(plan, raw, planes):
@@ -95,6 +127,13 @@ class Driver:
             # The game closed this connection, perhaps as it exited; the next request tells.
             raise GameBusy(str(error)) from error
 
+    def ground(self):
+        """The swarm's Strongholds, Attacks and Defenders as the game counts them, or None if it does not say."""
+        response = self.request("state.get", {"cell_limit": 1})
+        if not response["ok"]:
+            return None
+        return next((swarm["ground"] for swarm in response["result"]["swarms"] if swarm["id"] == self.swarm), None)
+
     def wait(self, ticks):
         self.request("frame.wait", {"fixed_ticks": ticks})
 
@@ -120,6 +159,10 @@ class Driver:
             response = self.request(edit.action, params)
             if not response["ok"]:
                 self.log(f"tick {self.tick}: {edit} refused: {response['error']['code']}")
+        for method, params in orders_for(self.plan, raw, planes, board, self.swarm, self.ground()):
+            response = self.request(method, params)
+            if not response["ok"]:
+                self.log(f"tick {self.tick}: {method} {params} refused: {response['error']['code']}")
         count = target_for(self.plan, raw, planes)
         response = self.request("army.target", {"swarm": self.swarm, "count": count})
         if not response["ok"]:

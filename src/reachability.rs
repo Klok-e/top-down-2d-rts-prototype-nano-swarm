@@ -13,7 +13,7 @@ use bevy::{
 use crate::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimAction, ClaimGrid},
-    nanobot::{SwarmId, world_to_cell},
+    nanobot::{HeldGround, SwarmId, world_to_cell},
     navigation::{Navigation, Obstacle},
 };
 
@@ -24,6 +24,8 @@ pub enum ClaimWriteError {
     OutOfBounds,
     #[error("claim cell is outside the swarm-reachable map")]
     Unreachable,
+    #[error("claim cell is held by another swarm")]
+    HeldByAnother,
 }
 
 /// A scenario cannot establish a claim boundary for this swarm.
@@ -215,12 +217,31 @@ pub fn apply_reachable_claim(
     cell: IVec2,
     action: ClaimAction,
 ) -> Result<bool, ClaimWriteError> {
+    apply_claim(grid, reachability, None, owner, cell, action)
+}
+
+/// [`apply_reachable_claim`] under the rule of play: a claim on a cell another
+/// swarm holds in `ground` is refused. The paint, agent control and the
+/// Strategic Controller write claims through it.
+pub fn apply_claim(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    ground: Option<&HeldGround>,
+    owner: SwarmId,
+    cell: IVec2,
+    action: ClaimAction,
+) -> Result<bool, ClaimWriteError> {
     let before = grid
         .cell(cell)
         .cloned()
         .ok_or(ClaimWriteError::OutOfBounds)?;
     if action == ClaimAction::Claim && !reachability.contains(owner, cell, grid) {
         return Err(ClaimWriteError::Unreachable);
+    }
+    if action == ClaimAction::Claim
+        && ground.is_some_and(|ground| ground.holder(cell).is_some_and(|holder| holder != owner))
+    {
+        return Err(ClaimWriteError::HeldByAnother);
     }
     match action {
         ClaimAction::Claim => grid.claim(cell, owner),

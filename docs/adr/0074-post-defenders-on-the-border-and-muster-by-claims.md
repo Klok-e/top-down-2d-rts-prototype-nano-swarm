@@ -1,5 +1,5 @@
 ---
-status: superseded in part by ADR-0077
+status: superseded in part by ADR-0077 and ADR-0078
 ---
 
 # Post Defenders on the border and muster by claims
