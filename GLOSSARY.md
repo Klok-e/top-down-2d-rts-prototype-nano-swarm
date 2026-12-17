@@ -25,7 +25,7 @@ An individual autonomous agent within the swarm. It may choose tasks its swarm's
 _Avoid_: Unit, soldier, worker
 
 **Threat**:
-A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. A claim alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave. A hostile Defender can attract multiple responders. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in an Attack's target cell are Threats to its Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat.
+A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. A claim alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave or a Skirmish Party. A hostile Defender can attract multiple responders: a Skirmish Party in a Held Cell is a Threat of that kind. Other Threats attract one. Danger and proximity determine pursuit priority. The hostiles in an Attack's target cell are Threats to its Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat. The hostiles in the cell a Skirmish Party is out in are Threats to that party likewise, and a party member answers no other Threat.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only
 
 **Pursuit Halo**:
@@ -109,7 +109,7 @@ A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A ce
 _Avoid_: Owned cell, Swarm Tile
 
 **Garrison**:
-The Defenders posted to one Border Cell. Every Defender that no Stronghold has called and that is not out in a Wave holds a post, and the Defenders alive are divided among the Border Cells, however many the swarm has. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
+The Defenders posted to one Border Cell. Every Defender that no Stronghold has called and that is not out in a Wave holds a post, and the Defenders alive are divided among the Border Cells, however many the swarm has. `front_share` of the posted Defenders is divided evenly among the Front Cells and the rest evenly among the other Border Cells; with no Front Cell, all of them are divided among the Border Cells. A posted Defender roams inside its cell, keeps its post through Threat responses and Routs, and returns to it afterwards; a member of a Skirmish Party still counts as posted on its Front Cell when the Defenders are divided. Posts change only at a review, every `garrison_review_ticks`, which moves the fewest Defenders that restores these rules. A player cannot select, address or move a Garrison.
 _Avoid_: Squad, guard post, defend group
 
 **Defender Target**:
@@ -121,7 +121,7 @@ A Held Cell with an edge-neighbour in its holder's Swarm-Reachable Map that the 
 _Avoid_: Frontier cell, edge cell, perimeter
 
 **Front Cell**:
-A Border Cell with an edge-neighbour that a hostile swarm holds.
+A Border Cell with an edge-neighbour that a hostile swarm holds. Each Front Cell on its swarm's live ground keeps a Skirmish Party out.
 _Avoid_: Front line, contact cell, contested border
 
 **Stronghold**:
@@ -135,6 +135,14 @@ _Avoid_: Objective, push, retreat order
 **Wave**:
 The Defenders an Attack has sent out. A Wave walks to the target and acts on every hostile Nanobot, and on a hostile structure in the target cell. A member stays out in the Wave, for every rule, until it has arrived back at its Stronghold, or at live ground if the Stronghold is gone. A Wave that loses most of its members fights on.
 _Avoid_: Attack group, assault, Muster
+
+**Skirmish Party**:
+The Defenders a Front Cell keeps out in the hostile cell beside it: `skirmish_share` (0.1, a key of `config/balance.ron` and the live tuning panel) of the Defenders belonging to the cell, posted or called by a Stronghold there, rounded up, always leaving one in the cell; a Wave that has set out is not counted. Each review tops the party up from the cell, so the dead are replaced. The party goes into the edge-neighbour of the Front Cell that another swarm holds with the fewest hostile Defenders, ties by the lowest row and then the lowest column, and keeps that cell until it is no longer hostile-held or the Front Cell is lost. Its members act on every hostile Nanobot and structure in that cell at the ordinary rate of fire, move, engage and Rout as any Defender, answer the Threats in that cell and no other, and are a Threat to the swarm that holds it. It is not an Attack: no button and no entry among Attacks. When no swarm holds the cell any more, the swarm claims it, unless the cell is refused to its Automatic Claims, and the party stays until the swarm holds it; then it goes back. Releasing the claim sends it home. Every swarm skirmishes by this rule.
+_Avoid_: Raid, patrol, picket, Wave
+
+**Skirmish**:
+The fight along a border that Skirmish Parties keep up between two swarms whose ground touches, apart from any Attack.
+_Avoid_: Border war, harassment
 
 **Growing Cell**:
 A candidate that no other swarm holds: the swarm grows into every one at once, contested by a hostile Defender or not, the earliest claim first, each path ending on the cell's growth point.
@@ -226,7 +234,7 @@ Shared space between Nanobots of the same swarm during ordinary travel or depart
 A soft route cost based on paths other Nanobots in the same swarm are currently following. A busy route remains usable.
 
 **Defender**:
-A nanobot that protects its swarm by pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It acts on a hostile, that is fires at it, engages it and counts it toward a Rout, only when the hostile stands in one of its swarm's Held Cells, is the Threat it is answering, or is a Defender out in a Wave; a Defender out in a Wave acts on every hostile Nanobot, and on a hostile structure only in its Wave's target cell. It ignores every other hostile, so two Garrisons do not fight across a border and Workers are safe beside one. It holds a fighting distance from nearby hostile Defenders it acts on and otherwise, when free, roams in its Garrison's cell, stands in its Stronghold's cell or walks with its Wave. It has the Held Ground buff while it stands on its swarm's live ground.
+A nanobot that protects its swarm by pursuing Threats in its swarm's Held Cells and their Pursuit Halo. It acts on a hostile, that is fires at it, engages it and counts it toward a Rout, only when the hostile stands in one of its swarm's Held Cells, is the Threat it is answering, or is a Defender out in a Wave or a Skirmish Party; a Defender out in a Wave acts on every hostile Nanobot, and on a hostile structure only in its Wave's target cell, and one out in a Skirmish Party acts on every hostile, Nanobot or structure, in its party's cell. It ignores every other hostile, so Workers are safe beside a Garrison and two Garrisons fight only where a Skirmish Party or a Wave has crossed their border. It holds a fighting distance from nearby hostile Defenders it acts on and otherwise, when free, roams in its Garrison's cell, stands in its Stronghold's cell or walks with its Wave. It has the Held Ground buff while it stands on its swarm's live ground.
 _Avoid_: Fighter, soldier, combat unit
 
 **Rout**:
