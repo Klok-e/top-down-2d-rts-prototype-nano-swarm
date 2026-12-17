@@ -28,4 +28,17 @@ status: accepted
 
 ## Measured
 
-To be filled in by the match of this ADR's final checks.
+One headless Standard match to 14.6 simulated minutes (877 s; 337 s of wall-clock, which is where the run was stopped, a little past the 5 minutes allowed), with `--outside-opponent`. Swarm 0 is the scenario's player, whom nobody played: it kept the starting Defender Target of 16 and expanded by Automatic Claims alone. Swarm 1 is the Opponent Swarm, played by the Cutter plan through `training/opponent_driver.py`, which gives its Stronghold and Attack orders by the rule above. Each row is the sample at that time: Held Cells, living Defenders, Strongholds, the called Defenders standing in them, Defenders out in Waves, and the Attacks the swarm has ordered, cancelled, won (the target held) and lost (all members dead) since the match began.
+
+| Minute | Swarm | Held Cells | Defenders | Strongholds | Standing in them | In Waves | Ordered | Cancelled | Won | Lost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 | 0 | 33 | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 5 | 1 | 20 | 76 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 10 | 0 | 50 | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 10 | 1 | 38 | 144 | 1 | 36 | 0 | 0 | 0 | 0 | 0 |
+| 14.6 | 0 | 67 | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 14.6 | 1 | 67 | 138 | 1 | 44 | 0 | 4 | 4 | 0 | 0 |
+
+- **The swarms met at minute 10.5.** The first Defender died at 635 s. The Cutter had made its Stronghold at 590 s, at the held cell nearest the first enemy cell it wanted, and ordered its first Attack at 607 s, when 51 called Defenders stood there. The share was the largest, 50 percent, as the Cutter wanted many enemy cells; the samples do not report shares, but the largest Wave, 75, was half of its 150 Defenders.
+- **Each Attack was cancelled by its plan.** The Cutter ordered four Attacks, with Waves of at most 51, 64, 75 and 45 Defenders, and cancelled each when fewer than half of its Wave was alive: after 58, 61, 40 and 30 seconds. No Attack was won or lost, and no cell changed hands. The Cutter lost 121 Defenders in them, the unplayed swarm 70, whose 16 Defenders were made again as they died.
+- **Acceptance scenarios** on the final code: the steady Threat response frame took 14.07 ms of 16.7 (13.66 ms on the default rock map), regional allocation 1.03 and 0.87 ms of 2, local separation 0.59 and 0.61 ms of 3, and the unengaged staging retarget of 5,000 Nanobots 8.66 ms with allocation at 1.49 ms.
