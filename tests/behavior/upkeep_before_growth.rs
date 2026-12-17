@@ -7,10 +7,11 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
-        Cargo, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin, MaintenanceAssignment,
-        MaintenancePlugin, MaintenanceProgress, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
-        ProductionPlugin, Structure, SwarmId, configure_structure_lifecycle,
+        Cargo, DefenderTargets, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin,
+        MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, PlannedKind,
+        PlannedStructure, PlannedStructureClaim, PlannedStructurePlugin, PopulationDemand,
+        PopulationDemandPlugin, ProductionFacility, ProductionPlugin, Structure, SwarmId,
+        configure_structure_lifecycle,
     },
     tuning::Tuning,
 };
@@ -236,6 +237,83 @@ enum Job {
 
 /// A Filament plan beside the Workers, nearer to them than any other work.
 const BESIDE: Vec2 = Vec2::new(-200.0, -150.0);
+
+#[test]
+fn idle_swarm_does_not_expand_full_source_storage() {
+    let mut fixture = Fixture::new().with_deposit(false);
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 0;
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 1_000);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(2, BESIDE);
+    for i in 0..10 {
+        common::spawn_hauler_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(-300.0, i as f32 * 40.0),
+        );
+    }
+
+    for _ in 0..1 {
+        fixture.app.update();
+    }
+
+    let demand = fixture.app.world().resource::<PopulationDemand>();
+    assert_eq!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Defender
+        ),
+        0
+    );
+    assert!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Worker
+        ) <= 2
+    );
+    assert!(
+        demand.desired_for(
+            SwarmId::PLAYER,
+            top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Hauler
+        ) <= 10
+    );
+    for _ in 0..599 {
+        fixture.app.update();
+    }
+    let world = fixture.app.world_mut();
+    let stockpiles = world
+        .query::<&top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>()
+        .iter(world)
+        .map(|stockpile| stockpile.amount)
+        .collect::<Vec<_>>();
+    let stock: u32 = stockpiles.iter().sum();
+    let plans = world
+        .query::<&PlannedStructure>()
+        .iter(world)
+        .filter(|plan| plan.kind == PlannedKind::SourceStockpile)
+        .count();
+    assert_eq!(
+        stockpiles.len() + plans,
+        1,
+        "idle swarm should not add a Source"
+    );
+    assert!(stock <= 1_000, "idle stock should level off: {stock}");
+}
 
 #[test]
 fn free_workers_gather_below_the_gather_quota_while_a_filament_plan_waits() {
