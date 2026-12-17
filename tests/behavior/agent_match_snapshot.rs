@@ -637,9 +637,29 @@ fn state_reports_source_counts_without_the_execution_limit() {
     let mut app = common::sim_app_with_population_demand();
     let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let opponent = app.world_mut().spawn((Swarm::default(), SwarmId(7))).id();
-    for _ in 0..260 {
-        common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+    for i in 0..260 {
+        let source = common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+        if i == 0 {
+            app.world_mut().entity_mut(source).insert(Structure {
+                kind: StructureKind::Basic,
+                health: 1,
+                ticks_since_maintained: 0,
+                suspended: true,
+                withering: false,
+            });
+        }
     }
+    let unmarked = common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 60);
+    app.world_mut()
+        .entity_mut(unmarked)
+        .insert(OwnerSwarm(player));
+    let planned = common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+    app.world_mut()
+        .entity_mut(planned)
+        .insert(PlannedStructure::new(
+            PlannedKind::SourceStockpile,
+            IVec2::ZERO,
+        ));
     common::spawn_owned_source(&mut app, opponent, Vec2::ZERO, 0, 60);
     let sink = common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 60);
     app.world_mut().entity_mut(sink).insert(OwnerSwarm(player));

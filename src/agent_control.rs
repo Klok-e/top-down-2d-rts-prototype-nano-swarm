@@ -33,9 +33,9 @@ use crate::{
     nanobot::{
         DefenderRoles, DefenderRout, DefenderStanding, DefenderTargets, GatherQuotas, GrowingCells,
         HaulQuotas, Health, HeldGround, MatchOutcome, MusterMember, Nanobot, NanobotType,
-        Objectives, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, Structure,
-        Swarm, SwarmEliminationState, SwarmId, SwarmMember, WaveMember, Waves, claimed_cells,
-        pending_cells, reported_wave_ready,
+        Objectives, OpponentSwarm, OwnerSwarm, PlannedStructure, PopulationDemand,
+        ProductionFacility, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember,
+        WaveMember, Waves, claimed_cells, pending_cells, reported_wave_ready,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_reachable_claim},
@@ -1212,10 +1212,14 @@ fn collect_agent_state(
             .collect::<Vec<_>>()
     };
     let sources = {
-        let mut query = world.query::<(&Stockpile, &OwnerSwarm, Option<&StockpileRole>)>();
+        let mut query = world
+            .query_filtered::<(&Stockpile, &OwnerSwarm, &StockpileRole), Without<PlannedStructure>>(
+            );
         query
             .iter(world)
-            .filter(|(_, _, role)| !matches!(role, Some(StockpileRole::Sink)))
+            .filter(|(stockpile, _, role)| {
+                stockpile.kind == ResourceKind::Minerals && **role == StockpileRole::Source
+            })
             .map(|(_, owner, _)| owner.0)
             .collect::<Vec<_>>()
     };
