@@ -165,6 +165,8 @@ mod rock_terrain;
 #[path = "behavior/deposit_presentation.rs"]
 mod deposit_presentation;
 
+#[path = "behavior/same_match.rs"]
+mod same_match;
 #[path = "behavior/scenario_selection.rs"]
 mod scenario_selection;
 

@@ -1,0 +1,682 @@
+#![allow(dead_code)]
+
+//! Plays one match twice in modes that must not matter and finds where the two
+//! results first differ.
+//!
+//! A match is a function of its scenario, seed, tuning and orders. This harness
+//! feeds the same orders at the same fixed ticks to apps that differ in what
+//! should not matter, compares the simulation checksum (`sim_checksum`) at marks
+//! every few ticks, and reports the first tick and category at which two runs
+//! differ.
+//!
+//! The things a mode can vary:
+//!
+//! - **Pacing**: how fixed ticks fall into frames, from one tick a frame to
+//!   frames of fractions of a tick and several ticks.
+//! - **Churn**: cosmetic entities spawned and despawned between frames, and
+//!   cosmetic components added to and removed from simulation entities, as
+//!   presentation does.
+//! - **Rendering**: a simulation-only app, or the full app with offscreen
+//!   presentation (needs a GPU), with frames drawn on some updates, and with
+//!   screenshot requests.
+//!
+//! Orders apply only between frames, at the tick they name: the harness ends a
+//! frame exactly at that tick. Marks are checked at fixed ticks the same way.
+
+use std::time::Duration;
+
+use bevy::{prelude::*, time::TimeUpdateStrategy};
+use top_down_2d_rts_prototype_nano_swarm::{
+    Presentation, build_app_with_presentation,
+    claim::{ClaimAction, ClaimGrid},
+    nanobot::{Attacks, DefenderTargets, HeldGround, Nanobot, Strongholds, Structure, SwarmId},
+    reachability::{SwarmReachabilityMap, apply_claim},
+    scenario_selection::{Scenario, ScenarioSelection},
+    session::SimulationSeed,
+    sim_checksum::{CategoryChecksum, SimChecksum, sim_checksum},
+};
+
+/// An order of the player's swarm, given between two fixed ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Claim(IVec2),
+    Release(IVec2),
+    DefenderTarget(u32),
+    Stronghold { cell: IVec2, share: u32 },
+    ClearStronghold(IVec2),
+    Attack { from: IVec2, target: IVec2 },
+    CancelAttack(IVec2),
+}
+
+/// Applies `order` as the player's controls do. A refusal changes nothing.
+pub fn apply_order(world: &mut World, order: Order) {
+    let player = SwarmId::PLAYER;
+    match order {
+        Order::Claim(cell) | Order::Release(cell) => {
+            let action = if matches!(order, Order::Claim(_)) {
+                ClaimAction::Claim
+            } else {
+                ClaimAction::Release
+            };
+            world.resource_scope(|world, mut grid: Mut<ClaimGrid>| {
+                let reachability = world.resource::<SwarmReachabilityMap>();
+                let ground = world.get_resource::<HeldGround>();
+                let _ = apply_claim(&mut grid, reachability, ground, player, cell, action);
+            });
+        }
+        Order::DefenderTarget(count) => {
+            world
+                .resource_mut::<DefenderTargets>()
+                .set_by_driver(player, count);
+        }
+        Order::Stronghold { cell, share } => {
+            world.resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+                let ground = world.resource::<HeldGround>();
+                let _ = strongholds.set(ground, player, cell, share);
+            });
+        }
+        Order::ClearStronghold(cell) => {
+            let _ = world.resource_mut::<Strongholds>().clear(player, cell);
+        }
+        Order::Attack { from, target } => {
+            world.resource_scope(|world, mut attacks: Mut<Attacks>| {
+                let strongholds = world.resource::<Strongholds>();
+                let ground = world.resource::<HeldGround>();
+                let _ = attacks.order(strongholds, ground, player, from, target);
+            });
+        }
+        Order::CancelAttack(target) => {
+            let _ = world.resource_mut::<Attacks>().cancel(player, target);
+        }
+    }
+}
+
+/// How the fixed ticks fall into frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pacing {
+    /// Every frame advances this many fixed ticks (1 to 4).
+    Ticks(u32),
+    /// Frames of a changing length from a fifth of a tick to nearly four,
+    /// from this seed.
+    Irregular(u64),
+}
+
+/// What presentation does to the world around the simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Churn {
+    None,
+    /// Cosmetic entities spawned and despawned between frames, from this seed.
+    Entities(u64),
+    /// Cosmetic entities, and a cosmetic component added to and removed from
+    /// Nanobots and structures.
+    EntitiesAndMarks(u64),
+}
+
+/// Whether the match is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Render {
+    /// The simulation alone.
+    Off,
+    /// The full game app with offscreen presentation (needs a GPU), drawing one
+    /// frame in this many, and asking for a screenshot every `screenshot_every`
+    /// frames when that is not zero.
+    Offscreen {
+        draw_every: u32,
+        screenshot_every: u32,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Mode {
+    pub name: String,
+    pub pacing: Pacing,
+    pub churn: Churn,
+    pub render: Render,
+}
+
+impl Mode {
+    pub fn new(name: &str, pacing: Pacing, churn: Churn, render: Render) -> Self {
+        Self {
+            name: name.to_string(),
+            pacing,
+            churn,
+            render,
+        }
+    }
+
+    /// One fixed tick a frame, no churn, simulation only: the reference.
+    pub fn reference() -> Self {
+        Self::new("reference", Pacing::Ticks(1), Churn::None, Render::Off)
+    }
+}
+
+/// What a match is made of besides its mode: seed, a scene to add at tick 0 and the orders.
+#[derive(Clone)]
+pub struct MatchSpec {
+    pub seed: u64,
+    pub setup: Option<fn(&mut World)>,
+    pub orders: Vec<(u64, Order)>,
+}
+
+#[derive(Component)]
+struct CosmeticEntity;
+
+#[derive(Component)]
+struct CosmeticMark;
+
+/// The match, played in one mode.
+pub struct Run {
+    pub mode: Mode,
+    app: App,
+    orders: Vec<(u64, Order)>,
+    next_order: usize,
+    frame: u64,
+    random: u64,
+    cosmetic: Vec<Entity>,
+    stepping: Duration,
+}
+
+impl Run {
+    /// A Standard match of `spec` played in `mode`.
+    pub fn new(mode: Mode, spec: &MatchSpec) -> Self {
+        let presentation = match mode.render {
+            Render::Off => Presentation::SimulationOnly,
+            Render::Offscreen { .. } => Presentation::Offscreen {
+                width: 320,
+                height: 180,
+            },
+        };
+        let mut app = build_app_with_presentation(presentation);
+        let mut selection = ScenarioSelection::default();
+        selection.current = Scenario::Standard;
+        app.insert_resource(selection)
+            .insert_resource(SimulationSeed(spec.seed))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        while app.plugins_state() == bevy::app::PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        // The first update starts the clock and the session.
+        app.update();
+        if let Some(setup) = spec.setup {
+            setup(app.world_mut());
+        }
+        let mut orders = spec.orders.clone();
+        orders.sort_by_key(|(tick, _)| *tick);
+        let random = match mode.pacing {
+            Pacing::Irregular(seed) => seed,
+            Pacing::Ticks(_) => 0,
+        } ^ match mode.churn {
+            Churn::Entities(seed) | Churn::EntitiesAndMarks(seed) => seed,
+            Churn::None => 0,
+        };
+        Self {
+            mode,
+            app,
+            orders,
+            next_order: 0,
+            frame: 0,
+            random: random ^ 0x9E37_79B9_7F4A_7C15,
+            cosmetic: Vec::new(),
+            stepping: Duration::ZERO,
+        }
+    }
+
+    pub fn app(&mut self) -> &mut App {
+        &mut self.app
+    }
+
+    /// Completed fixed ticks of the match's clock.
+    pub fn ticks(&self) -> u64 {
+        let time = self.app.world().resource::<Time<Fixed>>();
+        (time.elapsed().as_nanos() / time.timestep().as_nanos()) as u64
+    }
+
+    fn next_random(&mut self) -> u64 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        self.random
+    }
+
+    /// Plays until `tick` fixed ticks have completed, giving each order at its tick.
+    pub fn advance_to(&mut self, tick: u64) {
+        while self.ticks() < tick {
+            let now = self.ticks();
+            while self
+                .orders
+                .get(self.next_order)
+                .is_some_and(|(due, _)| *due <= now)
+            {
+                let (_, order) = self.orders[self.next_order];
+                self.next_order += 1;
+                apply_order(self.app.world_mut(), order);
+            }
+            let stop = self
+                .orders
+                .get(self.next_order)
+                .map_or(tick, |(due, _)| (*due).min(tick));
+            self.step(stop);
+        }
+    }
+
+    /// One frame that ends no later than tick `stop`.
+    fn step(&mut self, stop: u64) {
+        let (timestep, overstep) = {
+            let time = self.app.world().resource::<Time<Fixed>>();
+            (time.timestep(), time.overstep())
+        };
+        let remaining = timestep * (stop - self.ticks()) as u32 - overstep;
+        let wanted = match self.mode.pacing {
+            Pacing::Ticks(count) => timestep * count,
+            Pacing::Irregular(_) => {
+                let fifths = 1 + self.next_random() % 19;
+                timestep.mul_f64(fifths as f64 / 5.0)
+            }
+        };
+        let frame_length = wanted.min(remaining).max(Duration::from_nanos(1));
+        self.frame += 1;
+        self.churn();
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(frame_length));
+        if let Render::Offscreen {
+            draw_every,
+            screenshot_every,
+        } = self.mode.render
+        {
+            if draw_every != 0 && self.frame % u64::from(draw_every) == 0 {
+                self.app
+                    .world_mut()
+                    .resource_mut::<top_down_2d_rts_prototype_nano_swarm::offscreen_frames::OffscreenFrames>()
+                    .request();
+            }
+            if screenshot_every != 0 && self.frame % u64::from(screenshot_every) == 0 {
+                self.request_screenshot();
+            }
+        }
+        let started = std::time::Instant::now();
+        self.app.update();
+        self.stepping += started.elapsed();
+    }
+
+    /// Wall-clock milliseconds the app's updates took for each fixed tick so far,
+    /// the checksum and the churn left out.
+    pub fn milliseconds_per_tick(&self) -> f64 {
+        self.stepping.as_secs_f64() * 1000.0 / self.ticks().max(1) as f64
+    }
+
+    fn request_screenshot(&mut self) {
+        use bevy::camera::RenderTarget;
+        use bevy::render::view::screenshot::Screenshot;
+        let world = self.app.world_mut();
+        let target = world
+            .query_filtered::<&RenderTarget, With<top_down_2d_rts_prototype_nano_swarm::MainCamera>>()
+            .iter(world)
+            .next()
+            .cloned();
+        if let Some(RenderTarget::Image(image)) = target {
+            world.spawn(Screenshot::image(image.handle));
+        }
+    }
+
+    fn churn(&mut self) {
+        let (entities, marks) = match self.mode.churn {
+            Churn::None => return,
+            Churn::Entities(_) => (true, false),
+            Churn::EntitiesAndMarks(_) => (true, true),
+        };
+        if entities {
+            let spawn = self.next_random() % 6;
+            for _ in 0..spawn {
+                let id = self
+                    .app
+                    .world_mut()
+                    .spawn((CosmeticEntity, Name::new("cosmetic")))
+                    .id();
+                self.cosmetic.push(id);
+            }
+            if self.cosmetic.len() > 3 {
+                let despawn = self.next_random() % 5;
+                for _ in 0..despawn {
+                    if self.cosmetic.is_empty() {
+                        break;
+                    }
+                    let index = (self.next_random() as usize) % self.cosmetic.len();
+                    let id = self.cosmetic.swap_remove(index);
+                    self.app.world_mut().despawn(id);
+                }
+            }
+        }
+        if marks {
+            let toggle = self.next_random();
+            let world = self.app.world_mut();
+            let mut query = world.query_filtered::<(Entity, Has<CosmeticMark>), Or<(With<Nanobot>, With<Structure>)>>();
+            let targets = query
+                .iter(world)
+                .enumerate()
+                .filter(|(index, _)| ((*index as u64).wrapping_mul(0x9E37_79B9) ^ toggle) & 7 == 0)
+                .map(|(_, (entity, marked))| (entity, marked))
+                .collect::<Vec<_>>();
+            for (entity, marked) in targets {
+                if marked {
+                    world.entity_mut(entity).remove::<CosmeticMark>();
+                } else {
+                    world.entity_mut(entity).insert(CosmeticMark);
+                }
+            }
+        }
+    }
+
+    pub fn checksum(&mut self) -> SimChecksum {
+        sim_checksum(self.app.world_mut())
+    }
+
+    /// The checksum at tick 0 and then at every `every` ticks up to `until`.
+    pub fn trace(&mut self, until: u64, every: u64) -> Vec<SimChecksum> {
+        let mut marks = vec![self.checksum()];
+        let mut tick = 0;
+        while tick < until {
+            tick = (tick + every).min(until);
+            self.advance_to(tick);
+            marks.push(self.checksum());
+        }
+        marks
+    }
+}
+
+/// Where two traces first differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    pub tick: u64,
+    pub category: &'static str,
+    pub left: CategoryChecksum,
+    pub right: CategoryChecksum,
+}
+
+impl std::fmt::Display for Divergence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "first difference at tick {} in `{}`: {:016x} ({} records) against {:016x} ({} records)",
+            self.tick,
+            self.category,
+            self.left.value,
+            self.left.records,
+            self.right.value,
+            self.right.records
+        )
+    }
+}
+
+/// The first mark at which `left` and `right` differ, and the first category
+/// that differs there.
+pub fn first_divergence(left: &[SimChecksum], right: &[SimChecksum]) -> Option<Divergence> {
+    for (left, right) in left.iter().zip(right) {
+        assert_eq!(
+            left.tick, right.tick,
+            "the traces are marked at other ticks"
+        );
+        if left.total != right.total {
+            let (category, l, r) = left
+                .first_difference(right)
+                .expect("a differing total has a differing category");
+            return Some(Divergence {
+                tick: left.tick,
+                category,
+                left: l,
+                right: r,
+            });
+        }
+    }
+    None
+}
+
+/// Plays `orders` in `reference` and in each other mode up to `until`, comparing
+/// checksums every `every` ticks, and returns for each other mode the first
+/// divergence from the reference.
+pub fn compare_modes(
+    spec: &MatchSpec,
+    reference: &Mode,
+    others: &[Mode],
+    until: u64,
+    every: u64,
+) -> Vec<(String, Option<Divergence>)> {
+    let baseline = Run::new(reference.clone(), spec).trace(until, every);
+    others
+        .iter()
+        .map(|mode| {
+            let trace = Run::new(mode.clone(), spec).trace(until, every);
+            (mode.name.clone(), first_divergence(&baseline, &trace))
+        })
+        .collect()
+}
+
+/// The traces of `modes`, each played from the same match.
+pub fn traces(
+    spec: &MatchSpec,
+    modes: &[Mode],
+    until: u64,
+    every: u64,
+) -> Vec<(Mode, Vec<SimChecksum>, f64)> {
+    modes
+        .iter()
+        .map(|mode| {
+            let mut run = Run::new(mode.clone(), spec);
+            let trace = run.trace(until, every);
+            (mode.clone(), trace, run.milliseconds_per_tick())
+        })
+        .collect()
+}
+
+/// The orders of a played Standard match in which the player claims a road
+/// north and then east along row 18, raises its Defender Target to 180, and
+/// pushes Strongholds and Attacks along the row until it attacks the
+/// opponent's home: 58 orders in 25 minutes, one batch a minute, as the
+/// playtest `r4-push` gave them. The opponent plays itself.
+pub fn push_orders() -> Vec<(u64, Order)> {
+    vec![
+        (0, Order::Claim(IVec2::new(0, 1))),
+        (0, Order::Claim(IVec2::new(0, 2))),
+        (0, Order::Claim(IVec2::new(0, 3))),
+        (0, Order::Claim(IVec2::new(0, 4))),
+        (0, Order::Claim(IVec2::new(0, 5))),
+        (0, Order::Claim(IVec2::new(0, 6))),
+        (0, Order::Claim(IVec2::new(0, 7))),
+        (3600, Order::DefenderTarget(24)),
+        (3600, Order::Claim(IVec2::new(0, 8))),
+        (3600, Order::Claim(IVec2::new(0, 9))),
+        (3600, Order::Claim(IVec2::new(0, 10))),
+        (3600, Order::Claim(IVec2::new(0, 11))),
+        (3600, Order::Claim(IVec2::new(0, 12))),
+        (3600, Order::Claim(IVec2::new(0, 13))),
+        (3600, Order::Claim(IVec2::new(0, 14))),
+        (3600, Order::Claim(IVec2::new(0, 15))),
+        (3600, Order::Claim(IVec2::new(0, 16))),
+        (3600, Order::Claim(IVec2::new(0, 17))),
+        (3600, Order::Claim(IVec2::new(0, 18))),
+        (3600, Order::Claim(IVec2::new(1, 18))),
+        (3600, Order::Claim(IVec2::new(2, 18))),
+        (3600, Order::Claim(IVec2::new(3, 18))),
+        (3600, Order::Claim(IVec2::new(4, 18))),
+        (3600, Order::Claim(IVec2::new(5, 18))),
+        (3600, Order::Claim(IVec2::new(6, 18))),
+        (7200, Order::DefenderTarget(36)),
+        (7200, Order::Claim(IVec2::new(7, 18))),
+        (7200, Order::Claim(IVec2::new(8, 18))),
+        (7200, Order::Claim(IVec2::new(9, 18))),
+        (7200, Order::Claim(IVec2::new(10, 18))),
+        (7200, Order::Claim(IVec2::new(11, 18))),
+        (7200, Order::Claim(IVec2::new(12, 18))),
+        (10800, Order::DefenderTarget(56)),
+        (14400, Order::DefenderTarget(80)),
+        (18000, Order::DefenderTarget(100)),
+        (32400, Order::DefenderTarget(150)),
+        (
+            32400,
+            Order::Stronghold {
+                cell: IVec2::new(8, 18),
+                share: 100,
+            },
+        ),
+        (
+            36000,
+            Order::Stronghold {
+                cell: IVec2::new(7, 18),
+                share: 50,
+            },
+        ),
+        (
+            43200,
+            Order::Attack {
+                from: IVec2::new(7, 18),
+                target: IVec2::new(8, 18),
+            },
+        ),
+        (46800, Order::ClearStronghold(IVec2::new(7, 18))),
+        (
+            46800,
+            Order::Stronghold {
+                cell: IVec2::new(8, 18),
+                share: 50,
+            },
+        ),
+        (
+            50400,
+            Order::Attack {
+                from: IVec2::new(8, 18),
+                target: IVec2::new(9, 18),
+            },
+        ),
+        (54000, Order::ClearStronghold(IVec2::new(8, 18))),
+        (
+            54000,
+            Order::Stronghold {
+                cell: IVec2::new(9, 18),
+                share: 50,
+            },
+        ),
+        (54000, Order::DefenderTarget(180)),
+        (
+            57600,
+            Order::Attack {
+                from: IVec2::new(9, 18),
+                target: IVec2::new(10, 18),
+            },
+        ),
+        (61200, Order::ClearStronghold(IVec2::new(9, 18))),
+        (
+            61200,
+            Order::Stronghold {
+                cell: IVec2::new(10, 18),
+                share: 50,
+            },
+        ),
+        (
+            64800,
+            Order::Attack {
+                from: IVec2::new(10, 18),
+                target: IVec2::new(11, 18),
+            },
+        ),
+        (68400, Order::ClearStronghold(IVec2::new(10, 18))),
+        (
+            68400,
+            Order::Stronghold {
+                cell: IVec2::new(11, 18),
+                share: 50,
+            },
+        ),
+        (
+            72000,
+            Order::Attack {
+                from: IVec2::new(11, 18),
+                target: IVec2::new(14, 18),
+            },
+        ),
+        (
+            75600,
+            Order::Attack {
+                from: IVec2::new(11, 18),
+                target: IVec2::new(24, 24),
+            },
+        ),
+        (79200, Order::CancelAttack(IVec2::new(14, 18))),
+        (
+            79200,
+            Order::Attack {
+                from: IVec2::new(11, 18),
+                target: IVec2::new(13, 18),
+            },
+        ),
+        (82800, Order::ClearStronghold(IVec2::new(11, 18))),
+        (
+            82800,
+            Order::Stronghold {
+                cell: IVec2::new(13, 18),
+                share: 50,
+            },
+        ),
+        (
+            86400,
+            Order::Attack {
+                from: IVec2::new(13, 18),
+                target: IVec2::new(24, 24),
+            },
+        ),
+    ]
+}
+
+/// The match of [`push_orders`].
+pub fn push_match() -> MatchSpec {
+    MatchSpec {
+        seed: 0,
+        setup: None,
+        orders: push_orders(),
+    }
+}
+
+/// The simulated minutes of a long run: 25, or `SAME_MATCH_MINUTES` for a shorter try.
+pub fn long_run_ticks() -> u64 {
+    let minutes = std::env::var("SAME_MATCH_MINUTES")
+        .ok()
+        .and_then(|minutes| minutes.parse::<u64>().ok())
+        .unwrap_or(25);
+    minutes * 60 * 60
+}
+
+/// Plays `modes` over `push_match()`, prints a table of each mode's last compared tick
+/// and its result against the first mode, and returns the divergences.
+pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
+    let until = long_run_ticks();
+    let played = traces(&push_match(), modes, until, every);
+    let (reference, baseline, reference_cost) = &played[0];
+    println!(
+        "{:<58} {:>10}  {:>8}  result",
+        "mode", "last tick", "ms/tick"
+    );
+    println!(
+        "{:<58} {:>10}  {:>8.3}  reference",
+        reference.name,
+        baseline.last().map_or(0, |mark| mark.tick),
+        reference_cost
+    );
+    let mut failures = Vec::new();
+    for (mode, trace, cost) in &played[1..] {
+        let divergence = first_divergence(baseline, trace);
+        let result = divergence
+            .as_ref()
+            .map_or("agrees at every mark".to_string(), |d| d.to_string());
+        println!(
+            "{:<58} {:>10}  {:>8.3}  {}",
+            mode.name,
+            trace.last().map_or(0, |mark| mark.tick),
+            cost,
+            result
+        );
+        if let Some(divergence) = divergence {
+            failures.push(format!("{}: {divergence}", mode.name));
+        }
+    }
+    failures
+}

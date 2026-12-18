@@ -49,6 +49,8 @@ mod construction_cancellation;
 #[path = "playtest/default_map.rs"]
 mod default_map;
 
+#[path = "playtest/same_match.rs"]
+mod same_match;
 #[path = "playtest/scenario_menu.rs"]
 mod scenario_menu;
 #[path = "playtest/session_restart.rs"]

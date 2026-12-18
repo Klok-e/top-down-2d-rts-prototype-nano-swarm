@@ -185,6 +185,20 @@ Screenshot evidence must be inspected, not merely produced. The producing agent 
 
 GPU adapter or readback failures may surface as app-update panic, plugin-readiness failure, or exhausted completed-update budget; adapter-specific diagnostics are not guaranteed by Bevy/wgpu. `bevy_image_export` exposes worker count plus blocking `finish()`, but no worker `JoinHandle` or save-error channel. Harness can wait for worker completion, detect missing output, and clean temporary output through RAII, but cannot enforce exact timeout or recover dependency's logged save error. Harness never falls back to desktop window.
 
+## The same match twice
+
+A match is a function of its orders ([ADR 0086](../adr/0086-a-match-is-a-function-of-its-orders.md)). `tests/common/same_match.rs` plays one match in several modes and compares the simulation checksum (`state.checksum`, [Agent Control](agent-control.md#simulation-checksum)) every few ticks, reporting the first tick and category that differ. A mode varies what must not matter: how the fixed ticks fall into frames, cosmetic entities and components that come and go between frames as presentation adds them, whether the match is drawn offscreen, and screenshot requests.
+
+- `cargo test --test behavior same_match::` runs the short comparison: two armies in contact in a Standard match, 1,500 fixed ticks (25 seconds), five modes. The armies stand 160 units apart, so combat, targeting, movement among many bodies, Production and the economy all take part within the first seconds.
+- The long comparisons play a whole Standard match of 25 simulated minutes with a fixed list of 58 orders (`push_orders`: a claimed road, a Defender Target of 180, Strongholds and Attacks that bring the armies to battle) and check every 120 ticks. They are `#[ignore]`d for their duration and print a table of each mode's last compared tick and result:
+
+```bash
+ulimit -v 16000000; nice -n 19 timeout 7200 cargo test --test behavior same_match::long -- --ignored --nocapture --test-threads=1
+ulimit -v 16000000; nice -n 19 timeout 10800 flock /tmp/opencode/nano-swarm-gpu.lock cargo test --test playtest same_match -- --ignored --nocapture --test-threads=1   # draws offscreen: needs a GPU
+```
+
+`SAME_MATCH_MINUTES` shortens a long run (for example `SAME_MATCH_MINUTES=5`). When a comparison fails, the message gives the first tick and the category: read the category's records against [the audit categories](../adr/0086-a-match-is-a-function-of-its-orders.md#what-the-checksum-covers) to find the system that writes it, rerun with `every` set to the 1 or 2 ticks before the first difference (`Mode::reference()` against the failing mode, in a scratch test, and the checksum's `records` count tells whether something was spawned or lost), and look for a tie decided by an `Entity` value, the order of a hash container or a query, or presentation writing a component the simulation reads. Fix it in the simulation: ties go by `SimId` ([glossary](../../GLOSSARY.md)), never by the checksum sorting a difference away.
+
 ## Test data
 
 Create needed data in code. Avoid loading assets or config files unless behavior under test is file loading, asset lookup, or rendering.
