@@ -1,10 +1,17 @@
 //! End-of-tick Swarm Elimination and permanent match outcomes. A swarm that
-//! holds no cell is eliminated; its structures and Nanobots do not save it.
+//! holds no cell is eliminated; its structures and Nanobots do not save it. So
+//! is a swarm that had Nanobots and has none left, with no operational
+//! Production Facility building one or holding the minerals to begin a Worker:
+//! it cannot recover.
 
 use bevy::prelude::*;
 use std::collections::BTreeSet;
 
-use super::{HeldGround, Swarm, SwarmId, nanobot_death_cleanup_system};
+use super::{
+    Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, ProductionFacility, SupportCondition,
+    Swarm, SwarmId, SwarmMember, nanobot_death_cleanup_system,
+};
+use crate::tuning::Tuning;
 
 /// Current elimination set for all participating swarms.
 #[derive(Debug, Default, Resource, Clone, PartialEq, Eq)]
@@ -27,19 +34,46 @@ pub enum MatchOutcome {
     Draw,
 }
 
+/// The swarms that have had a living Nanobot. A swarm that never had one, as
+/// in a fixture that starts with structures only, cannot be left without.
+#[derive(Debug, Default, Resource)]
+pub struct SwarmsThatHadNanobots(BTreeSet<SwarmId>);
+
+#[allow(clippy::type_complexity)]
 fn detect_swarm_elimination(
-    swarms: Query<&SwarmId, With<Swarm>>,
+    (swarms, nanobots, facilities): (
+        Query<(Entity, &SwarmId), With<Swarm>>,
+        Query<(&SwarmMember, Option<&Health>), With<Nanobot>>,
+        Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
+    ),
     ground: Res<HeldGround>,
+    tuning: Res<Tuning>,
+    mut had_nanobots: ResMut<SwarmsThatHadNanobots>,
     mut state: ResMut<SwarmEliminationState>,
     mut outcome: ResMut<MatchOutcome>,
 ) {
     state.eliminated.clear();
+    let mut with_nanobots = BTreeSet::new();
+    for (member, health) in &nanobots {
+        if health.is_none_or(|health| health.current > 0) {
+            with_nanobots.insert(member.0);
+        }
+    }
+    had_nanobots.0.extend(&with_nanobots);
+    let worker = tuning.production.cycle_cost(NanobotType::Worker);
     let mut living = 0;
     let mut participating = 0;
     let mut winner = None;
-    for id in &swarms {
+    for (entity, id) in &swarms {
         participating += 1;
-        if ground.holds_any(*id) {
+        let can_recover = with_nanobots.contains(id)
+            || !had_nanobots.0.contains(id)
+            || facilities.iter().any(|(facility, owner, condition)| {
+                owner.0 == entity
+                    && condition.is_none_or(SupportCondition::is_operational)
+                    && (facility.current_target.is_some() || facility.input_amount >= worker)
+            });
+        if ground.holds_any(*id) && can_recover {
             living += 1;
             winner = Some(*id);
         } else {
@@ -66,6 +100,8 @@ impl Plugin for SwarmEliminationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HeldGround>()
             .init_resource::<SwarmEliminationState>()
+            .init_resource::<SwarmsThatHadNanobots>()
+            .init_resource::<Tuning>()
             .init_resource::<MatchOutcome>()
             .init_resource::<crate::session::SessionRules>()
             .add_systems(

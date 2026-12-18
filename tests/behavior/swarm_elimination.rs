@@ -159,3 +159,222 @@ fn losing_both_last_cells_in_one_tick_produces_draw() {
     app.update();
     assert_eq!(*app.world().resource::<MatchOutcome>(), MatchOutcome::Draw);
 }
+
+mod recovery {
+    use super::*;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmEliminationPlugin;
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Nanobot, ProductionFacility, SupportCondition, SwarmEliminationState, SwarmMember,
+    };
+    use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
+
+    /// The player holds a cell with a facility and one Worker; the opponent
+    /// holds a cell and has Nanobots.
+    fn match_with_one_worker() -> (App, Entity) {
+        let mut app = common::sim_app_with_elimination();
+        let player =
+            common::spawn_swarm_with_nanobots(&mut app, Vec2::ZERO, &[(NanobotType::Worker, 1)]);
+        common::spawn_home(&mut app, player);
+        let opponent = common::spawn_opponent_swarm_with_nanobots(
+            &mut app,
+            Vec2::X * 500.0,
+            &[(NanobotType::Worker, 1)],
+        );
+        common::spawn_home(&mut app, opponent);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<MatchOutcome>(),
+            MatchOutcome::InProgress
+        );
+        (app, player)
+    }
+
+    fn kill_every_nanobot_of(app: &mut App, swarm: SwarmId) {
+        let world = app.world_mut();
+        let dead = world
+            .query_filtered::<(Entity, &SwarmMember), With<Nanobot>>()
+            .iter(world)
+            .filter(|(_, member)| member.0 == swarm)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        assert!(!dead.is_empty());
+        for entity in dead {
+            world.despawn(entity);
+        }
+    }
+
+    fn facility_of(app: &mut App, swarm: Entity) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(
+                Entity,
+                &ProductionFacility,
+                &top_down_2d_rts_prototype_nano_swarm::nanobot::OwnerSwarm,
+            )>()
+            .iter(world)
+            .find(|(_, _, owner)| owner.0 == swarm)
+            .map(|(entity, ..)| entity)
+            .expect("the swarm has a facility")
+    }
+
+    fn eliminated(app: &App, swarm: SwarmId) -> bool {
+        app.world()
+            .resource::<SwarmEliminationState>()
+            .is_eliminated(swarm)
+    }
+
+    #[test]
+    fn a_swarm_whose_last_nanobot_dies_with_no_build_and_an_empty_input_is_eliminated_at_once() {
+        let (mut app, _) = match_with_one_worker();
+        kill_every_nanobot_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER));
+        assert_eq!(
+            *app.world().resource::<MatchOutcome>(),
+            MatchOutcome::Winner(SwarmId(1)),
+            "though it still holds ground and a facility"
+        );
+    }
+
+    #[test]
+    fn a_swarm_with_a_build_under_way_or_the_minerals_for_a_worker_is_not_eliminated() {
+        for under_way in [true, false] {
+            let (mut app, player) = match_with_one_worker();
+            let facility = facility_of(&mut app, player);
+            let cost = app
+                .world()
+                .resource::<Tuning>()
+                .production
+                .cycle_cost(NanobotType::Worker);
+            {
+                let mut entity = app.world_mut().entity_mut(facility);
+                let mut facility = entity.get_mut::<ProductionFacility>().unwrap();
+                if under_way {
+                    facility.current_target = Some(NanobotType::Worker);
+                } else {
+                    facility.input_amount = cost;
+                }
+            }
+            kill_every_nanobot_of(&mut app, SwarmId::PLAYER);
+            for _ in 0..5 {
+                app.update();
+            }
+            assert!(!eliminated(&app, SwarmId::PLAYER), "under way {under_way}");
+            assert_eq!(
+                *app.world().resource::<MatchOutcome>(),
+                MatchOutcome::InProgress
+            );
+            // One mineral short of a Worker is no recovery.
+            if !under_way {
+                app.world_mut()
+                    .get_mut::<ProductionFacility>(facility)
+                    .unwrap()
+                    .input_amount = cost - 1;
+                app.update();
+                assert!(eliminated(&app, SwarmId::PLAYER));
+            }
+        }
+    }
+
+    #[test]
+    fn a_facility_that_is_not_operational_or_belongs_to_another_swarm_does_not_save_the_swarm() {
+        let (mut app, player) = match_with_one_worker();
+        let facility = facility_of(&mut app, player);
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target = Some(NanobotType::Worker);
+        let condition = SupportCondition {
+            suspended: true,
+            ..default()
+        };
+        app.world_mut().entity_mut(facility).insert(condition);
+        kill_every_nanobot_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER), "a suspended facility");
+
+        let (mut app, _) = match_with_one_worker();
+        let opponent = *app
+            .world_mut()
+            .query_filtered::<Entity, With<top_down_2d_rts_prototype_nano_swarm::nanobot::OpponentSwarm>>()
+            .iter(app.world())
+            .collect::<Vec<_>>()
+            .first()
+            .unwrap();
+        let theirs = facility_of(&mut app, opponent);
+        app.world_mut()
+            .get_mut::<ProductionFacility>(theirs)
+            .unwrap()
+            .current_target = Some(NanobotType::Worker);
+        kill_every_nanobot_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER), "the opponent's build");
+    }
+
+    #[test]
+    fn a_swarm_that_lost_every_nanobot_while_it_funds_a_worker_builds_it_and_recovers() {
+        use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+            HeldGroundPlugin, PopulationDemandPlugin, ProductionPlugin,
+            nanobot_death_cleanup_system,
+        };
+        let mut app = common::sim_app();
+        app.add_plugins((
+            PopulationDemandPlugin,
+            ProductionPlugin,
+            SwarmEliminationPlugin,
+            HeldGroundPlugin,
+        ))
+        .add_systems(FixedLast, nanobot_death_cleanup_system);
+        let player =
+            common::spawn_swarm_with_nanobots(&mut app, Vec2::ZERO, &[(NanobotType::Worker, 1)]);
+        common::spawn_home(&mut app, player);
+        let facility = common::spawn_facility_at(&mut app, player, Vec2::new(0.0, 200.0));
+        let opponent = common::spawn_opponent_swarm_with_nanobots(
+            &mut app,
+            Vec2::X * 500.0,
+            &[(NanobotType::Worker, 1)],
+        );
+        common::spawn_home(&mut app, opponent);
+        app.update();
+        assert!(
+            app.world()
+                .get::<ProductionFacility>(facility)
+                .unwrap()
+                .input_amount
+                > 0
+        );
+        kill_every_nanobot_of(&mut app, SwarmId::PLAYER);
+        let mut recovered = false;
+        for _ in 0..3_000 {
+            app.update();
+            assert!(!eliminated(&app, SwarmId::PLAYER), "it can still recover");
+            let world = app.world_mut();
+            recovered |= world
+                .query_filtered::<&SwarmMember, With<Nanobot>>()
+                .iter(world)
+                .any(|member| member.0 == SwarmId::PLAYER);
+            if recovered {
+                break;
+            }
+        }
+        assert!(recovered, "the facility built a Nanobot");
+        assert_eq!(
+            *app.world().resource::<MatchOutcome>(),
+            MatchOutcome::InProgress
+        );
+    }
+
+    #[test]
+    fn a_swarm_that_never_had_a_nanobot_is_not_eliminated_for_having_none() {
+        let mut app = common::sim_app_with_elimination();
+        let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+        common::spawn_home(&mut app, player);
+        let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::X * 500.0, &[]);
+        common::spawn_home(&mut app, opponent);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!eliminated(&app, SwarmId::PLAYER));
+        assert!(!eliminated(&app, SwarmId(1)));
+    }
+}

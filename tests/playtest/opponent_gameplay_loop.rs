@@ -179,15 +179,25 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     assert!(!hud_shows(&mut app, "Swarm under attack"));
 
     app.world_mut().get_mut::<Health>(worker).unwrap().current = 1;
-    app.world_mut()
-        .get_mut::<ProductionFacility>(facility)
-        .unwrap()
-        .current_target = None;
+    let worker_cost = app
+        .world()
+        .resource::<Tuning>()
+        .production
+        .cycle_cost(NanobotType::Worker);
+    {
+        let mut facility = app
+            .world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap();
+        facility.current_target = None;
+        facility.input_amount = worker_cost;
+    }
     app.update();
     assert!(app.world().get_entity(worker).is_err());
     assert_eq!(
         *app.world().resource::<MatchOutcome>(),
-        MatchOutcome::InProgress
+        MatchOutcome::InProgress,
+        "the facility holds the minerals for a Worker, so the swarm can recover"
     );
     assert!(hud_shows(&mut app, "No nanobots remaining"));
     assert!(hud_shows(&mut app, "Production: no Haulers to deliver"));

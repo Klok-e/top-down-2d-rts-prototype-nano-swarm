@@ -49,7 +49,7 @@ A resource or hostile for which the swarm has no suitable approach on its Swarm-
 _Avoid_: Deferred target, exterior objective, blocked target
 
 **Claim**:
-A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims in the order they were made. A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed.
+A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims by class (an Attack's claim on its won target, then its controller's, then Automatic Claims) and oldest first within each class ([ADR 0081](docs/adr/0081-attacks-keep-what-they-take-and-a-swarm-that-cannot-recover-is-eliminated.md)). A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed.
 _Avoid_: Defend Zone, Defend paint, Intent Zone, order, zone
 
 **Stockpile**:
@@ -101,7 +101,7 @@ The attack and defense bonus a Defender has while it stands on its swarm's live 
 _Avoid_: Charge, aura, ground power
 
 **Automatic Claim**:
-A claim a swarm makes for itself. A swarm with no Growing Cell makes one for each of its idle Workers, on the clear cell beside its live ground that touches its own ground on most edges, where rock it cannot reach and the map's edge count as its own ground. A cell whose claim its controller released is not claimed this way until the controller claims it again or another swarm has held it. It is a claim like any other: it has no marker, takes its place in the claim order by when it was made, and can be released.
+A claim a swarm makes for itself. A swarm with no Growing Cell makes one for each of its idle Workers, on the clear cell beside its live ground that touches its own ground on most edges, where rock it cannot reach and the map's edge count as its own ground. A cell whose claim its controller released is not claimed this way until the controller claims it again or another swarm has held it. It is a claim like any other: it has no marker, is served after the claims of the controller and of Attacks, oldest first among Automatic Claims, and can be released; claimed by hand, it becomes the controller's.
 _Avoid_: Auto-expand, expansion order
 
 **Claimed cell**:
@@ -129,7 +129,7 @@ A Held Cell its swarm's controller has given a share of the swarm's Defenders: 5
 _Avoid_: Muster, rally point, gather cell
 
 **Attack**:
-An order from a Stronghold at a cell another swarm holds, however deep: its called Defenders standing in its cell at that moment set out as the Attack's Wave, and its ordinary posts stay. A Stronghold has one Attack at a time, and a second order from it sends the Defenders now standing there to join the first; a swarm has as many Attacks as Strongholds. The Attack never gives up by itself. When no other swarm holds the target the swarm claims it, and the Wave stays in it until the swarm holds it; then the Attack ends and its members go back to the Stronghold. A target the swarm's wire cannot reach is held by the Wave until the Attack is cancelled. The Attack also ends when all its members are dead. Cancelling it, from the button above the attacked cell or by agent control or a plan, sends the Wave back to the Stronghold, where it waits; clearing the Stronghold's share or losing its cell cancels it and returns its Defenders to the ordinary division.
+An order from a Stronghold at a cell another swarm holds, however deep: its called Defenders standing in its cell at that moment set out as the Attack's Wave, and its ordinary posts stay. A Stronghold has one Attack at a time, and a second order from it sends the Defenders now standing there to join the first, whoever holds the target by then; a swarm has as many Attacks as Strongholds. The Attack never gives up by itself. When no other swarm holds the target the swarm claims it, and the Wave stays in it until the swarm holds it; then the Attack ends and its members go back to the Stronghold, reported as returning until they stand there. An Attack that ends with the target not held releases the claim it made. A target the swarm's wire cannot reach is held by the Wave until the Attack is cancelled. The Attack also ends when all its members are dead. Cancelling it, from the button above the attacked cell or by agent control or a plan, sends the Wave back to the Stronghold, where it waits; clearing the Stronghold's share or losing its cell cancels it and returns its Defenders to the ordinary division.
 _Avoid_: Objective, push, retreat order
 
 **Wave**:
@@ -161,7 +161,7 @@ A non-player swarm governed by the same claim, production, logistics, maintenanc
 _Avoid_: Enemy AI faction, scripted attackers
 
 **Swarm Elimination**:
-A swarm's loss of its last Held Cell. Its structures and surviving Nanobots do not prevent elimination.
+A swarm's loss of its last Held Cell, or its loss of its last Nanobot with no operational Production Facility building one or holding the minerals for a Worker. Its structures and surviving Nanobots do not prevent the first.
 _Avoid_: Production Collapse, population wipeout, king unit death
 
 **Match Outcome**:
