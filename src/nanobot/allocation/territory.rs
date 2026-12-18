@@ -9,8 +9,8 @@ use crate::{
     ZONE_BLOCK_SIZE,
     claim::ClaimGrid,
     nanobot::{
-        Attacks, CombatIdentity, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, Structure,
-        Swarm, SwarmId, SwarmMember, combat_key, world_to_cell,
+        Attacks, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, SimId, Structure, Swarm,
+        SwarmId, SwarmMember, sim_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
     spatial::FixedSpatialBuckets,
@@ -58,7 +58,7 @@ pub fn pursuit_claim_is_spatially_valid(target: IVec2, held_cells: &[IVec2]) -> 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThreatSnapshot {
     pub entity: Entity,
-    pub(crate) combat_key: u64,
+    pub(crate) sim_key: u64,
     pub cell: IVec2,
     pub position: Vec2,
     pub kind: ThreatKind,
@@ -184,17 +184,11 @@ pub fn project_territory_snapshot_system(
             &SwarmMember,
             &NanobotType,
             Option<&Health>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         ),
         With<Nanobot>,
     >,
-    structures: Query<(
-        Entity,
-        &Transform,
-        &OwnerSwarm,
-        &Structure,
-        Option<&CombatIdentity>,
-    )>,
+    structures: Query<(Entity, &Transform, &OwnerSwarm, &Structure, Option<&SimId>)>,
     mut snapshot: ResMut<TerritorySnapshot>,
 ) {
     snapshot.by_swarm.clear();
@@ -219,7 +213,7 @@ pub fn project_territory_snapshot_system(
                 swarm: member.0,
                 snapshot: ThreatSnapshot {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     cell: world_to_cell(position),
                     position,
                     kind: if *kind == NanobotType::Defender {
@@ -245,7 +239,7 @@ pub fn project_territory_snapshot_system(
                 swarm: *swarm,
                 snapshot: ThreatSnapshot {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     cell: world_to_cell(position),
                     position,
                     kind: ThreatKind::Structure,
@@ -253,7 +247,7 @@ pub fn project_territory_snapshot_system(
             },
         );
     }
-    threats.sort_entries_by(|left, right| left.snapshot.combat_key.cmp(&right.snapshot.combat_key));
+    threats.sort_entries_by(|left, right| left.snapshot.sim_key.cmp(&right.snapshot.sim_key));
 
     for swarm in live_swarms {
         let mut territory = SwarmTerritory::default();

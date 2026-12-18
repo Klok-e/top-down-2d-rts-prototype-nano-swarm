@@ -1,14 +1,13 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    Attacks, ClearingEvacuation, CombatIdentity, DefenderResponse, DefenderRout, Health,
-    HeldGround, HeldGroundBuff, Nanobot, NanobotType, SkirmishMember, SwarmId, SwarmMember,
-    WaveMember,
+    Attacks, ClearingEvacuation, DefenderResponse, DefenderRout, Health, HeldGround,
+    HeldGroundBuff, Nanobot, NanobotType, SimId, SkirmishMember, SwarmId, SwarmMember, WaveMember,
     acts_on::{Actor, Hostile, acts_on},
     combat::combat_hash,
-    combat_key, defender_strength_multiplier,
+    defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
-    world_to_cell,
+    sim_key, world_to_cell,
 };
 use crate::tuning::Tuning;
 
@@ -208,7 +207,7 @@ pub fn defender_engagement_system(
             Has<HeldGroundBuff>,
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
             (
                 Option<&WaveMember>,
                 Option<&DefenderResponse>,
@@ -268,7 +267,7 @@ pub fn defender_engagement_system(
                     actor,
                     hostile,
                     entity,
-                    key: combat_key(entity, identity),
+                    key: sim_key(entity, identity),
                     position: transform.translation.truncate(),
                     swarm: member.0,
                     strength: f64::from(health.current) / f64::from(health.max.max(1))

@@ -14,9 +14,9 @@ use super::{
     threat_danger_rank,
 };
 use crate::nanobot::{
-    Attacks, CombatIdentity, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot,
-    NanobotType, OwnerSwarm, RegionalLease, Structure, Swarm, SwarmId, SwarmMember, WaveMember,
-    combat_key, world_to_cell,
+    Attacks, Commitment, DefenderRout, DirectMovementComponent, Health, Nanobot, NanobotType,
+    OwnerSwarm, RegionalLease, SimId, Structure, Swarm, SwarmId, SwarmMember, WaveMember, sim_key,
+    world_to_cell,
 };
 
 /// The Defenders that answer a set of Threats: a swarm's Defenders that are
@@ -156,7 +156,7 @@ impl ThreatResponderItem<'_, '_> {
 #[derive(Debug, Clone, Copy)]
 struct DefenderState {
     entity: Entity,
-    combat_key: u64,
+    sim_key: u64,
     position: Vec2,
     region: AllocationRegion,
     swarm: SwarmId,
@@ -245,7 +245,7 @@ impl ResponseWorkIndex {
         snapshot: ThreatSnapshot,
     ) {
         let side = side.into();
-        let key = (snapshot.cell.y, snapshot.cell.x, snapshot.combat_key);
+        let key = (snapshot.cell.y, snapshot.cell.x, snapshot.sim_key);
         let occurrence = ThreatOccurrence {
             side,
             capacity: response_capacity(side, snapshot.kind, self.defender_capacity),
@@ -451,7 +451,7 @@ fn pair_rank(
         region_distance(region, AllocationRegion::for_cell(target.cell)),
         FloatOrd(position.distance_squared(target.position)),
         defender_key,
-        target.combat_key,
+        target.sim_key,
     )
 }
 
@@ -480,12 +480,12 @@ impl ResponseGroup {
                 let state = &states[index];
                 (
                     FloatOrd(state.position.distance_squared(target.position)),
-                    state.combat_key,
+                    state.sim_key,
                 )
             })?;
         let state = &states[defender];
         Some(Reverse(ResponsePair {
-            rank: pair_rank(state.combat_key, state.position, state.region, target),
+            rank: pair_rank(state.sim_key, state.position, state.region, target),
             defender,
             group,
             target: target.entity,
@@ -597,7 +597,7 @@ pub fn reconcile_defender_responses_system(
             &Commitment,
             Option<&Health>,
             Option<&DefenderResponse>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
             Has<DefenderRout>,
             Option<&WaveMember>,
             Option<&super::SkirmishMember>,
@@ -612,11 +612,11 @@ pub fn reconcile_defender_responses_system(
             &NanobotType,
             &SwarmMember,
             Option<&Health>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         ),
         With<Nanobot>,
     >,
-    structure_targets: Query<(&Transform, &OwnerSwarm, &Structure, Option<&CombatIdentity>)>,
+    structure_targets: Query<(&Transform, &OwnerSwarm, &Structure, Option<&SimId>)>,
     swarms: Query<&SwarmId, With<Swarm>>,
     mut response_movement: Query<&mut DirectMovementComponent, With<DefenderResponse>>,
 ) {
@@ -630,7 +630,7 @@ pub fn reconcile_defender_responses_system(
                 swarm: member.0,
                 snapshot: ThreatSnapshot {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     cell: world_to_cell(position),
                     position,
                     kind: if *kind == NanobotType::Defender {
@@ -650,7 +650,7 @@ pub fn reconcile_defender_responses_system(
             swarm: *swarms.get(owner.0).ok()?,
             snapshot: ThreatSnapshot {
                 entity,
-                combat_key: combat_key(entity, identity),
+                sim_key: sim_key(entity, identity),
                 cell: world_to_cell(position),
                 position,
                 kind: ThreatKind::Structure,
@@ -680,7 +680,7 @@ pub fn reconcile_defender_responses_system(
                 let position = transform.translation.truncate();
                 DefenderState {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     position,
                     region: AllocationRegion::for_cell(world_to_cell(position)),
                     swarm: member.0,
@@ -721,7 +721,7 @@ pub fn reconcile_defender_responses_system(
     let mut order = unsorted
         .iter()
         .enumerate()
-        .map(|(index, state)| (state.combat_key, index as u32))
+        .map(|(index, state)| (state.sim_key, index as u32))
         .collect::<Vec<_>>();
     order.sort_unstable();
     let mut states = order
@@ -841,7 +841,7 @@ mod tests {
     fn threat(id: u64, cell: IVec2, position: Vec2, kind: ThreatKind) -> ThreatSnapshot {
         ThreatSnapshot {
             entity: Entity::from_bits(id),
-            combat_key: id,
+            sim_key: id,
             cell,
             position,
             kind,
@@ -849,11 +849,11 @@ mod tests {
     }
 
     #[test]
-    fn bounded_response_choice_uses_danger_and_combat_identity() {
+    fn bounded_response_choice_uses_danger_and_sim_id() {
         let source = AllocationRegion { x: 0, y: 0 };
         let local = [
             ThreatSnapshot {
-                combat_key: 1,
+                sim_key: 1,
                 ..threat(
                     7,
                     IVec2::ZERO,
@@ -1045,11 +1045,11 @@ mod tests {
     }
 
     #[test]
-    fn preemption_chooses_nearest_lower_tier_response_then_combat_identity() {
+    fn preemption_chooses_nearest_lower_tier_response_then_sim_id() {
         let candidate = threat(90, IVec2::ZERO, Vec2::ZERO, ThreatKind::DefenderNanobot);
-        let state = |defender, combat_key, position, current_kind| DefenderState {
+        let state = |defender, sim_key, position, current_kind| DefenderState {
             entity: Entity::from_bits(defender),
-            combat_key,
+            sim_key,
             position,
             region: AllocationRegion::for_cell(IVec2::ZERO),
             swarm: SwarmId::PLAYER,

@@ -47,7 +47,7 @@ pub struct RejectedWorkGoal {
     remaining_seconds: f32,
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn work_standing_system(
     mut commands: Commands,
     bots: Query<
@@ -66,6 +66,7 @@ pub fn work_standing_system(
     engagements: Option<Res<DefenderEngagements>>,
     mut rejected: Query<(Entity, &mut RejectedWorkGoal)>,
     time: Res<Time<Fixed>>,
+    ids: Res<super::SimIds>,
 ) {
     for (entity, mut rejected) in &mut rejected {
         rejected.remaining_seconds -= time.delta_secs();
@@ -92,6 +93,7 @@ pub fn work_standing_system(
             };
             Occupant {
                 entity,
+                key: ids.key(entity),
                 position: transform.translation.truncate(),
                 motion,
                 priority,
@@ -112,8 +114,7 @@ pub fn work_standing_system(
                 other.motion.can_pass(occupant.motion)
                     || (occupant.priority != StandingPriority::Unassigned
                         && occupant.motion.friendly_transit(other.motion)
-                        && (occupant.priority, occupant.entity.to_bits())
-                            < (other.priority, other.entity.to_bits()))
+                        && (occupant.priority, occupant.key) < (other.priority, other.key))
             });
         if blocked && !was_blocked {
             commands.entity(occupant.entity).insert(WorkBlocked);
@@ -240,6 +241,7 @@ pub fn move_velocity_system(
     time: Res<Time<Fixed>>,
     engagements: Option<Res<DefenderEngagements>>,
     mut gather_quotas: Option<ResMut<super::GatherQuotas>>,
+    ids: Res<super::SimIds>,
 ) {
     use crate::navigation::{
         ConnectivityStatus, DirectRoutePolicy, MovementPlan, RouteGoal, RoutePriority, RouteStatus,
@@ -335,7 +337,13 @@ pub fn move_velocity_system(
         )
     });
     let mut traffic = TrafficSnapshot::default();
-    for (&entity, route) in &*routes {
+    let mut routed = routes
+        .keys()
+        .map(|&entity| (ids.key(entity), entity))
+        .collect::<Vec<_>>();
+    routed.sort_unstable();
+    for (_, entity) in routed {
+        let route = &routes[&entity];
         if route.forecast_distance <= 0.0 {
             continue;
         }
@@ -366,6 +374,7 @@ pub fn move_velocity_system(
     let traffic = Arc::new(traffic);
     let occupancy = Occupancy::new(bodies.iter().map(|(entity, transform, body)| Occupant {
         entity,
+        key: ids.key(entity),
         position: transform.translation.truncate(),
         motion: body.motion(entity, engagements.as_deref()),
         priority: StandingPriority::Unassigned,
@@ -918,6 +927,8 @@ fn clear_of<'a>(
 #[derive(Clone, Copy)]
 struct Occupant {
     entity: Entity,
+    /// The bot's simulation identity, which breaks ties of standing priority.
+    key: u64,
     position: Vec2,
     motion: TransitMotion,
     priority: StandingPriority,

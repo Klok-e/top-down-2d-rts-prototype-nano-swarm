@@ -42,7 +42,7 @@ use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::maintenance::SupportCondition;
 use crate::nanobot::planned::{PlannedKind, planned_visual_components};
-use crate::nanobot::{CombatIdentity, NanobotBundle, PlannedStructure, combat_key};
+use crate::nanobot::{NanobotBundle, PlannedStructure, SimId, sim_key};
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
 use crate::structure_sprites::StructureSprites;
 
@@ -745,7 +745,7 @@ pub fn production_facility_work_system(
         &Transform,
         &OwnerSwarm,
         Option<&SupportCondition>,
-        Option<&CombatIdentity>,
+        Option<&SimId>,
     )>,
     swarms: Query<&SwarmId, With<Swarm>>,
     nanobots: Query<&Transform, With<Nanobot>>,
@@ -776,7 +776,7 @@ pub fn production_facility_work_system(
             continue;
         }
         let finished = *facility.finished_at.get_or_insert(*tick);
-        ready.push((finished, combat_key(entity, identity), entity));
+        ready.push((finished, sim_key(entity, identity), entity));
     }
     ready.sort_unstable_by_key(|(finished, key, entity)| (*finished, *key, entity.to_bits()));
     for (_, _, entity) in ready {

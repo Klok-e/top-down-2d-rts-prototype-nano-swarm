@@ -8,10 +8,10 @@
 //! tests (see `docs/agents/testing.md`).
 
 #[path = "../common/same_match.rs"]
-mod same_match;
+mod harness;
 
 use bevy::prelude::*;
-use same_match::{
+use harness::{
     Churn, MatchSpec, Mode, Order, Pacing, Render, Run, compare_modes, first_divergence,
     report_agreement,
 };
@@ -60,7 +60,13 @@ fn contact_match() -> MatchSpec {
 
 /// Fixed ticks played: 25 seconds, in which the two armies meet and fight.
 const SHORT_RUN_TICKS: u64 = 1500;
-const MARK_EVERY: u64 = 30;
+/// Ticks between checksum marks; `SAME_MATCH_MARK_EVERY=1` finds the exact tick of a difference.
+fn mark_every() -> u64 {
+    std::env::var("SAME_MATCH_MARK_EVERY")
+        .ok()
+        .and_then(|every| every.parse().ok())
+        .unwrap_or(30)
+}
 
 fn modes_that_must_not_matter() -> Vec<Mode> {
     vec![
@@ -99,7 +105,7 @@ fn the_same_orders_play_the_same_match_in_every_pacing_and_churn_mode() {
         &Mode::reference(),
         &modes_that_must_not_matter(),
         SHORT_RUN_TICKS,
-        MARK_EVERY,
+        mark_every(),
     );
     let divergences = results
         .iter()
@@ -115,7 +121,7 @@ fn the_same_orders_play_the_same_match_in_every_pacing_and_churn_mode() {
 #[test]
 fn the_short_match_reaches_combat_so_the_comparison_means_something() {
     let mut run = Run::new(Mode::reference(), &contact_match());
-    let trace = run.trace(SHORT_RUN_TICKS, MARK_EVERY);
+    let trace = run.trace(SHORT_RUN_TICKS, mark_every());
     let nanobots = |checksum: &top_down_2d_rts_prototype_nano_swarm::sim_checksum::SimChecksum| {
         checksum
             .categories
@@ -135,13 +141,13 @@ fn the_short_match_reaches_combat_so_the_comparison_means_something() {
 #[test]
 fn two_runs_of_the_same_mode_agree_and_the_checksum_tells_runs_apart() {
     let spec = contact_match();
-    let a = Run::new(Mode::reference(), &spec).trace(300, MARK_EVERY);
-    let b = Run::new(Mode::reference(), &spec).trace(300, MARK_EVERY);
+    let a = Run::new(Mode::reference(), &spec).trace(300, mark_every());
+    let b = Run::new(Mode::reference(), &spec).trace(300, mark_every());
     assert_eq!(first_divergence(&a, &b), None);
 
     let mut other = spec.clone();
     other.orders.push((90, Order::Claim(IVec2::new(1, 0))));
-    let c = Run::new(Mode::reference(), &other).trace(300, MARK_EVERY);
+    let c = Run::new(Mode::reference(), &other).trace(300, mark_every());
     let difference = first_divergence(&a, &c).expect("another order changes the match");
     assert!(difference.tick > 90, "{difference}");
 }

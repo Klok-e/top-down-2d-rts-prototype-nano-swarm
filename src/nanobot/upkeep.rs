@@ -11,7 +11,7 @@ use super::{
     DefenderResponse, Health, LogisticsReservation, Nanobot, NanobotType, OwnerSwarm,
     PlannedStructure, ProductionFacility, SkirmishMember, SupportCondition, Swarm, SwarmId,
     SwarmMember, WaveMember,
-    combat_identity::{CombatIdentity, combat_key},
+    sim_id::{SimId, SimIds, sim_key},
 };
 use crate::resources::{ResourceKind, ResourceLedger, Stockpile};
 use crate::tuning::Tuning;
@@ -155,7 +155,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         Has<WaveMember>,
         Has<DefenderResponse>,
         Has<SkirmishMember>,
-        Option<&CombatIdentity>,
+        Option<&SimId>,
         Has<Disbanded>,
     ), With<Nanobot>>();
     for (entity, kind, member, health, in_wave, responding, in_party, identity, disbanded) in
@@ -171,7 +171,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
             candidates.entry(member.0).or_default().push(Candidate {
                 entity,
                 busy: in_wave || in_party || responding,
-                key: combat_key(entity, identity),
+                key: sim_key(entity, identity),
             });
         }
     }
@@ -292,7 +292,8 @@ fn unreserved_stockpiles(world: &mut World, swarm: SwarmId) -> Vec<(Entity, u32)
         })
         .filter(|(_, held)| *held > 0)
         .collect::<Vec<_>>();
-    stockpiles.sort_unstable_by_key(|&(entity, held)| (std::cmp::Reverse(held), entity.index()));
+    let ids = world.resource::<SimIds>();
+    stockpiles.sort_unstable_by_key(|&(entity, held)| (std::cmp::Reverse(held), ids.key(entity)));
     stockpiles
 }
 

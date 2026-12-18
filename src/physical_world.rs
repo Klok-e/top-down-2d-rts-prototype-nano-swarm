@@ -19,6 +19,7 @@ use crate::{
 pub struct PhysicalWorld<'w, 's> {
     grid: Res<'w, ClaimGrid>,
     terrain: Option<Res<'w, TerrainIndex>>,
+    ids: Res<'w, crate::nanobot::SimIds>,
     objects: Query<
         'w,
         's,
@@ -46,7 +47,7 @@ pub struct PhysicalWorld<'w, 's> {
 impl PhysicalWorld<'_, '_> {
     pub fn snapshot(&self) -> PhysicalGeometry {
         let mut objects: Vec<_> = self.objects.iter().collect();
-        objects.sort_by_key(|(entity, ..)| entity.to_bits());
+        objects.sort_by_key(|(entity, ..)| self.ids.key(*entity));
         let mut solids = Vec::new();
         let mut entry_barriers = Vec::new();
         for (_, transform, deposit, plan, clearing) in objects {

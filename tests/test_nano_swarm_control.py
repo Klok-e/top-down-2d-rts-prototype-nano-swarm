@@ -147,6 +147,11 @@ class ControlClientTests(unittest.TestCase):
         self.assertEqual(request["method"], "state.get")
         self.assertNotIn("details", request["params"])
 
+    def test_checksum_asks_for_the_simulation_checksum_without_parameters(self):
+        request = self.exchange("checksum")
+        self.assertEqual(request["method"], "state.checksum")
+        self.assertNotIn("params", request)
+
     def test_perf_hitches_sends_an_optional_episode_cursor(self):
         request = self.exchange("perf-hitches")
         self.assertEqual(request["method"], "perf.hitches")

@@ -35,10 +35,12 @@ pub struct WorkAccess<'w, 's> {
     navigation: Res<'w, Navigation>,
     grid: Res<'w, ClaimGrid>,
     held: HeldGroundRules<'w>,
+    ids: Res<'w, super::SimIds>,
     bots: Query<
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             &'static NanobotType,
             &'static SwarmMember,
@@ -49,6 +51,7 @@ pub struct WorkAccess<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             &'static OwnerSwarm,
             Option<&'static SupportCondition>,
@@ -139,28 +142,39 @@ impl WorkAccess<'_, '_> {
             .by_crew
             .entry((swarm, kind, include_production))
             .or_insert_with(|| {
-                let mut starts = self
+                // Routes are asked for in the order of the crew's identity, so that the
+                // scheduler's requests do not follow the order of a query.
+                let mut crew = self
                     .bots
                     .iter()
-                    .filter_map(|(transform, bot_kind, member)| {
+                    .filter_map(|(entity, transform, bot_kind, member)| {
                         (*bot_kind == kind && member.0 == swarm)
-                            .then_some(transform.translation.truncate())
+                            .then_some((self.ids.key(entity), transform.translation.truncate()))
                     })
                     .collect::<Vec<_>>();
+                crew.sort_unstable_by_key(|&(key, _)| key);
+                let mut starts = crew
+                    .into_iter()
+                    .map(|(_, position)| position)
+                    .collect::<Vec<_>>();
                 if include_production {
-                    for (transform, owner, condition) in &self.facilities {
-                        let Ok(owner) = self.swarms.get(owner.0).copied() else {
-                            continue;
-                        };
-                        if owner == swarm && condition.is_none_or(SupportCondition::is_operational)
-                        {
-                            starts.extend(
-                                InteractionRegion::structure(transform)
-                                    .candidates(transform.translation.truncate())
-                                    .into_iter()
-                                    .filter(|point| self.navigation.point_clear(*point)),
-                            );
-                        }
+                    let mut facilities = self
+                        .facilities
+                        .iter()
+                        .filter(|(_, _, owner, condition)| {
+                            self.swarms.get(owner.0).copied() == Ok(swarm)
+                                && condition.is_none_or(SupportCondition::is_operational)
+                        })
+                        .map(|(entity, transform, ..)| (self.ids.key(entity), transform))
+                        .collect::<Vec<_>>();
+                    facilities.sort_unstable_by_key(|&(key, _)| key);
+                    for (_, transform) in facilities {
+                        starts.extend(
+                            InteractionRegion::structure(transform)
+                                .candidates(transform.translation.truncate())
+                                .into_iter()
+                                .filter(|point| self.navigation.point_clear(*point)),
+                        );
                     }
                 }
                 starts.into()

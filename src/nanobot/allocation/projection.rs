@@ -107,6 +107,7 @@ pub fn project_actionable_opportunities_system(
     swarm_queries: (Query<&SwarmId>, Query<&SwarmId, With<Swarm>>),
     entities: Query<Entity>,
     held: HeldGroundRules,
+    ids: Res<crate::nanobot::SimIds>,
 ) {
     let (swarms, facility_swarms) = swarm_queries;
     for cell in grid.drain_projection_dirty() {
@@ -329,7 +330,7 @@ pub fn project_actionable_opportunities_system(
         );
         project_planned_work(region, &planned, &swarms, &mut opportunities);
         project_haul_work(region, &stockpile_snapshots, &sinks, &mut opportunities);
-        opportunities.sort_by_key(opportunity_sort_key);
+        opportunities.sort_by_key(|opportunity| opportunity_sort_key(opportunity, &ids));
         projection.by_region.insert(region, opportunities);
     }
 }
@@ -555,7 +556,10 @@ fn resolve_owner(owner: Option<&OwnerSwarm>, swarms: &Query<&SwarmId>) -> Option
     }
 }
 
-fn opportunity_sort_key(opportunity: &ActionableOpportunity) -> (u8, u8, u64, u64, i32, i32) {
+fn opportunity_sort_key(
+    opportunity: &ActionableOpportunity,
+    ids: &crate::nanobot::SimIds,
+) -> (u8, u8, u64, u64, i32, i32) {
     let category = match opportunity.category {
         OpportunityCategory::PlannedBuild => 0,
         OpportunityCategory::Maintenance => 1,
@@ -563,10 +567,10 @@ fn opportunity_sort_key(opportunity: &ActionableOpportunity) -> (u8, u8, u64, u6
         OpportunityCategory::Haul => 3,
     };
     let (target_kind, first, second) = match opportunity.target {
-        OpportunityTarget::Gather { deposit, .. } => (0, deposit.to_bits(), 0),
-        OpportunityTarget::PlannedBuild { structure, .. } => (1, structure.to_bits(), 0),
-        OpportunityTarget::Maintenance { structure } => (2, structure.to_bits(), 0),
-        OpportunityTarget::Haul { source, sink, .. } => (3, source.to_bits(), sink.to_bits()),
+        OpportunityTarget::Gather { deposit, .. } => (0, ids.key(deposit), 0),
+        OpportunityTarget::PlannedBuild { structure, .. } => (1, ids.key(structure), 0),
+        OpportunityTarget::Maintenance { structure } => (2, ids.key(structure), 0),
+        OpportunityTarget::Haul { source, sink, .. } => (3, ids.key(source), ids.key(sink)),
     };
     (
         category,

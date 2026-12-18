@@ -8,7 +8,7 @@
 //! Rules every value follows:
 //!
 //! * No `Entity` value is hashed and no entity order is used. Entities are
-//!   visited in the order of their simulation identity ([`CombatIdentity`], a
+//!   visited in the order of their simulation identity ([`SimId`], a
 //!   counter assigned when the simulation spawns them), or by position where
 //!   an entity kind has none, and an entity a record refers to is replaced by
 //!   the identity or position of the thing it refers to.
@@ -26,15 +26,18 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use crate::{
     claim::ClaimGrid,
     nanobot::{
-        AdmittedToWork, Attacks, Cargo, CombatIdentity, Commitment, DefenderAttackCooldown,
+        AdmittedToWork, Attacks, Cargo, ClearingEvacuation, Commitment, DefenderAttackCooldown,
         DefenderResponse, DefenderRout, DefenderTargets, DefenderUpkeep, DirectMovementComponent,
-        ExtractProgress, Filament, GarrisonPost, GatherAssignment, Health, HeldGround,
-        HeldGroundBuff, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
-        MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedStructure, PlannedStructureClaim,
-        PlannedStructureProgress, ProductionFacility, RemainingTravel, ReturningToStockpile,
-        SkirmishMember, SkirmishParties, SpareGathering, Strongholds, Structure, SwarmId,
-        SwarmMember, VelocityComponent, WaitingForWork, WaveMember, WorkBlocked,
+        Disbanded, ExtractProgress, Filament, GarrisonPost, GatherAssignment, HaulerAssignment,
+        HaulerLoading, Health, HeldGround, HeldGroundBuff, LogisticsReservation,
+        MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot, NanobotType,
+        OpportunityTarget, OwnerSwarm, PlannedStructure, PlannedStructureClaim,
+        PlannedStructureProgress, ProductionFacility, RegionalLease, RemainingTravel,
+        ReturningCargo, ReturningToStockpile, SimId, SkirmishMember, SkirmishParties,
+        SpareGathering, StrongholdMember, Strongholds, Structure, SwarmId, SwarmMember,
+        TrafficYield, VelocityComponent, WaitingForWork, WaveMember, WorkApproach, WorkBlocked,
     },
+    navigation::Navigation,
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole},
 };
 
@@ -156,7 +159,7 @@ struct Keys(EntityHashMap<u64>);
 impl Keys {
     fn collect(world: &mut World) -> Self {
         let mut keys = EntityHashMap::default();
-        let mut identified = world.query::<(Entity, &CombatIdentity, Option<&Transform>)>();
+        let mut identified = world.query::<(Entity, &SimId, Option<&Transform>)>();
         for (entity, identity, transform) in identified.iter(world) {
             let mut digest = Digest::new();
             digest.u64(identity.value());
@@ -230,7 +233,7 @@ pub fn sim_checksum(world: &mut World) -> SimChecksum {
     });
     let keys = Keys::collect(world);
     let categories = vec![
-        nanobots(world, &keys).finish(),
+        nanobots(world).finish(),
         structures(world, &keys).finish(),
         planned_structures(world, &keys).finish(),
         filaments(world, &keys).finish(),
@@ -242,6 +245,7 @@ pub fn sim_checksum(world: &mut World) -> SimChecksum {
         defender_targets(world).finish(),
         upkeep(world, &keys).finish(),
         outcome(world).finish(),
+        navigation(world).finish(),
     ];
     let mut total = Digest::new();
     total.u64(tick);
@@ -259,129 +263,196 @@ fn put_swarm_entity(digest: &mut Digest, keys: &Keys, entity: Entity) {
     digest.u64(keys.of(entity));
 }
 
-fn nanobots(world: &mut World, keys: &Keys) -> Category {
-    let mut category = Category::new("nanobots");
+/// Each Nanobot's identity with the digest of each group of its fields, in identity order.
+/// Tells which field of a Nanobot differs between two runs.
+pub fn nanobot_fields(world: &mut World) -> Vec<(u64, Vec<(&'static str, u64)>)> {
+    let keys = Keys::collect(world);
     let mut query = world.query_filtered::<Entity, With<Nanobot>>();
     let entities = query.iter(world).collect::<Vec<_>>();
+    let mut bots = Vec::with_capacity(entities.len());
     for entity in entities {
         let bot = world.entity(entity);
-        let identity = bot
-            .get::<CombatIdentity>()
-            .map_or(u64::MAX, CombatIdentity::value);
-        let mut d = Digest::new();
-        d.u64(identity);
-        d.option(bot.get::<NanobotType>(), |d, kind| {
-            d.u32(*kind as u32);
+        let identity = bot.get::<SimId>().map_or(u64::MAX, SimId::value);
+        let mut fields = Vec::<(&'static str, u64)>::with_capacity(20);
+        let mut group = |name: &'static str, put: &mut dyn FnMut(&mut Digest)| {
+            let mut d = Digest::new();
+            put(&mut d);
+            fields.push((name, d.0));
+        };
+        group("kind", &mut |d| {
+            d.option(bot.get::<NanobotType>(), |d, kind| {
+                d.u32(*kind as u32);
+            });
+            d.option(bot.get::<SwarmMember>(), |d, member| {
+                d.u32(member.0.0);
+            });
         });
-        d.option(bot.get::<SwarmMember>(), |d, member| {
-            d.u32(member.0.0);
+        group("position", &mut |d| {
+            d.option(bot.get::<Transform>(), |d, transform| {
+                d.vec2(transform.translation.truncate());
+            });
         });
-        d.option(bot.get::<Transform>(), |d, transform| {
-            d.vec2(transform.translation.truncate());
+        group("velocity", &mut |d| {
+            d.option(bot.get::<VelocityComponent>(), |d, velocity| {
+                d.vec2(velocity.value);
+            });
         });
-        d.option(bot.get::<VelocityComponent>(), |d, velocity| {
-            d.vec2(velocity.value);
+        group("health", &mut |d| {
+            d.option(bot.get::<Health>(), |d, health| {
+                d.u32(health.current).u32(health.max);
+            });
         });
-        d.option(bot.get::<Health>(), |d, health| {
-            d.u32(health.current).u32(health.max);
+        group("commitment", &mut |d| {
+            d.option(bot.get::<Commitment>(), |d, commitment| {
+                d.u32(*commitment as u32);
+            });
         });
-        d.option(bot.get::<Commitment>(), |d, commitment| {
-            d.u32(*commitment as u32);
+        group("cargo", &mut |d| {
+            d.option(bot.get::<Cargo>(), |d, cargo| {
+                d.u32(cargo.kind as u32).u32(cargo.amount);
+            });
         });
-        d.option(bot.get::<Cargo>(), |d, cargo| {
-            d.u32(cargo.kind as u32).u32(cargo.amount);
+        group("movement", &mut |d| {
+            d.option(bot.get::<DirectMovementComponent>(), |d, movement| {
+                d.vec2(movement.xy)
+                    .f32(movement.stop_radius)
+                    .option(movement.speed, |d, speed| {
+                        d.f32(speed);
+                    });
+            });
+            d.option(bot.get::<RemainingTravel>(), |d, travel| {
+                d.f32(travel.0);
+            });
         });
-        d.option(bot.get::<DirectMovementComponent>(), |d, movement| {
-            d.vec2(movement.xy)
-                .f32(movement.stop_radius)
-                .option(movement.speed, |d, speed| {
-                    d.f32(speed);
-                });
+        group("gather", &mut |d| {
+            d.option(bot.get::<GatherAssignment>(), |d, assignment| {
+                d.ivec2(assignment.cell).u64(keys.of(assignment.deposit));
+            });
+            d.option(bot.get::<ExtractProgress>(), |d, progress| {
+                d.u32(progress.collected);
+            });
+            d.option(bot.get::<ReturningToStockpile>(), |d, returning| {
+                d.u64(keys.of(returning.stockpile));
+            });
         });
-        d.option(bot.get::<GatherAssignment>(), |d, assignment| {
-            d.ivec2(assignment.cell).u64(keys.of(assignment.deposit));
-        });
-        d.option(bot.get::<ExtractProgress>(), |d, progress| {
-            d.u32(progress.collected);
-        });
-        d.option(bot.get::<ReturningToStockpile>(), |d, returning| {
-            d.u64(keys.of(returning.stockpile));
-        });
-        d.option(
-            bot.get::<crate::nanobot::HaulerAssignment>(),
-            |d, assignment| {
+        group("haul", &mut |d| {
+            d.option(bot.get::<HaulerAssignment>(), |d, assignment| {
                 d.u64(keys.of(assignment.source))
                     .u64(keys.of(assignment.sink))
                     .u32(assignment.pickup_role as u32);
-            },
-        );
-        d.option(bot.get::<MaintenanceAssignment>(), |d, assignment| {
-            d.ivec2(assignment.cell).u64(keys.of(assignment.target));
+            });
+            d.option(bot.get::<LogisticsReservation>(), |d, reservation| {
+                d.u64(keys.of(reservation.source))
+                    .u64(keys.of(reservation.destination))
+                    .u32(reservation.amount)
+                    .u32(reservation.source_remaining)
+                    .u32(reservation.destination_remaining);
+            });
         });
-        d.option(bot.get::<MaintenanceProgress>(), |d, progress| {
-            d.ivec2(progress.cell)
-                .u64(keys.of(progress.target))
-                .u32(progress.ticks_worked);
+        group("work", &mut |d| {
+            d.option(bot.get::<MaintenanceAssignment>(), |d, assignment| {
+                d.ivec2(assignment.cell).u64(keys.of(assignment.target));
+            });
+            d.option(bot.get::<MaintenanceProgress>(), |d, progress| {
+                d.ivec2(progress.cell)
+                    .u64(keys.of(progress.target))
+                    .u32(progress.ticks_worked);
+            });
+            d.option(bot.get::<PlannedStructureClaim>(), |d, claim| {
+                d.ivec2(claim.cell).u64(keys.of(claim.target));
+            });
+            d.option(bot.get::<PlannedStructureProgress>(), |d, progress| {
+                d.ivec2(progress.cell).u64(keys.of(progress.target));
+            });
         });
-        d.option(bot.get::<PlannedStructureClaim>(), |d, claim| {
-            d.ivec2(claim.cell).u64(keys.of(claim.target));
+        group("defense", &mut |d| {
+            d.option(bot.get::<DefenderResponse>(), |d, response| {
+                d.u64(keys.of(response.target));
+            });
+            d.option(bot.get::<DefenderRout>(), |d, rout| {
+                d.ivec2(rout.cell).u64(rout.started_tick);
+            });
+            d.option(bot.get::<DefenderAttackCooldown>(), |d, cooldown| {
+                d.u32(cooldown.ticks_remaining);
+            });
         });
-        d.option(bot.get::<PlannedStructureProgress>(), |d, progress| {
-            d.ivec2(progress.cell).u64(keys.of(progress.target));
-        });
-        d.option(bot.get::<LogisticsReservation>(), |d, reservation| {
-            d.u64(keys.of(reservation.source))
-                .u64(keys.of(reservation.destination))
-                .u32(reservation.amount)
-                .u32(reservation.source_remaining)
-                .u32(reservation.destination_remaining);
-        });
-        d.option(bot.get::<DefenderResponse>(), |d, response| {
-            d.u64(keys.of(response.target));
-        });
-        d.option(bot.get::<DefenderRout>(), |d, rout| {
-            d.ivec2(rout.cell).u64(rout.started_tick);
-        });
-        d.option(
-            bot.get::<crate::nanobot::StrongholdMember>(),
-            |d, member| {
+        group("army", &mut |d| {
+            d.option(bot.get::<StrongholdMember>(), |d, member| {
                 d.ivec2(member.cell);
-            },
-        );
-        d.option(bot.get::<WaveMember>(), |d, member| {
-            d.ivec2(member.stronghold)
-                .option(member.returning_to, |d, cell| {
-                    d.ivec2(cell);
-                });
+            });
+            d.option(bot.get::<WaveMember>(), |d, member| {
+                d.ivec2(member.stronghold)
+                    .option(member.returning_to, |d, cell| {
+                        d.ivec2(cell);
+                    });
+            });
+            d.option(bot.get::<SkirmishMember>(), |d, member| {
+                d.ivec2(member.front).ivec2(member.target);
+            });
+            d.option(bot.get::<GarrisonPost>(), |d, post| {
+                d.ivec2(post.cell);
+            });
         });
-        d.option(bot.get::<SkirmishMember>(), |d, member| {
-            d.ivec2(member.front).ivec2(member.target);
+        group("lease", &mut |d| {
+            d.option(bot.get::<RegionalLease>(), |d, lease| {
+                d.i32(lease.region.x)
+                    .i32(lease.region.y)
+                    .u32(lease.category as u32)
+                    .option(lease.owner, |d, owner| {
+                        d.u32(owner.0);
+                    })
+                    .u64(lease.expires_at_tick())
+                    .u64(lease.progress_checkpoint());
+                match lease.target {
+                    OpportunityTarget::Gather { deposit, cell } => {
+                        d.u64(1).u64(keys.of(deposit)).ivec2(cell);
+                    }
+                    OpportunityTarget::PlannedBuild { structure, kind } => {
+                        d.u64(2).u64(keys.of(structure)).u32(kind as u32);
+                    }
+                    OpportunityTarget::Maintenance { structure } => {
+                        d.u64(3).u64(keys.of(structure));
+                    }
+                    OpportunityTarget::Haul { source, sink, kind } => {
+                        d.u64(4)
+                            .u64(keys.of(source))
+                            .u64(keys.of(sink))
+                            .u32(kind as u32);
+                    }
+                }
+            });
         });
-        d.option(bot.get::<GarrisonPost>(), |d, post| {
-            d.ivec2(post.cell);
+        group("markers", &mut |d| {
+            for flag in [
+                bot.contains::<HeldGroundBuff>(),
+                bot.contains::<SpareGathering>(),
+                bot.contains::<HaulerLoading>(),
+                bot.contains::<ReturningCargo>(),
+                bot.contains::<Disbanded>(),
+                bot.contains::<WaitingForWork>(),
+                bot.contains::<AdmittedToWork>(),
+                bot.contains::<WorkBlocked>(),
+                bot.contains::<WorkApproach>(),
+                bot.contains::<ClearingEvacuation>(),
+                bot.contains::<RegionalLease>(),
+                bot.contains::<TrafficYield>(),
+            ] {
+                d.bool(flag);
+            }
         });
-        d.option(bot.get::<DefenderAttackCooldown>(), |d, cooldown| {
-            d.u32(cooldown.ticks_remaining);
-        });
-        d.option(bot.get::<RemainingTravel>(), |d, travel| {
-            d.f32(travel.0);
-        });
-        let flags = [
-            bot.contains::<HeldGroundBuff>(),
-            bot.contains::<SpareGathering>(),
-            bot.contains::<crate::nanobot::HaulerLoading>(),
-            bot.contains::<crate::nanobot::ReturningCargo>(),
-            bot.contains::<crate::nanobot::Disbanded>(),
-            bot.contains::<WaitingForWork>(),
-            bot.contains::<AdmittedToWork>(),
-            bot.contains::<WorkBlocked>(),
-            bot.contains::<crate::nanobot::WorkApproach>(),
-            bot.contains::<crate::nanobot::ClearingEvacuation>(),
-            bot.contains::<crate::nanobot::RegionalLease>(),
-            bot.contains::<crate::nanobot::TrafficYield>(),
-        ];
-        for flag in flags {
-            d.bool(flag);
+        bots.push((identity, fields));
+    }
+    bots.sort_unstable_by_key(|(identity, _)| *identity);
+    bots
+}
+
+fn nanobots(world: &mut World) -> Category {
+    let mut category = Category::new("nanobots");
+    for (identity, fields) in nanobot_fields(world) {
+        let mut d = Digest::new();
+        d.u64(identity);
+        for (_, value) in fields {
+            d.u64(value);
         }
         category.push(identity, d);
     }
@@ -391,7 +462,7 @@ fn nanobots(world: &mut World, keys: &Keys) -> Category {
 fn structures(world: &mut World, keys: &Keys) -> Category {
     let mut category = Category::new("structures");
     let mut query = world.query_filtered::<(
-        &CombatIdentity,
+        &SimId,
         &Structure,
         Option<&Transform>,
         Option<&OwnerSwarm>,
@@ -432,7 +503,7 @@ fn structures(world: &mut World, keys: &Keys) -> Category {
 fn planned_structures(world: &mut World, keys: &Keys) -> Category {
     let mut category = Category::new("planned_structures");
     let mut query = world.query::<(
-        &CombatIdentity,
+        &SimId,
         &PlannedStructure,
         Option<&Transform>,
         Option<&OwnerSwarm>,
@@ -463,7 +534,7 @@ fn planned_structures(world: &mut World, keys: &Keys) -> Category {
 fn filaments(world: &mut World, keys: &Keys) -> Category {
     let mut category = Category::new("filaments");
     let mut query = world.query_filtered::<(
-        &CombatIdentity,
+        &SimId,
         &Structure,
         Option<&Transform>,
         Option<&OwnerSwarm>,
@@ -525,7 +596,7 @@ fn claims(world: &World) -> Category {
 fn stockpiles(world: &mut World, keys: &Keys) -> Category {
     let mut category = Category::new("stockpiles");
     let mut query = world.query::<(
-        &CombatIdentity,
+        &SimId,
         Option<&Stockpile>,
         Option<&StockpileRole>,
         Option<&ProductionFacility>,
@@ -680,6 +751,43 @@ fn upkeep(world: &mut World, keys: &Keys) -> Category {
                 .u64(ledger.consumed_minerals_for(swarm))
                 .u64(ledger.mineral_starved_facility_ticks_for(swarm));
             category.push(Digest::new().u64(u64::MAX - 1).u32(swarm.0).0, d);
+        }
+    }
+    category
+}
+
+/// What the navigation scheduler did in the latest tick: which requests it served and how
+/// much work it spent, so a difference in the order of route requests shows at once.
+fn navigation(world: &World) -> Category {
+    let mut category = Category::new("navigation");
+    if let Some(navigation) = world.get_resource::<Navigation>() {
+        let work = navigation.work();
+        let mut d = Digest::new();
+        d.u64(navigation.revision())
+            .u64(work.tick)
+            .u64(work.work as u64)
+            .u64(work.pending as u64)
+            .u64(work.completed as u64)
+            .u64(work.movement_work as u64)
+            .u64(work.background_work as u64)
+            .u64(work.movement_pending as u64)
+            .u64(work.owned_movement_pending as u64)
+            .u64(work.connectivity_pending as u64)
+            .u64(work.construction_pending as u64)
+            .u64(work.oldest_movement_ticks)
+            .u64(work.oldest_background_ticks)
+            .u64(work.max_latency_ticks)
+            .u64(work.hierarchy_cells as u64)
+            .u64(work.hierarchy_chunks as u64)
+            .u64(work.coarse_expansions as u64)
+            .u64(work.fine_expansions as u64);
+        category.push(0, d);
+        for request in navigation.request_fingerprint() {
+            let mut d = Digest::new();
+            for value in request {
+                d.u64(value);
+            }
+            category.push(request[0] + 1, d);
         }
     }
     category

@@ -248,7 +248,8 @@ impl CategoryEligibility {
 /// Category-neutral bot snapshot supplied by a future runtime adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocationCandidate {
-    pub entity_bits: u64,
+    /// The bot's simulation identity, which orders bots of one region.
+    pub key: u64,
     pub region: AllocationRegion,
     /// Claim cell the bot stands in.
     pub cell: IVec2,
@@ -443,7 +444,7 @@ pub fn allocate_regional_candidates(
         .copied()
         .filter(|candidate| candidate.region == pull.source_region)
         .collect::<Vec<_>>();
-    ordered.sort_by_key(|candidate| candidate.entity_bits);
+    ordered.sort_by_key(|candidate| candidate.key);
     let limit = reassignment.limit(region_population) as usize;
     let mut decisions = Vec::with_capacity(limit.min(ordered.len()));
     for candidate in ordered.into_iter().take(limit) {

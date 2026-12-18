@@ -924,6 +924,36 @@ impl Navigation {
         self.scheduler.lock().unwrap().work
     }
 
+    /// The scheduler's live requests in the order they were made: for each, the
+    /// purpose, start, priority and tick it was made and last served, whether its
+    /// result is in, and whether it belongs to a bot. The simulation checksum reads it.
+    pub fn request_fingerprint(&self) -> Vec<[u64; 8]> {
+        let scheduler = self.scheduler.lock().unwrap();
+        let mut requests = scheduler
+            .requests
+            .iter()
+            .map(|(id, request)| {
+                let result = match request.result {
+                    RouteStatus::Pending => 0,
+                    RouteStatus::Found(_) => 1,
+                    RouteStatus::Unreachable => 2,
+                };
+                [
+                    id.0,
+                    request.kind.purpose() as u64,
+                    u64::from(request.start.x.to_bits()),
+                    u64::from(request.start.y.to_bits()),
+                    request.priority as u64,
+                    request.submitted,
+                    request.last_served,
+                    result | u64::from(request.owner.is_some()) << 8,
+                ]
+            })
+            .collect::<Vec<_>>();
+        requests.sort_unstable();
+        requests
+    }
+
     /// Oldest unfinished committed request belonging to this bot, in simulation ticks.
     pub fn pending_movement_ticks(&self, owner: Entity) -> Option<u64> {
         let scheduler = self.scheduler.lock().unwrap();

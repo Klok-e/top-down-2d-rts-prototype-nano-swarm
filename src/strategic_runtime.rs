@@ -289,13 +289,14 @@ fn strategic_claim_system(
     >,
     deposits: Query<(Entity, &Transform, &ResourceDeposit, Option<&OwnerSwarm>)>,
     rocks: Query<(&RockFormation, &Transform)>,
-    (ledger, gather_quotas, demand, outcome, driver, ground): (
+    (ledger, gather_quotas, demand, outcome, driver, ground, ids): (
         Res<ResourceLedger>,
         Option<Res<GatherQuotas>>,
         Option<Res<PopulationDemand>>,
         Option<Res<MatchOutcome>>,
         Option<Res<BrushDriver>>,
         Option<Res<HeldGround>>,
+        Res<crate::nanobot::SimIds>,
     ),
     mut grid: ResMut<ClaimGrid>,
     mut targets: Option<ResMut<DefenderTargets>>,
@@ -339,7 +340,7 @@ fn strategic_claim_system(
                         .count(posture.standing());
                 }
                 BotState {
-                    id: entity.to_bits(),
+                    id: ids.key(entity),
                     owner: member.0,
                     kind: *kind,
                     position,
@@ -389,7 +390,7 @@ fn strategic_claim_system(
                 });
                 let (center, half) = Obstacle::structure(transform).bounds();
                 Some(StructureState {
-                    id: entity.to_bits(),
+                    id: ids.key(entity),
                     owner,
                     kind,
                     planned: plan.is_some(),
@@ -438,7 +439,7 @@ fn strategic_claim_system(
                 None => None,
             };
             Some(DepositState {
-                id: entity.to_bits(),
+                id: ids.key(entity),
                 exclusive,
                 position: transform.translation.truncate(),
                 radius: deposit.radius,

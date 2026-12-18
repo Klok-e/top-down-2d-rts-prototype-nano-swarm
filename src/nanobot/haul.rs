@@ -473,11 +473,11 @@ pub fn hauler_reroute_system(
     destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
     navigation: Res<Navigation>,
-    identities: Query<&super::CombatIdentity>,
+    identities: Query<&super::SimId>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let mut same_tick_claims = std::collections::HashMap::<Entity, u32>::new();
-    let identity = |entity: Entity| super::combat_key(entity, identities.get(entity).ok());
+    let identity = |entity: Entity| super::sim_key(entity, identities.get(entity).ok());
     ordered.clear();
     ordered.extend(
         haulers

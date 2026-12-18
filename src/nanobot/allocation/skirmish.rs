@@ -110,7 +110,7 @@ pub(super) fn must_recall(size: usize, hostile: usize, max_odds: f32) -> bool {
 /// A Defender belonging to a Front Cell, as the choice of its party sees it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PartyPick {
-    pub combat_key: u64,
+    pub sim_key: u64,
     pub position: Vec2,
     /// Already out in the Front Cell's party.
     pub out: bool,
@@ -134,7 +134,7 @@ pub(super) fn pick_party(picks: &[PartyPick], size: usize, target: IVec2) -> Vec
         (
             !pick.out,
             FloatOrd(pick.position.distance_squared(centre)),
-            pick.combat_key,
+            pick.sim_key,
         )
     });
     order.truncate(size);

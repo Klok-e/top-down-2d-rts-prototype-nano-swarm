@@ -33,7 +33,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     reachability::{SwarmReachabilityMap, apply_claim},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
-    sim_checksum::{CategoryChecksum, SimChecksum, sim_checksum},
+    sim_checksum::{CategoryChecksum, SimChecksum, nanobot_fields, sim_checksum},
 };
 
 /// An order of the player's swarm, given between two fixed ticks.
@@ -285,13 +285,13 @@ impl Run {
             screenshot_every,
         } = self.mode.render
         {
-            if draw_every != 0 && self.frame % u64::from(draw_every) == 0 {
+            if draw_every != 0 && self.frame.is_multiple_of(u64::from(draw_every)) {
                 self.app
                     .world_mut()
                     .resource_mut::<top_down_2d_rts_prototype_nano_swarm::offscreen_frames::OffscreenFrames>()
                     .request();
             }
-            if screenshot_every != 0 && self.frame % u64::from(screenshot_every) == 0 {
+            if screenshot_every != 0 && self.frame.is_multiple_of(u64::from(screenshot_every)) {
                 self.request_screenshot();
             }
         }
@@ -392,6 +392,8 @@ pub struct Divergence {
     pub category: &'static str,
     pub left: CategoryChecksum,
     pub right: CategoryChecksum,
+    /// What differs in detail, when it is known.
+    pub detail: String,
 }
 
 impl std::fmt::Display for Divergence {
@@ -405,7 +407,11 @@ impl std::fmt::Display for Divergence {
             self.left.records,
             self.right.value,
             self.right.records
-        )
+        )?;
+        if !self.detail.is_empty() {
+            write!(f, "\n    {}", self.detail)?;
+        }
+        Ok(())
     }
 }
 
@@ -426,15 +432,122 @@ pub fn first_divergence(left: &[SimChecksum], right: &[SimChecksum]) -> Option<D
                 category,
                 left: l,
                 right: r,
+                detail: String::new(),
             });
         }
     }
     None
 }
 
+/// The navigation requests that differ between two modes at `tick`: the first few.
+pub fn explain_navigation(spec: &MatchSpec, left: &Mode, right: &Mode, tick: u64) -> String {
+    let requests = |mode: &Mode| {
+        let mut run = Run::new(mode.clone(), spec);
+        run.advance_to(tick);
+        let navigation =
+            run.app()
+                .world()
+                .resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>();
+        (navigation.request_fingerprint(), navigation.work())
+    };
+    let ((left, left_work), (right, right_work)) = (requests(left), requests(right));
+    let mut lines = vec![format!("{} requests against {}", left.len(), right.len())];
+    lines.push(format!("work {left_work:?}"));
+    lines.push(format!("work {right_work:?}"));
+    for (a, b) in left.iter().zip(&right) {
+        if a != b {
+            lines.push(format!(
+                "request {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}) against {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x})",
+                a[0], a[1], f32::from_bits(a[2] as u32), f32::from_bits(a[3] as u32), a[4], a[5], a[6], a[7],
+                b[0], b[1], f32::from_bits(b[2] as u32), f32::from_bits(b[3] as u32), b[4], b[5], b[6], b[7],
+            ));
+            if lines.len() > 4 {
+                break;
+            }
+        }
+    }
+    lines.join("\n    ")
+}
+
+/// Which Nanobots, and which of their fields, differ between two modes at `tick`: the first few.
+pub fn explain_nanobots(spec: &MatchSpec, left: &Mode, right: &Mode, tick: u64) -> String {
+    let mut runs = [left, right].map(|mode| {
+        let mut run = Run::new(mode.clone(), spec);
+        run.advance_to(tick);
+        run
+    });
+    let [left, right] = &mut runs;
+    let (left_fields, right_fields) = (
+        nanobot_fields(left.app().world_mut()),
+        nanobot_fields(right.app().world_mut()),
+    );
+    let (left, right) = (left_fields, right_fields);
+    let describe = |run: &mut Run, identity: u64| {
+        let world = run.app().world_mut();
+        let mut query = world.query::<(
+            &top_down_2d_rts_prototype_nano_swarm::nanobot::SimId,
+            &Transform,
+            &top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType,
+            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::DirectMovementComponent>,
+            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderResponse>,
+            &top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmMember,
+            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::GarrisonPost>,
+            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::SkirmishMember>,
+            Option<&top_down_2d_rts_prototype_nano_swarm::nanobot::StrongholdMember>,
+        )>();
+        query
+            .iter(world)
+            .find(|(id, ..)| id.value() == identity)
+            .map(
+                |(_, transform, kind, movement, response, member, post, party, stronghold)| {
+                    format!(
+                        "swarm {} {kind:?} at {:?} moving to {:?} stop {:?} response {} post {:?} party {:?} stronghold {:?}",
+                        member.0.0,
+                        transform.translation.truncate(),
+                        movement.map(|m| m.xy),
+                        movement.map(|m| m.stop_radius),
+                        response.is_some(),
+                        post.map(|post| post.cell),
+                        party.map(|party| (party.front, party.target)),
+                        stronghold.map(|stronghold| stronghold.cell),
+                    )
+                },
+            )
+            .unwrap_or_default()
+    };
+    let mut first_difference = None;
+    let mut lines = Vec::new();
+    for (index, (a, b)) in left.iter().zip(&right).enumerate() {
+        if a.0 != b.0 {
+            lines.push(format!("Nanobot {index}: identity {} against {}", a.0, b.0));
+        } else if a.1 != b.1 {
+            let names =
+                a.1.iter()
+                    .zip(&b.1)
+                    .filter(|(x, y)| x != y)
+                    .map(|(x, _)| x.0)
+                    .collect::<Vec<_>>();
+            lines.push(format!("Nanobot {} differs in {}", a.0, names.join(", ")));
+            first_difference.get_or_insert(a.0);
+        }
+        if lines.len() >= 6 {
+            break;
+        }
+    }
+    if left.len() != right.len() {
+        lines.push(format!("{} Nanobots against {}", left.len(), right.len()));
+    }
+    if let Some(identity) = first_difference {
+        let [left, right] = &mut runs;
+        lines.push(format!("left:  {}", describe(left, identity)));
+        lines.push(format!("right: {}", describe(right, identity)));
+    }
+    lines.join("\n    ")
+}
+
 /// Plays `orders` in `reference` and in each other mode up to `until`, comparing
 /// checksums every `every` ticks, and returns for each other mode the first
-/// divergence from the reference.
+/// divergence from the reference, with the Nanobots that differ when it is in them.
 pub fn compare_modes(
     spec: &MatchSpec,
     reference: &Mode,
@@ -447,7 +560,20 @@ pub fn compare_modes(
         .iter()
         .map(|mode| {
             let trace = Run::new(mode.clone(), spec).trace(until, every);
-            (mode.name.clone(), first_divergence(&baseline, &trace))
+            let divergence = first_divergence(&baseline, &trace).map(|mut divergence| {
+                match divergence.category {
+                    "nanobots" => {
+                        divergence.detail = explain_nanobots(spec, reference, mode, divergence.tick)
+                    }
+                    "navigation" => {
+                        divergence.detail =
+                            explain_navigation(spec, reference, mode, divergence.tick)
+                    }
+                    _ => {}
+                }
+                divergence
+            });
+            (mode.name.clone(), divergence)
         })
         .collect()
 }

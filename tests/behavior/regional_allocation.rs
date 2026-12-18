@@ -117,7 +117,7 @@ fn local_choice_obeys_region_candidate_owner_and_category_bounds() {
         0,
     );
     let bot = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -158,7 +158,7 @@ fn bounded_choice_falls_back_from_full_exact_claims_within_runtime_limit() {
         0,
     );
     let bot = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -227,7 +227,7 @@ fn worker_choice(gather: IVec2, maintenance: IVec2) -> OpportunityCategory {
         0,
     );
     let worker = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -280,14 +280,14 @@ fn regional_pass_uses_stable_bot_order_and_reassignment_limit() {
     let work = [haul_opportunity(region(0, 0), IVec2::ZERO, 1)];
     let candidates = [
         AllocationCandidate {
-            entity_bits: 9,
+            key: 9,
             region: region(0, 0),
             cell: IVec2::ZERO,
             owner: None,
             eligibility: CategoryEligibility::all(),
         },
         AllocationCandidate {
-            entity_bits: 2,
+            key: 2,
             region: region(0, 0),
             cell: IVec2::ZERO,
             owner: None,
@@ -320,7 +320,7 @@ fn regional_pass_uses_stable_bot_order_and_reassignment_limit() {
     );
 
     assert_eq!(decisions.len(), 1);
-    assert_eq!(decisions[0].candidate.entity_bits, 2);
+    assert_eq!(decisions[0].candidate.key, 2);
 }
 
 #[test]

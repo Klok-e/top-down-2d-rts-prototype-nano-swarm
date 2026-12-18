@@ -172,8 +172,19 @@ pub fn maintain_regional_leases_system(
         Option<&GatherAssignment>,
         Has<super::super::SpareGathering>,
     )>,
+    ids: Res<crate::nanobot::SimIds>,
 ) {
-    for (entity, mut lease, cargo, reservation, gather, spare) in &mut leases {
+    // Routes are asked for in the order of identity, whatever order the query has.
+    let mut order = leases
+        .iter()
+        .map(|(entity, ..)| (ids.key(entity), entity))
+        .collect::<Vec<_>>();
+    order.sort_unstable();
+    for (_, entity) in order {
+        let Ok((entity, mut lease, cargo, reservation, gather, spare)) = leases.get_mut(entity)
+        else {
+            continue;
+        };
         // Physical loads outlive task leases; their delivery systems retain custody.
         if cargo.is_some_and(|cargo| cargo.amount > 0) {
             continue;

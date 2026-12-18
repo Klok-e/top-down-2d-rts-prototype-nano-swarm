@@ -17,7 +17,7 @@ use crate::{
     claim::ClaimGrid,
     nanobot::{
         Attacks, ClearingEvacuation, Commitment, DefenderResponse, DefenderRout,
-        DirectMovementComponent, Health, Nanobot, NanobotType, SwarmMember, WaveMember,
+        DirectMovementComponent, Health, Nanobot, NanobotType, SimIds, SwarmMember, WaveMember,
         world_to_cell,
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
@@ -63,9 +63,9 @@ fn splitmix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-fn procedural_waypoint(entity: Entity, cell: IVec2, index: u64) -> Vec2 {
+fn procedural_waypoint(key: u64, cell: IVec2, index: u64) -> Vec2 {
     let cell_bits = (cell.x as u32 as u64) << 32 | cell.y as u32 as u64;
-    let first = splitmix64(entity.to_bits() ^ cell_bits.rotate_left(17) ^ index);
+    let first = splitmix64(key ^ cell_bits.rotate_left(17) ^ index);
     let second = splitmix64(first);
     let unit = |bits: u64| (bits >> 40) as f32 / ((1_u32 << 24) - 1) as f32;
     let offset =
@@ -82,7 +82,7 @@ fn procedural_waypoint(entity: Entity, cell: IVec2, index: u64) -> Vec2 {
 /// returns how many leading procedural and lattice candidates fail it.
 #[allow(clippy::too_many_arguments)]
 fn clear_roaming_waypoint(
-    entity: Entity,
+    key: u64,
     cell: IVec2,
     index: u64,
     position: Vec2,
@@ -103,7 +103,7 @@ fn clear_roaming_waypoint(
     let known_misses = known_misses.min(fixed);
     let procedural = (known_misses.min(PROCEDURAL)..PROCEDURAL).map(|offset| {
         let index = index.wrapping_add(offset);
-        (index, procedural_waypoint(entity, cell, index))
+        (index, procedural_waypoint(key, cell, index))
     });
     let lattice = (known_misses.saturating_sub(PROCEDURAL)..count).map(|offset| {
         let candidate = index.wrapping_add(offset) % count;
@@ -153,6 +153,7 @@ pub(super) fn reconcile_defender_staging_system(
     mut published: ResMut<DefenderStagingAssignments>,
     // Per Defender, its last search and how many leading candidates failed the geometry test.
     mut roaming_misses: Local<EntityHashMap<(RoamingSearch, u64)>>,
+    ids: Res<SimIds>,
     mut defenders: Query<
         (
             Entity,
@@ -224,7 +225,18 @@ pub(super) fn reconcile_defender_staging_system(
 
     let navigation_revision = navigation.revision();
     roaming_misses.retain(|entity, _| assignments.contains_key(entity));
-    for (entity, transform, _, member, _, _, _, staging, movement, ..) in &mut defenders {
+    // Each search asks the navigation scheduler for a route, which serves requests in
+    // the order they are made: Defenders ask in the order of their identity.
+    let mut asking = defenders
+        .iter()
+        .map(|(entity, ..)| (ids.key(entity), entity))
+        .collect::<Vec<_>>();
+    asking.sort_unstable();
+    for (_, entity) in asking {
+        let Ok((_, transform, _, member, _, _, _, staging, movement, ..)) = defenders.get(entity)
+        else {
+            continue;
+        };
         let Some(&target_cell) = assignments.get(&entity) else {
             continue;
         };
@@ -257,7 +269,7 @@ pub(super) fn reconcile_defender_staging_system(
                 .filter(|(known, _)| *known == search)
                 .map_or(0, |&(_, misses)| misses);
             let (selected, misses) = clear_roaming_waypoint(
-                entity,
+                ids.key(entity),
                 target_cell,
                 index,
                 position,
@@ -331,7 +343,7 @@ mod tests {
                 .collect();
             let navigation = Navigation::new(&grid, obstacles);
             for search in 0..40 {
-                let entity = Entity::from_bits(1 + layout * 100 + search);
+                let key = 1 + layout * 100 + search;
                 let cell = IVec2::new(rng.random_range(-2..2), rng.random_range(-2..2));
                 let index = rng.random_range(0..200);
                 let position = Vec2::new(
@@ -343,7 +355,7 @@ mod tests {
                 let reachable = |point: Vec2| point.x < unreachable.x;
                 let search = |known_misses| {
                     clear_roaming_waypoint(
-                        entity,
+                        key,
                         cell,
                         index,
                         position,

@@ -102,6 +102,7 @@ pub struct FilamentPlanningInputs<'w, 's> {
         With<Nanobot>,
     >,
     busy: Query<'w, 's, (), BusyNanobot>,
+    ids: Res<'w, super::SimIds>,
 }
 
 impl FilamentPlanningInputs<'_, '_> {
@@ -582,7 +583,7 @@ pub fn filament_planning_system(
     let mut occupied = HashSet::new();
     let mut lines = HashMap::<SwarmId, Vec<Line>>::new();
     let mut ordered = inputs.structures.iter().collect::<Vec<_>>();
-    ordered.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
+    ordered.sort_unstable_by_key(|(entity, ..)| inputs.ids.key(*entity));
     for (entity, transform, owner, plan, condition, filament) in ordered {
         let cells = footprint_cells(transform).collect::<Vec<_>>();
         occupied.extend(cells.iter().copied());

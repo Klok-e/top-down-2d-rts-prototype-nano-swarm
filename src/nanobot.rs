@@ -9,7 +9,6 @@ mod build;
 mod cargo;
 mod claims;
 mod combat;
-mod combat_identity;
 mod combat_presentation;
 mod components;
 pub mod construction_access;
@@ -38,6 +37,7 @@ mod planned;
 mod population;
 mod production;
 mod retreat;
+mod sim_id;
 mod sink_payoff;
 mod spread;
 mod sprites;
@@ -51,8 +51,6 @@ pub use build::*;
 pub use cargo::*;
 pub use claims::{GrowingCells, claimed_cells, pending_cells};
 pub use combat::*;
-pub(crate) use combat_identity::combat_key;
-pub use combat_identity::{CombatIdentity, CombatIdentityPlugin};
 pub use combat_presentation::*;
 pub use components::*;
 pub use consts::*;
@@ -81,6 +79,8 @@ pub use planned::*;
 pub use population::*;
 pub use production::*;
 pub use retreat::*;
+pub(crate) use sim_id::sim_key;
+pub use sim_id::{SimId, SimIdPlugin, SimIds};
 pub use sink_payoff::{SinkPayoff, sink_break_even_margin};
 pub use spread::*;
 pub use sprites::*;
@@ -153,8 +153,8 @@ impl Plugin for NanobotPlugin {
         if !app.is_plugin_added::<crate::navigation_runtime::NavigationPlugin>() {
             app.add_plugins(crate::navigation_runtime::NavigationPlugin);
         }
-        if !app.is_plugin_added::<CombatIdentityPlugin>() {
-            app.add_plugins(CombatIdentityPlugin);
+        if !app.is_plugin_added::<SimIdPlugin>() {
+            app.add_plugins(SimIdPlugin);
         }
         app.init_resource::<DefenderEngagements>()
             .configure_sets(
@@ -216,7 +216,7 @@ fn reset_resource<T: Resource + Default>(world: &mut World) {
 
 /// Clear simulation state retained outside session-owned entities.
 pub(crate) fn reset_session(world: &mut World) {
-    reset_resource::<combat_identity::NextCombatIdentity>(world);
+    reset_resource::<SimIds>(world);
     reset_resource::<DefenderEngagements>(world);
     reset_resource::<OpponentSwarmIdAlloc>(world);
     reset_resource::<PopulationDemand>(world);

@@ -311,6 +311,7 @@ pub fn gather_quota_system(
             Or<(With<ProductionFacility>, With<Stockpile>)>,
         ),
     >,
+    ids: Res<super::SimIds>,
 ) {
     quotas.tick += 1;
     let tick = quotas.tick;
@@ -394,6 +395,9 @@ pub fn gather_quota_system(
             ))
         })
         .collect::<Vec<_>>();
+    // Every sum and every greedy fill below takes the structures in the same order.
+    let mut operational = operational;
+    operational.sort_by_key(|&(entity, ..)| ids.key(entity));
     // Where each swarm spends minerals: its facilities.
     let mut consumers = BTreeMap::<SwarmId, Vec<Vec2>>::new();
     let mut facility_spending = BTreeMap::<SwarmId, f32>::new();
@@ -567,11 +571,12 @@ pub fn gather_quota_system(
                 Some((sources.len(), *deposit, sources))
             })
             .collect::<Vec<_>>();
-        filling.sort_unstable_by_key(|&(count, deposit, ..)| (count, deposit));
+        filling.sort_unstable_by_key(|&(count, deposit, ..)| (count, ids.key(deposit)));
         for (_, deposit, sources) in filling {
             let mut free = free_work_positions(deposit);
             let mut sources = sources.iter().copied().collect::<Vec<_>>();
-            sources.sort_unstable_by_key(|source| (shared_by.get(source).copied(), *source));
+            sources
+                .sort_unstable_by_key(|source| (shared_by.get(source).copied(), ids.key(*source)));
             for source in &sources {
                 let Some(loads) = source_loads.get_mut(source) else {
                     continue;

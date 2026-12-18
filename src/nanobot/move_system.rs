@@ -8,9 +8,9 @@ use bevy::{
 };
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderRout, DirectMovementComponent,
-    Nanobot, SwarmId, SwarmMember, VelocityComponent, WaitingForWork, combat_key,
-    route_following::WAYPOINT_REACHED_DISTANCE,
+    ClearingEvacuation, DefenderEngagements, DefenderRout, DirectMovementComponent, Nanobot, SimId,
+    SwarmId, SwarmMember, VelocityComponent, WaitingForWork,
+    route_following::WAYPOINT_REACHED_DISTANCE, sim_key,
 };
 use crate::{nanobot::consts::BOT_SEPARATION_FORCE, spatial::PackedSpatialBuckets, tuning::Tuning};
 
@@ -163,7 +163,7 @@ fn separation_deltas(entries: &[SeparationEntry]) -> Vec<(Entity, Vec2)> {
 
 #[allow(clippy::type_complexity)]
 pub fn separation_system(
-    snapshots: Query<(Entity, &Transform, Option<&CombatIdentity>, TransitBody), With<Nanobot>>,
+    snapshots: Query<(Entity, &Transform, Option<&SimId>, TransitBody), With<Nanobot>>,
     engagements: Option<Res<DefenderEngagements>>,
     mut velocities: Query<&mut VelocityComponent, With<Nanobot>>,
 ) {
@@ -172,7 +172,7 @@ pub fn separation_system(
         .map(|(entity, transform, identity, body)| SeparationEntry {
             entity,
             position: transform.translation.truncate(),
-            key: combat_key(entity, identity),
+            key: sim_key(entity, identity),
             transit: body.motion(entity, engagements.as_deref()),
         })
         .collect();
@@ -408,7 +408,7 @@ pub fn velocity_system(
             Option<&TrafficYield>,
             Option<&DirectMovementComponent>,
             Option<&mut super::RegionalLease>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         )>,
     )>,
     mut yielding: Local<EntityHashMap<Yielding>>,
@@ -458,7 +458,7 @@ pub fn velocity_system(
                     entity,
                     start: transform.translation.truncate(),
                     delta: Vec2::ZERO,
-                    key: combat_key(entity, identity),
+                    key: sim_key(entity, identity),
                 },
                 clamp_velocity(velocity.value, tuning.logistics.bot_speed),
             )

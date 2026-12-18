@@ -378,14 +378,14 @@ pub(crate) fn find_nearest_drop_off<'q>(
     worker_swarm: SwarmId,
     minimum_capacity: u32,
     excluding: Option<Entity>,
-    identities: &Query<&super::CombatIdentity>,
+    identities: &Query<&super::SimId>,
     area: Option<DropOffArea>,
     mut available_room: impl FnMut(Entity, u32) -> u32,
     mut reachable: impl FnMut(&Transform) -> bool,
 ) -> Option<(DropOff<'q>, u32)> {
     let identity_key = |entity: Entity| {
         (
-            super::combat_key(entity, identities.get(entity).ok()),
+            super::sim_key(entity, identities.get(entity).ok()),
             entity.to_bits(),
         )
     };
@@ -421,7 +421,7 @@ pub(crate) fn find_reachable_drop_off(
     minimum_capacity: u32,
     navigation: &Navigation,
     drop_offs: DropOffs,
-    identities: &Query<&super::CombatIdentity>,
+    identities: &Query<&super::SimId>,
     area: DropOffArea,
     available_room: impl FnMut(Entity, u32) -> u32,
 ) -> (Option<(Entity, u32)>, bool) {
@@ -720,14 +720,16 @@ pub fn source_stockpile_demand_system(
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     grid: Res<ClaimGrid>,
     held: HeldGroundRules,
+    ids: Res<super::SimIds>,
 ) {
     let mut access_layout = access.snapshot();
     let swarm_by_id: std::collections::HashMap<SwarmId, (Entity, Vec2)> = swarms
         .iter()
         .map(|(entity, id, transform)| (*id, (entity, transform.translation.truncate())))
         .collect();
-    let mut deposits_seen: std::collections::HashMap<Entity, SwarmId> =
-        std::collections::HashMap::new();
+    // Deposits are served in the order of their identity, and a deposit two swarms
+    // gather from goes to the lower swarm.
+    let mut deposits_seen = std::collections::BTreeMap::<u64, (Entity, SwarmId)>::new();
     for (assignment, swarm_member) in &gather_assignments {
         if quotas
             .as_ref()
@@ -737,8 +739,9 @@ pub fn source_stockpile_demand_system(
             continue;
         }
         deposits_seen
-            .entry(assignment.deposit)
-            .or_insert(swarm_member.0);
+            .entry(ids.key(assignment.deposit))
+            .and_modify(|(_, swarm)| *swarm = (*swarm).min(swarm_member.0))
+            .or_insert((assignment.deposit, swarm_member.0));
     }
     // Positions of Planned Source Stockpiles planned earlier
     // in this tick. The placement algorithm treats them as
@@ -747,7 +750,7 @@ pub fn source_stockpile_demand_system(
     // deferred, so the live `planned` query cannot see the
     // in-tick spawns yet).
     let mut newly_planned_positions: Vec<Vec2> = Vec::new();
-    for (deposit_entity, demand_swarm) in deposits_seen {
+    for (deposit_entity, demand_swarm) in deposits_seen.into_values() {
         let Ok((deposit, deposit_transform)) = deposits.get(deposit_entity) else {
             continue;
         };
@@ -906,7 +909,7 @@ pub fn worker_gather_arrive_system(
     swarms: Query<&SwarmId, With<Swarm>>,
     sites: GatherSites,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    identities: Query<&super::CombatIdentity>,
+    identities: Query<&super::SimId>,
     extracting: Query<&GatherAssignment, (With<Nanobot>, With<ExtractProgress>)>,
     held: HeldGroundRules,
     grid: Res<ClaimGrid>,
@@ -924,12 +927,11 @@ pub fn worker_gather_arrive_system(
         *occupied_positions.entry(assignment.deposit).or_default() += 1;
     }
     ordered.clear();
-    ordered.extend(workers.iter().map(|(entity, ..)| {
-        (
-            super::combat_key(entity, identities.get(entity).ok()),
-            entity,
-        )
-    }));
+    ordered.extend(
+        workers
+            .iter()
+            .map(|(entity, ..)| (super::sim_key(entity, identities.get(entity).ok()), entity)),
+    );
     ordered.sort_unstable();
     for &(_, entity) in &*ordered {
         let Ok((_, transform, assignment, swarm_member, lease, claim)) = workers.get_mut(entity)
@@ -1263,7 +1265,7 @@ pub fn worker_gather_reroute_system(
     sites: GatherSites,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    identities: Query<&super::CombatIdentity>,
+    identities: Query<&super::SimId>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let drop_offs = DropOffs {
@@ -1277,12 +1279,7 @@ pub fn worker_gather_reroute_system(
         workers
             .iter()
             .filter(|(_, _, cargo, _, _, kind)| cargo.amount > 0 && **kind == NanobotType::Worker)
-            .map(|(entity, ..)| {
-                (
-                    super::combat_key(entity, identities.get(entity).ok()),
-                    entity,
-                )
-            }),
+            .map(|(entity, ..)| (super::sim_key(entity, identities.get(entity).ok()), entity)),
     );
     ordered.sort_unstable();
     for &(_, entity) in &*ordered {
@@ -1383,7 +1380,7 @@ pub fn worker_gather_carry_assign_system(
     sites: GatherSites,
     swarms: Query<&SwarmId, With<Swarm>>,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    identities: Query<&super::CombatIdentity>,
+    identities: Query<&super::SimId>,
     mut ordered: Local<Vec<(u64, Entity)>>,
 ) {
     let drop_offs = DropOffs {
@@ -1397,12 +1394,7 @@ pub fn worker_gather_carry_assign_system(
         workers
             .iter()
             .filter(|(_, _, cargo, _, _, kind)| cargo.amount > 0 && **kind == NanobotType::Worker)
-            .map(|(entity, ..)| {
-                (
-                    super::combat_key(entity, identities.get(entity).ok()),
-                    entity,
-                )
-            }),
+            .map(|(entity, ..)| (super::sim_key(entity, identities.get(entity).ok()), entity)),
     );
     ordered.sort_unstable();
     for &(_, entity) in &*ordered {

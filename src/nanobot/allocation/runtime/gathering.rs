@@ -12,8 +12,8 @@ use super::{
 use crate::{
     claim::ClaimGrid,
     nanobot::{
-        Cargo, CombatIdentity, GatherAssignment, InteractionRegion, LogisticsReservation, Nanobot,
-        NanobotType, SpareGathering, Swarm, SwarmId, SwarmMember,
+        Cargo, GatherAssignment, InteractionRegion, LogisticsReservation, Nanobot, NanobotType,
+        SimId, SpareGathering, Swarm, SwarmId, SwarmMember,
         gather::{
             DropOffArea, DropOffs, GatherStockpiles, PlannedSites, find_reachable_drop_off,
             held_gather_regions,
@@ -31,7 +31,7 @@ pub(super) struct GatheringInputs<'w, 's> {
     pub(super) access: WorkAccess<'w, 's>,
     stockpiles: GatherStockpiles<'w, 's>,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
-    identities: Query<'w, 's, &'static CombatIdentity>,
+    identities: Query<'w, 's, &'static SimId>,
     deliveries: Query<
         'w,
         's,
@@ -167,7 +167,7 @@ pub(super) fn assign_spare_gatherers(
 
     required_trips.sort_unstable_by_key(|trip| {
         (
-            crate::nanobot::combat_key(trip.worker, gathering.identities.get(trip.worker).ok()),
+            crate::nanobot::sim_key(trip.worker, gathering.identities.get(trip.worker).ok()),
             trip.worker.to_bits(),
         )
     });

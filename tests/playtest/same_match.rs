@@ -3,9 +3,9 @@
 //! same as the simulation alone.
 
 #[path = "../common/same_match.rs"]
-mod same_match;
+mod harness;
 
-use same_match::{Churn, Mode, Pacing, Render, report_agreement};
+use harness::{Churn, Mode, Pacing, Render, report_agreement};
 
 /// Needs a GPU: run it under the shared GPU lock,
 /// `flock /tmp/opencode/nano-swarm-gpu.lock cargo test --test playtest same_match -- --ignored --nocapture`.

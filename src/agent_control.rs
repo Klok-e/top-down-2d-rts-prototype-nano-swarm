@@ -2964,7 +2964,7 @@ mod tests {
         app.insert_resource(ClaimGrid::new(7, 5));
         let (control, plugin) = AgentControlCorePlugin::channel(4);
         app.add_plugins(plugin);
-        let mut ask = |app: &mut App, id: u64| {
+        let ask = |app: &mut App, id: u64| {
             let response = control
                 .submit(
                     parse_request_line(

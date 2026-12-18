@@ -5,9 +5,9 @@ use serde::Serialize;
 
 use crate::{
     nanobot::{
-        Cargo, CombatIdentity, HaulerAssignment, HaulerLoading, Health, InteractionRegion,
-        LogisticsReservation, Nanobot, NanobotType, OwnerSwarm, PlannedStructure,
-        ProductionFacility, SupportCondition, Swarm, SwarmId, SwarmMember, combat_key,
+        Cargo, HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
+        Nanobot, NanobotType, OwnerSwarm, PlannedStructure, ProductionFacility, SimId,
+        SupportCondition, Swarm, SwarmId, SwarmMember, sim_key,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -108,7 +108,7 @@ pub struct MineralStarvationObservation<'w, 's> {
     facilities: Query<
         'w,
         's,
-        (Option<&'static Transform>, Option<&'static CombatIdentity>),
+        (Option<&'static Transform>, Option<&'static SimId>),
         With<ProductionFacility>,
     >,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
@@ -181,7 +181,7 @@ impl MineralStarvationObservation<'_, '_> {
             kind: state.input_kind,
             hopper: state.input_amount,
             cost,
-            sort_key: combat_key(facility, identity),
+            sort_key: sim_key(facility, identity),
             delivery_region: transform.map(InteractionRegion::structure),
         });
     }

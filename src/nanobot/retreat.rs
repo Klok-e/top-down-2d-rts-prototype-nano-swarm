@@ -3,10 +3,9 @@ use std::collections::HashMap;
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderResponse,
-    DirectMovementComponent, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm,
-    PlannedStructure, RegionalLease, STOP_THRESHOLD, Structure, Swarm, SwarmId, SwarmMember,
-    acts_on::Actor, combat_key, world_to_cell,
+    ClearingEvacuation, DefenderEngagements, DefenderResponse, DirectMovementComponent, Health,
+    HeldGround, Nanobot, NanobotType, OwnerSwarm, PlannedStructure, RegionalLease, STOP_THRESHOLD,
+    SimId, Structure, Swarm, SwarmId, SwarmMember, acts_on::Actor, sim_key, world_to_cell,
 };
 use crate::{
     ZONE_BLOCK_SIZE,
@@ -185,7 +184,7 @@ pub fn defender_retreat_system(
             Has<ClearingEvacuation>,
             Option<&mut DefenderRout>,
             Option<&DirectMovementComponent>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         ),
         With<Nanobot>,
     >,
@@ -202,7 +201,7 @@ pub fn defender_retreat_system(
         if *kind == NanobotType::Defender && health.current > 0 {
             let engaged = engagements.is_engaged(entity);
             if engaged || rout.is_some() {
-                ordered.push((combat_key(entity, identity), entity, engaged));
+                ordered.push((sim_key(entity, identity), entity, engaged));
             }
         }
     }

@@ -6,11 +6,11 @@ use crate::battle_statistics::{BattleCounters, BattleEvent};
 use bevy::prelude::*;
 
 use crate::nanobot::{
-    Attacks, CombatIdentity, CombatIdentityPlugin, DefenderResponse, Health, HeldGround,
-    HeldGroundBuff, Nanobot, NanobotType, OwnerSwarm, SkirmishMember, Structure, StructureKind,
-    Swarm, SwarmId, SwarmMember, WaveMember,
+    Attacks, DefenderResponse, Health, HeldGround, HeldGroundBuff, Nanobot, NanobotType,
+    OwnerSwarm, SimId, SimIdPlugin, SkirmishMember, Structure, StructureKind, Swarm, SwarmId,
+    SwarmMember, WaveMember,
     acts_on::{Actor, Hostile, acts_on},
-    combat_key, effective_attack, effective_defense, world_to_cell,
+    effective_attack, effective_defense, sim_key, world_to_cell,
 };
 use crate::spatial::PackedSpatialBuckets;
 use crate::structure_sprites::StructureVisual;
@@ -283,7 +283,7 @@ pub fn defender_combat_system(
                 &Health,
                 Has<HeldGroundBuff>,
                 Option<&mut DefenderAttackCooldown>,
-                Option<&CombatIdentity>,
+                Option<&SimId>,
                 (
                     Option<&WaveMember>,
                     Option<&DefenderResponse>,
@@ -298,7 +298,7 @@ pub fn defender_combat_system(
             &OwnerSwarm,
             &Structure,
             Option<&StructureVisual>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         )>,
         Query<&mut Health, With<Nanobot>>,
         Query<&mut Structure>,
@@ -330,7 +330,7 @@ pub fn defender_combat_system(
             )| {
                 Combatant {
                     entity,
-                    key: combat_key(entity, identity),
+                    key: sim_key(entity, identity),
                     position: transform.translation.truncate(),
                     swarm: member.0,
                     kind: *kind,
@@ -357,7 +357,7 @@ pub fn defender_combat_system(
             }
             Some(StructureTarget {
                 entity,
-                key: combat_key(entity, identity),
+                key: sim_key(entity, identity),
                 position: transform.translation.truncate(),
                 swarm: swarms.get(owner.0).ok().copied()?,
                 kind: structure.kind,
@@ -624,8 +624,8 @@ pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<CombatIdentityPlugin>() {
-            app.add_plugins(CombatIdentityPlugin);
+        if !app.is_plugin_added::<SimIdPlugin>() {
+            app.add_plugins(SimIdPlugin);
         }
         app.init_resource::<Tuning>()
             .add_message::<ResolvedCombatFact>()

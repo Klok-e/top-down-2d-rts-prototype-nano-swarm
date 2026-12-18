@@ -22,8 +22,8 @@ use crate::{
     ai::get_world_from_zone,
     claim::ClaimGrid,
     nanobot::{
-        CombatIdentity, Health, HeldGround, Nanobot, NanobotType, SwarmId, SwarmMember,
-        claimed_cells, combat_key, world_to_cell,
+        Health, HeldGround, Nanobot, NanobotType, SimId, SwarmId, SwarmMember, claimed_cells,
+        sim_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
     tuning::{Tuning, elapsed_fixed_ticks},
@@ -207,7 +207,7 @@ pub(super) struct GarrisonReview {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PostCandidate {
     pub entity: Entity,
-    pub combat_key: u64,
+    pub sim_key: u64,
     pub position: Vec2,
     pub post: Option<IVec2>,
     /// The Stronghold that has called it.
@@ -226,7 +226,7 @@ impl PostCandidate {
             FloatOrd(self.position.distance_squared(get_world_from_zone(cell))),
             from.y,
             from.x,
-            self.combat_key,
+            self.sim_key,
         )
     }
 
@@ -241,7 +241,7 @@ impl PostCandidate {
             from.y,
             from.x,
             FloatOrd(self.position.distance_squared(centre)),
-            self.combat_key,
+            self.sim_key,
         )
     }
 }
@@ -389,7 +389,10 @@ pub(crate) fn review_posts(
     }
 
     // A cell above its share gives the Defenders farthest from its centre.
-    for (&cell, members) in &mut held {
+    let mut held_cells = held.keys().copied().collect::<Vec<_>>();
+    held_cells.sort_by_key(|cell| (cell.y, cell.x));
+    for cell in held_cells {
+        let members = held.get_mut(&cell).expect("the cell is held");
         let target = targets[&cell];
         if members.len() > target {
             members.sort_by_key(|&index| std::cmp::Reverse(candidates[index].vacancy_key(cell)));
@@ -457,7 +460,7 @@ pub(super) fn review_garrison_posts_system(
             &SwarmMember,
             Option<&Health>,
             Option<&GarrisonPost>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
             (
                 Option<&super::WaveMember>,
                 Option<&super::StrongholdMember>,
@@ -498,7 +501,7 @@ pub(super) fn review_garrison_posts_system(
         }
         by_swarm.entry(member.0).or_default().push(PostCandidate {
             entity,
-            combat_key: combat_key(entity, identity),
+            sim_key: sim_key(entity, identity),
             position: transform.translation.truncate(),
             post: post.map(|post| post.cell),
             stronghold: called.map(|called| called.cell),
@@ -510,7 +513,7 @@ pub(super) fn review_garrison_posts_system(
     // Living Defenders by cell, counted when a party first needs a target.
     let mut cell_counts = None::<CellCounts>;
     for (swarm, mut candidates) in by_swarm {
-        candidates.sort_unstable_by_key(|candidate| candidate.combat_key);
+        candidates.sort_unstable_by_key(|candidate| candidate.sim_key);
         let border = border_cells(&grid, ground, reachability.as_deref(), swarm);
         // With no Border Cell, say every cell is walled in by rock, the
         // Defenders keep to the Held Cells.
@@ -701,7 +704,7 @@ pub(super) fn review_garrison_posts_system(
             let picks = own
                 .iter()
                 .map(|&index| super::skirmish::PartyPick {
-                    combat_key: candidates[index].combat_key,
+                    sim_key: candidates[index].sim_key,
                     position: candidates[index].position,
                     out: candidates[index]
                         .party
@@ -732,7 +735,7 @@ mod tests {
     fn defender(id: u64, position: Vec2, post: Option<IVec2>) -> PostCandidate {
         PostCandidate {
             entity: Entity::from_bits(id),
-            combat_key: id,
+            sim_key: id,
             position,
             post,
             stronghold: None,

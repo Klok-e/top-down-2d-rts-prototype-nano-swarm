@@ -335,26 +335,30 @@ pub struct ConstructionAccess<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             &'static NanobotType,
             &'static SwarmMember,
         ),
         With<Nanobot>,
     >,
+    ids: Res<'w, super::SimIds>,
     cancelled: Option<Res<'w, CancelledSites>>,
     ground: Option<Res<'w, super::HeldGround>>,
 }
 impl ConstructionAccess<'_, '_> {
     pub fn snapshot(&self) -> AccessLayout {
-        let mut layout = AccessLayout::new(
-            self.objects
-                .iter()
-                // Planned Filaments, like built ones, never block movement.
-                .filter(|(_, _, _, planned, ..)| {
-                    planned.is_none_or(|plan| plan.kind.blocks_movement())
-                })
-                .map(
-                    |(entity, transform, deposit, planned, owner, rock)| AccessObject {
+        // The checks search the objects and builders in this order, so it is the order
+        // of their identity, not of a query.
+        let mut objects = self
+            .objects
+            .iter()
+            // Planned Filaments, like built ones, never block movement.
+            .filter(|(_, _, _, planned, ..)| planned.is_none_or(|plan| plan.kind.blocks_movement()))
+            .map(|(entity, transform, deposit, planned, owner, rock)| {
+                (
+                    self.ids.key(entity),
+                    AccessObject {
                         entity,
                         transform: *transform,
                         shape: rock.map_or_else(
@@ -385,12 +389,24 @@ impl ConstructionAccess<'_, '_> {
                         planned: planned.is_some(),
                     },
                 )
-                .collect(),
-            self.workers
-                .iter()
-                .filter(|(_, kind, _)| **kind == NanobotType::Worker)
-                .map(|(transform, _, member)| (member.0, transform.translation.truncate()))
-                .collect(),
+            })
+            .collect::<Vec<_>>();
+        objects.sort_unstable_by_key(|&(key, _)| key);
+        let mut builders = self
+            .workers
+            .iter()
+            .filter(|(_, _, kind, _)| **kind == NanobotType::Worker)
+            .map(|(entity, transform, _, member)| {
+                (
+                    self.ids.key(entity),
+                    (member.0, transform.translation.truncate()),
+                )
+            })
+            .collect::<Vec<_>>();
+        builders.sort_unstable_by_key(|&(key, _)| key);
+        let mut layout = AccessLayout::new(
+            objects.into_iter().map(|(_, object)| object).collect(),
+            builders.into_iter().map(|(_, builder)| builder).collect(),
         );
         layout.held = self.ground.as_ref().map(|ground| {
             ground

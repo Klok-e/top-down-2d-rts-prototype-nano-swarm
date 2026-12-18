@@ -24,6 +24,14 @@ _Avoid_: AI variant, Nanobot autonomy, direct unit control
 An individual autonomous agent within the swarm. It may choose tasks its swarm's claims create, but is not a persistent command target.
 _Avoid_: Unit, soldier, worker
 
+**Simulation Identity**:
+The counter the simulation gives each Nanobot, structure, Planned Structure, Resource Deposit, Rock Formation and Swarm when its own systems spawn it, in the order they spawn it. Every tie the simulation breaks, every sort whose order decides something and every seed goes by it, never by an entity's value, a hash container's order or a query's order, so a match plays the same whatever else the app spawns around it: a rendered match, a screenshot or a replay.
+_Avoid_: Entity ID, combat key, spawn order
+
+**Simulation Checksum**:
+A 64-bit value, with one for each category of state (Nanobots, structures, Held Cells, claims, Strongholds and Attacks and so on), that agent control computes on request as `state.checksum`. Two runs of one match with the same orders have the same checksum at every tick; the first category that differs says where they diverged.
+_Avoid_: State hash, save file
+
 **Threat**:
 A hostile nanobot or structure physically present in one of a swarm's Held Cells, cut off or not. A claim alone makes no Threat. The Defender answering a Threat acts on it wherever it goes, so a pursuit carries the fight into the Pursuit Halo; a hostile beyond the swarm's border is no Threat, and its Defenders ignore it unless it is out in a Wave or a Skirmish Party. A hostile Defender can attract multiple responders: a Skirmish Party in a Held Cell is a Threat of that kind. Other Threats attract one. Danger and proximity determine pursuit priority. Only Defenders whose post (the Border Cell of their Garrison, or the cell of the Stronghold that has called them) lies within `threat_response_reach_cells` (3, a key of `config/balance.ron` and the live tuning panel) Claim Grid cells of a Threat, by the larger of the row and column distance, are sent to it; a Defender already answering it finishes the response, and the swarm's Defender Demand counts every Threat whether or not anyone is in reach ([ADR 0082](docs/adr/0082-threats-are-answered-from-nearby.md)). The hostiles in an Attack's target cell are Threats to its Wave only, each hostile structure there accepts every Wave member, and a Wave that has set out answers no other Threat. The hostiles in the cell a Skirmish Party is out in are Threats to that party likewise, and a party member answers no other Threat.
 _Avoid_: Defend-zone intruder, recent attacker, hostile nanobot only

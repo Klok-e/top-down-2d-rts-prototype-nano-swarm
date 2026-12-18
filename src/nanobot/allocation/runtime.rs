@@ -168,8 +168,8 @@ pub struct RegionalAllocationPlugin;
 
 impl Plugin for RegionalAllocationPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<crate::nanobot::CombatIdentityPlugin>() {
-            app.add_plugins(crate::nanobot::CombatIdentityPlugin);
+        if !app.is_plugin_added::<crate::nanobot::SimIdPlugin>() {
+            app.add_plugins(crate::nanobot::SimIdPlugin);
         }
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<ActionableProjection>()
@@ -258,6 +258,8 @@ pub(crate) fn allocation_tick_due(due: Res<AllocationTickDue>) -> bool {
 #[derive(Clone, Copy)]
 struct BotSnapshot {
     entity: Entity,
+    /// Its simulation identity, which orders it among bots.
+    key: u64,
     position: Vec2,
     cell: IVec2,
     region: AllocationRegion,
@@ -275,6 +277,7 @@ pub struct AllocationInputs<'w, 's> {
     travelling: TravellingWorkers<'w, 's>,
     gather_quotas: Option<Res<'w, GatherQuotas>>,
     gathering: GatheringInputs<'w, 's>,
+    ids: Res<'w, crate::nanobot::SimIds>,
 }
 
 type ClaimCounts = BTreeMap<(u8, u64, u64, u64, Option<SwarmId>), usize>;
@@ -670,6 +673,7 @@ pub fn regional_allocation_acquisition_system(
             let cell = crate::nanobot::world_to_cell(position);
             let bot = BotSnapshot {
                 entity,
+                key: terminal.ids.key(entity),
                 position,
                 cell,
                 region: AllocationRegion::for_cell(cell),
@@ -691,7 +695,7 @@ pub fn regional_allocation_acquisition_system(
             is_unassigned(commitment, lease, busy.contains(entity)).then_some(bot)
         })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|bot| bot.entity.to_bits());
+    candidates.sort_by_key(|bot| bot.key);
     let mut spare_counts = BTreeMap::<SwarmId, u32>::new();
     let mut ring_claims = BTreeMap::<Entity, usize>::new();
     let mut required_trips = Vec::new();
@@ -776,7 +780,7 @@ pub fn regional_allocation_acquisition_system(
         .copied()
         .filter(|bot| bot.kind == NanobotType::Worker)
         .collect::<Vec<_>>();
-    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
+    spare_workers.sort_by_key(|(bot, ..)| bot.key);
 
     let work_by_kind = NanobotType::ALL.map(|kind| {
         projection
@@ -1536,7 +1540,7 @@ fn allocation_candidate(bot: BotSnapshot) -> AllocationCandidate {
         NanobotType::Hauler => CategoryEligibility::only(OpportunityCategory::Haul),
     };
     AllocationCandidate {
-        entity_bits: bot.entity.to_bits(),
+        key: bot.key,
         region: bot.region,
         cell: bot.cell,
         owner: Some(bot.swarm),
