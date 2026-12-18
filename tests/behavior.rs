@@ -12,6 +12,8 @@ mod actionable_projection;
 mod automatic_claims;
 #[path = "behavior/automatic_construction_issue34.rs"]
 mod automatic_construction_issue34;
+#[path = "behavior/blocked_claims.rs"]
+mod blocked_claims;
 #[path = "behavior/brush_policy.rs"]
 mod brush_policy;
 #[path = "behavior/build_cost.rs"]

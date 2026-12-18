@@ -33,8 +33,9 @@ use crate::{
     nanobot::{
         Attacks, DefenderPosture, DefenderRoles, DefenderTargets, GatherQuotas, GrowingCells,
         HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType, OpponentSwarm,
-        OwnerSwarm, PlannedStructure, PopulationDemand, ProductionFacility, Strongholds, Structure,
-        Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
+        OwnerSwarm, PendingClaims, PlannedStructure, PopulationDemand, ProductionFacility,
+        Strongholds, Structure, Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells,
+        pending_cells,
     },
     perf::RecordedHitches,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
@@ -52,7 +53,7 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 12;
+pub const AGENT_PROTOCOL_VERSION: u32 = 13;
 pub const SUPPORTED_METHODS: [&str; 24] = [
     "session.hello",
     "state.get",
@@ -1440,6 +1441,7 @@ fn collect_agent_state(
     let held_ground = world.get_resource::<HeldGround>();
     let defender_targets = world.get_resource::<DefenderTargets>();
     let growing_cells = world.get_resource::<GrowingCells>();
+    let pending_claims = world.get_resource::<PendingClaims>();
     let automatic = world.get_resource::<crate::nanobot::AutomaticClaims>();
     let strongholds = world.get_resource::<crate::nanobot::Strongholds>();
     let attacks = world.get_resource::<crate::nanobot::Attacks>();
@@ -1479,6 +1481,16 @@ fn collect_agent_state(
             "growing_cells": coordinates(
                 growing_cells.map_or_else(Vec::new, |growing| growing.get(id).to_vec())
             ),
+            "waiting_claims": coordinates(
+                pending_claims.map_or_else(Vec::new, |claims| claims.waiting(id).to_vec())
+            ),
+            "blocked_claims": pending_claims.map_or_else(Vec::new, |claims| {
+                claims
+                    .blocked(id)
+                    .iter()
+                    .map(|cell| serde_json::json!({ "cell": [cell.x, cell.y] }))
+                    .collect()
+            }),
             "strongholds": strongholds.map_or_else(Vec::new, |strongholds| {
                 strongholds
                     .of(id)
@@ -2872,7 +2884,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 12);
+        assert_eq!(result["protocol_version"], 13);
         assert!(
             result["methods"]
                 .as_array()

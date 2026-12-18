@@ -2,7 +2,8 @@
 //!
 //! A claimed cell is pending until the swarm holds it. The swarm grows into
 //! every candidate no other swarm holds at once, published in
-//! [`GrowingCells`].
+//! [`GrowingCells`]; the controller's other pending claims are waiting or
+//! blocked, published in [`PendingClaims`].
 
 use std::collections::HashMap;
 
@@ -25,16 +26,54 @@ impl GrowingCells {
         self.by_swarm.get(&swarm).map_or(&[], Vec::as_slice)
     }
 
-    /// Publish `swarm`'s growing cells, sorted by row then column.
-    pub(crate) fn set(&mut self, swarm: SwarmId, mut cells: Vec<IVec2>) {
+    /// Publish `swarm`'s growing cells, sorted by row then column, marking the
+    /// resource changed only when they differ.
+    pub(crate) fn publish(this: &mut ResMut<Self>, swarm: SwarmId, mut cells: Vec<IVec2>) {
         cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
-        if self.get(swarm) == cells.as_slice() {
-            return;
+        if this.get(swarm) != cells.as_slice() {
+            this.by_swarm.insert(swarm, cells);
         }
-        if cells.is_empty() {
-            self.by_swarm.remove(&swarm);
-        } else {
-            self.by_swarm.insert(swarm, cells);
+    }
+}
+
+/// The pending claims of each swarm's controller that the swarm is not growing
+/// into, as of the latest Filament planning review.
+#[derive(Resource, Debug, Default)]
+pub struct PendingClaims {
+    by_swarm: HashMap<SwarmId, UngrownClaims>,
+}
+
+/// One swarm's pending claims that are no Growing Cells, each list by row then
+/// column.
+#[derive(Debug, Default)]
+pub(crate) struct UngrownClaims {
+    /// Wire can come to them from live ground through cells the swarm holds or
+    /// has claimed, once the claims before them are held.
+    pub waiting: Vec<IVec2>,
+    /// No way for wire leads to them through those cells.
+    pub blocked: Vec<IVec2>,
+}
+
+impl PendingClaims {
+    /// `swarm`'s waiting claims, by row then column.
+    pub fn waiting(&self, swarm: SwarmId) -> &[IVec2] {
+        self.by_swarm
+            .get(&swarm)
+            .map_or(&[], |claims| claims.waiting.as_slice())
+    }
+
+    /// `swarm`'s blocked claims, by row then column.
+    pub fn blocked(&self, swarm: SwarmId) -> &[IVec2] {
+        self.by_swarm
+            .get(&swarm)
+            .map_or(&[], |claims| claims.blocked.as_slice())
+    }
+
+    /// Publish `swarm`'s claims, marking the resource changed only when they
+    /// differ.
+    pub(crate) fn publish(this: &mut ResMut<Self>, swarm: SwarmId, claims: UngrownClaims) {
+        if this.waiting(swarm) != claims.waiting || this.blocked(swarm) != claims.blocked {
+            this.by_swarm.insert(swarm, claims);
         }
     }
 }

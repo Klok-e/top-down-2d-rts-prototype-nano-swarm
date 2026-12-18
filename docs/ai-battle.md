@@ -102,6 +102,7 @@ See the [battle statistics reference](agents/agent-control.md#battle-statistics)
 | `held_cells`, `cut_off_cells` | The swarm's Held Cells at sample time, and how many of them are cut off. |
 | `filaments`, `withering_filaments` | The swarm's standing, completed Filaments at sample time, and how many of them are withering. |
 | `claimed_cells`, `pending_cells` | The swarm's claimed cells at sample time, and how many of them it does not hold. |
+| `waiting_claims`, `blocked_claims` | Of the pending claims the swarm's controller made and the swarm is not growing into, at its latest Filament planning review: those that wait for the claims before them, and those no way for wire leads to through the swarm's held and claimed cells. |
 | `automatic_claims`, `idle_workers` | The claims the swarm has made for itself since the match began, and its idle Workers at its latest Filament planning review, counted only while it has no Growing Cell (zero otherwise). |
 | `defender_target` | The swarm's Defender Target at sample time. |
 | `garrison_defenders`, `stronghold_defenders`, `wave_defenders`, `returning_defenders` | The swarm's living Defenders posted on Border Cells or awaiting a post, called by a Stronghold and not out in a Wave, out in the Wave of an Attack that is under way, and members of a Wave whose Attack has ended, on their way back to their Stronghold, at sample time. |
@@ -118,6 +119,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_claim_edits` | Cumulative decisions and the claim and release edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 27. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 28. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed, the tuning and the orders (an AI Battle has none beyond its controllers') decide the match: two runs of one build agree at every tick, which `state.checksum` shows. A different build is a different function, so compare revisions by their statistics, not tick by tick. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

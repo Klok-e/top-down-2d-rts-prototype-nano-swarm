@@ -716,6 +716,8 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "claimed_cells": [[0, 0], [1, 0]],
             "pending_cells": [],
             "growing_cells": [],
+            "waiting_claims": [],
+            "blocked_claims": [],
             "automatic_claims": 0,
             "strongholds": [],
             "attacks": [],
@@ -855,4 +857,30 @@ fn state_get_reports_each_swarms_strongholds_attacks_and_wave_members() {
         json!({ "ordered": 1, "cancelled": 0, "won": 0, "lost": 0 })
     );
     drop(standing);
+}
+
+#[test]
+fn state_get_reports_which_pending_claims_wait_and_which_wire_cannot_reach() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(ClaimGrid::new(32, 32));
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    // (1, 0) grows, (2, 0) waits for it and (-1, -1) touches the held cell
+    // only by a corner.
+    let claims = [IVec2::ZERO, IVec2::X, IVec2::new(2, 0), IVec2::NEG_ONE];
+    common::claim_cells(&mut app, SwarmId::PLAYER, claims);
+    common::hold_cells(&mut app, player, &[IVec2::ZERO]);
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    for _ in 0..12 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(ground["growing_cells"], json!([[1, 0]]));
+    assert_eq!(ground["waiting_claims"], json!([[2, 0]]));
+    assert_eq!(ground["blocked_claims"], json!([{ "cell": [-1, -1] }]));
 }

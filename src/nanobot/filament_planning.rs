@@ -36,7 +36,7 @@ use bevy::{
 use crate::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
     ai::get_world_from_zone,
-    claim::ClaimGrid,
+    claim::{ClaimClass, ClaimGrid},
     navigation::{CELL_WIDTH, Obstacle},
     reachability::SwarmReachabilityMap,
     resources::{ResourceDeposit, Stockpile},
@@ -51,7 +51,7 @@ use super::{
     SwarmMember,
     allocation::{BusyNanobot, is_spare_gatherer, is_unassigned},
     choose_claims,
-    claims::GrowingCells,
+    claims::{GrowingCells, PendingClaims, UngrownClaims},
     filament::{EDGE_NEIGHBOURS, footprint_cells, nav_cell_center},
     gather::world_to_cell,
 };
@@ -554,13 +554,49 @@ fn reachable_claims(
     found
 }
 
+/// Every navigation cell wire could come to from `reached` through the cells
+/// `rule` allows, those of `reached` included.
+fn spread(map: &CellMap, rule: &PathRule, mut reached: HashSet<IVec2>) -> HashSet<IVec2> {
+    let mut queue = reached.iter().copied().collect::<Vec<_>>();
+    while let Some(cell) = queue.pop() {
+        for step in EDGE_NEIGHBOURS {
+            let next = cell + step;
+            if !reached.contains(&next) && map.step_cost(rule, next).is_some() {
+                reached.insert(next);
+                queue.push(next);
+            }
+        }
+    }
+    reached
+}
+
+/// Whether a chain of cells `own` allows, each sharing an edge with the next,
+/// leads from a cell of `live` to a cell of `claims`.
+fn touches_through(live: &[IVec2], claims: &[IVec2], own: &dyn Fn(IVec2) -> bool) -> bool {
+    let mut seen = live.iter().copied().collect::<HashSet<_>>();
+    let mut queue = live.to_vec();
+    while let Some(cell) = queue.pop() {
+        for step in EDGE_NEIGHBOURS {
+            let next = cell + step;
+            if !seen.contains(&next) && own(next) {
+                if claims.contains(&next) {
+                    return true;
+                }
+                seen.insert(next);
+                queue.push(next);
+            }
+        }
+    }
+    false
+}
+
 pub fn filament_planning_system(
     mut commands: Commands,
     inputs: FilamentPlanningInputs,
     (grid, time, tuning): (Res<ClaimGrid>, Res<Time<Fixed>>, Res<Tuning>),
     (reachability, mut automatic): (Option<Res<SwarmReachabilityMap>>, ResMut<AutomaticClaims>),
     ground: Option<Res<HeldGround>>,
-    mut growing_cells: Option<ResMut<GrowingCells>>,
+    (mut growing_cells, mut pending_claims): (ResMut<GrowingCells>, ResMut<PendingClaims>),
     mut planning: Local<FilamentPlanning>,
 ) {
     let now = time.elapsed();
@@ -645,9 +681,8 @@ pub fn filament_planning_system(
         // Idle Workers are counted for a swarm with no Growing Cell only.
         automatic.record_idle_workers(swarm, 0);
         let Some(lines) = lines.get(&swarm) else {
-            if let Some(growing_cells) = growing_cells.as_deref_mut() {
-                growing_cells.set(swarm, Vec::new());
-            }
+            GrowingCells::publish(&mut growing_cells, swarm, Vec::new());
+            PendingClaims::publish(&mut pending_claims, swarm, UngrownClaims::default());
             continue;
         };
         // The Automatic Claims this review has made, which the grid takes at
@@ -698,8 +733,51 @@ pub fn filament_planning_system(
 
         let live_ground = |cell| ground.is_live_ground(cell, swarm);
         let pending = super::claims::pending_cells(&grid, ground, swarm);
-        let (mut candidates, explored) =
+        let (mut candidates, mut explored) =
             candidates(&map, &held_rule, &live_start, &pending, &live_ground);
+        let live_cells = ground
+            .held_cells(swarm)
+            .into_iter()
+            .filter_map(|(cell, cut_off)| (!cut_off).then_some(cell))
+            .collect::<Vec<_>>();
+        // The controller's other pending claims wait if wire can come to them
+        // through the swarm's own cells, and are blocked if not. The search
+        // goes on from the tree already explored, into claimed cells not yet
+        // held, and is spared where no chain of own cells leads to the claims.
+        // A swarm without live ground has nothing to reach a claim from.
+        let ungrown = pending
+            .iter()
+            .copied()
+            .filter(|cell| {
+                !live_cells.is_empty()
+                    && grid.claim_class(swarm, *cell) == Some(ClaimClass::Controller)
+                    && !held_by_other(*cell)
+                    && !candidates.contains(cell)
+            })
+            .collect::<Vec<_>>();
+        let reached_claims = if touches_through(&live_cells, &ungrown, &reusable) {
+            let explored =
+                explored.get_or_insert_with(|| explore(&map, &held_rule, &live_start, |_| false));
+            let reached = explored.cost.keys().chain(&live_start).copied().collect();
+            let own_rule = PathRule {
+                new: &reusable,
+                reuse: &reusable,
+            };
+            spread(&map, &own_rule, reached)
+                .into_iter()
+                .map(stands_in)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let (waiting, blocked) = ungrown
+            .into_iter()
+            .partition(|cell| reached_claims.contains(cell));
+        PendingClaims::publish(
+            &mut pending_claims,
+            swarm,
+            UngrownClaims { waiting, blocked },
+        );
         // With no Growing Cell, an Automatic Claim for each idle Worker. A
         // claim that a free navigation cell reaches is a candidate, which
         // the tree already explored shows.
@@ -716,14 +794,9 @@ pub fn filament_planning_system(
                     .is_none_or(|map| map.contains(swarm, cell, &grid))
             };
             let chosen = if idle > 0 {
-                let live = ground
-                    .held_cells(swarm)
-                    .into_iter()
-                    .filter_map(|(cell, cut_off)| (!cut_off).then_some(cell))
-                    .collect::<Vec<_>>();
                 choose_claims(
                     idle,
-                    &live,
+                    &live_cells,
                     |cell| claimed(cell) || !grid.in_bounds(cell) || !reaches(cell),
                     |cell| {
                         grid.in_bounds(cell)
@@ -757,9 +830,7 @@ pub fn filament_planning_system(
             .copied()
             .filter(|&cell| !held_by_other(cell))
             .collect::<Vec<_>>();
-        if let Some(growing_cells) = growing_cells.as_deref_mut() {
-            growing_cells.set(swarm, growing.clone());
-        }
+        GrowingCells::publish(&mut growing_cells, swarm, growing.clone());
 
         // Rejoin: wire cut off from the live network that stands in or beside
         // live ground is joined to it.
@@ -768,11 +839,11 @@ pub fn filament_planning_system(
             .filter(|line| line.built)
             .flat_map(|line| line.cells.iter().copied())
             .collect::<HashSet<_>>();
-        let live_cells = live_start.iter().copied().collect::<HashSet<_>>();
+        let live_wire = live_start.iter().copied().collect::<HashSet<_>>();
         // A Rejoin plan whose group no longer needs it, because it joined by
         // another route or its wire is gone, is cancelled unless Workers have
         // begun it.
-        let (_, needing) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        let (_, needing) = unjoined_groups(&map.own_lines, &built_cells, &live_wire);
         for line in lines.iter().filter(|line| line.idle_rejoin) {
             if !line.cells.iter().any(|cell| needing.contains(cell)) {
                 commands.entity(line.entity).despawn();
@@ -781,10 +852,10 @@ pub fn filament_planning_system(
                 }
             }
         }
-        let (groups, _) = unjoined_groups(&map.own_lines, &built_cells, &live_cells);
+        let (groups, _) = unjoined_groups(&map.own_lines, &built_cells, &live_wire);
         // Rejoin paths end at live wire, or at the Rejoin paths planned to
         // join it.
-        let mut joined = live_cells.clone();
+        let mut joined = live_wire;
         joined.extend(
             lines
                 .iter()
@@ -864,7 +935,7 @@ pub fn filament_planning_system(
             commands.queue(move |world: &mut World| {
                 let mut grid = world.resource_mut::<ClaimGrid>();
                 for cell in automatic_claims {
-                    grid.claim_as(cell, swarm, crate::claim::ClaimClass::Automatic);
+                    grid.claim_as(cell, swarm, ClaimClass::Automatic);
                 }
             });
         }

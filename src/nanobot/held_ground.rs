@@ -552,6 +552,7 @@ impl Plugin for HeldGroundPlugin {
         app.init_resource::<Tuning>()
             .init_resource::<HeldGround>()
             .init_resource::<super::GrowingCells>()
+            .init_resource::<super::PendingClaims>()
             .init_resource::<super::AutomaticClaims>()
             .add_systems(
                 FixedLast,
