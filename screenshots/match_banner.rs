@@ -118,6 +118,20 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
             for entity in player_bots {
                 ctx.world.despawn(entity);
             }
+            // A swarm left without Nanobots lives on only while a facility
+            // is making a Worker (ADR 0081): the player's facility is.
+            let player = ctx
+                .world
+                .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+                .iter(ctx.world)
+                .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
+                .expect("Standard has a player swarm");
+            let mut facilities = ctx.world.query::<(&mut ProductionFacility, &OwnerSwarm)>();
+            for (mut facility, owner) in facilities.iter_mut(ctx.world) {
+                if owner.0 == player {
+                    facility.current_target = Some(NanobotType::Worker);
+                }
+            }
         }
         6 => {
             assert_eq!(
@@ -126,10 +140,7 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
             );
             assert!(visible_combat_alert(ctx.world).is_none());
             assert!(hud_shows_text(ctx.world, "No nanobots remaining"));
-            assert!(hud_shows_text(
-                ctx.world,
-                "Production: no Haulers to deliver"
-            ));
+            assert!(hud_shows_text(ctx.world, "Production: 1 Worker"));
             return TestFlow::Screenshot("hud_wipeout".into());
         }
         7 => return TestFlow::Exit,
