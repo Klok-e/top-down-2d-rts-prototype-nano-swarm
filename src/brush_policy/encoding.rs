@@ -3,7 +3,7 @@
 
 /// The version of the observation's layout and of the action space. A model or
 /// training tool built for another version cannot play.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -128,6 +128,7 @@ layout!(
         HostileHeld,
         OwnStrongholds,
         OwnAttacks,
+        OwnCapacity,
     }
 );
 
@@ -694,6 +695,13 @@ fn encode_scalars(
         Scalar::OwnStrongholds,
         share(own().count() as f32 / MAX_STRONGHOLDS),
     );
+    let capacity = observation
+        .swarms
+        .iter()
+        .filter(|swarm| swarm.id == owner)
+        .map(|swarm| swarm.income_capacity)
+        .sum::<f32>();
+    input.scalar(Scalar::OwnCapacity, log(capacity, 50.0));
     input.scalar(
         Scalar::OwnAttacks,
         share(own().filter(|it| it.attack.is_some()).count() as f32 / MAX_STRONGHOLDS),
@@ -760,6 +768,7 @@ mod tests {
             id,
             home: get_world_from_zone(home),
             income: 0.0,
+            income_capacity: 0.0,
             banked: 0,
             production_idle: false,
             gather_quota: 0,

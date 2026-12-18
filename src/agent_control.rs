@@ -52,7 +52,7 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 9;
+pub const AGENT_PROTOCOL_VERSION: u32 = 10;
 pub const SUPPORTED_METHODS: [&str; 22] = [
     "session.hello",
     "state.get",
@@ -1354,6 +1354,7 @@ fn collect_agent_state(
             "income": haul.map(|haul| haul.income),
             "spending_capacity": gather.map(|gather| gather.spending_capacity),
             "upkeep": gather.map(|gather| gather.upkeep),
+            "income_capacity": gather.map(|gather| gather.income_capacity),
             "upkeep_paid": account.map(|account| account.paid),
             "upkeep_debt": account.map(|account| account.debt),
             "defenders_disbanded": account.map(|account| account.disbanded),
@@ -2782,7 +2783,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 9);
+        assert_eq!(result["protocol_version"], 10);
         assert!(
             result["methods"]
                 .as_array()

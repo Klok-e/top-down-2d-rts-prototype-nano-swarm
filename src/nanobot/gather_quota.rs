@@ -8,9 +8,9 @@ use bevy::prelude::*;
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::nanobot::{
     ActionableProjection, Cargo, DefenderTargets, DirectMovementComponent, ExtractProgress,
-    GatherAssignment, Health, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm, PlannedKind,
-    PlannedStructure, ProductionFacility, ReturningToStockpile, SupportCondition, Swarm, SwarmId,
-    SwarmMember, TerritorySnapshot,
+    GatherAssignment, Health, HeldGround, Nanobot, NanobotType, OpportunityTarget, OwnerSwarm,
+    PlannedKind, PlannedStructure, ProductionFacility, ReturningToStockpile, SupportCondition,
+    Swarm, SwarmId, SwarmMember, TerritorySnapshot,
 };
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole};
 use crate::tuning::Tuning;
@@ -44,6 +44,9 @@ pub struct SwarmEconomy {
     pub spending_capacity: f32,
     /// The part of `spending_capacity` that is Defender upkeep.
     pub upkeep: f32,
+    /// Minerals per second the swarm's ground can yield: see
+    /// [`income_capacity`].
+    pub income_capacity: f32,
     pub reserve_target: u32,
     /// Minerals in the swarm's operational Source and Sink Stockpiles, each
     /// counted by how soon it could reach a consumer: see
@@ -161,6 +164,48 @@ impl GatherRateHistory {
     }
 }
 
+/// Minerals per second one Worker delivers from a deposit of `deposit_radius`
+/// at shipped tuning: a load of `worker_carry_capacity` is extracted a pulse
+/// at a time, `material_work_ticks` a pulse, and carried to a Source Stockpile
+/// and back. The walk is estimated as the deposit's radius plus half the
+/// drop-off radius (`source_proximity_radius`, how far from the deposit a
+/// Source may stand) each way, at `bot_speed` a tick, the estimate
+/// [`crate::nanobot::estimated_lead_ticks`] makes for a Hauler's pickup.
+pub fn gatherer_yield(tuning: &Tuning, deposit_radius: f32) -> f32 {
+    let logistics = &tuning.logistics;
+    let carry = logistics.worker_carry_capacity.max(1);
+    let extracting = (carry.div_ceil(logistics.worker_extract_per_pulse.max(1))
+        * logistics.material_work_ticks) as f32;
+    let walk = deposit_radius + logistics.source_proximity_radius / 2.0;
+    let cycle = extracting + 2.0 * walk / logistics.bot_speed.max(0.01);
+    carry as f32 * TICKS_PER_SECOND as f32 / cycle.max(1.0)
+}
+
+/// Minerals per second `swarm`'s ground can yield: for each Resource Deposit
+/// with minerals left in a live Held Cell of the swarm, a full ring of
+/// Workers (`deposit_work_positions`) each delivering [`gatherer_yield`]. What
+/// the ground can give, not what the swarm now gathers: income follows
+/// spending, so a swarm that spends little gathers little.
+pub fn income_capacity<'a>(
+    swarm: SwarmId,
+    deposits: impl IntoIterator<Item = (&'a ResourceDeposit, &'a Transform)>,
+    ground: &HeldGround,
+    tuning: &Tuning,
+) -> f32 {
+    deposits
+        .into_iter()
+        .filter(|(deposit, _)| deposit.kind == ResourceKind::Minerals && deposit.amount > 0)
+        .filter(|(_, transform)| {
+            ground
+                .cell(super::world_to_cell(transform.translation.truncate()))
+                .is_some_and(|held| held.holder == swarm && !held.cut_off)
+        })
+        .map(|(deposit, _)| {
+            tuning.logistics.deposit_work_positions as f32 * gatherer_yield(tuning, deposit.radius)
+        })
+        .sum()
+}
+
 /// Minerals per second a swarm would spend with `producing_facilities` running
 /// continuously.
 pub fn spending_capacity(
@@ -236,6 +281,7 @@ pub fn gather_quota_system(
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     defender_targets: Option<Res<DefenderTargets>>,
+    ground: Option<Res<HeldGround>>,
     plans: Query<(&PlannedStructure, &OwnerSwarm)>,
     bots: Query<
         (
@@ -424,6 +470,13 @@ pub fn gather_quota_system(
         }
     }
 
+    let capacities = live_swarms
+        .iter()
+        .filter_map(|&swarm| {
+            let capacity = income_capacity(swarm, deposits.iter(), ground.as_deref()?, &tuning);
+            Some((swarm, capacity))
+        })
+        .collect::<BTreeMap<_, _>>();
     let reserve_seconds = tuning.production.reserve_seconds;
     let GatherQuotas {
         swarms,
@@ -575,6 +628,7 @@ pub fn gather_quota_system(
             SwarmEconomy {
                 spending_capacity: spending,
                 upkeep,
+                income_capacity: capacities.get(&swarm).copied().unwrap_or_default(),
                 reserve_target: reserve_target(spending, reserve_seconds),
                 reserve_stock,
                 gather_rate,
@@ -608,6 +662,41 @@ mod tests {
         assert_eq!(gather_quota(2.0, 500, 10.0, 30.0, 0.5, 2, 18), 2);
         assert_eq!(gather_quota(100.0, 0, 10.0, 30.0, 0.5, 1, 9), 9);
         assert_eq!(gather_quota(1.0, 0, 10.0, 30.0, 0.5, 0, 0), 0);
+    }
+
+    #[test]
+    fn a_deposit_with_a_full_ring_in_live_held_ground_yields_about_seven_and_a_half_a_second() {
+        let (_, tuning) =
+            crate::tuning::TuningStore::load(crate::tuning::TuningStore::default_path())
+                .expect("shipped tuning");
+        let at = |cell: IVec2| {
+            let centre = cell.as_vec2() * 256.0 + Vec2::splat(128.0);
+            Transform::from_translation(centre.extend(0.0))
+        };
+        let deposit = |amount| ResourceDeposit {
+            kind: ResourceKind::Minerals,
+            amount,
+            capacity: 1_000,
+            radius: 32.0,
+        };
+        let mine = IVec2::new(0, 0);
+        let (theirs, empty) = (IVec2::new(5, 5), IVec2::new(9, 9));
+        let ground = HeldGround::from_holders([(mine, SwarmId::PLAYER), (theirs, SwarmId(1))]);
+        let (here, there, spent) = (at(mine), at(theirs), at(empty));
+        let capacity = |deposits: Vec<(&ResourceDeposit, &Transform)>| {
+            income_capacity(SwarmId::PLAYER, deposits, &ground, &tuning)
+        };
+        let full = deposit(500);
+        // One carried load of 4 takes 96 ticks of extraction and a walk of
+        // 224 units each way at 5 a tick: 4 a 185.6 ticks, six Workers.
+        let one = capacity(vec![(&full, &here)]);
+        assert!((one - 7.76).abs() < 0.01, "{one}");
+        assert_eq!(capacity(vec![(&full, &here), (&full, &here)]), 2.0 * one);
+        // Nothing for a deposit on another swarm's ground, on ground held by
+        // nobody, or with no minerals left.
+        assert_eq!(capacity(vec![(&full, &there), (&full, &spent)]), 0.0);
+        assert_eq!(capacity(vec![(&deposit(0), &here)]), 0.0);
+        assert_eq!(capacity(vec![]), 0.0);
     }
 
     #[test]

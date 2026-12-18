@@ -42,23 +42,25 @@ const EDGES: [(isize, isize); 4] = [(-1, 0), (0, -1), (0, 1), (1, 0)];
 /// setting of the game: `training/plans.py` plays the same one.
 pub const DEFENDERS_PER_HELD_CLAIM: u32 = 4;
 
-/// Percent of its present income a plan lets its Defenders' upkeep take.
+/// Percent of its income capacity a plan lets its Defenders' upkeep take.
 pub const UPKEEP_SHARE_OF_INCOME_PERCENT: f32 = 60.0;
 /// The fewest Defenders a plan asks for while the game charges upkeep.
 pub const DEFENDER_TARGET_FLOOR: u32 = 16;
 
 /// The Defender Target a scripted plan sets for a swarm that claims and holds
-/// `held_claims` cells and gathers `income` minerals a second, where each
-/// Defender costs `upkeep_per_minute`: the smaller of four for each cell and
-/// the Defenders whose upkeep is at most 60 percent of the income, never below
-/// 16. Without upkeep the Defenders cost nothing to keep and four for each
-/// cell stands. `training/plans.py` plays the same rule.
-pub fn defender_target(held_claims: usize, income: f32, upkeep_per_minute: f32) -> u32 {
+/// `held_claims` cells and whose ground can yield `capacity` minerals a second
+/// (`income_capacity`: what its deposits give, not what it now gathers, which
+/// follows its spending and so falls with its army), where each Defender costs
+/// `upkeep_per_minute`: the smaller of four for each cell and the Defenders
+/// whose upkeep is at most 60 percent of the capacity, never below 16. Without
+/// upkeep the Defenders cost nothing to keep and four for each cell stands.
+/// `training/plans.py` plays the same rule.
+pub fn defender_target(held_claims: usize, capacity: f32, upkeep_per_minute: f32) -> u32 {
     let wanted = DEFENDERS_PER_HELD_CLAIM.saturating_mul(held_claims as u32);
     if upkeep_per_minute <= 0.0 {
         return wanted;
     }
-    let affordable = (UPKEEP_SHARE_OF_INCOME_PERCENT * income.max(0.0) * 60.0
+    let affordable = (UPKEEP_SHARE_OF_INCOME_PERCENT * capacity.max(0.0) * 60.0
         / (100.0 * upkeep_per_minute))
         .floor() as u32;
     wanted.min(affordable).max(DEFENDER_TARGET_FLOOR)
@@ -498,6 +500,10 @@ mod tests {
         // 4 minerals a second at 3 a minute each: 60 percent keeps 48.
         assert_eq!(defender_target(100, 4.0, 3.0), 48);
         assert_eq!(defender_target(10, 4.0, 3.0), 40, "four a cell is smaller");
+        // Capacity, not income, sets the limit: a swarm that has lost its army
+        // and so gathers nothing keeps what its deposits can pay for.
+        assert_eq!(defender_target(100, 7.5, 3.0), 90);
+        assert_eq!(defender_target(10, 7.5, 3.0), 40);
         // Never below 16.
         assert_eq!(defender_target(100, 0.0, 3.0), 16);
         assert_eq!(defender_target(2, 4.0, 3.0), 16);

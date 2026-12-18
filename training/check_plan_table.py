@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
-from plans import CELLS, INCOME_FULL_SCALE, OWN_INCOME_SCALAR, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
+from plans import CELLS, INCOME_FULL_SCALE, OWN_CAPACITY_SCALAR, OWN_INCOME_SCALAR, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
@@ -205,7 +205,7 @@ class Board:
     its link cell and its home deposit's cell, and claims as the game's start does."""
 
     def __init__(self):
-        self.raw = np.zeros(len(PLANES) * CELLS + 16, np.uint8)
+        self.raw = np.zeros(len(PLANES) * CELLS + 64, np.uint8)
         self.set("Reachable", np.ones((SIDE, SIDE), bool))
         self.set("OpenGround", np.ones((SIDE, SIDE), bool))
         self.mark("OwnHome", HOME)
@@ -493,19 +493,21 @@ def check_targets():
     assert free(plan) == 16, "cut-off ground is still held"
     board.mark("OwnClaim", HOME, 0)
     assert free(plan) == 12, "a released claim"
-    # With upkeep a plan keeps what 60 percent of its present income pays for, never fewer than 16: at 3 a minute,
-    # 4 minerals a second keep 48 and 0 keep 16. The observation writes income on a log scale.
+    # With upkeep a plan keeps what 60 percent of its income capacity pays for, never fewer than 16: at 3 a minute, a
+    # capacity of 4 minerals a second keeps 48 and 0 keeps 16, whatever the income of the moment. The observation
+    # writes both on a log scale.
     board = Board()
     for cell in [(r, c) for r in range(12) for c in range(12)]:
         board.mark("OwnClaim", cell)
         board.mark("OwnHeld", cell)
     plan = PLANS["expand"](PLANES)
-    assert plan.target(board.view(), upkeep_per_minute=3.0) == 16, "no income"
-    for income, kept in ((4.0, 48), (2.0, 24), (0.5, 16), (30.0, 360)):
-        encoded = round(np.log1p(income) / np.log1p(INCOME_FULL_SCALE) * 255)
-        board.raw[len(PLANES) * CELLS + OWN_INCOME_SCALAR] = encoded
+    assert plan.target(board.view(), upkeep_per_minute=3.0) == 16, "no capacity"
+    board.raw[len(PLANES) * CELLS + OWN_INCOME_SCALAR] = 0  # a swarm that has lost its army gathers nothing
+    for capacity, kept in ((4.0, 48), (2.0, 24), (0.5, 16), (30.0, 360), (7.5, 90)):
+        encoded = round(np.log1p(capacity) / np.log1p(INCOME_FULL_SCALE) * 255)
+        board.raw[len(PLANES) * CELLS + OWN_CAPACITY_SCALAR] = encoded
         got = plan.target(board.view(), upkeep_per_minute=3.0)
-        assert abs(got - kept) <= max(1, kept // 20), (income, got, kept)
+        assert abs(got - kept) <= max(1, kept // 20), (capacity, got, kept)
 
 
 def check_driver_sets_the_target():
@@ -528,7 +530,7 @@ def check_driver_sets_the_target():
     Recorded(None, "expand", 1, log=lambda _: None).step()
     assert ("state.get", {"cell_limit": 1}) in sent, "the driver reads the swarm's exact counts"
     targets = [params for method, params in sent if method == "army.target"]
-    # Three claimed and held cells with no income: the floor of 16, which upkeep leaves a plan.
+    # Three claimed and held cells with no capacity: the floor of 16, which upkeep leaves a plan.
     assert targets == [{"swarm": 1, "count": 16}], targets
     assert sent.index(("army.target", targets[0])) > max(
         (i for i, (method, _) in enumerate(sent) if method in ("claim", "release")), default=-1), "after its edits"

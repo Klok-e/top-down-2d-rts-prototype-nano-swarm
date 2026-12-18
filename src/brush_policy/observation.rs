@@ -17,6 +17,8 @@ pub struct SwarmState {
     pub home: Vec2,
     /// Minerals per second extracted over the recent window.
     pub income: f32,
+    /// Minerals per second the swarm's ground can yield (`income_capacity`).
+    pub income_capacity: f32,
     /// Minerals held in operational Stockpiles and Production Facilities.
     pub banked: u32,
     /// An operational Production Facility has a full hopper and no demand to fill.

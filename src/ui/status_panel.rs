@@ -75,6 +75,9 @@ struct SwarmHudState {
     upkeep: f32,
     /// Upkeep is owed that the swarm's Stockpiles could not pay.
     upkeep_unpaid: bool,
+    /// How many Defenders the swarm's deposits could keep, to the nearest ten,
+    /// while Defenders cost upkeep.
+    deposits_keep: Option<u32>,
     /// Why gathering is stopped, when it is.
     gathering_stopped: Option<GatherStop>,
 }
@@ -175,11 +178,22 @@ fn format_spectator_details(state: &SwarmHudState) -> String {
 /// Skirmish Parties, each Stronghold with
 /// its share, the Defenders standing in it and those it has called, and each
 /// Attack with its living members and those that set out.
+/// The Defenders `capacity` minerals a second keeps at `per_minute` each, to
+/// the nearest ten.
+fn deposits_keep(capacity: f32, per_minute: f32) -> u32 {
+    ((capacity * 60.0 / per_minute / 10.0).round() as u32) * 10
+}
+
 fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
     let living = state.roles.living();
     let mut text = format!("Defenders {living} (want {})", state.defender_target);
     if keys {
         text.push_str(DEFENDER_TARGET_KEYS);
+    }
+    match state.deposits_keep {
+        Some(0) => text.push_str("\n  Deposits keep none"),
+        Some(kept) => text.push_str(&format!("\n  Deposits keep ~{kept} Defenders")),
+        None => {}
     }
     text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
     if state.roles.returning > 0 {
@@ -515,6 +529,11 @@ pub(super) fn update_status_panel_system(
             .as_deref()
             .and_then(|quotas| quotas.economy(id));
         state.upkeep = gather.map_or(0.0, |economy| economy.upkeep);
+        let per_minute = tuning.production.defender_upkeep_per_minute;
+        state.deposits_keep = (per_minute > 0.0).then(|| {
+            let capacity = gather.map_or(0.0, |economy| economy.income_capacity);
+            deposits_keep(capacity, per_minute)
+        });
         state.upkeep_unpaid = defender_upkeep
             .as_deref()
             .is_some_and(|upkeep| upkeep.account(id).debt > 0);
@@ -890,6 +909,25 @@ mod tests {
                 format!("Income: 0.0/s in, 0.0/s spent\nGathering stopped:\n  {words}")
             );
         }
+    }
+
+    #[test]
+    fn the_defenders_line_says_how_many_defenders_the_deposits_keep() {
+        assert_eq!(deposits_keep(7.5, 3.0), 150);
+        assert_eq!(deposits_keep(7.4, 3.0), 150);
+        assert_eq!(deposits_keep(0.0, 3.0), 0);
+        assert_eq!(deposits_keep(1.0, 3.0), 20);
+        let mut state = SwarmHudState::default();
+        assert!(!format_defenders(&state, true).contains("Deposits"));
+        state.deposits_keep = Some(150);
+        assert!(
+            format_defenders(&state, true)
+                .starts_with("Defenders 0 (want 0) [-] [=]\n  Deposits keep ~150 Defenders\n"),
+            "{}",
+            format_defenders(&state, true)
+        );
+        state.deposits_keep = Some(0);
+        assert!(format_defenders(&state, true).contains("\n  Deposits keep none\n"));
     }
 
     #[test]

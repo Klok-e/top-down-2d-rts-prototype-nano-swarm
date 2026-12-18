@@ -408,6 +408,10 @@ fn strategic_claim_system(
             id: *id,
             home: transform.map_or(Vec2::ZERO, |transform| transform.translation.truncate()),
             income: rates.get(id).copied().unwrap_or_default(),
+            income_capacity: gather_quotas
+                .as_ref()
+                .and_then(|quotas| quotas.economy(*id))
+                .map_or(0.0, |economy| economy.income_capacity),
             banked: banked.get(id).copied().unwrap_or_default(),
             production_idle: idle.get(id).copied().unwrap_or_default(),
             gather_quota: gather_quotas
@@ -604,7 +608,10 @@ fn strategic_claim_system(
                 owner,
                 defender_target(
                     held,
-                    rates.get(&owner).copied().unwrap_or_default(),
+                    swarm_states
+                        .iter()
+                        .find(|swarm| swarm.id == owner)
+                        .map_or(0.0, |swarm| swarm.income_capacity),
                     tuning.production.defender_upkeep_per_minute,
                 ),
             );
@@ -692,6 +699,7 @@ pub(crate) fn warm_policies(world: &mut World) {
                 id: owner,
                 home,
                 income: 0.0,
+                income_capacity: 0.0,
                 banked: 0,
                 production_idle: false,
                 gather_quota: 0,
