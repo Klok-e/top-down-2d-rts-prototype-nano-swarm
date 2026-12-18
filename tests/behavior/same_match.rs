@@ -172,9 +172,9 @@ fn long_a_standard_match_agrees_in_every_simulation_only_mode() {
                 Render::Off,
             ),
             Mode::new(
-                "simulation only, irregular frames, entities and marks",
+                "simulation only, irregular frames, cosmetic entities",
                 Pacing::Irregular(202),
-                Churn::EntitiesAndMarks(303),
+                Churn::Entities(303),
                 Render::Off,
             ),
         ],

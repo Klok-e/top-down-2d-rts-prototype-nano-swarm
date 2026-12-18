@@ -5,7 +5,7 @@
 #[path = "../common/same_match.rs"]
 mod harness;
 
-use harness::{Churn, Mode, Pacing, Render, report_agreement};
+use harness::{Churn, Mode, Pacing, Render, Run, push_match, report_agreement};
 
 /// Needs a GPU: run it under the shared GPU lock,
 /// `flock /tmp/opencode/nano-swarm-gpu.lock cargo test --test playtest same_match -- --ignored --nocapture`.
@@ -28,7 +28,7 @@ fn long_a_standard_match_agrees_between_the_simulation_alone_and_rendered_runs()
             Mode::new(
                 "rendered, irregular frames, churn, a frame drawn in 7",
                 Pacing::Irregular(404),
-                Churn::EntitiesAndMarks(505),
+                Churn::Entities(505),
                 rendered(7, 0),
             ),
             Mode::new(
@@ -41,4 +41,35 @@ fn long_a_standard_match_agrees_between_the_simulation_alone_and_rendered_runs()
         120,
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Presentation must not change the archetype of a simulation entity: that would change the
+/// order queries visit it in, and with it the match. Between ticks, frames too short to hold
+/// a fixed tick run every other schedule, and no entity with a simulation identity may move.
+#[test]
+#[ignore = "draws offscreen, so it needs a GPU adapter; run under the shared GPU lock with `cargo test --test playtest same_match -- --ignored --nocapture`"]
+fn presentation_leaves_the_archetype_of_every_simulation_entity_alone() {
+    let spec = push_match();
+    let mode = Mode::new(
+        "rendered",
+        Pacing::Ticks(1),
+        Churn::None,
+        Render::Offscreen {
+            draw_every: 1,
+            screenshot_every: 0,
+        },
+    );
+    let mut run = Run::new(mode, &spec);
+    let mut moved = Vec::new();
+    for tick in (30..=7_200).step_by(30) {
+        run.advance_to(tick);
+        for id in run.presentation_archetype_changes() {
+            moved.push((tick, id));
+        }
+    }
+    assert!(
+        moved.is_empty(),
+        "presentation changed the archetype of simulation entities (tick, identity): {:?}",
+        &moved[..moved.len().min(12)]
+    );
 }

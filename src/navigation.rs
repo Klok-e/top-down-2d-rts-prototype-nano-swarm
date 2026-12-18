@@ -6,7 +6,8 @@ mod routing;
 mod traffic;
 pub use routing::{
     AccessCheck, AccessStatus, ConnectivityStatus, Navigation, NavigationWork, RequestPurpose,
-    Route, RouteGoal, RouteOutcome, RoutePriority, RouteRequestId, RouteStatus,
+    Route, RouteGoal, RouteOutcome, RoutePriority, RouteRequestId, RouteStatus, record_requests,
+    take_request_log,
 };
 pub(crate) use routing::{DirectRoutePolicy, MovementPlan, PhysicalRouteStatus};
 pub(crate) use traffic::{RouteTraffic, TrafficSnapshot};

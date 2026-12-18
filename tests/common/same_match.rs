@@ -368,6 +368,38 @@ impl Run {
         }
     }
 
+    /// The archetype of every entity that carries a simulation identity, by identity.
+    fn archetypes(&mut self) -> std::collections::BTreeMap<u64, usize> {
+        let world = self.app.world_mut();
+        let mut query = world.query::<(
+            Entity,
+            &top_down_2d_rts_prototype_nano_swarm::nanobot::SimId,
+        )>();
+        let entities = query
+            .iter(world)
+            .map(|(entity, id)| (entity, id.value()))
+            .collect::<Vec<_>>();
+        entities
+            .into_iter()
+            .map(|(entity, id)| (id, world.entity(entity).archetype().id().index()))
+            .collect()
+    }
+
+    /// Runs one frame too short to hold a fixed tick and returns the identities whose
+    /// entity changed archetype in it: what presentation did to simulation entities.
+    pub fn presentation_archetype_changes(&mut self) -> Vec<u64> {
+        let before = self.archetypes();
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(1)));
+        self.app.update();
+        let after = self.archetypes();
+        before
+            .into_iter()
+            .filter(|(id, archetype)| after.get(id).is_some_and(|now| now != archetype))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     pub fn checksum(&mut self) -> SimChecksum {
         sim_checksum(self.app.world_mut())
     }
@@ -614,13 +646,16 @@ pub fn traces(
     modes: &[Mode],
     until: u64,
     every: u64,
-) -> Vec<(Mode, Vec<SimChecksum>, f64)> {
+) -> Vec<(Mode, Vec<SimChecksum>, f64, Vec<[u64; 6]>)> {
     modes
         .iter()
         .map(|mode| {
             let mut run = Run::new(mode.clone(), spec);
+            top_down_2d_rts_prototype_nano_swarm::navigation::record_requests(true);
             let trace = run.trace(until, every);
-            (mode.clone(), trace, run.milliseconds_per_tick())
+            let requests = top_down_2d_rts_prototype_nano_swarm::navigation::take_request_log();
+            top_down_2d_rts_prototype_nano_swarm::navigation::record_requests(false);
+            (mode.clone(), trace, run.milliseconds_per_tick(), requests)
         })
         .collect()
 }
@@ -811,7 +846,7 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         .unwrap_or(every);
     let spec = push_match();
     let played = traces(&spec, modes, until, every);
-    let (reference, baseline, reference_cost) = &played[0];
+    let (reference, baseline, reference_cost, reference_requests) = &played[0];
     println!(
         "{:<58} {:>10}  {:>8}  result",
         "mode", "last tick", "ms/tick"
@@ -823,7 +858,7 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         reference_cost
     );
     let mut failures = Vec::new();
-    for (mode, trace, cost) in &played[1..] {
+    for (mode, trace, cost, requests) in &played[1..] {
         let divergence = first_divergence(baseline, trace)
             .map(|divergence| explained(&spec, &reference.clone(), mode, every, divergence));
         let result = divergence
@@ -836,6 +871,19 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
             cost,
             result
         );
+        if divergence.is_some()
+            && let Some(at) = reference_requests
+                .iter()
+                .zip(requests)
+                .position(|(a, b)| a != b)
+        {
+            println!(
+                "    the route requests first differ at the {at}th: reference {:?} against {:?}\n    before it: {:?}",
+                &reference_requests[at..(at + 3).min(reference_requests.len())],
+                &requests[at..(at + 3).min(requests.len())],
+                &reference_requests[at.saturating_sub(2)..at],
+            );
+        }
         if let Some(divergence) = divergence {
             failures.push(format!("{}: {divergence}", mode.name));
         }

@@ -295,10 +295,12 @@ struct RestartRefills<'w, 's> {
             &'static RestartCycles,
         ),
     >,
+    ids: Res<'w, crate::nanobot::SimIds>,
     inbound: Query<
         'w,
         's,
         (
+            Entity,
             &'static HaulerAssignment,
             &'static LogisticsReservation,
             &'static Transform,
@@ -345,7 +347,12 @@ impl RestartRefills<'_, '_> {
             return forecasts;
         }
 
+        // Each inbound Hauler's delivery asks navigation for routes and is filed in turn,
+        // so they go in the order of their identity.
+        let mut inbound = self.inbound.iter().collect::<Vec<_>>();
+        inbound.sort_unstable_by_key(|(entity, ..)| self.ids.key(*entity));
         for (
+            _,
             assignment,
             reservation,
             transform,
@@ -354,7 +361,7 @@ impl RestartRefills<'_, '_> {
             work,
             movement,
             remaining_travel,
-        ) in &self.inbound
+        ) in inbound
         {
             let Some(forecast) = forecasts.get_mut(&reservation.destination) else {
                 continue;
@@ -983,6 +990,7 @@ pub fn regional_allocation_acquisition_system(
                 &nearest_terminal_source,
                 refills,
                 &mut observed_restart_route_waits,
+                &terminal.ids,
             ) else {
                 continue;
             };
@@ -1290,6 +1298,7 @@ fn choose_terminal_logistics_work(
     nearest_terminal_source: &BTreeMap<Entity, f32>,
     restart_refills: &BTreeMap<Entity, RestartForecast>,
     observed_restart_route_waits: &mut BTreeMap<Entity, Option<u32>>,
+    ids: &crate::nanobot::SimIds,
 ) -> Option<SelectedHaul> {
     if pull.categories.get(OpportunityCategory::Haul) == 0 {
         return None;
@@ -1457,8 +1466,8 @@ fn choose_terminal_logistics_work(
                 strict,
                 weighted_cost: estimated_cost / quote.drop as f32 + urgency_cost,
                 estimated_cost,
-                terminal: sink.to_bits(),
-                source: source.to_bits(),
+                terminal: ids.key(sink),
+                source: ids.key(source),
             };
             let funding_rank = |funding: Option<u64>| (funding.is_none(), funding);
             if terminals

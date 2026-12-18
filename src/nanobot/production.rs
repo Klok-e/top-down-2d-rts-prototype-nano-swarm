@@ -316,6 +316,7 @@ pub fn production_facility_auto_creation_system(
     nanobots: Query<(&NanobotType, &crate::nanobot::components::SwarmMember), With<Nanobot>>,
     (facilities, sources): (
         Query<(
+            Entity,
             &ProductionFacility,
             &Transform,
             &OwnerSwarm,
@@ -350,6 +351,7 @@ pub fn production_facility_auto_creation_system(
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     held: crate::nanobot::HeldGroundRules,
     navigation: Option<Res<crate::navigation::Navigation>>,
+    ids: Res<super::SimIds>,
 ) {
     use super::expansion::FlowSource;
     use super::haul_quota::{RouteLength, route_status};
@@ -357,7 +359,9 @@ pub fn production_facility_auto_creation_system(
     let navigation = navigation.as_deref();
     let mut placement = None;
     let kind = PlannedKind::ProductionFacility;
-    for (swarm_entity, swarm_id) in &swarms {
+    let mut ordered_swarms: Vec<_> = swarms.iter().collect();
+    ordered_swarms.sort_unstable_by_key(|(_, id)| **id);
+    for (swarm_entity, swarm_id) in ordered_swarms {
         let pending = planned_facilities
             .iter()
             .any(|(planned, owner)| planned.kind == kind && owner.0 == swarm_entity);
@@ -371,12 +375,20 @@ pub fn production_facility_auto_creation_system(
             }
             continue;
         }
-        let operational: Vec<(Transform, Option<NanobotType>)> = facilities
+        // Routes are asked for in the order of the identity of the facilities and Sources.
+        let mut operational_keyed: Vec<_> = facilities
             .iter()
-            .filter(|(_, _, owner, condition)| {
+            .filter(|(_, _, _, owner, condition)| {
                 owned(owner) && condition.is_none_or(SupportCondition::is_operational)
             })
-            .map(|(facility, transform, ..)| (*transform, facility.production_type()))
+            .map(|(entity, facility, transform, ..)| {
+                (ids.key(entity), (*transform, facility.production_type()))
+            })
+            .collect();
+        operational_keyed.sort_unstable_by_key(|&(key, _)| key);
+        let operational: Vec<(Transform, Option<NanobotType>)> = operational_keyed
+            .into_iter()
+            .map(|(_, facility)| facility)
             .collect();
 
         let recovery = if operational.is_empty() {
@@ -421,7 +433,9 @@ pub fn production_facility_auto_creation_system(
                 &tuning,
             ));
         let mut flows: Vec<FlowSource> = Vec::new();
-        for (entity, stockpile, transform, owner, role, condition) in &sources {
+        let mut ordered_sources: Vec<_> = sources.iter().collect();
+        ordered_sources.sort_unstable_by_key(|(entity, ..)| ids.key(*entity));
+        for (entity, stockpile, transform, owner, role, condition) in ordered_sources {
             if !owned(owner)
                 || stockpile.kind != ResourceKind::Minerals
                 || role.is_some_and(|role| *role != crate::resources::StockpileRole::Source)

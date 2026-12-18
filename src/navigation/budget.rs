@@ -50,8 +50,26 @@ impl Future for WorkUnit {
 }
 
 thread_local! {
+    /// Every route request made on this thread, when recording is on: id, tick, purpose,
+    /// start and a digest of the goal. A diagnostic for tests that compare two runs.
+    static REQUEST_LOG: std::cell::RefCell<Option<Vec<[u64; 6]>>> = const { std::cell::RefCell::new(None) };
     /// Further work units the current [`poll_units`] call may run without yielding.
     static ALLOWANCE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Start (or stop) recording this thread's route requests.
+pub fn record_requests(on: bool) {
+    REQUEST_LOG.with(|log| *log.borrow_mut() = on.then(Vec::new));
+}
+
+/// The requests recorded since recording began, leaving the record empty.
+pub fn take_request_log() -> Vec<[u64; 6]> {
+    REQUEST_LOG.with(|log| {
+        log.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
 }
 
 fn take_allowance() -> bool {
@@ -846,6 +864,21 @@ impl Scheduler {
         let id = RouteRequestId(self.next);
         self.next += 1;
         let tick = self.tick;
+        REQUEST_LOG.with(|log| {
+            if let Some(log) = log.borrow_mut().as_mut() {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                format!("{goal:?}").hash(&mut hasher);
+                log.push([
+                    id.0,
+                    tick,
+                    kind.purpose() as u64,
+                    u64::from(start.x.to_bits()),
+                    u64::from(start.y.to_bits()),
+                    hasher.finish(),
+                ]);
+            }
+        });
         self.requests.insert(
             id,
             Request {
