@@ -296,16 +296,11 @@ fn idle_swarm_does_not_expand_full_source_storage() {
             top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Hauler
         ) <= 10
     );
+    // The idle swarm fills the Source it has, and then stops gathering.
     for _ in 0..2_400 {
         fixture.app.update();
     }
-    assert_eq!(fixture.quota(), 0);
-    let settled = fixture
-        .app
-        .world()
-        .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
-        .unwrap()
-        .amount;
+    assert_eq!(fixture.quota(), 0, "storage full");
     for _ in 0..1_200 {
         fixture.app.update();
     }
@@ -313,9 +308,8 @@ fn idle_swarm_does_not_expand_full_source_storage() {
     let stockpiles = world
         .query::<&top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>()
         .iter(world)
-        .map(|stockpile| stockpile.amount)
+        .map(|stockpile| (stockpile.amount, stockpile.capacity))
         .collect::<Vec<_>>();
-    let stock: u32 = stockpiles.iter().sum();
     let plans = world
         .query::<&PlannedStructure>()
         .iter(world)
@@ -326,11 +320,7 @@ fn idle_swarm_does_not_expand_full_source_storage() {
         1,
         "idle swarm should not add a Source"
     );
-    assert_eq!(stock, settled, "idle stock should level off");
-    assert!(
-        settled <= 40,
-        "the Source still has room for a full Worker load"
-    );
+    assert_eq!(stockpiles, vec![(60, 60)], "the bank is the full Source");
 }
 
 #[test]
@@ -431,7 +421,14 @@ fn idle_restart_fixture() -> (Fixture, Entity, Entity) {
         .set(SwarmId::PLAYER, 1);
     let defender =
         common::spawn_defender_at(&mut fixture.app, Fixture::center() + Vec2::new(0.0, -200.0));
-    let source = fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 40);
+    // A full Source: the bank an idle swarm keeps.
+    let source = common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(0.0, 180.0),
+        40,
+        40,
+    );
     common::spawn_facility_with_hopper(
         &mut fixture.app,
         fixture.swarm,
@@ -466,7 +463,8 @@ fn assert_restarts(mut fixture: Fixture, source: Entity) {
         fixture.quota() > 0,
         "renewed demand must raise quota at the next review"
     );
-    let before = fixture
+    // Delivery shows as the stock rising after it fell: the bank was spent.
+    let mut lowest = fixture
         .app
         .world()
         .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
@@ -476,14 +474,14 @@ fn assert_restarts(mut fixture: Fixture, source: Entity) {
     for _ in 0..1_200 {
         fixture.app.update();
         let world = fixture.app.world_mut();
+        let amount = world
+            .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
+            .unwrap()
+            .amount;
+        let rose = amount > lowest;
+        lowest = lowest.min(amount);
         gathered |= world.query_filtered::<&GatherAssignment, Without<top_down_2d_rts_prototype_nano_swarm::nanobot::SpareGathering>>().iter(world).next().is_some();
-        if gathered
-            && world
-                .get::<top_down_2d_rts_prototype_nano_swarm::resources::Stockpile>(source)
-                .unwrap()
-                .amount
-                > before
-        {
+        if gathered && rose {
             return;
         }
     }
@@ -679,7 +677,7 @@ fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
         fixture.swarm,
         Fixture::center() + Vec2::new(0.0, 180.0),
         2,
-        60,
+        2,
     );
     fixture
         .app
