@@ -26,4 +26,23 @@ status: accepted
 
 ## Measured
 
-Pending: the figures of the match below the acceptance scenarios.
+One headless Standard match with the default opponent, to 25 simulated minutes (594 s of wall-clock), nobody playing. Swarm 0 is the scenario's player, whom nobody played: it kept the starting Defender Target of 16 and expanded by Automatic Claims alone. Swarm 1 is the Opponent Swarm, playing the Expand plan, whose Defender Target is four for each cell it holds. The match had not ended when the run stopped. Each row is the sample nearest the minute; the last four columns are changes since the previous row.
+
+| Minute | Swarm | Held Cells | Defenders / Target | Out in parties | Lost in parties | Cells taken by parties | Minerals gathered per second | Defenders lost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 | 0 | 39 | 16 / 16 | 0 | 0 | 0 | 0.9 | 0 |
+| 5 | 1 | 21 | 81 / 84 | 0 | 0 | 0 | 4.3 | 0 |
+| 10 | 0 | 67 | 16 / 16 | 0 | 0 | 0 | 0.1 | 0 |
+| 10 | 1 | 40 | 157 / 160 | 0 | 0 | 0 | 2.6 | 0 |
+| 15 | 0 | 71 | 12 / 16 | 0 | 0 | 0 | 2.0 | 58 |
+| 15 | 1 | 84 | 187 / 336 | 0 | 0 | 0 | 4.4 | 79 |
+| 20 | 0 | 44 | 0 / 16 | 0 | 7 | 0 | 2.6 | 78 |
+| 20 | 1 | 109 | 236 / 436 | 7 | 17 | 6 | 4.0 | 76 |
+| 25 | 0 | 34 | 0 / 16 | 0 | 0 | 0 | 0.0 | 0 |
+| 25 | 1 | 144 | 380 / 576 | 20 | 0 | 12 | 5.3 | 0 |
+
+The first Defenders died at 11.2 minutes, in Waves the opponent sent into the player's ground before the two grounds touched. The grounds first touched at 16.6 minutes (the first Front Cells' posts at 996 s for the player and 1001 s for the opponent), and the first party was out at 16.7 minutes. From minute 17 to 19 the front cost the player 61 Defenders (20 a minute, 6 of them in parties) and the opponent 53 (18 a minute, 16 of them in parties, 14 in minute 18 alone). The player had no Defender left from minute 20 and its ground fell from 73 to 34 Held Cells; the opponent's parties took 12 cells, six by the time the player had none and six after it. Over the whole match parties cost 24 of the 291 Defenders that died, 17 of the opponent's and 7 of the player's.
+
+Is that "not too much"? For the opponent, yes: its parties out numbered 16 to 20 of its 200 to 380 Defenders, and in its worst minute they lost 14 while its Defender count rose. For the unplayed swarm the front was too much, but the parties were not why: it lost 18 a minute from minute 13 to 19 against a replacement of about 15 (11 to 22), almost all of it to Waves and to the Threats they raised, and it had a single member out at a time. `skirmish_share` stays at 0.1.
+
+Acceptance scenarios on the final code (`NANO_SWARM_ACCEPTANCE_PROOF_ONLY=1 cargo bench --bench swarm_acceptance`, p95 against the budgets of ADR 0009, at a machine load of 5 to 7 on 20 cores): the whole frame 13.35 ms with the steady Threat response workload and 13.72 ms on the default rock map (budget 16.7); the allocation pass 0.89 and 0.73 ms (budget 2.0); a review of 5,000 Defenders that retargets half of them 1.78 ms of allocation and 9.08 ms of frame. The review that forms parties costs 0.3 ms more than before. Earlier runs at a load of 12 to 16 measured 24 to 26 ms for the whole frame, and the branch without parties measured 26 ms in the same conditions: the frame figures move with the machine.
