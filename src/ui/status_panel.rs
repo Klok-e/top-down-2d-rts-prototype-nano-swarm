@@ -87,6 +87,9 @@ struct SwarmHudState {
 enum ProductionStatus {
     #[default]
     DemandMet,
+    /// The upkeep hold keeps the army at its living Defenders though the
+    /// target is higher.
+    ArmyHeld,
     Producing,
     /// Minerals stand in Stockpiles, this many, that no Hauler has brought.
     WaitingForDelivery(u32),
@@ -105,7 +108,8 @@ impl ProductionStatus {
     fn color(self) -> Color {
         match self {
             Self::DemandMet | Self::Producing => Color::WHITE,
-            Self::WaitingForDelivery(_)
+            Self::ArmyHeld
+            | Self::WaitingForDelivery(_)
             | Self::NoMinerals
             | Self::NoHaulers
             | Self::Unavailable => WARNING_COLOR,
@@ -193,7 +197,8 @@ fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
     }
     match state.deposits_keep {
         Some(0) => text.push_str("\n  Deposits keep none"),
-        Some(kept) => text.push_str(&format!("\n  Deposits keep ~{kept} Defenders")),
+        // An upper bound: a swarm sustained about 45 percent of it in play.
+        Some(kept) => text.push_str(&format!("\n  Deposits: up to ~{kept} Defenders")),
         None => {}
     }
     text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
@@ -248,6 +253,7 @@ fn format_filaments(state: &SwarmHudState) -> String {
 fn format_production(state: &SwarmHudState) -> String {
     match state.production_status {
         ProductionStatus::DemandMet => "idle, demand met".into(),
+        ProductionStatus::ArmyHeld => "army held, upkeep unpaid".into(),
         ProductionStatus::WaitingForDelivery(stock) => {
             format!("waiting for delivery, {stock} minerals standing")
         }
@@ -579,7 +585,15 @@ pub(super) fn update_status_panel_system(
         state.production_status = if active > 0 {
             ProductionStatus::Producing
         } else if !has_shortage {
-            ProductionStatus::DemandMet
+            let army_held = defender_upkeep
+                .as_deref()
+                .is_some_and(|upkeep| upkeep.account(id).holds_the_army())
+                && state.defender_target > state.defenders;
+            if army_held {
+                ProductionStatus::ArmyHeld
+            } else {
+                ProductionStatus::DemandMet
+            }
         } else if !supported {
             ProductionStatus::Unavailable
         } else if state.haulers == 0 {
@@ -953,7 +967,7 @@ mod tests {
         state.deposits_keep = Some(150);
         assert!(
             format_defenders(&state, true)
-                .starts_with("Defenders 0 (want 0) [-] [=]\n  Deposits keep ~150 Defenders\n"),
+                .starts_with("Defenders 0 (want 0) [-] [=]\n  Deposits: up to ~150 Defenders\n"),
             "{}",
             format_defenders(&state, true)
         );
@@ -971,6 +985,7 @@ mod tests {
         let mut state = SwarmHudState::default();
         for (status, words) in [
             (ProductionStatus::DemandMet, "idle, demand met"),
+            (ProductionStatus::ArmyHeld, "army held, upkeep unpaid"),
             (ProductionStatus::NoMinerals, "no minerals"),
             (
                 ProductionStatus::WaitingForDelivery(343),
