@@ -412,8 +412,9 @@ def check_army_orders():
 
     attack = [("attack.order", HOME, ENEMY_HOME)]
     assert ready(14) == [] and ready(15) == attack
-    # Twice the hostile Defenders within two cells of the target, when that is more; those farther do not count.
-    assert ready(19, hostile_near=10) == [] and ready(20, hostile_near=10) == attack
+    # 2.34 times the hostile Defenders within two cells of the target (the Held Ground buff's multiple, 1.875, with a
+    # margin of 1.25), when that is more; those farther do not count.
+    assert ready(18, hostile_near=8) == [] and ready(19, hostile_near=8) == attack
     assert ready(15, far=30) == attack
 
     # An Attack out is not ordered again; one that has lost half its Wave is cancelled.

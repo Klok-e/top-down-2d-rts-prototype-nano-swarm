@@ -35,7 +35,10 @@ OWN_CAPACITY_SCALAR = 36
 # A plan orders its Attack once the Defenders standing in the Stronghold reach this fraction of its share, or this
 # many times the hostile Defenders within NEAR_TARGET_CELLS of the target, whichever is more.
 ATTACK_READY_FRACTION = 0.75
-ATTACK_HOSTILE_ODDS = 2.0
+# The Held Ground buff's multiple of a Defender (1.5 attack times 2.5 / 2 defence at the shipped values) times a margin of
+# 1.25; `src/brush_policy/plan.rs` reads it from the game's tuning. The rest of the attack rules there (the target, the
+# finishing Wave, the reach) are Rust-only for now.
+ATTACK_HOSTILE_ODDS = 1.875 * 1.25
 NEAR_TARGET_CELLS = 2
 # A plan cancels an Attack when fewer than this fraction of the Defenders that set out are alive.
 CANCEL_BELOW_FRACTION = 0.5

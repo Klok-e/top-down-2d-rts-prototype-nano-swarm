@@ -336,6 +336,18 @@ fn a_scripted_plan_sets_a_stronghold_orders_the_attack_at_the_ready_count_and_ca
             app.update();
         }
     };
+    // The plan attacks cell by cell, the enemy cells that touch its ground:
+    // the player holds a cell beside the opponent's.
+    let player = {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(Entity, &SwarmId), With<top_down_2d_rts_prototype_nano_swarm::nanobot::Swarm>>()
+            .iter(world)
+            .find(|(_, id)| **id == PLAYER)
+            .map(|(entity, _)| entity)
+            .unwrap()
+    };
+    common::hold_cell(&mut app, player, OPPONENT_CELL + IVec2::new(-1, 0));
     run(&mut app, 90);
     let strongholds: Vec<_> = app.world().resource::<Strongholds>().of(OPPONENT).collect();
     assert_eq!(strongholds.len(), 1, "{strongholds:?}");

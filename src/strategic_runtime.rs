@@ -550,7 +550,7 @@ fn strategic_claim_system(
                             .filter(|state| state.owner == owner)
                             .copied()
                             .collect::<Vec<_>>();
-                        orders = plan.orders(&input, board, &own);
+                        orders = plan.orders(&input, board, &own, &tuning);
                     }
                     ControllerKind::Policy(model) => {
                         let board = encoder.board();
