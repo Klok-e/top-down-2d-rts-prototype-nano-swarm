@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::{math::FloatOrd, prelude::*};
 
-use super::strongholds::{Strongholds, is_standing_in};
+use super::strongholds::{Strongholds, is_standing_in, sets_out_from};
 use crate::{
     ai::get_world_from_zone,
     claim::{ClaimClass, ClaimGrid},
@@ -358,14 +358,9 @@ pub(super) fn attack_system(
                 position,
                 member: wave_member,
             });
-        } else if let Some(called) = called
-            && !routing
-            // A called Defender out in a Skirmish Party is not standing in its Stronghold.
-            && !skirmishing
-            && is_standing_in(position, called.cell)
-        {
+        } else if let Some(cell) = sets_out_from(called, position, routing, skirmishing) {
             standing
-                .entry(key(member.0, called.cell))
+                .entry(key(member.0, cell))
                 .or_default()
                 .push(entity);
         }

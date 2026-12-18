@@ -11,7 +11,7 @@ use bevy::prelude::IVec2;
 use super::{Board, BrushAction, CELLS, PLANES, SIDE, StrongholdState};
 pub use crate::nanobot::ATTACK_ODDS_MARGIN;
 use crate::{
-    nanobot::{defender_strength_multiplier, hostile_defenders_near},
+    nanobot::{HostileDefender, defender_strength_multiplier, hostile_defenders_near},
     tuning::Tuning,
 };
 
@@ -128,8 +128,10 @@ pub struct View {
     pub set_out: Vec<u32>,
     /// Cells the swarm attacks.
     pub attacked: Vec<bool>,
-    /// Hostile Defenders in each cell.
-    pub hostile_count: Vec<u32>,
+    /// The Defenders of other swarms as the Threat response sees them: the
+    /// game's own list, not the observation's count planes, which stop at 64 a
+    /// cell. Empty until [`View::with_exact_counts`] gives it.
+    pub hostile: Vec<HostileDefender>,
 }
 
 /// A Stronghold or Attack order a plan gives, as the player gives them.
@@ -181,9 +183,15 @@ fn edge_neighbours(cell: Position) -> impl Iterator<Item = Position> {
 
 impl View {
     /// The view with the counts the observation's planes saturate replaced by
-    /// the game's own, from the swarm's `own` Strongholds. `board` places
-    /// their cells.
-    pub fn with_exact_counts(mut self, own: &[StrongholdState], board: Board) -> Self {
+    /// the game's own, from the swarm's `own` Strongholds, and the Defenders of
+    /// other swarms given. `board` places their cells.
+    pub fn with_exact_counts(
+        mut self,
+        own: &[StrongholdState],
+        hostile: &[HostileDefender],
+        board: Board,
+    ) -> Self {
+        self.hostile = hostile.to_vec();
         for counts in [
             &mut self.share_size,
             &mut self.standing,
@@ -241,7 +249,7 @@ impl View {
                 .zip(counts("OwnSetOut")?)
                 .map(|(alive, set_out)| alive > 0 || set_out > 0)
                 .collect(),
-            hostile_count: counts("HostileCount")?,
+            hostile: Vec::new(),
             reachable: flags("Reachable")?,
             open_ground: plane("OpenGround")?
                 .iter()
@@ -383,16 +391,12 @@ pub struct ArmyRules {
     /// fight (its attack times what its defence adds), times
     /// [`ATTACK_ODDS_MARGIN`].
     pub odds: f64,
-    /// Cells from the target within which hostile Defenders count, the
-    /// distance Threats are answered from.
-    pub reach: usize,
 }
 
 impl ArmyRules {
     pub fn from_tuning(tuning: &Tuning) -> Self {
         Self {
             odds: f64::from(defender_strength_multiplier(true, tuning)) * ATTACK_ODDS_MARGIN,
-            reach: tuning.combat.threat_response_reach_cells as usize,
         }
     }
 }
@@ -427,55 +431,50 @@ struct TargetChoice {
 }
 
 impl View {
-    /// Enemy cells edge-adjacent to a cell of the swarm's own ground.
+    /// Whether the cell is the swarm's live ground: held and not cut off. A
+    /// Stronghold and an Attack are launched only from live ground.
+    fn is_live(&self, cell: Position) -> bool {
+        self.own_ground[index(cell)] && !self.own_cut_off[index(cell)]
+    }
+
+    /// Enemy cells edge-adjacent to a cell of the swarm's live ground.
     fn touching_enemy(&self) -> Vec<Position> {
         (0..CELLS)
             .map(position)
             .filter(|&cell| {
                 self.hostile_ground[index(cell)]
-                    && edge_neighbours(cell).any(|next| self.own_ground[index(next)])
+                    && edge_neighbours(cell).any(|next| self.is_live(next))
             })
             .collect()
     }
 
-    /// The swarm's own cells that touch an enemy cell: its front.
+    /// The swarm's live cells that touch an enemy cell: its front.
     fn front_cells(&self) -> usize {
         (0..CELLS)
             .map(position)
             .filter(|&cell| {
-                self.own_ground[index(cell)]
+                self.is_live(cell)
                     && edge_neighbours(cell).any(|next| self.hostile_ground[index(next)])
             })
             .count()
     }
 
-    /// The hostile Defenders the Threat response would send against `cell`:
+    /// The hostile Defenders an Attack at the game cell `target` would meet:
     /// the count the player's targeting line shows.
-    fn hostile_within(&self, cell: Position, reach: usize) -> u32 {
-        hostile_defenders_near(
-            IVec2::new(cell.1 as i32, cell.0 as i32),
-            reach as u32,
-            (0..CELLS)
-                .map(position)
-                .filter(|&other| self.hostile_count[index(other)] > 0)
-                .map(|other| {
-                    (
-                        IVec2::new(other.1 as i32, other.0 as i32),
-                        self.hostile_count[index(other)],
-                    )
-                }),
-        )
+    fn hostile_within(&self, target: IVec2) -> u32 {
+        hostile_defenders_near(target, &self.hostile)
     }
 
-    /// Enemy cells cut off from the part of its ground that holds its home
-    /// (the largest part without a known home) once `removed` is taken,
-    /// counting cells by edge adjacency.
+    /// Enemy cells cut off from the part of its ground that is live once
+    /// `removed` is taken, counting cells by edge adjacency. The live part is
+    /// the largest, as the game keeps the network standing in the most cells;
+    /// of equal parts the one holding the lowest cell, as the game does when
+    /// neither is the incumbent and none has more structures.
     fn cut_off_without(&self, removed: Option<Position>) -> usize {
         let enemy = |cell: Position| self.hostile_ground[index(cell)] && Some(cell) != removed;
         let total = (0..CELLS).map(position).filter(|&cell| enemy(cell)).count();
         let mut seen = vec![false; CELLS];
         let mut best = 0;
-        let mut home_part = None;
         for start in (0..CELLS).map(position).filter(|&cell| enemy(cell)) {
             if seen[index(start)] {
                 continue;
@@ -493,12 +492,9 @@ impl View {
                     }
                 }
             }
-            if self.enemy_home.is_some_and(|home| part.contains(&home)) {
-                home_part = Some(part.len());
-            }
             best = best.max(part.len());
         }
-        total - home_part.unwrap_or(best)
+        total - best
     }
 
     /// How the swarm's cut-off ground rejoins the rest: the cheapest line over
@@ -587,7 +583,7 @@ impl View {
     /// comes before a strongly held one and before a cell that cuts nothing.
     /// Ties go to the lowest board index. The Stronghold stands on the plan's
     /// cell beside the target, the one that is already a Stronghold first.
-    fn choose_target(&self, rules: &ArmyRules) -> Option<TargetChoice> {
+    fn choose_target(&self, cell_of: &impl Fn(Position) -> IVec2) -> Option<TargetChoice> {
         let touching = self.touching_enemy();
         if touching.is_empty() {
             return None;
@@ -608,7 +604,7 @@ impl View {
             .map(|&cell| (cell, false))
             .chain(deeper.into_iter().map(|cell| (cell, true)))
         {
-            let hostile_near = self.hostile_within(cell, rules.reach);
+            let hostile_near = self.hostile_within(cell_of(cell));
             let gain = self.cut_off_without(Some(cell)).saturating_sub(baseline) as u32;
             if is_deep
                 && Some(cell) != rejoin.blocker
@@ -632,7 +628,7 @@ impl View {
         let (_, target, hostile_near) = best?;
         let beside = (0..CELLS)
             .map(position)
-            .filter(|&cell| self.own_ground[index(cell)])
+            .filter(|&cell| self.is_live(cell))
             .min_by_key(|&cell| {
                 (
                     cell.0.abs_diff(target.0) + cell.1.abs_diff(target.1),
@@ -685,18 +681,20 @@ impl Plan {
     /// The Stronghold and Attack orders the plan gives for an encoded
     /// observation of `board`.
     ///
-    /// `own` is the swarm's Strongholds: the plan reads their counts from
-    /// them, not from the planes, which stop at 64.
+    /// `own` is the swarm's Strongholds and `hostile` the Defenders of the
+    /// other swarms: the plan reads their counts from them, not from the
+    /// planes, which stop at 64.
     pub fn orders(
         self,
         input: &[u8],
         board: Board,
         own: &[StrongholdState],
+        hostile: &[HostileDefender],
         tuning: &Tuning,
     ) -> Vec<ArmyOrder> {
         let rules = ArmyRules::from_tuning(tuning);
         View::decode(input).map_or_else(Vec::new, |view| {
-            let view = view.with_exact_counts(own, board);
+            let view = view.with_exact_counts(own, hostile, board);
             self.army(&view, &rules, |cell| board.cell(index(cell)))
         })
     }
@@ -731,7 +729,7 @@ impl Plan {
         let attacking = (0..CELLS)
             .find(|&cell| view.attack_from[cell])
             .map(position);
-        let choice = view.choose_target(rules);
+        let choice = view.choose_target(&cell_of);
         let from = attacking.or_else(|| choice.as_ref().map(|choice| choice.from));
         for cell in (0..CELLS).filter(|&cell| {
             view.stronghold[cell] > 0 && !view.attack_from[cell] && Some(position(cell)) != from
@@ -776,7 +774,8 @@ impl Plan {
         }
         let size = view.share_size[stronghold];
         let ready = if choice.hostile_near <= FEW_HOSTILE_DEFENDERS {
-            f64::from(FINISHING_WAVE.min(size))
+            // A finishing Wave still has the odds against the few that stand.
+            f64::from(FINISHING_WAVE.min(size)).max(rules.odds * f64::from(choice.hostile_near))
         } else {
             (ATTACK_READY_FRACTION * f64::from(size))
                 .max(rules.odds * f64::from(choice.hostile_near))
@@ -808,6 +807,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nanobot::ResponsePost;
 
     #[test]
     fn the_target_is_four_for_each_held_cell_unless_upkeep_makes_that_unaffordable() {
@@ -846,7 +846,7 @@ mod tests {
             attack_alive: vec![0; CELLS],
             set_out: vec![0; CELLS],
             attacked: vec![false; CELLS],
-            hostile_count: vec![0; CELLS],
+            hostile: Vec::new(),
         }
     }
 
@@ -867,11 +867,9 @@ mod tests {
             ((14, 10), 9),
             ((18, 14), 5),
         ] {
-            view.hostile_count[index(cell)] = count;
+            set_hostile(&mut view, cell, count);
         }
-        assert_eq!(view.hostile_within((14, 14), 3), 8);
-        assert_eq!(view.hostile_within((14, 14), 4), 22);
-        assert_eq!(view.hostile_within((14, 14), 0), 0);
+        assert_eq!(view.hostile_within(at((14, 14))), 8);
     }
 
     #[test]
@@ -935,6 +933,17 @@ mod tests {
 
     fn at(cell: Position) -> IVec2 {
         IVec2::new(cell.1 as i32, cell.0 as i32)
+    }
+
+    /// `count` Defenders of the other swarm in the board cell `cell`, posted
+    /// there as they stand, replacing those already there.
+    fn set_hostile(view: &mut View, cell: Position, count: u32) {
+        view.hostile.retain(|hostile| hostile.cell != at(cell));
+        view.hostile.extend((0..count).map(|_| HostileDefender {
+            cell: at(cell),
+            post: ResponsePost::at(at(cell), Some(3)),
+            available: true,
+        }));
     }
 
     fn army(view: &View) -> Vec<ArmyOrder> {
@@ -1007,7 +1016,7 @@ mod tests {
         view.stronghold[cell] = share;
         view.share_size[cell] = size;
         view.standing[cell] = standing;
-        view.hostile_count[index((14, 11))] = hostile_near;
+        set_hostile(&mut view, (14, 11), hostile_near);
         view
     }
 
@@ -1055,17 +1064,15 @@ mod tests {
 
     #[test]
     fn hostile_defenders_within_the_threat_reach_of_the_target_count_and_those_beyond_do_not() {
-        let rules = ArmyRules::default();
-        assert_eq!(rules.reach, 3);
         let mut view = stronghold_ready(20, 40, 30, 0);
-        view.hostile_count[index((14, 14))] = 10;
+        set_hostile(&mut view, (14, 14), 10);
         assert_eq!(army(&view), [attack()], "three cells away: 10 count");
-        view.hostile_count[index((14, 14))] = 40;
+        set_hostile(&mut view, (14, 14), 40);
         assert_ne!(army(&view), [attack()], "three cells away: 40 count");
         // Four cells away they do not: the Wave the target asks for is the
         // finishing one.
         let mut view = stronghold_ready(10, 20, 8, 0);
-        view.hostile_count[index((14, 15))] = 40;
+        set_hostile(&mut view, (14, 15), 40);
         assert_eq!(army(&view), [attack()], "four cells away: none counts");
     }
 
@@ -1074,7 +1081,11 @@ mod tests {
         // 7 of 20 stand: below the finishing Wave of 8.
         assert_eq!(army(&stronghold_ready(10, 20, 7, 0)), []);
         assert_eq!(army(&stronghold_ready(10, 20, 8, 0)), [attack()]);
-        assert_eq!(army(&stronghold_ready(10, 20, 8, 4)), [attack()]);
+        // Four hostile Defenders: the finishing Wave still has the odds, 2.34
+        // times four, 9.4.
+        assert_eq!(army(&stronghold_ready(10, 20, 8, 4)), []);
+        assert_eq!(army(&stronghold_ready(10, 20, 9, 4)), []);
+        assert_eq!(army(&stronghold_ready(10, 20, 10, 4)), [attack()]);
         // Five hostile Defenders: the odds and the share apply again.
         assert_eq!(army(&stronghold_ready(10, 20, 8, 5)), []);
         // A Stronghold smaller than the Wave sends what it has.
@@ -1083,7 +1094,7 @@ mod tests {
 
     /// The enemy holds a column beside two of the swarm's cells: `neck`
     /// at (14, 11) with a dead end of three cells behind it and `base` at
-    /// (18, 11), on the column that leads home at (20, 11).
+    /// (18, 11), on the long column below, the largest part of its ground.
     fn two_targets() -> View {
         let mut view = open_view((14, 8));
         for cell in [(14, 10), (18, 10)] {
@@ -1091,11 +1102,11 @@ mod tests {
         }
         for cell in [(14, 11), (14, 12), (14, 13), (14, 14)]
             .into_iter()
-            .chain((15..=20).map(|row| (row, 11)))
+            .chain((15..=26).map(|row| (row, 11)))
         {
             view.hostile_ground[index(cell)] = true;
         }
-        view.enemy_home = Some((20, 11));
+        view.enemy_home = Some((26, 11));
         view
     }
 
@@ -1110,9 +1121,11 @@ mod tests {
 
     #[test]
     fn of_two_targets_with_equal_defenders_the_one_whose_loss_cuts_more_is_chosen() {
-        // Taking (18, 11) cuts the eight cells behind it from home; taking
-        // (14, 11) only the three of its dead end.
+        // Taking (18, 11) leaves the seven cells above it apart from the
+        // eight below, the largest part; taking (14, 11) cuts only the three
+        // of its dead end.
         let view = two_targets();
+        assert_eq!(view.choose_target(&at).unwrap().target, (18, 11));
         assert_eq!(stronghold_of(&army(&view)), Some(IVec2::new(10, 18)));
     }
 
@@ -1123,14 +1136,16 @@ mod tests {
         // Defenders stand near the lighter neck (7), and cells one further in
         // are held by more than a few.
         let mut view = two_targets();
-        view.hostile_count[index((14, 13))] = 5;
-        view.hostile_count[index((19, 11))] = 20;
+        set_hostile(&mut view, (14, 13), 5);
+        set_hostile(&mut view, (19, 11), 20);
+        assert_eq!(view.choose_target(&at).unwrap().target, (18, 11));
         assert_eq!(
             stronghold_of(&army(&view)),
             Some(IVec2::new(10, 18)),
             "28 - 20 > 12 - 5"
         );
-        view.hostile_count[index((19, 11))] = 21;
+        set_hostile(&mut view, (19, 11), 21);
+        assert_eq!(view.choose_target(&at).unwrap().target, (14, 11));
         assert_eq!(
             stronghold_of(&army(&view)),
             Some(IVec2::new(10, 14)),
@@ -1146,9 +1161,9 @@ mod tests {
             view.own_ground[index((row, 10))] = true;
             view.hostile_ground[index((row, 11))] = true;
         }
-        view.hostile_count[index((14, 11))] = 9;
-        view.hostile_count[index((18, 11))] = 2;
-        view.hostile_count[index((22, 11))] = 5;
+        set_hostile(&mut view, (14, 11), 9);
+        set_hostile(&mut view, (18, 11), 2);
+        set_hostile(&mut view, (22, 11), 5);
         assert_eq!(stronghold_of(&army(&view)), Some(IVec2::new(10, 18)));
     }
 
@@ -1186,7 +1201,7 @@ mod tests {
             Some(IVec2::new(12, 14)),
             "6 cells cut"
         );
-        view.hostile_count[index((14, 12))] = 5;
+        set_hostile(&mut view, (14, 12), 5);
         assert_eq!(
             target(&army(&view)),
             Some(IVec2::new(11, 14)),
@@ -1306,8 +1321,13 @@ mod tests {
         };
         let mut view = front(1);
         view.stronghold[index((14, 10))] = 10;
-        view.hostile_count[index((14, 11))] = 5;
-        view.with_exact_counts(&[state], board)
+        let beside = board.cell(index((14, 11)));
+        let hostile = [HostileDefender {
+            cell: beside,
+            post: ResponsePost::at(beside, Some(3)),
+            available: true,
+        }; 5];
+        view.with_exact_counts(&[state], &hostile, board)
     }
 
     #[test]
@@ -1349,8 +1369,11 @@ mod tests {
                 set_out,
             }),
         };
-        let view =
-            front(1).with_exact_counts(&[state((14, 8), 30, 40), state((14, 9), 50, 60)], board);
+        let view = front(1).with_exact_counts(
+            &[state((14, 8), 30, 40), state((14, 9), 50, 60)],
+            &[],
+            board,
+        );
         let at = index((14, 20));
         assert_eq!((view.attack_alive[at], view.set_out[at]), (80, 100));
         assert!(view.attacked[at]);
@@ -1409,13 +1432,12 @@ mod tests {
 
     #[test]
     fn an_enemy_cell_that_holds_the_grounds_apart_is_attacked_before_a_better_held_one() {
-        let rules = ArmyRules::default();
         let mut view = cut_apart();
         view.own_ground[index((9, 10))] = true;
         // The gap's first cell is the enemy's, with five Defenders near it; a
         // second enemy cell touches the swarm's ground elsewhere, unguarded.
         view.hostile_ground[index((14, 13))] = true;
-        view.hostile_count[index((14, 13))] = 5;
+        set_hostile(&mut view, (14, 13), 5);
         view.hostile_ground[index((8, 10))] = true;
         assert_eq!(
             view.rejoin(),
@@ -1425,10 +1447,10 @@ mod tests {
                 cut_off: 2,
             }
         );
-        assert_eq!(view.choose_target(&rules).unwrap().target, (14, 13));
+        assert_eq!(view.choose_target(&at).unwrap().target, (14, 13));
         // Without the cut-off ground the unguarded cell comes first.
         view.own_cut_off.fill(false);
-        assert_eq!(view.choose_target(&rules).unwrap().target, (8, 10));
+        assert_eq!(view.choose_target(&at).unwrap().target, (8, 10));
     }
 
     #[test]
@@ -1454,5 +1476,63 @@ mod tests {
                 cut_off: 2,
             }
         );
+    }
+
+    #[test]
+    fn enemy_ground_is_cut_off_from_its_largest_part_and_not_from_the_part_holding_its_home() {
+        // A part of five cells holds the enemy's home; a part of eight does not.
+        let mut view = open_view((14, 8));
+        for column in 11..16 {
+            view.hostile_ground[index((14, column))] = true;
+        }
+        for column in 11..19 {
+            view.hostile_ground[index((20, column))] = true;
+        }
+        view.enemy_home = Some((14, 11));
+        assert_eq!(view.cut_off_without(None), 5);
+        // Taking a cell off the middle of the larger part leaves parts of
+        // four and three beside the five: the five are then the largest and
+        // the seven others are cut off.
+        assert_eq!(view.cut_off_without(Some((20, 15))), 7);
+    }
+
+    #[test]
+    fn a_stronghold_and_a_target_come_only_from_live_ground() {
+        let mut view = open_view((14, 8));
+        view.own_ground[index((14, 10))] = true;
+        // Cut-off ground touching an enemy cell: nothing to attack from it.
+        view.own_ground[index((18, 10))] = true;
+        view.own_cut_off[index((18, 10))] = true;
+        view.hostile_ground[index((18, 11))] = true;
+        assert!(view.choose_target(&at).is_none());
+        assert_eq!(army(&view), []);
+        // With an enemy cell beside the live cell too, the target is that one
+        // and the Stronghold stands on the live cell, though a cut-off cell
+        // lies as near the target and ahead of it by the board index.
+        view.hostile_ground[index((14, 11))] = true;
+        view.own_ground[index((13, 11))] = true;
+        view.own_cut_off[index((13, 11))] = true;
+        let choice = view.choose_target(&at).unwrap();
+        assert_eq!((choice.target, choice.from), ((14, 11), (14, 10)));
+        assert_eq!(choice.takeable, 1);
+        assert_eq!(view.front_cells(), 1);
+        assert_eq!(stronghold_of(&army(&view)), Some(IVec2::new(10, 14)));
+    }
+
+    #[test]
+    fn a_cell_of_a_hundred_hostile_defenders_counts_a_hundred() {
+        let board = Board::for_home(bevy::prelude::Vec2::ZERO);
+        let beside = board.cell(index((14, 11)));
+        let hostile = [HostileDefender {
+            cell: beside,
+            post: ResponsePost::at(beside, Some(3)),
+            available: true,
+        }; 100];
+        let mut view = front(1);
+        view.stronghold[index((14, 10))] = 50;
+        view = view.with_exact_counts(&[], &hostile, board);
+        assert_eq!(view.hostile_within(beside), 100);
+        let choice = view.choose_target(&|cell| board.cell(index(cell))).unwrap();
+        assert_eq!(choice.hostile_near, 100);
     }
 }

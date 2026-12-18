@@ -34,6 +34,20 @@ pub fn is_standing_in(position: Vec2, cell: IVec2) -> bool {
     position.distance(position.clamp(lower, upper)) <= STANDING_MARGIN
 }
 
+/// The Stronghold cell a called Defender would set out from if the Stronghold
+/// ordered an Attack now: the one it is called to, when it stands in it and is
+/// free of a Rout and of a Skirmish Party. The count of those standing and
+/// the order's pick both read it.
+pub fn sets_out_from(
+    called: Option<&StrongholdMember>,
+    position: Vec2,
+    routing: bool,
+    skirmishing: bool,
+) -> Option<IVec2> {
+    let called = called?;
+    (!routing && !skirmishing && is_standing_in(position, called.cell)).then_some(called.cell)
+}
+
 /// `share` percent of `defenders`, rounded up.
 pub fn share_of(defenders: u32, share: u32) -> u32 {
     (u64::from(defenders) * u64::from(share)).div_ceil(100) as u32
@@ -206,7 +220,8 @@ impl Strongholds {
 
 /// Take the share from every Stronghold whose cell its swarm no longer holds,
 /// release the Defenders of a Stronghold that is gone, and publish how many
-/// Defenders each Stronghold has called and how many stand in it.
+/// Defenders each Stronghold has called and how many stand in it, ready to set
+/// out.
 #[allow(clippy::type_complexity)]
 pub(super) fn strongholds_system(
     mut commands: Commands,
@@ -220,7 +235,7 @@ pub(super) fn strongholds_system(
             &SwarmMember,
             (Option<&StrongholdMember>, Option<&super::WaveMember>),
             Option<&Health>,
-            Has<DefenderRout>,
+            (Has<DefenderRout>, Has<super::SkirmishMember>),
         ),
         (
             With<Nanobot>,
@@ -244,7 +259,8 @@ pub(super) fn strongholds_system(
             stronghold.standing = 0;
         }
     }
-    for (entity, transform, kind, swarm, (called, out), health, routing) in &members {
+    for (entity, transform, kind, swarm, (called, out), health, (routing, skirmishing)) in &members
+    {
         let living =
             *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0);
         if let Some(out) = out {
@@ -262,7 +278,14 @@ pub(super) fn strongholds_system(
             continue;
         }
         stronghold.called += 1;
-        if !routing && is_standing_in(transform.translation.truncate(), member.cell) {
+        if sets_out_from(
+            Some(member),
+            transform.translation.truncate(),
+            routing,
+            skirmishing,
+        )
+        .is_some()
+        {
             stronghold.standing += 1;
         }
     }
@@ -278,6 +301,60 @@ mod tests {
         assert_eq!(share_of(7, 5), 1);
         assert_eq!(share_of(21, 10), 3);
         assert_eq!(share_of(0, 50), 0);
+    }
+
+    #[test]
+    fn a_called_defender_sets_out_only_when_it_stands_in_its_cell_free_of_a_rout_and_a_party() {
+        let cell = IVec2::new(2, 3);
+        let called = StrongholdMember { cell };
+        let inside = (cell.as_vec2() + Vec2::splat(0.5)) * crate::ZONE_BLOCK_SIZE;
+        let outside = inside + Vec2::X * (crate::ZONE_BLOCK_SIZE * 2.0);
+        assert_eq!(
+            sets_out_from(Some(&called), inside, false, false),
+            Some(cell)
+        );
+        assert_eq!(sets_out_from(Some(&called), outside, false, false), None);
+        assert_eq!(sets_out_from(Some(&called), inside, true, false), None);
+        assert_eq!(sets_out_from(Some(&called), inside, false, true), None);
+        assert_eq!(sets_out_from(None, inside, false, false), None);
+    }
+
+    #[test]
+    fn the_standing_count_leaves_out_a_party_member_that_stands_in_the_cell() {
+        use crate::nanobot::{Health, Nanobot, NanobotType, SkirmishMember, SwarmId, SwarmMember};
+        let cell = IVec2::new(2, 3);
+        let mut app = App::new();
+        let ground = HeldGround::from_holders([(cell, SwarmId(0))]);
+        let mut strongholds = Strongholds::default();
+        strongholds.set(&ground, SwarmId(0), cell, 50).unwrap();
+        app.insert_resource(strongholds)
+            .insert_resource(ground)
+            .add_systems(Update, strongholds_system);
+        let inside = (cell.as_vec2() + Vec2::splat(0.5)) * crate::ZONE_BLOCK_SIZE;
+        let defender = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    Nanobot {},
+                    NanobotType::Defender,
+                    SwarmMember(SwarmId(0)),
+                    Health { current: 5, max: 5 },
+                    StrongholdMember { cell },
+                    Transform::from_translation(inside.extend(0.0)),
+                ))
+                .id()
+        };
+        defender(&mut app);
+        let party = defender(&mut app);
+        app.world_mut().entity_mut(party).insert(SkirmishMember {
+            front: cell,
+            target: cell,
+        });
+        app.update();
+        let stronghold = app.world().resource::<Strongholds>().get(SwarmId(0), cell);
+        assert_eq!(
+            stronghold.map(|stronghold| (stronghold.called, stronghold.standing)),
+            Some((2, 1))
+        );
     }
 
     #[test]

@@ -1162,10 +1162,8 @@ fn attack_odds(world: &mut World, swarm: SwarmId, from: IVec2, target: IVec2) ->
         .get_resource::<crate::tuning::Tuning>()
         .cloned()
         .unwrap_or_default();
-    let mut defenders = world
-        .query_filtered::<(&NanobotType, &SwarmMember, &Transform, Option<&Health>), With<Nanobot>>(
-        );
-    let hostiles = crate::nanobot::hostile_defender_cells(swarm, defenders.iter(world));
+    let mut responders = world.query_filtered::<crate::nanobot::ThreatResponder, With<Nanobot>>();
+    let hostiles = crate::nanobot::hostile_defenders(swarm, &tuning, responders.iter(world));
     let (Some(strongholds), Some(attacks), Some(ground)) = (
         world.get_resource::<Strongholds>(),
         world.get_resource::<Attacks>(),
@@ -1179,11 +1177,11 @@ fn attack_odds(world: &mut World, swarm: SwarmId, from: IVec2, target: IVec2) ->
         .map(crate::nanobot::AttackRefusal::code);
     let (set_out, walking) = attacks.crowd(strongholds, swarm, from).unwrap_or((0, 0));
     let reach = tuning.combat.threat_response_reach_cells;
-    let hostile = hostile_defenders_near(target, reach, hostiles);
+    let hostile = hostile_defenders_near(target, &hostiles);
     let odds = AttackOdds::new(
         set_out,
         walking,
-        Some(hostile),
+        hostile,
         f64::from(defender_strength_multiplier(true, &tuning)),
     );
     serde_json::json!({
@@ -1196,9 +1194,9 @@ fn attack_odds(world: &mut World, swarm: SwarmId, from: IVec2, target: IVec2) ->
         "reach": reach,
         "needed": odds.needed,
         "verdict": match odds.verdict {
-            Some(Verdict::Good) => "good",
-            Some(Verdict::Even) => "even",
-            _ => "poor",
+            Verdict::Good => "good",
+            Verdict::Even => "even",
+            Verdict::Poor => "poor",
         },
     })
 }

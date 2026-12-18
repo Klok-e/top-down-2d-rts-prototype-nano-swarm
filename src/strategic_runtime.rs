@@ -22,7 +22,8 @@ use crate::{
         Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas, Health,
         HeldGround, HeldGroundBuff, MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
         PlannedStructure, PopulationDemand, ProductionFacility, RegionalAllocationSet, Strongholds,
-        Structure, Swarm, SwarmId, SwarmMember, claimed_cells, garrisoned_cells, share_of,
+        Structure, Swarm, SwarmId, SwarmMember, ThreatResponder, claimed_cells, garrisoned_cells,
+        hostile_defenders, share_of,
     },
     navigation::Obstacle,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
@@ -299,6 +300,7 @@ fn strategic_claim_system(
     mut grid: ResMut<ClaimGrid>,
     mut targets: Option<ResMut<DefenderTargets>>,
     (mut strongholds, mut attacks): (Option<ResMut<Strongholds>>, Option<ResMut<Attacks>>),
+    responders: Query<ThreatResponder, With<Nanobot>>,
     reachability: Res<SwarmReachabilityMap>,
     time: Res<Time<Fixed>>,
     mut telemetry: ResMut<ControllerTelemetry>,
@@ -550,7 +552,8 @@ fn strategic_claim_system(
                             .filter(|state| state.owner == owner)
                             .copied()
                             .collect::<Vec<_>>();
-                        orders = plan.orders(&input, board, &own, &tuning);
+                        let hostile = hostile_defenders(owner, &tuning, responders.iter());
+                        orders = plan.orders(&input, board, &own, &hostile, &tuning);
                     }
                     ControllerKind::Policy(model) => {
                         let board = encoder.board();

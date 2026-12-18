@@ -20,7 +20,8 @@ use crate::resources::ResourceKind;
 
 pub use allocator::*;
 pub use attack_odds::{
-    ATTACK_ODDS_MARGIN, AttackOdds, Verdict, hostile_defender_cells, hostile_defenders_near,
+    ATTACK_ODDS_MARGIN, AttackOdds, HostileDefender, Verdict, hostile_defenders,
+    hostile_defenders_near,
 };
 pub use attacks::{Attack, AttackCounts, AttackRefusal, AttackStage, Attacks, WaveMember};
 pub use defender_response::*;
@@ -35,7 +36,7 @@ pub use runtime::*;
 pub use skirmish::{SkirmishMember, SkirmishParties, party_size};
 pub use strongholds::{
     SHARE_BUDGET, SHARES, STANDING_MARGIN, Stronghold, StrongholdMember, StrongholdRefusal,
-    Strongholds, is_standing_in, share_of,
+    Strongholds, is_standing_in, sets_out_from, share_of,
 };
 pub use territory::*;
 

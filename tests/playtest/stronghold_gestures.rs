@@ -9,7 +9,10 @@ use bevy::{
 use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH,
     claim::ClaimGrid,
-    nanobot::{Attacks, MatchOutcome, StrongholdMember, Strongholds, SwarmId, allocation::SHARES},
+    nanobot::{
+        Attacks, HeldGround, MatchOutcome, StrongholdMember, Strongholds, SwarmId,
+        allocation::SHARES,
+    },
     reachability::SwarmReachabilityMap,
     session::SessionRules,
     session_lifecycle::SessionGeneration,
@@ -17,7 +20,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ui::{UiHandling, check_ui_interaction},
     zones::{
         BrushFeedback, MENU_CHOICES, MenuChoice, PromptTone, StrongholdGesture, menu_segment_at,
-        stronghold_gesture_system, zone_brush_system,
+        stronghold_gesture_system, targeting_line, zone_brush_system,
     },
 };
 
@@ -507,6 +510,26 @@ fn targeting_shows_what_would_set_out_and_meet_over_a_hostile_cell_and_the_plain
         top_down_2d_rts_prototype_nano_swarm::zones::TARGETING_PROMPT
     );
     assert_eq!(prompt.tone, PromptTone::Plain);
+}
+
+#[test]
+fn a_cell_that_is_no_target_is_judged_before_any_defender_is_counted() {
+    let scene = targeting();
+    let world = scene.app.world();
+    let tuning = Tuning::default();
+    let line = targeting_line(
+        (
+            world.resource::<Attacks>(),
+            world.resource::<Strongholds>(),
+            world.resource::<HeldGround>(),
+        ),
+        &tuning,
+        PLAYER,
+        HELD[0],
+        HELD[1],
+        || panic!("a cell the player holds needs no count of Defenders"),
+    );
+    assert!(line.is_none());
 }
 
 #[test]

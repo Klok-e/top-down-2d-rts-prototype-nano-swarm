@@ -7,6 +7,7 @@ use std::{
 
 use bevy::{ecs::entity::EntityHashMap, math::FloatOrd, prelude::*};
 
+use super::StrongholdMember;
 use super::{
     AllocationRegion, CandidateBounds, RUNTIME_MAX_CANDIDATE_REGIONS, RUNTIME_MAX_CANDIDATES,
     TerritorySnapshot, ThreatKind, ThreatPriority, ThreatSnapshot, higher_tier_threat_preempts,
@@ -41,6 +42,117 @@ pub struct DefenderResponse {
     pub target: Entity,
 }
 
+/// Where a Defender answers a new Threat from, and how far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponsePost {
+    /// The cell its post is in (its Garrison's Border Cell, its Stronghold's
+    /// cell when called), or the cell it stands in without one.
+    post: IVec2,
+    /// Cells from its post within which it answers a new Threat; a member of a
+    /// Wave or a party answers only the Threats of its target cell and so
+    /// needs no reach.
+    reach: Option<u32>,
+}
+
+impl ResponsePost {
+    /// A post in `post` that answers within `reach` cells, or only its
+    /// target's cell without one.
+    pub fn at(post: IVec2, reach: Option<u32>) -> Self {
+        Self { post, reach }
+    }
+
+    pub fn new(
+        position: Vec2,
+        garrison: Option<&super::GarrisonPost>,
+        called: Option<&StrongholdMember>,
+        out_in_wave_or_party: bool,
+        tuning: &crate::tuning::Tuning,
+    ) -> Self {
+        Self {
+            post: garrison
+                .map(|post| post.cell)
+                .or(called.map(|called| called.cell))
+                .unwrap_or_else(|| world_to_cell(position)),
+            reach: (!out_in_wave_or_party).then_some(tuning.combat.threat_response_reach_cells),
+        }
+    }
+
+    /// Whether a Defender at this post may be sent to a new Threat in `cell`.
+    pub fn may_answer(&self, cell: IVec2) -> bool {
+        self.reach.is_none_or(|reach| {
+            let apart = (self.post - cell).abs();
+            apart.x.max(apart.y) as u32 <= reach
+        })
+    }
+
+    /// Whether the Defender is posted within its reach of `cell`: it will
+    /// come from its post, and not only be sent as a member of a Wave or
+    /// party to its target.
+    pub fn answers_from_post(&self, cell: IVec2) -> bool {
+        self.reach.is_some() && self.may_answer(cell)
+    }
+}
+
+/// Whether a living Defender may answer Threats now: it is idle, not in a
+/// Rout and not a member of a Wave on its way back.
+pub fn may_answer_threats(
+    health: Option<&Health>,
+    commitment: &Commitment,
+    routing: bool,
+    out: Option<&WaveMember>,
+) -> bool {
+    health.is_none_or(|health| health.current > 0)
+        && *commitment == Commitment::Idle
+        && !routing
+        && out.is_none_or(|out| out.returning_to.is_none())
+}
+
+/// What the Threat response reads off a Defender: the one query that the
+/// response and every prediction of it build a Defender's post and
+/// availability from.
+#[derive(bevy::ecs::query::QueryData)]
+pub struct ThreatResponder {
+    transform: &'static Transform,
+    kind: &'static NanobotType,
+    member: &'static SwarmMember,
+    commitment: &'static Commitment,
+    health: Option<&'static Health>,
+    routing: Has<DefenderRout>,
+    out: Option<&'static WaveMember>,
+    party: Has<super::SkirmishMember>,
+    garrison: Option<&'static super::GarrisonPost>,
+    called: Option<&'static StrongholdMember>,
+}
+
+impl ThreatResponderItem<'_, '_> {
+    pub fn swarm(&self) -> SwarmId {
+        self.member.0
+    }
+
+    /// Whether it is a Defender that is alive.
+    pub fn is_living_defender(&self) -> bool {
+        *self.kind == NanobotType::Defender && self.health.is_none_or(|health| health.current > 0)
+    }
+
+    pub fn cell(&self) -> IVec2 {
+        world_to_cell(self.transform.translation.truncate())
+    }
+
+    pub fn post(&self, tuning: &crate::tuning::Tuning) -> ResponsePost {
+        ResponsePost::new(
+            self.transform.translation.truncate(),
+            self.garrison,
+            self.called,
+            self.out.is_some() || self.party,
+            tuning,
+        )
+    }
+
+    pub fn may_answer(&self) -> bool {
+        may_answer_threats(self.health, self.commitment, self.routing, self.out)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DefenderState {
     entity: Entity,
@@ -49,13 +161,7 @@ struct DefenderState {
     region: AllocationRegion,
     swarm: SwarmId,
     side: Side,
-    /// The cell its post is in (its Garrison's Border Cell, its Stronghold's
-    /// cell when called), or the cell it stands in without one.
-    post: IVec2,
-    /// Cells from its post within which it answers a new Threat; a member of a
-    /// Wave or a party answers only the Threats of its target cell and so
-    /// needs no reach.
-    reach: Option<u32>,
+    post: ResponsePost,
     available: bool,
     previous_response: Option<DefenderResponse>,
     target: Option<ThreatSnapshot>,
@@ -64,10 +170,7 @@ struct DefenderState {
 impl DefenderState {
     /// Whether this Defender may be sent to a new Threat in `cell`.
     fn may_answer(&self, cell: IVec2) -> bool {
-        self.reach.is_none_or(|reach| {
-            let apart = (self.post - cell).abs();
-            apart.x.max(apart.y) as u32 <= reach
-        })
+        self.post.may_answer(cell)
     }
 }
 
@@ -581,12 +684,13 @@ pub fn reconcile_defender_responses_system(
                     position,
                     region: AllocationRegion::for_cell(world_to_cell(position)),
                     swarm: member.0,
-                    post: post
-                        .map(|post| post.cell)
-                        .or(called.map(|called| called.cell))
-                        .unwrap_or_else(|| world_to_cell(position)),
-                    reach: (out.is_none() && skirmishing.is_none())
-                        .then_some(tuning.combat.threat_response_reach_cells),
+                    post: ResponsePost::new(
+                        position,
+                        post,
+                        called,
+                        out.is_some() || skirmishing.is_some(),
+                        &tuning,
+                    ),
                     side: Side {
                         swarm: member.0,
                         // A member out in a Wave answers only the Threats at the
@@ -607,10 +711,7 @@ pub fn reconcile_defender_responses_system(
                     previous_response: response.copied(),
                     target: None,
                     // A member returning from an ended Wave answers no Threat.
-                    available: health.is_none_or(|health| health.current > 0)
-                        && *commitment == Commitment::Idle
-                        && !routing
-                        && out.is_none_or(|out| out.returning_to.is_none()),
+                    available: may_answer_threats(health, commitment, routing, out),
                 }
             },
         )
@@ -953,8 +1054,10 @@ mod tests {
             region: AllocationRegion::for_cell(IVec2::ZERO),
             swarm: SwarmId::PLAYER,
             side: SwarmId::PLAYER.into(),
-            post: IVec2::ZERO,
-            reach: None,
+            post: ResponsePost {
+                post: IVec2::ZERO,
+                reach: None,
+            },
             available: true,
             previous_response: None,
             target: Some(threat(

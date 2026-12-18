@@ -365,6 +365,30 @@ fn the_odds_query_counts_the_hostile_defenders_within_the_reach_and_changes_noth
     );
 }
 
+#[test]
+fn the_odds_query_refuses_what_an_order_refuses_and_reports_no_one_set_out_without_a_stronghold() {
+    let (mut app, control) = standard(true);
+    assert!(set(&mut app, &control, 0, HOME, 20).error.is_none());
+    for _ in 0..30 {
+        app.update();
+    }
+    // A cell that is not a Stronghold: nobody would set out.
+    let answer = odds(&mut app, &control, BESIDE, OPPONENT_CELL);
+    assert_eq!(answer["refusal"], "not_a_stronghold");
+    assert_eq!(answer["set_out"], 0);
+    // A target nobody holds, and one outside the grid.
+    for target in [IVec2::new(9, 9), IVec2::new(-5000, 5000)] {
+        let answer = odds(&mut app, &control, HOME, target);
+        assert_eq!(answer["refusal"], "target_not_hostile", "{target}");
+        assert_eq!(answer["hostile_nearby"], 0, "{target}");
+    }
+    // The player's own cell is no target either.
+    assert_eq!(
+        odds(&mut app, &control, HOME, BESIDE)["refusal"],
+        "target_not_hostile"
+    );
+}
+
 /// A Standard match whose Opponent Swarm plays Expand, with no neutral
 /// deposit for it to claim a line to: its line goes to the player's home.
 fn expand_match() -> App {
