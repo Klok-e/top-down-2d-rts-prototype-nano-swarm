@@ -291,6 +291,39 @@ fn an_idle_swarm_gathers_until_its_source_is_full_and_then_stops() {
 }
 
 #[test]
+fn with_no_source_beside_a_gathered_deposit_the_floor_remains() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    // The swarm's stock stands far from its only deposit, and nothing is spent.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    app.world_mut()
+        .get_mut::<Transform>(source)
+        .unwrap()
+        .translation = Vec3::new(5_000.0, 5_000.0, 0.0);
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+
+    let economy = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .unwrap();
+    assert!(economy.reserve_stock > 0, "{economy:?}");
+    assert_eq!(economy.gather_quota, 1, "the swarm builds its first Source");
+    assert_eq!(economy.gather_stop, None);
+}
+
+#[test]
 fn planning_a_facility_restarts_gathering_after_idle() {
     let (mut app, _, source) = gather_quota_app();
     app.world_mut()

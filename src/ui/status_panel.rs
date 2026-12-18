@@ -69,15 +69,7 @@ struct SwarmHudState {
     /// Haul Quota last measured them.
     income: Option<(f32, f32)>,
     /// Why gathering is stopped, when it is.
-    gathering_stopped: Option<GatheringStopped>,
-}
-
-/// Why a swarm's gathering has stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GatheringStopped {
-    StorageFull,
-    NoDeposit,
-    NoFreeWorker,
+    gathering_stopped: Option<GatherStop>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -138,13 +130,9 @@ fn format_income(state: &SwarmHudState) -> String {
     let mut text = format!("Income: {gathered:.1}/s in, {spent:.1}/s spent");
     if let Some(reason) = state.gathering_stopped {
         text.push_str(match reason {
-            GatheringStopped::StorageFull => {
-                "\nGathering stopped:\n  storage full, nothing to build"
-            }
-            GatheringStopped::NoDeposit => "\nGathering stopped:\n  no deposit on held ground",
-            GatheringStopped::NoFreeWorker => {
-                "\nGathering stopped:\n  no free Worker (wire, upkeep)"
-            }
+            GatherStop::StorageFull => "\nGathering stopped:\n  storage full, nothing to build",
+            GatherStop::NoDeposit => "\nGathering stopped:\n  no deposit on held ground",
+            GatherStop::NoFreeWorker => "\nGathering stopped:\n  no free Worker (wire, upkeep)",
         });
     }
     text
@@ -449,6 +437,9 @@ pub(super) fn update_status_panel_system(
             state.filaments += u32::from(owner.0 == swarm);
         }
         let mut supported = false;
+        // What a facility trying to build needs in minerals: the cost of what
+        // it is trying to build, else of the smallest shortage's type.
+        let mut wanted_cost = u32::MAX;
         for (facility, owner, condition) in &facilities {
             if owner.0 != swarm {
                 continue;
@@ -458,6 +449,9 @@ pub(super) fn update_status_panel_system(
                 continue;
             }
             supported = true;
+            if let Some(kind) = facility.production_type() {
+                wanted_cost = wanted_cost.min(tuning.production.cycle_cost(kind));
+            }
             match facility.current_target {
                 Some(NanobotType::Worker) => state.producing_workers += 1,
                 Some(NanobotType::Hauler) => state.producing_haulers += 1,
@@ -466,6 +460,24 @@ pub(super) fn update_status_panel_system(
             }
         }
 
+        let shortage_cost = [
+            (state.workers < state.worker_demand, NanobotType::Worker),
+            (state.haulers < state.hauler_demand, NanobotType::Hauler),
+            (
+                state.defenders < state.defender_demand,
+                NanobotType::Defender,
+            ),
+        ]
+        .into_iter()
+        .filter(|(short, _)| *short)
+        .map(|(_, kind)| tuning.production.cycle_cost(kind))
+        .min()
+        .unwrap_or_default();
+        let wanted_cost = if wanted_cost == u32::MAX {
+            shortage_cost
+        } else {
+            wanted_cost
+        };
         let stock = stockpiles
             .iter()
             .filter(|(stockpile, owner)| {
@@ -481,14 +493,7 @@ pub(super) fn update_status_panel_system(
             .as_deref()
             .and_then(|quotas| quotas.economy(id))
             .map(|haul| (haul.income, haul.delivered_rate));
-        state.gathering_stopped = gather.and_then(|economy| match economy.gather_stop {
-            Some(GatherStop::StorageFull) => Some(GatheringStopped::StorageFull),
-            Some(GatherStop::NoDeposit) => Some(GatheringStopped::NoDeposit),
-            None => {
-                (economy.gather_quota > 0 && economy.gathering_workers == 0 && state.workers > 0)
-                    .then_some(GatheringStopped::NoFreeWorker)
-            }
-        });
+        state.gathering_stopped = gather.and_then(|economy| economy.gather_stop);
         let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
         let has_shortage = state.workers < state.worker_demand
             || state.haulers < state.hauler_demand
@@ -501,7 +506,7 @@ pub(super) fn update_status_panel_system(
             ProductionStatus::Unavailable
         } else if state.haulers == 0 {
             ProductionStatus::NoHaulers
-        } else if stock >= tuning.production.defender_cost {
+        } else if stock >= wanted_cost {
             ProductionStatus::WaitingForDelivery(stock)
         } else {
             ProductionStatus::NoMinerals
@@ -824,15 +829,9 @@ mod tests {
         state.income = Some((3.7, 3.3));
         assert_eq!(format_income(&state), "Income: 3.7/s in, 3.3/s spent");
         for (reason, words) in [
-            (
-                GatheringStopped::StorageFull,
-                "storage full, nothing to build",
-            ),
-            (GatheringStopped::NoDeposit, "no deposit on held ground"),
-            (
-                GatheringStopped::NoFreeWorker,
-                "no free Worker (wire, upkeep)",
-            ),
+            (GatherStop::StorageFull, "storage full, nothing to build"),
+            (GatherStop::NoDeposit, "no deposit on held ground"),
+            (GatherStop::NoFreeWorker, "no free Worker (wire, upkeep)"),
         ] {
             state.income = Some((0.0, 0.0));
             state.gathering_stopped = Some(reason);

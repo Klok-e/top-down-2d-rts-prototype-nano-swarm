@@ -1056,8 +1056,16 @@ fn a_full_source_stockpile_holds_no_worker_back() {
 
 #[test]
 fn raising_the_defender_target_builds_a_defender_from_the_bank() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::NanobotType, resources::ResourceDeposit};
     let (mut fixture, _, _) = idle_restart_fixture();
+    // The shipped hauling constants: the fixture's defaults load a Hauler in
+    // 1,500 ticks, which would hide the delivery in the allowance.
+    {
+        let mut tuning = fixture.app.world_mut().resource_mut::<Tuning>();
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.hauler_transfer_per_pulse = 2;
+        tuning.logistics.material_work_ticks = 24;
+    }
     let defenders = |fixture: &mut Fixture| {
         let world = fixture.app.world_mut();
         world
@@ -1074,12 +1082,20 @@ fn raising_the_defender_target_builds_a_defender_from_the_bank() {
         .world_mut()
         .resource_mut::<DefenderTargets>()
         .set(SwarmId::PLAYER, 2);
-    // The bank is carried to the facility and spent on the Defender.
+    // The deposit is spent: nothing can be gathered, so the Defender can only
+    // be paid from the bank. Loading takes 240 ticks, the trip about 140, the
+    // build 180.
+    {
+        let world = fixture.app.world_mut();
+        for mut deposit in world.query::<&mut ResourceDeposit>().iter_mut(world) {
+            deposit.amount = 0;
+        }
+    }
     let mut ticks = 0;
     while defenders(&mut fixture) < 2 {
         fixture.app.update();
         ticks += 1;
-        assert!(ticks < 4_000, "no Defender from the bank");
+        assert!(ticks < 900, "no Defender from the bank in {ticks} ticks");
     }
 }
 
@@ -1093,10 +1109,16 @@ fn gatherers(fixture: &mut Fixture) -> usize {
         .count()
 }
 
-#[test]
-fn forty_pending_claims_do_not_take_the_workers_the_gather_quota_holds() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+/// What a swarm with unmet Defender demand, one deposit and eight Workers
+/// does over 3,600 ticks after 600 of settling, with forty claims laid at the
+/// start of the 3,600 or none: the fewest and the mean of its gatherers, the
+/// most Workers building at once, and the minerals its Workers extracted.
+fn demand_with_claims(claims: bool) -> (usize, f32, usize, u32) {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        battle_statistics::BattleCounters, resources::ResourceLedger,
+    };
     let mut fixture = Fixture::with_production().with_deposit(false);
+    fixture.app.init_resource::<BattleCounters>();
     common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
     fixture
         .app
@@ -1120,44 +1142,95 @@ fn forty_pending_claims_do_not_take_the_workers_the_gather_quota_holds() {
     for _ in 0..600 {
         fixture.app.update();
     }
-    let quota = fixture.quota() as usize;
-    let before = gatherers(&mut fixture);
-    assert!(quota > 1, "unmet demand asks for gatherers: {quota}");
-    assert!(before > 1, "gatherers before the claims: {before}");
-
-    // Forty claims beside the swarm's ground: wire to lay everywhere.
-    let cells = (0..16)
-        .flat_map(|x| (0..16).map(move |y| IVec2::new(x, y)))
-        .filter(|cell| *cell != GROUND)
-        .take(40)
-        .collect::<Vec<_>>();
-    common::claim_cells(&mut fixture.app, SwarmId::PLAYER, cells);
-    let mut fewest = usize::MAX;
-    let mut total = 0;
+    if claims {
+        // Forty claims beside the swarm's ground: wire to lay everywhere.
+        let cells = (0..16)
+            .flat_map(|x| (0..16).map(move |y| IVec2::new(x, y)))
+            .filter(|cell| *cell != GROUND)
+            .take(40)
+            .collect::<Vec<_>>();
+        common::claim_cells(&mut fixture.app, SwarmId::PLAYER, cells);
+    }
+    let (mut fewest, mut total, mut most_building) = (usize::MAX, 0, 0);
     for _ in 0..3_600 {
         fixture.app.update();
-        fewest = fewest.min(gatherers(&mut fixture));
-        total += gatherers(&mut fixture);
-    }
-    let workers = {
+        let now = gatherers(&mut fixture);
+        fewest = fewest.min(now);
+        total += now;
         let world = fixture.app.world_mut();
-        world
-            .query::<&NanobotType>()
-            .iter(world)
-            .filter(|kind| **kind == NanobotType::Worker)
-            .count()
-    };
-    let wanted = fixture
-        .app
-        .world()
-        .resource::<PopulationDemand>()
-        .desired_for(SwarmId::PLAYER, NanobotType::Worker);
+        most_building =
+            most_building.max(world.query::<&PlannedStructureClaim>().iter(world).count());
+    }
+    let world = fixture.app.world();
+    let extracted = world.resource::<ResourceLedger>().total_for(
+        SwarmId::PLAYER,
+        top_down_2d_rts_prototype_nano_swarm::resources::ResourceKind::Minerals,
+    ) + world
+        .resource::<BattleCounters>()
+        .totals_for(SwarmId::PLAYER)
+        .minerals_consumed as u32;
+    (fewest, total as f32 / 3_600.0, most_building, extracted)
+}
+
+#[test]
+fn forty_pending_claims_do_not_take_the_workers_the_gather_quota_holds() {
+    let (_, baseline_mean, _, baseline_extracted) = demand_with_claims(false);
+    let (fewest, mean, building, extracted) = demand_with_claims(true);
+    assert!(
+        baseline_mean > 1.0,
+        "gatherers without claims: {baseline_mean}"
+    );
     // Gatherers stay at the positions the deposit has: briefly fewer while a
     // returning Worker is handed a job, never all of them gone for long.
-    let mean = total as f32 / 3_600.0;
     assert!(
-        fewest >= 1 && mean >= 0.9 * before as f32,
-        "gatherers fell to {fewest}, mean {mean:.1}, from {before} (quota {}, {workers} Workers, {wanted} wanted)",
-        fixture.quota()
+        fewest >= 1 && mean >= 0.75 * baseline_mean,
+        "gatherers fell to {fewest}, mean {mean:.1}, from {baseline_mean:.1}; extracted {extracted} against {baseline_extracted}"
+    );
+    assert!(
+        extracted as f32 >= 0.8 * baseline_extracted as f32,
+        "extracted {extracted} against {baseline_extracted} without claims"
+    );
+    // Workers beyond the deposit's real ring lay wire: the ring a turn-away
+    // measured does not hold them off it.
+    assert!(building >= 2, "{building} Workers built at most");
+}
+
+#[test]
+fn with_nothing_to_spend_and_full_storage_every_worker_lays_wire() {
+    let mut fixture = Fixture::with_production().with_deposit(false);
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    common::spawn_owned_source(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(0.0, 180.0),
+        60,
+        60,
+    );
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    let workers = fixture.workers(3, BESIDE);
+    for i in 0..3 {
+        fixture.plan(
+            PlannedKind::Filament,
+            BESIDE + Vec2::new(0.0, 80.0 * i as f32),
+            1_000,
+        );
+    }
+    for _ in 0..SETTLE_TICKS {
+        fixture.app.update();
+    }
+    assert_eq!(fixture.quota(), 0, "storage is full");
+    assert!(
+        workers.iter().all(|worker| fixture.building(*worker)),
+        "every Worker lays wire"
     );
 }

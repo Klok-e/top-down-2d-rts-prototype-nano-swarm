@@ -14,7 +14,7 @@ A raised Defender Target or a lost Defender restores the floor on the next quota
 
 A deposit that turned a Worker away has as many Work Positions as it held then, so a gatherer that leaves frees its own and is not replaced by wire at once; before, such a deposit counted none free for twenty seconds and every idle Worker went to wire together. A swarm with nothing to spend and full storage puts every Worker on wire: gathering holds Workers back from Planned Structures only while gatherers are fewer than the quota and a free Work Position beside a Source with room could take another.
 
-The Gather Quota reports why it is zero (`storage full`, `no deposit`) for the status panel.
+The Gather Quota reports why gathering is stopped, and the status panel says so under its income line: `Income: 3.7/s in, 3.3/s spent`, then `Gathering stopped:` with `storage full, nothing to build`, `no deposit on held ground` or `no free Worker (wire, upkeep)`. The last is reported only after five seconds in which the quota asked for gatherers and none gathered, so the first seconds of a match and a restart do not show it. The panel's counts read `Workers: 5 (want 3)` and `Defenders 16 (want 16) [-] [=]`, and a facility that is not building says `idle, demand met`, `waiting for delivery, N minerals standing` (when the stock covers the cost of what it is trying to build) or `no minerals`.
 
 This amends the per-deposit floor of [ADR 0033](0033-economy-driven-gathering.md).
 

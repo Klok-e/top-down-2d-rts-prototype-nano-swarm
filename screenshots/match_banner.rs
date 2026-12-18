@@ -178,10 +178,7 @@ pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
 
     match ctx.frame {
         1 => {
-            assert!(hud_shows_text(
-                ctx.world,
-                "Defenders 3 (want 16) [-] [=]"
-            ));
+            assert!(hud_shows_text(ctx.world, "Defenders 3 (want 16) [-] [=]"));
             ctx.world.write_message(KeyboardInput {
                 key_code: KeyCode::Equal,
                 logical_key: Key::Character("=".into()),
@@ -192,10 +189,7 @@ pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
             });
         }
         4 => {
-            assert!(hud_shows_text(
-                ctx.world,
-                "Defenders 3 (want 26) [-] [=]"
-            ));
+            assert!(hud_shows_text(ctx.world, "Defenders 3 (want 26) [-] [=]"));
             return TestFlow::Screenshot("hud_defender_target".into());
         }
         5 => return TestFlow::Exit,
