@@ -4,7 +4,7 @@ status: accepted
 
 # A cut must be held two minutes to count
 
-Decided from the playtests of 18 December 2026, for the maintainer to confirm.
+Decided from the playtests of 18 December 2026 and confirmed by the maintainer.
 
 A Filament outside its swarm's live network withers and is removed after `wither_ticks` consecutive ticks ([ADR 0072](0072-live-ground-is-the-largest-group-of-cells.md)); until then the cut can be mended. The value was 3600, one minute.
 

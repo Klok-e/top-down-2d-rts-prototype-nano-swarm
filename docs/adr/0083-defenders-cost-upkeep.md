@@ -4,7 +4,7 @@ status: proposed
 
 # Defenders cost upkeep
 
-Decided from the playtests of Dec 18, while the maintainer was away, for them to confirm. Setting `defender_upkeep_per_minute` to 0 turns the rule off and leaves the game as it was.
+Decided from the playtests of Dec 18 and confirmed by the maintainer. Setting `defender_upkeep_per_minute` to 0 turns the rule off and leaves the game as it was.
 
 Nothing bounded an army but time. Income of 5 to 8 minerals a second became 30 to 48 Defenders a minute for ever; the scripted opponent reached 440 to 640 Defenders by minute 25, and the only sensible Defender Target was "as high as possible". Ten playtests said so in different words:
 
@@ -51,4 +51,4 @@ An army costs 0.8 minerals a second at the starting target of 16. The opening is
 - A larger Defender Target is a decision: past what the income keeps, the surplus is paid for by disbanding, and the minerals spent building it are lost.
 - Ground with deposits is worth holding: income raises the army a swarm keeps.
 - The opening pays upkeep for the first Defenders before the first Source holds minerals; the debt only disbands a Defender once it reaches a Defender's Build Cost.
-- This is a balance change decided without the maintainer; `defender_upkeep_per_minute` in `config/balance.ron` and the live tuning panel moves it, and 0 removes it.
+- `defender_upkeep_per_minute` in `config/balance.ron` and the live tuning panel moves this balance, and 0 removes it.

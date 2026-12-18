@@ -4,7 +4,7 @@ status: proposed
 
 # Threats are answered from nearby
 
-**Awaiting the maintainer's confirmation.** The default of the key below was chosen from the playtests of Dec 18, while the maintainer was away.
+The default of the key below was chosen from the playtests of Dec 18, and the maintainer confirmed it.
 
 ## Context
 

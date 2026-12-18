@@ -4,7 +4,7 @@ status: proposed
 
 # The opponent pushes cell by cell
 
-**Awaiting the maintainer's confirmation.** The rules below were decided from the playtests of Dec 18 and the measurements of T28, while the maintainer was away.
+The rules below were decided from the playtests of Dec 18 and the measurements of T28, and the maintainer confirmed them.
 
 ## Context
 

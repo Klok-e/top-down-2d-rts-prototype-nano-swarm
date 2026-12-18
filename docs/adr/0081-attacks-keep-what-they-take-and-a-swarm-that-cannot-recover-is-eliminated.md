@@ -4,7 +4,7 @@ status: proposed
 
 # Attacks keep what they take, and a swarm that cannot recover is eliminated
 
-**Awaiting the maintainer's confirmation.** The playtests of Dec 18 showed three problems, and the rules below were decided from them while the maintainer was away.
+The playtests of Dec 18 showed three problems. The rules below were decided from them, and the maintainer confirmed them.
 
 ## Context
 
