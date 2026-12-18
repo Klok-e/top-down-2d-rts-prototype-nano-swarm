@@ -72,6 +72,36 @@ impl AttackRefusal {
     }
 }
 
+/// What a Wave is doing at its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackStage {
+    /// No member has reached the target cell.
+    Walking,
+    /// Members stand in the target cell, which another swarm holds.
+    Fighting,
+    /// Members stand in a target cell nobody holds, until the swarm does.
+    Holding,
+}
+
+impl AttackStage {
+    /// The stage of a Wave with `in_target` living members in the target cell.
+    pub fn of(in_target: u32, held_by_another: bool) -> Self {
+        match (in_target, held_by_another) {
+            (0, _) => Self::Walking,
+            (_, true) => Self::Fighting,
+            (_, false) => Self::Holding,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Walking => "walking",
+            Self::Fighting => "fighting",
+            Self::Holding => "holding",
+        }
+    }
+}
+
 /// An Attack that is out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attack {
@@ -192,6 +222,28 @@ impl Attacks {
         from: IVec2,
         target: IVec2,
     ) -> Result<(), AttackRefusal> {
+        self.check(strongholds, ground, swarm, from, target)?;
+        self.by_stronghold
+            .entry(key(swarm, from))
+            .and_modify(|attack| attack.ordered = true)
+            .or_insert(Attack {
+                target,
+                set_out: 0,
+                alive: 0,
+                ordered: true,
+            });
+        Ok(())
+    }
+
+    /// Whether [`Attacks::order`] would accept the order now, without giving it.
+    pub fn check(
+        &self,
+        strongholds: &Strongholds,
+        ground: &HeldGround,
+        swarm: SwarmId,
+        from: IVec2,
+        target: IVec2,
+    ) -> Result<(), AttackRefusal> {
         let Some(stronghold) = strongholds.get(swarm, from) else {
             return Err(AttackRefusal::NotAStronghold);
         };
@@ -207,15 +259,6 @@ impl Attacks {
         if stronghold.standing == 0 {
             return Err(AttackRefusal::NobodyStanding);
         }
-        self.by_stronghold
-            .entry(key(swarm, from))
-            .and_modify(|attack| attack.ordered = true)
-            .or_insert(Attack {
-                target,
-                set_out: 0,
-                alive: 0,
-                ordered: true,
-            });
         Ok(())
     }
 }
@@ -484,5 +527,23 @@ pub(super) fn attack_system(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wave_walks_until_a_member_stands_in_the_target_then_fights_or_holds_it() {
+        use AttackStage::*;
+        assert_eq!(AttackStage::of(0, true), Walking);
+        assert_eq!(AttackStage::of(0, false), Walking);
+        assert_eq!(AttackStage::of(3, true), Fighting);
+        assert_eq!(AttackStage::of(3, false), Holding);
+        assert_eq!(
+            [Walking, Fighting, Holding].map(AttackStage::word),
+            ["walking", "fighting", "holding"]
+        );
     }
 }

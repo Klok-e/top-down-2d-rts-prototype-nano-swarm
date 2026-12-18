@@ -241,6 +241,10 @@ fn main() -> std::process::ExitCode {
             run(stronghold_controls::stronghold_attack)
         })
         .with_ignored_flag(true),
+        Trial::test("stronghold_targeting", || {
+            run(stronghold_controls::stronghold_targeting)
+        })
+        .with_ignored_flag(true),
         Trial::test("border_garrisons", || {
             run(border_garrisons::border_garrisons)
         })

@@ -287,6 +287,84 @@ fn no_army_order_is_taken_once_the_match_has_ended() {
     }
 }
 
+fn odds(
+    app: &mut App,
+    control: &AgentControlHandle,
+    from: IVec2,
+    target: IVec2,
+) -> serde_json::Value {
+    let response = order(
+        app,
+        control,
+        "attack.odds",
+        &format!(
+            r#"{{"swarm":0,"from":{},"target":{}}}"#,
+            cell(from),
+            cell(target)
+        ),
+    );
+    response.result.expect("the odds are answered")
+}
+
+#[test]
+fn the_odds_query_counts_the_hostile_defenders_within_the_reach_and_changes_nothing() {
+    let (mut app, control) = standard(true);
+    assert!(set(&mut app, &control, 0, HOME, 20).error.is_none());
+    for _ in 0..30 {
+        app.update();
+    }
+    let before = odds(&mut app, &control, HOME, OPPONENT_CELL);
+    let reach = before["reach"].as_i64().unwrap() as i32;
+    assert_eq!(reach, 3, "the Threat response reach");
+    assert!(before["refusal"].is_null(), "{before}");
+    let standing = app
+        .world()
+        .resource::<Strongholds>()
+        .get(PLAYER, HOME)
+        .unwrap()
+        .standing;
+    assert_eq!(before["set_out"], standing);
+    assert!(standing > 0);
+
+    // Two in the target's cell, one at the reach's corner, one a cell beyond
+    // the reach, and one of the player's own beside the target.
+    for at in [
+        OPPONENT_CELL,
+        OPPONENT_CELL,
+        OPPONENT_CELL - IVec2::splat(reach),
+        OPPONENT_CELL - IVec2::new(reach + 1, 0),
+    ] {
+        common::spawn_stationary_defender_at(&mut app, common::cell_world_center(at), OPPONENT);
+    }
+    common::spawn_stationary_defender_at(
+        &mut app,
+        common::cell_world_center(OPPONENT_CELL),
+        PLAYER,
+    );
+    let after = odds(&mut app, &control, HOME, OPPONENT_CELL);
+    assert_eq!(
+        after["hostile_nearby"].as_u64().unwrap(),
+        before["hostile_nearby"].as_u64().unwrap() + 3
+    );
+    let needed = |hostile: u64| (1.875 * hostile as f64).ceil() as u64;
+    assert_eq!(
+        after["needed"],
+        needed(after["hostile_nearby"].as_u64().unwrap())
+    );
+    assert!(
+        app.world()
+            .resource::<Attacks>()
+            .get(PLAYER, HOME)
+            .is_none(),
+        "asking sets nothing out"
+    );
+    // A cell the player holds is no target.
+    assert_eq!(
+        odds(&mut app, &control, HOME, BESIDE)["refusal"],
+        "target_not_hostile"
+    );
+}
+
 /// A Standard match whose Opponent Swarm plays Expand, with no neutral
 /// deposit for it to claim a line to: its line goes to the player's home.
 fn expand_match() -> App {

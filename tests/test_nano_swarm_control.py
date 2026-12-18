@@ -35,6 +35,10 @@ class ClaimCommandTests(unittest.TestCase):
             ("attack.order", {"swarm": 0, "from": [3, 4], "target": [5, 4]}),
         )
         self.assertEqual(
+            self.request("attack-odds", "3", "4", "5", "4", "--swarm", "0"),
+            ("attack.odds", {"swarm": 0, "from": [3, 4], "target": [5, 4]}),
+        )
+        self.assertEqual(
             self.request("attack-cancel", "5", "4", "--swarm", "0"),
             ("attack.cancel", {"swarm": 0, "target": [5, 4]}),
         )

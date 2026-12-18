@@ -275,3 +275,96 @@ pub fn stronghold_attack(ctx: &mut TestContext) -> TestFlow {
     }
     TestFlow::Continue
 }
+
+/// Where the centre of `cell` is in the window, the camera as `setup_scene`
+/// leaves it.
+fn on_screen(cell: IVec2) -> Vec2 {
+    let offset = cell_center(cell)
+        - Vec2::new(
+            ENEMY.x as f32 * ZONE_BLOCK_SIZE - 40.0,
+            cell_center(STRONGHOLD).y,
+        );
+    Vec2::new(640.0, 360.0) + Vec2::new(offset.x, -offset.y) / 0.85
+}
+
+/// Targeting an Attack with the cursor over the enemy's cell: the line shows
+/// what would set out and what would meet it.
+pub fn stronghold_targeting(ctx: &mut TestContext) -> TestFlow {
+    match ctx.frame {
+        0 => {
+            setup_scene(ctx.world);
+            let window = window(ctx.world, on_screen(ENEMY));
+            ctx.world.insert_resource(MenuWindow(window));
+            // Each swarm has a Worker from the start, or the match is drawn
+            // before the scene settles.
+            for (is_player, at) in [(true, WEST), (false, ENEMY + IVec2::X)] {
+                let (_, id) = swarm(ctx.world, is_player);
+                ctx.world.spawn((
+                    Nanobot {},
+                    NanobotType::Worker,
+                    Commitment::Idle,
+                    VelocityComponent::default(),
+                    Health::default(),
+                    SwarmMember::new(id),
+                    Transform::from_translation(cell_center(at).extend(GAMEPLAY_SPRITE_Z)),
+                ));
+            }
+            // Four hostile Defenders stand in the target.
+            let (_, opponent) = swarm(ctx.world, false);
+            for index in 0..4 {
+                ctx.world.spawn((
+                    Nanobot {},
+                    NanobotType::Defender,
+                    Commitment::Idle,
+                    VelocityComponent::default(),
+                    Health::default(),
+                    SwarmMember::new(opponent),
+                    Transform::from_translation(
+                        (cell_center(ENEMY) + Vec2::new(index as f32 * 30.0 - 45.0, 60.0))
+                            .extend(GAMEPLAY_SPRITE_Z),
+                    ),
+                ));
+            }
+        }
+        SETTLE => {
+            stand_at_the_stronghold(ctx.world);
+            let (_, player) = swarm(ctx.world, true);
+            // Two more called Defenders are still walking to the Stronghold.
+            for index in 0..2 {
+                ctx.world.spawn((
+                    Called,
+                    Nanobot {},
+                    NanobotType::Defender,
+                    Commitment::Idle,
+                    VelocityComponent::default(),
+                    Health::default(),
+                    SwarmMember::new(player),
+                    StrongholdMember { cell: STRONGHOLD },
+                    Transform::from_translation(
+                        (cell_center(WEST) + Vec2::new(index as f32 * 30.0, 0.0))
+                            .extend(GAMEPLAY_SPRITE_Z),
+                    ),
+                ));
+            }
+        }
+        frame if frame == SETTLE + 6 => {
+            ctx.world.resource_mut::<StrongholdGesture>().targeting = Some(STRONGHOLD);
+        }
+        frame if frame == SETTLE + 20 => {
+            let prompt = ctx
+                .world
+                .resource::<top_down_2d_rts_prototype_nano_swarm::zones::BrushFeedback>()
+                .prompt
+                .clone()
+                .expect("targeting shows its line");
+            assert_eq!(
+                prompt.text,
+                "Attack 4,5: 6 set out (2 walking) against 4 nearby: poor odds: 8 needed"
+            );
+            return TestFlow::Screenshot("stronghold_targeting".to_string());
+        }
+        frame if frame > SETTLE + 22 => return TestFlow::Exit,
+        _ => {}
+    }
+    TestFlow::Continue
+}

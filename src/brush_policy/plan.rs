@@ -9,7 +9,11 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 use bevy::prelude::IVec2;
 
 use super::{Board, BrushAction, CELLS, PLANES, SIDE, StrongholdState};
-use crate::{nanobot::defender_strength_multiplier, tuning::Tuning};
+pub use crate::nanobot::ATTACK_ODDS_MARGIN;
+use crate::{
+    nanobot::{defender_strength_multiplier, hostile_defenders_near},
+    tuning::Tuning,
+};
 
 /// A cell of the board as (row, column).
 type Position = (usize, usize);
@@ -24,9 +28,6 @@ pub const EDITS_PER_DECISION: usize = 4;
 /// target few Defenders stand near ([`FEW_HOSTILE_DEFENDERS`]).
 /// `training/plans.py` plays the same odds.
 pub const ATTACK_READY_FRACTION: f64 = 0.75;
-/// The margin over an even fight that the odds keep: the multiple the Held
-/// Ground buff gives a Defender on its own live ground, times this.
-pub const ATTACK_ODDS_MARGIN: f64 = 1.25;
 /// Hostile Defenders near a target at or below which the plan attacks as soon
 /// as [`FINISHING_WAVE`] stand in its Stronghold, without waiting for its
 /// share: it finishes undefended ground.
@@ -430,12 +431,22 @@ impl View {
             .count()
     }
 
+    /// The hostile Defenders the Threat response would send against `cell`:
+    /// the count the player's targeting line shows.
     fn hostile_within(&self, cell: Position, reach: usize) -> u32 {
-        (0..CELLS)
-            .map(position)
-            .filter(|other| other.0.abs_diff(cell.0) <= reach && other.1.abs_diff(cell.1) <= reach)
-            .map(|other| self.hostile_count[index(other)])
-            .sum()
+        hostile_defenders_near(
+            IVec2::new(cell.1 as i32, cell.0 as i32),
+            reach as u32,
+            (0..CELLS)
+                .map(position)
+                .filter(|&other| self.hostile_count[index(other)] > 0)
+                .map(|other| {
+                    (
+                        IVec2::new(other.1 as i32, other.0 as i32),
+                        self.hostile_count[index(other)],
+                    )
+                }),
+        )
     }
 
     /// Enemy cells cut off from the part of its ground that holds its home
@@ -736,6 +747,23 @@ mod tests {
             .into_iter()
             .map(|action| position(action.index()))
             .collect()
+    }
+
+    #[test]
+    fn the_plan_counts_hostiles_within_the_reach_as_the_targeting_line_does() {
+        let mut view = open_view((14, 14));
+        for (cell, count) in [
+            ((14, 11), 4),
+            ((11, 14), 3),
+            ((17, 17), 1),
+            ((14, 10), 9),
+            ((18, 14), 5),
+        ] {
+            view.hostile_count[index(cell)] = count;
+        }
+        assert_eq!(view.hostile_within((14, 14), 3), 8);
+        assert_eq!(view.hostile_within((14, 14), 4), 22);
+        assert_eq!(view.hostile_within((14, 14), 0), 0);
     }
 
     #[test]

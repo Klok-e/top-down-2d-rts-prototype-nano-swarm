@@ -4,10 +4,12 @@
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
-use super::{BrushFeedback, get_zone_pos_from_world};
+use super::{BrushFeedback, Prompt, PromptTone, get_zone_pos_from_world};
 use crate::{
     nanobot::{
-        AttackRefusal, Attacks, HeldGround, MatchOutcome, SHARES, StrongholdRefusal, Strongholds,
+        AttackOdds, AttackRefusal, Attacks, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
+        SHARES, StrongholdRefusal, Strongholds, SwarmId, SwarmMember, Verdict,
+        defender_strength_multiplier, hostile_defender_cells, hostile_defenders_near,
     },
     session::SessionRules,
     session_lifecycle::SessionGeneration,
@@ -139,8 +141,58 @@ impl StrongholdGesture {
     }
 }
 
+/// The line the targeting mode shows while the cursor is over `cell`: what an
+/// Attack ordered now from `from` would set out and meet, or `None` when the
+/// cell is no legal target. `hostiles` gives each cell the hostile Defenders
+/// stand in, with their count; `None` when the player cannot see them.
+pub fn targeting_line(
+    (attacks, strongholds, ground): (&Attacks, &Strongholds, &HeldGround),
+    tuning: &Tuning,
+    owner: SwarmId,
+    from: IVec2,
+    cell: IVec2,
+    hostiles: Option<&[(IVec2, u32)]>,
+) -> Option<Prompt> {
+    attacks.check(strongholds, ground, owner, from, cell).ok()?;
+    let (set_out, walking) = attacks.crowd(strongholds, owner, from)?;
+    let hostile = hostiles.map(|hostiles| {
+        hostile_defenders_near(
+            cell,
+            tuning.combat.threat_response_reach_cells,
+            hostiles.iter().copied(),
+        )
+    });
+    let odds = AttackOdds::new(
+        set_out,
+        walking,
+        hostile,
+        f64::from(defender_strength_multiplier(true, tuning)),
+    );
+    let tone = match odds.verdict {
+        Some(Verdict::Good) => PromptTone::Good,
+        Some(Verdict::Even) => PromptTone::Warning,
+        Some(Verdict::Poor) => PromptTone::Refusal,
+        None => PromptTone::Plain,
+    };
+    Some(Prompt {
+        text: odds.line(cell),
+        tone,
+    })
+}
+
 #[derive(SystemParam)]
-pub struct GestureWorld<'w> {
+pub struct GestureWorld<'w, 's> {
+    nanobots: Query<
+        'w,
+        's,
+        (
+            &'static NanobotType,
+            &'static SwarmMember,
+            &'static Transform,
+            Option<&'static Health>,
+        ),
+        With<Nanobot>,
+    >,
     ground: Option<Res<'w, HeldGround>>,
     strongholds: Option<ResMut<'w, Strongholds>>,
     attacks: Option<ResMut<'w, Attacks>>,
@@ -340,8 +392,22 @@ pub fn stronghold_gesture_system(
 
     if let Some(feedback) = feedback.as_deref_mut() {
         feedback.notice = notice;
-        if gesture.targeting.is_some() {
-            feedback.prompt = Some(TARGETING_PROMPT);
+        if let Some(from) = gesture.targeting {
+            let tuning = world.tuning.as_deref().cloned().unwrap_or_default();
+            // The hostile Defenders by cell, only while the cursor is over a
+            // cell that could be a target.
+            let line = cursor_cell.and_then(|cell| {
+                let hostiles = hostile_defender_cells(owner, world.nanobots.iter());
+                targeting_line(
+                    (&*attacks, &*strongholds, ground),
+                    &tuning,
+                    owner,
+                    from,
+                    cell,
+                    Some(&hostiles),
+                )
+            });
+            feedback.prompt = Some(line.unwrap_or_else(|| Prompt::plain(TARGETING_PROMPT)));
         }
     }
 }

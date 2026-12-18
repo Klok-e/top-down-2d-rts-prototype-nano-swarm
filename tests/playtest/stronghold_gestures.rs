@@ -16,7 +16,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     tuning::Tuning,
     ui::{UiHandling, check_ui_interaction},
     zones::{
-        BrushFeedback, MENU_CHOICES, MenuChoice, StrongholdGesture, menu_segment_at,
+        BrushFeedback, MENU_CHOICES, MenuChoice, PromptTone, StrongholdGesture, menu_segment_at,
         stronghold_gesture_system, zone_brush_system,
     },
 };
@@ -467,12 +467,61 @@ fn targeting() -> Scene {
 }
 
 #[test]
+fn targeting_shows_what_would_set_out_and_meet_over_a_hostile_cell_and_the_plain_prompt_elsewhere()
+{
+    let mut scene = targeting();
+    scene.release(MouseButton::Left);
+    // Three hostile Defenders in the target and one four cells beyond the
+    // Threat response reach.
+    for at in [HOSTILE, HOSTILE, HOSTILE, HOSTILE + IVec2::new(4, 0)] {
+        common::spawn_stationary_defender_at(&mut scene.app, cell_world_center(at), SwarmId(1));
+    }
+    scene.look_at(HELD[1]);
+    scene.cursor_over(HOSTILE);
+    scene.frames(2);
+    let prompt = scene
+        .app
+        .world()
+        .resource::<BrushFeedback>()
+        .prompt
+        .clone()
+        .unwrap();
+    assert_eq!(
+        prompt.text,
+        "Attack 2,1: 4 set out against 3 nearby: poor odds: 6 needed"
+    );
+    assert_eq!(prompt.tone, PromptTone::Refusal);
+
+    // A cell the player holds is no target: the instruction stays.
+    scene.cursor_over(HELD[1]);
+    scene.frames(2);
+    let prompt = scene
+        .app
+        .world()
+        .resource::<BrushFeedback>()
+        .prompt
+        .clone()
+        .unwrap();
+    assert_eq!(
+        prompt.text,
+        top_down_2d_rts_prototype_nano_swarm::zones::TARGETING_PROMPT
+    );
+    assert_eq!(prompt.tone, PromptTone::Plain);
+}
+
+#[test]
 fn after_the_attack_icon_the_next_click_on_a_hostile_cell_orders_the_attack_and_paints_nothing() {
     let mut scene = targeting();
     scene.release(MouseButton::Left);
     scene.frames(2);
     assert_eq!(
-        scene.app.world().resource::<BrushFeedback>().prompt,
+        scene
+            .app
+            .world()
+            .resource::<BrushFeedback>()
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str()),
         Some(top_down_2d_rts_prototype_nano_swarm::zones::TARGETING_PROMPT)
     );
 

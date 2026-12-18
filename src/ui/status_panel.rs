@@ -5,11 +5,12 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, DefenderUpkeep, Filament,
-        GatherQuotas, GatherStop, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotSprites,
-        NanobotType, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
-        ResolvedCombatFact, Stronghold, Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember,
-        TerritorySnapshot, swarm_presentation_color,
+        Attack, AttackStage, Attacks, DefenderPosture, DefenderRoles, DefenderTargets,
+        DefenderUpkeep, Filament, GatherQuotas, GatherStop, HaulQuotas, Health, HeldGround,
+        MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold, Strongholds,
+        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember,
+        swarm_presentation_color, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     session::SessionRules,
@@ -61,7 +62,7 @@ struct SwarmHudState {
     roles: DefenderRoles,
     /// The swarm's Strongholds and Attacks, by row then column.
     strongholds: Vec<(IVec2, Stronghold)>,
-    attacks: Vec<(IVec2, Attack)>,
+    attacks: Vec<(IVec2, Attack, AttackStage)>,
     facilities: u32,
     filaments: u32,
     producing_workers: u32,
@@ -215,12 +216,18 @@ fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
         ));
     }
     if !state.attacks.is_empty() {
-        lines.push("  A from>target alive/set out".to_string());
+        lines.push("  A from>target alive/set out stage".to_string());
     }
-    for (from, attack) in &state.attacks {
+    for (from, attack, stage) in &state.attacks {
         lines.push(format!(
-            "  A {},{}>{},{} {}/{}",
-            from.x, from.y, attack.target.x, attack.target.y, attack.alive, attack.set_out,
+            "  A {},{}>{},{} {}/{} {}",
+            from.x,
+            from.y,
+            attack.target.x,
+            attack.target.y,
+            attack.alive,
+            attack.set_out,
+            stage.word(),
         ));
     }
     let more = lines.len().saturating_sub(ARMY_LINES);
@@ -368,6 +375,8 @@ pub(super) fn update_status_panel_system(
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
+    wave: Query<(&WaveMember, &SwarmMember, &Transform, Option<&Health>), With<Nanobot>>,
+    ground: Option<Res<HeldGround>>,
     (facilities, filaments, stockpiles): (
         Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
         Query<&OwnerSwarm, With<Filament>>,
@@ -452,9 +461,30 @@ pub(super) fn update_status_panel_system(
             strongholds: strongholds
                 .as_deref()
                 .map_or_else(Vec::new, |strongholds| strongholds.of(id).collect()),
-            attacks: attacks
-                .as_deref()
-                .map_or_else(Vec::new, |attacks| attacks.of(id).collect()),
+            attacks: attacks.as_deref().map_or_else(Vec::new, |attacks| {
+                attacks
+                    .of(id)
+                    .map(|(from, attack)| {
+                        let in_target = wave
+                            .iter()
+                            .filter(|(member, owner, transform, health)| {
+                                owner.0 == id
+                                    && member.stronghold == from
+                                    && member.returning_to.is_none()
+                                    && health.is_none_or(|health| health.current > 0)
+                                    && world_to_cell(transform.translation.truncate())
+                                        == attack.target
+                            })
+                            .count() as u32;
+                        let held_by_another = ground.as_deref().is_some_and(|ground| {
+                            ground
+                                .holder(attack.target)
+                                .is_some_and(|holder| holder != id)
+                        });
+                        (from, attack, AttackStage::of(in_target, held_by_another))
+                    })
+                    .collect()
+            }),
             ..default()
         };
         for (kind, member, posture, health) in &nanobots {
@@ -801,6 +831,7 @@ mod tests {
         let mut strongholds = Strongholds::default();
         strongholds.set(&ground, SwarmId::PLAYER, home, 20).unwrap();
         app.insert_resource(strongholds.with_counts(SwarmId::PLAYER, home, 3, 2));
+        app.insert_resource(ground);
         if attacking {
             app.insert_resource(Attacks::with_attack(SwarmId::PLAYER, home, beside, 3, 2));
             for _ in 0..2 {
@@ -857,7 +888,7 @@ mod tests {
         let text = panel_with_stronghold(true);
         assert!(
             text.contains(
-                "\nDefenders 6 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
+                "\nDefenders 6 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out stage\n  A 0,0>1,0 2/3 fighting\n"
             ),
             "{text}"
         );

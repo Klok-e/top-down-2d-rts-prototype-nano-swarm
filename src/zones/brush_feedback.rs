@@ -5,12 +5,53 @@ use crate::{ZONE_BLOCK_SIZE, ui::NoPointerCapture};
 const UNREACHABLE_NOTICE: &str = "Cannot paint an unreachable cell";
 const HELD_BY_ANOTHER_NOTICE: &str = "Cannot paint a cell another swarm holds";
 const PROMPT_COLOR: Color = Color::WHITE;
+/// The colours of an Attack's verdict: those of a victory banner, a warning
+/// and a defeat banner.
+const GOOD_COLOR: Color = Color::srgb(0.35, 0.95, 0.55);
+const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
+const REFUSAL_COLOR: Color = Color::srgb(1.0, 0.35, 0.35);
 const UNREACHABLE_COLOR: Color = Color::srgb(1.0, 0.73, 0.38);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BrushHover {
     pub cell: IVec2,
     pub accepts_action: bool,
+}
+
+/// How a prompt is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptTone {
+    Plain,
+    Good,
+    Warning,
+    Refusal,
+}
+
+impl PromptTone {
+    fn color(self) -> Color {
+        match self {
+            Self::Plain => PROMPT_COLOR,
+            Self::Good => GOOD_COLOR,
+            Self::Warning => WARNING_COLOR,
+            Self::Refusal => REFUSAL_COLOR,
+        }
+    }
+}
+
+/// A line that stays while the player is in a mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub tone: PromptTone,
+}
+
+impl Prompt {
+    pub fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            tone: PromptTone::Plain,
+        }
+    }
 }
 
 #[derive(Default, Resource)]
@@ -24,7 +65,7 @@ pub struct BrushFeedback {
     pub notice: Option<&'static str>,
     /// A line that stays while the player is in a mode, such as choosing the
     /// cell to attack.
-    pub prompt: Option<&'static str>,
+    pub prompt: Option<Prompt>,
     pub(crate) active_gesture: bool,
 }
 
@@ -168,9 +209,9 @@ pub(super) fn update_brush_feedback(
             UNREACHABLE_NOTICE
         };
         show_notice(&mut notice_text, message, UNREACHABLE_COLOR);
-    } else if let Some(prompt) = feedback.prompt {
+    } else if let Some(prompt) = &feedback.prompt {
         *notice_seconds = 0.01;
-        show_notice(&mut notice_text, prompt, PROMPT_COLOR);
+        show_notice(&mut notice_text, &prompt.text, prompt.tone.color());
     } else {
         *notice_seconds -= time.delta_secs();
     }

@@ -161,10 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
     stronghold.add_argument("y", type=int)
     stronghold.add_argument("share", type=int, help="percent of the swarm's Defenders: 5, 10, 20 or 50")
     stronghold.add_argument("--swarm", type=int, required=True)
-    attack = commands.add_parser("attack-order")
-    for name in ("x", "y", "target_x", "target_y"):
-        attack.add_argument(name, type=int)
-    attack.add_argument("--swarm", type=int, required=True)
+    for command in ("attack-order", "attack-odds"):
+        attack = commands.add_parser(command)
+        for name in ("x", "y", "target_x", "target_y"):
+            attack.add_argument(name, type=int)
+        attack.add_argument("--swarm", type=int, required=True)
 
     camera = commands.add_parser("camera")
     camera.add_argument("x", type=float)
@@ -243,8 +244,8 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "stronghold.set", {"swarm": args.swarm, "cell": [args.x, args.y], "share": args.share}
     if args.command == "stronghold-clear":
         return "stronghold.clear", {"swarm": args.swarm, "cell": [args.x, args.y]}
-    if args.command == "attack-order":
-        return "attack.order", {
+    if args.command in ("attack-order", "attack-odds"):
+        return args.command.replace("-", "."), {
             "swarm": args.swarm,
             "from": [args.x, args.y],
             "target": [args.target_x, args.target_y],

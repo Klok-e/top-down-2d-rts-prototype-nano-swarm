@@ -193,7 +193,9 @@ fn an_attack_out_shows_how_many_of_it_are_alive_and_how_many_set_out() {
 
     let panel = player_panel(&mut app);
     assert!(
-        panel.contains("\n  S 2,1 50% 0/3\n  A from>target alive/set out\n  A 2,1>3,1 3/4\n"),
+        panel.contains(
+            "\n  S 2,1 50% 0/3\n  A from>target alive/set out stage\n  A 2,1>3,1 3/4 walking\n"
+        ),
         "{panel}"
     );
 }

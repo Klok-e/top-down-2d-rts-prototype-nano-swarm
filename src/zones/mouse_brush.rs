@@ -45,7 +45,7 @@ pub fn zone_brush_system(
         *feedback = BrushFeedback {
             enabled,
             notice: feedback.notice,
-            prompt: feedback.prompt,
+            prompt: feedback.prompt.take(),
             ..default()
         };
     }

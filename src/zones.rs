@@ -3,11 +3,12 @@ mod mouse_brush;
 mod stronghold_gesture;
 mod zone_brush;
 
-pub use brush_feedback::{BrushFeedback, BrushHover};
+pub use brush_feedback::{BrushFeedback, BrushHover, Prompt, PromptTone};
 pub use mouse_brush::zone_brush_system;
 pub use stronghold_gesture::{
     MENU_CHOICES, MENU_HALF_SIZE, MENU_INNER_RADIUS, MENU_OUTER_RADIUS, MenuChoice, RadialMenu,
     StrongholdGesture, TARGETING_PROMPT, menu_segment_at, stronghold_gesture_system,
+    targeting_line,
 };
 pub use zone_brush::*;
 

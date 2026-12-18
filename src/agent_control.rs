@@ -52,8 +52,8 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 10;
-pub const SUPPORTED_METHODS: [&str; 22] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 11;
+pub const SUPPORTED_METHODS: [&str; 23] = [
     "session.hello",
     "state.get",
     "perf.hitches",
@@ -70,6 +70,7 @@ pub const SUPPORTED_METHODS: [&str; 22] = [
     "stronghold.set",
     "stronghold.clear",
     "attack.order",
+    "attack.odds",
     "attack.cancel",
     "camera.set",
     "camera.pan",
@@ -179,6 +180,12 @@ pub enum AgentCommand {
     },
     AttackCancel {
         swarm: u32,
+        target: IVec2,
+    },
+    /// What an Attack from a Stronghold at a cell would set out and meet.
+    AttackOdds {
+        swarm: u32,
+        from: IVec2,
         target: IVec2,
     },
 }
@@ -893,6 +900,11 @@ fn execute_agent_command(
                 return AgentResponse::failure(request.id, clock, code, message);
             }
         },
+        AgentCommand::AttackOdds {
+            swarm,
+            from,
+            target,
+        } => attack_odds(world, SwarmId(swarm), from, target),
         AgentCommand::ObservationGet { swarm } => {
             match outside_observation(world, SwarmId(swarm)) {
                 Ok(result) => result,
@@ -1134,6 +1146,61 @@ fn army_order(
         }
         _ => unreachable!("only army orders are given here"),
     }
+}
+
+/// What an Attack ordered now from `swarm`'s Stronghold `from` at `target`
+/// would set out and meet, counted as the player's targeting line and the
+/// scripted plans count it: the Defenders standing in the Stronghold, those it
+/// has called that are still walking, the hostile Defenders within the Threat
+/// response reach of the target, the Wave an even fight there takes and the
+/// verdict. Read-only; `refusal` is what an order would be refused with.
+fn attack_odds(world: &mut World, swarm: SwarmId, from: IVec2, target: IVec2) -> serde_json::Value {
+    use crate::nanobot::{
+        AttackOdds, Verdict, defender_strength_multiplier, hostile_defenders_near,
+    };
+    let tuning = world
+        .get_resource::<crate::tuning::Tuning>()
+        .cloned()
+        .unwrap_or_default();
+    let mut defenders = world
+        .query_filtered::<(&NanobotType, &SwarmMember, &Transform, Option<&Health>), With<Nanobot>>(
+        );
+    let hostiles = crate::nanobot::hostile_defender_cells(swarm, defenders.iter(world));
+    let (Some(strongholds), Some(attacks), Some(ground)) = (
+        world.get_resource::<Strongholds>(),
+        world.get_resource::<Attacks>(),
+        world.get_resource::<HeldGround>(),
+    ) else {
+        return serde_json::json!({ "refusal": "runtime_unavailable" });
+    };
+    let refusal = attacks
+        .check(strongholds, ground, swarm, from, target)
+        .err()
+        .map(crate::nanobot::AttackRefusal::code);
+    let (set_out, walking) = attacks.crowd(strongholds, swarm, from).unwrap_or((0, 0));
+    let reach = tuning.combat.threat_response_reach_cells;
+    let hostile = hostile_defenders_near(target, reach, hostiles);
+    let odds = AttackOdds::new(
+        set_out,
+        walking,
+        Some(hostile),
+        f64::from(defender_strength_multiplier(true, &tuning)),
+    );
+    serde_json::json!({
+        "from": [from.x, from.y],
+        "target": [target.x, target.y],
+        "refusal": refusal,
+        "set_out": odds.set_out,
+        "walking": odds.walking,
+        "hostile_nearby": hostile,
+        "reach": reach,
+        "needed": odds.needed,
+        "verdict": match odds.verdict {
+            Some(Verdict::Good) => "good",
+            Some(Verdict::Even) => "even",
+            _ => "poor",
+        },
+    })
 }
 
 /// Set the Defender Target of any swarm of the match.
@@ -1970,6 +2037,14 @@ struct AttackOrderParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AttackOddsParams {
+    swarm: u32,
+    from: [i32; 2],
+    target: [i32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AttackCancelParams {
     swarm: u32,
     target: [i32; 2],
@@ -2261,6 +2336,15 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
             let params = serde_json::from_value::<AttackOrderParams>(request.params)
                 .map_err(ProtocolError::InvalidJson)?;
             AgentCommand::AttackOrder {
+                swarm: params.swarm,
+                from: IVec2::from(params.from),
+                target: IVec2::from(params.target),
+            }
+        }
+        "attack.odds" => {
+            let params = serde_json::from_value::<AttackOddsParams>(request.params)
+                .map_err(ProtocolError::InvalidJson)?;
+            AgentCommand::AttackOdds {
                 swarm: params.swarm,
                 from: IVec2::from(params.from),
                 target: IVec2::from(params.target),
@@ -2783,7 +2867,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 10);
+        assert_eq!(result["protocol_version"], 11);
         assert!(
             result["methods"]
                 .as_array()

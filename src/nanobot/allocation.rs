@@ -1,6 +1,7 @@
 //! Regional work allocation and production ECS adapter.
 
 pub mod allocator;
+pub mod attack_odds;
 pub mod attacks;
 pub mod defender_response;
 mod defender_staging;
@@ -18,7 +19,10 @@ use crate::nanobot::{PlannedKind, SwarmId};
 use crate::resources::ResourceKind;
 
 pub use allocator::*;
-pub use attacks::{Attack, AttackCounts, AttackRefusal, Attacks, WaveMember};
+pub use attack_odds::{
+    ATTACK_ODDS_MARGIN, AttackOdds, Verdict, hostile_defender_cells, hostile_defenders_near,
+};
+pub use attacks::{Attack, AttackCounts, AttackRefusal, AttackStage, Attacks, WaveMember};
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
 pub use garrisons::{

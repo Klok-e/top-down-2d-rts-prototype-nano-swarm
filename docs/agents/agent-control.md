@@ -139,6 +139,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `stronghold.set` | `swarm`, `cell` (`[x, y]`), `share` | Gives the Held Cell `share` percent (5, 10, 20 or 50) of the swarm's Defenders as a Stronghold; refused with `invalid_share`, `cell_not_held` or `shares_over_100` |
 | `stronghold.clear` | `swarm`, `cell` | Takes the cell's share away, which cancels its Attack; `not_a_stronghold` when it has none |
 | `attack.order` | `swarm`, `from`, `target` | Sends the called Defenders standing in the Stronghold `from` as a Wave to the cell `target`, which another swarm holds, or at which the Stronghold's Attack is already under way, whoever holds it, so that the Defenders now standing there join it; refused with `not_a_stronghold`, `target_not_hostile`, `nobody_standing` or `attack_under_way` |
+| `attack.odds` | `swarm`, `from`, `target` | Read-only: what an Attack ordered now from the Stronghold `from` at `target` would set out and meet, as the player's targeting line and the scripted plans count it. `set_out` (called Defenders standing in the Stronghold now), `walking` (called ones still on their way), `hostile_nearby` (hostile Defenders within `reach`, the `threat_response_reach_cells` key, of the target), `needed` (attackers an even fight against them takes: their number times what the Held Ground buff makes a Defender worth, rounded up), `verdict` (`good` at 1.25 times that, `even` at it, otherwise `poor`) and `refusal` (what `attack.order` would be refused with, or null) |
 | `attack.cancel` | `swarm`, `target` | Cancels the swarm's Attack at `target`, which sends its Wave back to the Stronghold; `no_attack` when none is out |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
@@ -198,7 +199,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 10.
+`session.hello` reports protocol version 11.
 
 `state.get` returns:
 
