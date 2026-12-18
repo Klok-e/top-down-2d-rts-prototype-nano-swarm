@@ -77,6 +77,9 @@
         wither_strength: 0.8,
         interior_wire_dimming: 0.0,
         interior_growth_dimming: 0.0,
+        cut_off_edge_brightness: 0.7,
+        cut_off_pulse_strength: 0.2,
+        cut_off_pulse_seconds: 2.0,
     ),
     claim_look: (
         stripe_brightness: 0.1,

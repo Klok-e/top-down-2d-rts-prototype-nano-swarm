@@ -274,6 +274,9 @@ pub struct GrowthParams {
     change: Vec4,
     /// The playable map as [`crate::scenario::playable_area`] gives it.
     playable: Vec4,
+    /// Dying ground's warning edge and pulse opacities and the pulse's
+    /// starting period in seconds.
+    dying: Vec4,
 }
 
 impl GrowthParams {
@@ -291,6 +294,12 @@ impl GrowthParams {
             look.wither_strength,
             look.interior_wire_dimming,
             look.interior_growth_dimming,
+        );
+        self.dying = Vec4::new(
+            look.cut_off_edge_brightness,
+            look.cut_off_pulse_strength,
+            look.cut_off_pulse_seconds,
+            0.0,
         );
     }
 }
@@ -324,6 +333,7 @@ impl GrowthMaterial {
     /// The look the shader draws.
     pub fn look(&self) -> GrowthTuning {
         let GrowthParams {
+            dying,
             clock,
             brightness,
             change,
@@ -339,6 +349,9 @@ impl GrowthMaterial {
             wither_strength: change.y,
             interior_wire_dimming: change.z,
             interior_growth_dimming: change.w,
+            cut_off_edge_brightness: dying.x,
+            cut_off_pulse_strength: dying.y,
+            cut_off_pulse_seconds: dying.z,
         }
     }
 }

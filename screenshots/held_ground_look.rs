@@ -33,12 +33,12 @@ use crate::harness::{
 };
 
 /// The player's block of live ground, west of the front.
-const PLAYER_BLOCK: (IVec2, IVec2) = (IVec2::new(3, 4), IVec2::new(7, 7));
+pub(crate) const PLAYER_BLOCK: (IVec2, IVec2) = (IVec2::new(3, 4), IVec2::new(7, 7));
 /// The Opponent Swarm's block, east of the front.
-const OPPONENT_BLOCK: (IVec2, IVec2) = (IVec2::new(8, 4), IVec2::new(11, 7));
+pub(crate) const OPPONENT_BLOCK: (IVec2, IVec2) = (IVec2::new(8, 4), IVec2::new(11, 7));
 /// Joined to the player's block by its south cell, until that cell's claim
 /// is released and the group is cut off.
-const CUT_GROUP: [IVec2; 3] = [IVec2::new(5, 8), IVec2::new(5, 9), IVec2::new(6, 9)];
+pub(crate) const CUT_GROUP: [IVec2; 3] = [IVec2::new(5, 8), IVec2::new(5, 9), IVec2::new(6, 9)];
 /// Claimed and held part-way through the scene.
 const CAPTURED: IVec2 = IVec2::new(3, 8);
 /// Claimed when the captured cell is, and still pending.
@@ -66,6 +66,9 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             wither_strength: 0.5,
             interior_wire_dimming: 0.0,
             interior_growth_dimming: 0.0,
+            cut_off_edge_brightness: 0.7,
+            cut_off_pulse_strength: 0.2,
+            cut_off_pulse_seconds: 2.0,
         },
     ),
     (
@@ -80,6 +83,9 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             wither_strength: 0.8,
             interior_wire_dimming: 0.0,
             interior_growth_dimming: 0.0,
+            cut_off_edge_brightness: 0.7,
+            cut_off_pulse_strength: 0.2,
+            cut_off_pulse_seconds: 2.0,
         },
     ),
     (
@@ -94,6 +100,9 @@ const SETTINGS: [(&str, GrowthTuning); 3] = [
             wither_strength: 1.0,
             interior_wire_dimming: 0.0,
             interior_growth_dimming: 0.0,
+            cut_off_edge_brightness: 0.7,
+            cut_off_pulse_strength: 0.2,
+            cut_off_pulse_seconds: 2.0,
         },
     ),
 ];
@@ -224,7 +233,7 @@ pub(crate) fn clear_scene(world: &mut World) {
 
 /// Both swarms' blocks of ground meeting at a front, and the cut-off group
 /// still joined, on an empty map with nobody to change it.
-fn lay_ground(world: &mut World) {
+pub(crate) fn lay_ground(world: &mut World) {
     clear_scene(world);
     let mut player = layer(world, true);
     player.comb(PLAYER_BLOCK, 5);
@@ -260,17 +269,19 @@ pub(crate) fn nanobot(
     kind: NanobotType,
     at: Vec2,
     heading: f32,
-) {
-    world.spawn((
-        Nanobot {},
-        kind,
-        Commitment::Working,
-        VelocityComponent::default(),
-        Health::default(),
-        SwarmMember::new(swarm),
-        Transform::from_translation(at.extend(GAMEPLAY_SPRITE_Z))
-            .with_rotation(Quat::from_rotation_z(heading)),
-    ));
+) -> Entity {
+    world
+        .spawn((
+            Nanobot {},
+            kind,
+            Commitment::Working,
+            VelocityComponent::default(),
+            Health::default(),
+            SwarmMember::new(swarm),
+            Transform::from_translation(at.extend(GAMEPLAY_SPRITE_Z))
+                .with_rotation(Quat::from_rotation_z(heading)),
+        ))
+        .id()
 }
 
 /// Workers, Haulers and Defenders over the player's ground, and both swarms'

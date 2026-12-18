@@ -214,8 +214,11 @@ tuning_schema! {
         wither_strength: f32 = 0.8 => ("Withering strength", "%", 100.0, 5.0, 0.0, 1.0);
         interior_wire_dimming: f32 = 0.0 => ("Interior wire dimming", "%", 100.0, 5.0, 0.0, 1.0);
         interior_growth_dimming: f32 = 0.0 => ("Interior thread and wash dimming", "%", 100.0, 5.0, 0.0, 1.0);
+        cut_off_edge_brightness: f32 = 0.7 => ("Dying ground edge brightness", "%", 100.0, 5.0, 0.0, 1.0);
+        cut_off_pulse_strength: f32 = 0.2 => ("Dying ground pulse strength", "%", 100.0, 1.0, 0.0, 1.0);
+        cut_off_pulse_seconds: f32 = 2.0 => ("Dying ground pulse period at first", "s", 1.0, 0.1, 0.1, 30.0);
     }
-    => ignore [] => added [thread_brightness, wash_brightness, wire_brightness, withering_wire_brightness, capture_seconds, capture_strength, wither_strength, interior_wire_dimming, interior_growth_dimming]
+    => ignore [] => added [cut_off_edge_brightness, cut_off_pulse_strength, cut_off_pulse_seconds, thread_brightness, wash_brightness, wire_brightness, withering_wire_brightness, capture_seconds, capture_strength, wither_strength, interior_wire_dimming, interior_growth_dimming]
     // How a pending claim is drawn: hatched, with an outline. Brightnesses are
     // opacities over the floor.
     #[serde(default)]

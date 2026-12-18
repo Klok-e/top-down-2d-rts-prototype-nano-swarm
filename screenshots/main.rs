@@ -55,6 +55,7 @@ mod regional_allocation;
 mod scenario_menu;
 mod smoke;
 mod stronghold_controls;
+mod t31_look;
 mod tuning_panel;
 mod zone_binary_overlay;
 
@@ -312,6 +313,9 @@ fn main() -> std::process::ExitCode {
             run(held_ground_look::look_strong)
         })
         .with_ignored_flag(true),
+        Trial::test("dying_ground", || run(t31_look::dying_ground)).with_ignored_flag(true),
+        Trial::test("border_fight", || run(t31_look::border_fight)).with_ignored_flag(true),
+        Trial::test("planned_wire", || run(t31_look::planned_wire)).with_ignored_flag(true),
         Trial::test("smoke", || run(smoke::smoke)).with_ignored_flag(true),
         Trial::test("physical_logistics", || {
             run(physical_logistics::physical_logistics)

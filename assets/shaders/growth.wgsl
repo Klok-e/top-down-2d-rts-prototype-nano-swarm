@@ -14,6 +14,9 @@ struct GrowthParams {
     change: vec4<f32>,
     // The playable map: centre in xy, half side in z, corner radius in w.
     playable: vec4<f32>,
+    // Dying ground: the warning edge's opacity in x, the pulse's opacity in y
+    // and its period in seconds, when the withering starts, in z.
+    dying: vec4<f32>,
 }
 
 @group(2) @binding(0) var<storage, read> cells: array<u32>;
@@ -507,6 +510,61 @@ fn over(dst: Paint, col: vec3<f32>, a: f32) -> Paint {
     return Paint(col * aa + dst.col * (1.0 - aa), aa + dst.a * (1.0 - aa));
 }
 
+// ---------------------------------------------------------------- dying
+
+// The warning colour of ground being lost: neither swarm's hue.
+const DYING_EDGE: vec3<f32> = vec3<f32>(1.0, 0.62, 0.12);
+const DYING_WASH: vec3<f32> = vec3<f32>(0.55, 0.55, 0.57);
+
+// A cut-off cell, drawn on the straight Claim Grid so the warning edge lies
+// on the cells' sides: a pale wash that pulses, faster as the withering runs
+// out, and an edge in the warning colour around the dying group.
+fn dying_ground(p: vec2<f32>, px: f32, now: f32) -> Paint {
+    var paint = Paint(vec3<f32>(0.0), 0.0);
+    if params.dying.x + params.dying.y <= 0.0 {
+        return paint;
+    }
+    let c = vec2<i32>(floor(p / CELL));
+    let i = cell_index(c);
+    if i < 0 {
+        return paint;
+    }
+    let word = cells[u32(i) * 2u];
+    let holder = word & 3u;
+    if holder == 0u || (word & CUT_OFF) == 0u {
+        return paint;
+    }
+    let wither = max(params.clock.w, 1e-3);
+    let age = max(now - bitcast<f32>(cells[u32(i) * 2u + 1u]), 0.0);
+    // The pulse's frequency rises fourfold over the withering: its phase is
+    // the integral of that frequency, so it quickens without jumps.
+    let period = max(params.dying.z, 0.05);
+    let phase = (age + 1.5 * age * age / wither) / period;
+    let pulse = 0.5 + 0.5 * sin(phase * 6.2831853);
+    let urgency = clamp(age / wither, 0.0, 1.0);
+    paint = over(paint, DYING_WASH, params.dying.y * pulse * (0.5 + 0.5 * urgency));
+
+    let local = p - vec2<f32>(c) * CELL;
+    var edge = 1e4;
+    var dists = array<f32, 4>(local.x, CELL - local.x, local.y, CELL - local.y);
+    var steps = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+    for (var k = 0; k < 4; k++) {
+        let n = cell_index(c + steps[k]);
+        var same = false;
+        if n >= 0 {
+            let other = cells[u32(n) * 2u];
+            same = (other & 3u) == holder && (other & CUT_OFF) != 0u;
+        }
+        if !same {
+            edge = min(edge, dists[k]);
+        }
+    }
+    let band = max(14.0, 2.5 * px);
+    let line = 1.0 - smoothstep(band - px, band, edge);
+    paint = over(paint, DYING_EDGE, line * params.dying.x * (0.65 + 0.35 * pulse));
+    return paint;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = in.world_position.xy;
@@ -536,7 +594,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let holder = word & 3u;
     let trunks = gather(p, holder);
     if holder == 0u && trunks.trunk_d > 40.0 {
-        return vec4<f32>(0.0);
+        let dying = dying_ground(p, px, now);
+        if dying.a <= 0.0005 {
+            return vec4<f32>(0.0);
+        }
+        return vec4<f32>(dying.col / dying.a, dying.a * playable);
     }
 
     var out = Paint(vec3<f32>(0.0), 0.0);
@@ -714,6 +776,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let trunk = line_cover(trunks.trunk_d, TRUNK_WIDTH, px);
         out = over(out, tcol, trunk * opacity);
     }
+
+    let dying = dying_ground(p, px, now);
+    out = over(out, dying.col / max(dying.a, 1e-4), dying.a);
 
     if out.a <= 0.0005 {
         return vec4<f32>(0.0);
