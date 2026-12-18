@@ -19,6 +19,9 @@ use crate::{
 
 use super::ui_setup::FontsResource;
 
+/// Upkeep above this share of income is said to cost the army the income.
+const ARMY_COST_WARNING_SHARE: f32 = 0.8;
+
 const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
 const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// Shown beside the player's Defenders: the keys that lower and raise the
@@ -132,7 +135,13 @@ fn format_income(state: &SwarmHudState) -> String {
         return "Income: measuring".into();
     };
     let mut text = format!("Income: {gathered:.1}/s in, {spent:.1}/s spent");
-    if state.upkeep > 0.0 {
+    if state.upkeep > ARMY_COST_WARNING_SHARE * gathered {
+        // The army takes the income that would grow the ground.
+        text.push_str(&format!(
+            "\nArmy costs {:.1} of {gathered:.1}/s income",
+            state.upkeep
+        ));
+    } else if state.upkeep > 0.0 {
         text.push_str(&format!("\n  (upkeep {:.1}/s)", state.upkeep));
     }
     if state.upkeep_unpaid {
@@ -853,6 +862,12 @@ mod tests {
             format_income(&state),
             "Income: 3.7/s in, 3.3/s spent\n  (upkeep 2.1/s)"
         );
+        state.upkeep = 3.1;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\nArmy costs 3.1 of 3.7/s income"
+        );
+        state.upkeep = 2.1;
         state.upkeep_unpaid = true;
         assert_eq!(
             format_income(&state),

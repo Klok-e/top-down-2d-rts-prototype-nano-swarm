@@ -33,7 +33,22 @@ pub struct UpkeepAccount {
     pub disbanded: u64,
     /// The part of a second's upkeep below one mineral, carried to the next.
     carry: f32,
+    /// Seconds left in which no Defender is built, since upkeep last went
+    /// unpaid.
+    hold: u32,
 }
+
+impl UpkeepAccount {
+    /// Whether the swarm should build no Defender: upkeep is unpaid, or was a
+    /// moment ago. The debt alone clears the second the next delivery lands,
+    /// and the facility would start another Defender in the gap.
+    pub fn holds_the_army(&self) -> bool {
+        self.debt > 0 || self.hold > 0
+    }
+}
+
+/// Seconds after upkeep was last unpaid in which no Defender is built.
+const HOLD_SECONDS: u32 = 30;
 
 #[derive(Debug, Default, Resource)]
 pub struct DefenderUpkeep {
@@ -121,6 +136,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         if defenders.is_empty() {
             account.debt = 0;
             account.carry = 0.0;
+            account.hold = 0;
             continue;
         }
         account.carry += upkeep_per_second(defenders.len() as u32, world.resource::<Tuning>());
@@ -130,6 +146,11 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         let paid = take_minerals(world, swarm, account.debt);
         account.debt -= paid;
         account.paid += u64::from(paid);
+        account.hold = if account.debt > 0 {
+            HOLD_SECONDS
+        } else {
+            account.hold.saturating_sub(1)
+        };
         let mut defenders = defenders;
         defenders.sort_unstable_by_key(|candidate| (candidate.busy, candidate.key));
         while account.debt >= cost.max(1) {

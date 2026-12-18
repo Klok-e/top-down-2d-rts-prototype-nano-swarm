@@ -56,6 +56,8 @@ mod session_restart;
 
 #[path = "playtest/battle_runtime.rs"]
 mod battle_runtime;
+#[path = "playtest/defender_upkeep_churn.rs"]
+mod defender_upkeep_churn;
 #[path = "playtest/headless_pacing.rs"]
 mod headless_pacing;
 #[path = "playtest/held_ground_growth.rs"]

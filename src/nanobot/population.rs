@@ -8,9 +8,9 @@ use bevy::prelude::*;
 
 use crate::nanobot::DefenderTargets;
 use crate::nanobot::{
-    ActionableProjection, DefenderUpkeep, GatherQuotas, HaulQuotas, NanobotType,
-    OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, TerritorySnapshot,
-    defender_upkeep_system, gather_quota_system, haul_quota_system,
+    ActionableProjection, DefenderUpkeep, GatherQuotas, HaulQuotas, Health, Nanobot, NanobotType,
+    OpportunityCategory, OpportunityTarget, RegionalAllocationSet, SwarmId, SwarmMember,
+    TerritorySnapshot, defender_upkeep_system, gather_quota_system, haul_quota_system,
     production_facility_pick_target_system, start_defender_target,
 };
 
@@ -177,6 +177,8 @@ pub fn population_demand_system(
     projection: Res<ActionableProjection>,
     territory: Res<TerritorySnapshot>,
     targets: Res<DefenderTargets>,
+    upkeep: Res<DefenderUpkeep>,
+    bots: Query<(&NanobotType, &SwarmMember, Option<&Health>), With<Nanobot>>,
     mut demand: ResMut<PopulationDemand>,
     access: WorkAccess,
     quotas: Res<GatherQuotas>,
@@ -187,6 +189,12 @@ pub fn population_demand_system(
     plans: Query<&super::PlannedStructure>,
 ) {
     demand.desired.clear();
+    let mut living_defenders = HashMap::<SwarmId, u32>::new();
+    for (kind, member, health) in &bots {
+        if *kind == NanobotType::Defender && health.is_none_or(|health| health.current > 0) {
+            *living_defenders.entry(member.0).or_default() += 1;
+        }
+    }
     let mut backlogs = HashMap::<SwarmId, Backlog>::new();
     let live_swarms = territory.swarms().collect::<HashSet<_>>();
     for (_, opportunities) in projection.iter_regions() {
@@ -278,14 +286,22 @@ pub fn population_demand_system(
             NanobotType::Worker,
             gather_quota + backlog_workers(backlog.work_ticks, backlog.jobs, &tuning),
         );
-        // The swarm's Defender Target, or its active Threats if more.
+        // The swarm's Defender Target, or its active Threats if more. While
+        // upkeep goes unpaid nothing is built for the army: Defenders built
+        // now would only be disbanded.
+        let wanted = targets
+            .get(swarm)
+            .unwrap_or(tuning.combat.defender_target_start)
+            .max(territory.threat_count(swarm));
+        let living = living_defenders.get(&swarm).copied().unwrap_or_default();
         demand.add(
             swarm,
             NanobotType::Defender,
-            targets
-                .get(swarm)
-                .unwrap_or(tuning.combat.defender_target_start)
-                .max(territory.threat_count(swarm)),
+            if upkeep.account(swarm).holds_the_army() {
+                wanted.min(living)
+            } else {
+                wanted
+            },
         );
     }
     // Work owned by a swarm missing from the territory snapshot.
