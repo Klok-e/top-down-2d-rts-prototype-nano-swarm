@@ -370,8 +370,10 @@ pub fn haul_quota_system(
         ),
         Without<PlannedStructure>,
     >,
+    upkeep: Option<Res<crate::nanobot::DefenderUpkeep>>,
     stockpiles: Query<
         (
+            Entity,
             &Stockpile,
             &OwnerSwarm,
             &Transform,
@@ -407,14 +409,19 @@ pub fn haul_quota_system(
         .collect::<Vec<_>>();
     let pickups = stockpiles
         .iter()
-        .filter(|(stockpile, .., condition)| {
+        .filter(|(_, stockpile, .., condition)| {
             stockpile.kind == ResourceKind::Minerals && operational(*condition)
         })
-        .filter_map(|(stockpile, owner, transform, role, _)| {
+        .filter_map(|(entity, stockpile, owner, transform, role, _)| {
             Some(Pickup {
                 swarm: swarm_ids.get(owner.0).copied().ok()?,
                 transform: *transform,
-                stock: stockpile.amount,
+                // Minerals kept for upkeep are not stock a Hauler can bring.
+                stock: stockpile.amount.saturating_sub(
+                    upkeep
+                        .as_ref()
+                        .map_or(0, |upkeep| upkeep.reserved_at(entity)),
+                ),
                 role: role.copied().unwrap_or(StockpileRole::Source),
             })
         })

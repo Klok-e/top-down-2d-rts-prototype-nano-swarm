@@ -491,6 +491,114 @@ mod recovery {
     }
 
     #[test]
+    fn a_workers_cost_split_between_a_facility_input_and_a_stockpile_is_a_way_to_rebuild() {
+        use top_down_2d_rts_prototype_nano_swarm::{nanobot::PlannedKind, resources::Stockpile};
+        let (mut app, player) = match_with_a_mixed_swarm();
+        let cost = app
+            .world()
+            .resource::<Tuning>()
+            .production
+            .cycle_cost(NanobotType::Worker);
+        let facility = facility_of(&mut app, player);
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .input_amount = cost / 2;
+        let stockpile =
+            common::spawn_empty_completed_structure(&mut app, player, PlannedKind::SourceStockpile);
+        app.world_mut()
+            .get_mut::<Stockpile>(stockpile)
+            .unwrap()
+            .amount = cost - cost / 2;
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(
+            !eliminated(&app, SwarmId::PLAYER),
+            "the Hauler can bring the rest"
+        );
+        // A Stockpile that is suspended holds minerals nobody can bring.
+        app.world_mut()
+            .entity_mut(stockpile)
+            .insert(SupportCondition {
+                suspended: true,
+                ..default()
+            });
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER), "a suspended Stockpile");
+    }
+
+    #[test]
+    fn a_swarm_with_no_worker_defenders_a_hauler_and_a_workers_cost_in_stock_rebuilds_one_under_upkeep()
+     {
+        use top_down_2d_rts_prototype_nano_swarm::{
+            nanobot::{HeldGroundPlugin, nanobot_death_cleanup_system},
+            resources::{ResourceKind, ResourceLedger},
+        };
+        let mut app = common::sim_app_with_production();
+        app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
+            48, 48,
+        ));
+        app.add_plugins((SwarmEliminationPlugin, HeldGroundPlugin))
+            .add_systems(FixedLast, nanobot_death_cleanup_system);
+        common::without_defender_demand(&mut app);
+        app.world_mut()
+            .resource_mut::<Tuning>()
+            .production
+            .defender_upkeep_per_minute = 3.0;
+        let cost = app
+            .world()
+            .resource::<Tuning>()
+            .production
+            .cycle_cost(NanobotType::Worker);
+        let player = common::spawn_swarm_with_nanobots(
+            &mut app,
+            Vec2::ZERO,
+            &[
+                (NanobotType::Worker, 1),
+                (NanobotType::Hauler, 1),
+                (NanobotType::Defender, 60),
+            ],
+        );
+        common::spawn_home(&mut app, player);
+        let opponent = common::spawn_opponent_swarm_with_nanobots(
+            &mut app,
+            Vec2::X * 500.0,
+            &[(NanobotType::Worker, 1)],
+        );
+        common::spawn_home(&mut app, opponent);
+        app.world_mut().resource_mut::<ResourceLedger>().add_for(
+            SwarmId::PLAYER,
+            ResourceKind::Minerals,
+            cost + 10,
+        );
+        common::spawn_owned_source(&mut app, player, Vec2::new(0.0, 200.0), cost + 10, 1_000);
+        let facility =
+            common::spawn_facility_with_hopper(&mut app, player, Vec2::new(0.0, 100.0), 0);
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target = Some(NanobotType::Worker);
+        for _ in 0..120 {
+            app.update();
+        }
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        let mut rebuilt = false;
+        for _ in 0..3_000 {
+            app.update();
+            assert!(!eliminated(&app, SwarmId::PLAYER), "it can still recover");
+            let world = app.world_mut();
+            rebuilt |= world
+                .query::<(&SwarmMember, &NanobotType)>()
+                .iter(world)
+                .any(|(member, kind)| member.0 == SwarmId::PLAYER && *kind == NanobotType::Worker);
+            if rebuilt {
+                break;
+            }
+        }
+        assert!(rebuilt, "the facility built a Worker from the stock");
+    }
+
+    #[test]
     fn a_swarm_with_one_worker_and_nothing_else_is_not_eliminated() {
         let (mut app, _) = match_with_a_mixed_swarm();
         let world = app.world_mut();

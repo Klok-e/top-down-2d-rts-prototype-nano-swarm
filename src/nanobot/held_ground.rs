@@ -61,6 +61,15 @@ impl HeldGround {
         }
     }
 
+    /// Ground made of exactly `cells`, cut-off ones included.
+    #[cfg(test)]
+    pub(crate) fn from_held_cells(cells: impl IntoIterator<Item = (IVec2, HeldCell)>) -> Self {
+        Self {
+            cells: cells.into_iter().collect(),
+            ..default()
+        }
+    }
+
     /// The holder of Claim Grid `cell` and whether it is cut off.
     pub fn cell(&self, cell: IVec2) -> Option<HeldCell> {
         self.cells.get(&cell).copied()

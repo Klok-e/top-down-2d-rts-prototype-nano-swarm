@@ -5,11 +5,11 @@
 //! to be brought them by a Hauler: it cannot recover.
 
 use bevy::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, ProductionFacility, SupportCondition,
-    Swarm, SwarmId, SwarmMember, nanobot_death_cleanup_system,
+    Cargo, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, ProductionFacility,
+    SupportCondition, Swarm, SwarmId, SwarmMember, nanobot_death_cleanup_system,
 };
 use crate::{
     resources::{ResourceKind, Stockpile},
@@ -47,7 +47,7 @@ pub struct SwarmsThatHadWorkers(BTreeSet<SwarmId>);
 fn detect_swarm_elimination(
     (swarms, nanobots, (facilities, stockpiles)): (
         Query<(Entity, &SwarmId), With<Swarm>>,
-        Query<(&SwarmMember, &NanobotType, Option<&Health>), With<Nanobot>>,
+        Query<(&SwarmMember, &NanobotType, Option<&Health>, Option<&Cargo>), With<Nanobot>>,
         (
             Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
             Query<(&Stockpile, &OwnerSwarm, Option<&SupportCondition>)>,
@@ -61,11 +61,20 @@ fn detect_swarm_elimination(
 ) {
     state.eliminated.clear();
     let (mut with_workers, mut with_haulers) = (BTreeSet::new(), BTreeSet::new());
-    for (member, kind, health) in &nanobots {
+    // Minerals the swarm's Haulers carry: on their way to a Stockpile or a
+    // facility, they are still the swarm's way to fund a Worker.
+    let mut in_transit = BTreeMap::<SwarmId, u32>::new();
+    for (member, kind, health, cargo) in &nanobots {
         if health.is_none_or(|health| health.current > 0) {
             match kind {
                 NanobotType::Worker => with_workers.insert(member.0),
-                NanobotType::Hauler => with_haulers.insert(member.0),
+                NanobotType::Hauler => {
+                    if let Some(cargo) = cargo.filter(|cargo| cargo.kind == ResourceKind::Minerals)
+                    {
+                        *in_transit.entry(member.0).or_default() += cargo.amount;
+                    }
+                    with_haulers.insert(member.0)
+                }
                 NanobotType::Defender => false,
             };
         }
@@ -80,7 +89,8 @@ fn detect_swarm_elimination(
         // A swarm with a Worker can build; one without needs a facility that
         // is making a Worker, holds the minerals for one, or can be brought
         // them: minerals in its Stockpile and a Hauler to carry them.
-        // The swarm's Stockpiles together: a Hauler carries from every one.
+        // The swarm's Stockpiles and its Haulers' cargo together: a Hauler
+        // carries from every Stockpile.
         let stock = stockpiles
             .iter()
             .filter(|(stockpile, owner, condition)| {
@@ -90,8 +100,9 @@ fn detect_swarm_elimination(
             })
             .fold(0u32, |total, (stockpile, ..)| {
                 total.saturating_add(stockpile.amount)
-            });
-        let stocked = stock >= worker && with_haulers.contains(id);
+            })
+            .saturating_add(in_transit.get(id).copied().unwrap_or_default());
+        let hauler = with_haulers.contains(id);
         let can_recover = with_workers.contains(id)
             || !had_workers.0.contains(id)
             || facilities.iter().any(|(facility, owner, condition)| {
@@ -99,7 +110,9 @@ fn detect_swarm_elimination(
                     && condition.is_none_or(SupportCondition::is_operational)
                     && (facility.current_target == Some(NanobotType::Worker)
                         || facility.input_amount >= worker
-                        || stocked)
+                        // What stands in its input and what a Hauler can bring
+                        // to it together.
+                        || (hauler && facility.input_amount.saturating_add(stock) >= worker))
             });
         if ground.holds_any(*id) && can_recover {
             living += 1;

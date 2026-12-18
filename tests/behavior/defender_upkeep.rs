@@ -335,6 +335,15 @@ fn a_swarm_with_no_worker_pays_upkeep_only_from_stock_above_a_workers_cost() {
             );
             assert_eq!(scene.account().paid, 20);
             assert!(scene.account().debt > 0, "the rest is debt as usual");
+            assert_eq!(
+                scene
+                    .app
+                    .world()
+                    .resource::<DefenderUpkeep>()
+                    .reserved_at(stock),
+                0,
+                "a Worker's cost comes before an upkeep reserve"
+            );
         } else {
             assert!(
                 scene.amount(stock) < worker_cost,
@@ -378,7 +387,7 @@ fn ten_seconds_of_upkeep_are_held_in_the_stockpiles_against_haulers() {
 }
 
 #[test]
-fn turning_the_key_to_zero_clears_debt_and_the_hold() {
+fn turning_the_key_to_zero_clears_debt_and_the_hold_but_keeps_the_match_totals() {
     let mut scene = Scene::new(3.0);
     scene
         .app
@@ -388,6 +397,8 @@ fn turning_the_key_to_zero_clears_debt_and_the_hold() {
     scene.defenders(60);
     scene.seconds(5);
     assert!(scene.account().holds_the_army(), "a Defender was disbanded");
+    let before = scene.account();
+    assert!(before.disbanded > 0 && before.debt > 0);
     scene
         .app
         .world_mut()
@@ -395,7 +406,12 @@ fn turning_the_key_to_zero_clears_debt_and_the_hold() {
         .production
         .defender_upkeep_per_minute = 0.0;
     scene.seconds(2);
-    assert_eq!(scene.account(), Default::default());
+    let after = scene.account();
+    assert_eq!((after.debt, after.paid), (0, before.paid));
+    assert_eq!(
+        after.disbanded, before.disbanded,
+        "counted since the match began"
+    );
     assert!(!scene.account().holds_the_army());
     assert_eq!(
         demanded_defenders(&scene),

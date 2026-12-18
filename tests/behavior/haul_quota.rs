@@ -157,6 +157,33 @@ fn stock_beside_the_facility_keeps_the_short_route() {
     assert_eq!(economy.haul_quota, expected, "{economy:?}");
 }
 
+#[test]
+fn stock_held_for_upkeep_is_not_priced_as_stock_a_hauler_can_bring() {
+    // 100 Defenders cost 5 a second: with a reserve of 1000 seconds the 5,000
+    // in the near Source are all held for upkeep, and the quota is priced from
+    // the far Source's 4,000. With no reserve the near stock is priced.
+    let quota = |reserve_seconds: f32| {
+        let mut stand = Stand::new();
+        {
+            let mut tuning = stand.app.world_mut().resource_mut::<Tuning>();
+            tuning.production.defender_upkeep_per_minute = 3.0;
+            tuning.production.upkeep_reserve_seconds = reserve_seconds;
+        }
+        stand.facility(FACILITY_X, Some(NanobotType::Defender));
+        let near = stand.source_x(FACILITY_X, 1.0);
+        let far = stand.source_x(FACILITY_X, 10.0);
+        stand.source(near, 5_000);
+        stand.source(far, 4_000);
+        common::spawn_defender_group(&mut stand.app, SwarmId::PLAYER, Vec2::new(0.0, 900.0), 100);
+        stand.window().0.haul_quota
+    };
+    let (held, free) = (quota(1_000.0), quota(0.0));
+    assert!(
+        held > free,
+        "the far route's {held} Haulers against the near route's {free}"
+    );
+}
+
 /// Stock a swarm of four Defender facilities, at the shipped Defender cost and
 /// time, holds in a Source ten cells away.
 fn four_facilities_with_far_stock(stand: &mut Stand, stock: u32) -> Entity {

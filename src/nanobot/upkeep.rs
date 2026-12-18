@@ -9,7 +9,8 @@ use bevy::prelude::*;
 
 use super::{
     DefenderResponse, Health, LogisticsReservation, Nanobot, NanobotType, OwnerSwarm,
-    PlannedStructure, ProductionFacility, SkirmishMember, Swarm, SwarmId, SwarmMember, WaveMember,
+    PlannedStructure, ProductionFacility, SkirmishMember, SupportCondition, Swarm, SwarmId,
+    SwarmMember, WaveMember,
     combat_identity::{CombatIdentity, combat_key},
 };
 use crate::resources::{ResourceKind, ResourceLedger, Stockpile};
@@ -118,7 +119,12 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
     };
     if per_minute <= 0.0 {
         // Nothing is owed any more: no debt stands and no building is held.
-        upkeep.swarms.clear();
+        // What was paid and disbanded stays counted: it was since the match began.
+        for account in upkeep.swarms.values_mut() {
+            account.debt = 0;
+            account.carry = 0.0;
+            account.hold = 0;
+        }
         upkeep.reserved.clear();
         return;
     }
@@ -190,9 +196,14 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         account.debt -= paid;
         account.paid += u64::from(paid);
         // Hold the next seconds of upkeep where the Haulers cannot take them.
-        let mut reserve = (upkeep_per_second(defenders.len() as u32, world.resource::<Tuning>())
-            * reserve_seconds.max(0.0))
-        .ceil() as u32;
+        // A swarm with no Worker holds none: a Worker's cost comes first.
+        let mut reserve = if keep > 0 {
+            0
+        } else {
+            (upkeep_per_second(defenders.len() as u32, world.resource::<Tuning>())
+                * reserve_seconds.max(0.0))
+            .ceil() as u32
+        };
         for (stockpile, held) in unreserved_stockpiles(world, swarm) {
             let hold = held.min(reserve);
             if hold > 0 {
@@ -239,7 +250,7 @@ impl PopForDisbanding for Vec<Candidate> {
     }
 }
 
-/// The swarm's completed Stockpiles with the minerals in each that no Hauler
+/// The swarm's operational Stockpiles with the minerals in each that no Hauler
 /// has promised, the fullest first and the lowest identity among equals.
 fn unreserved_stockpiles(world: &mut World, swarm: SwarmId) -> Vec<(Entity, u32)> {
     let owners = world
@@ -255,15 +266,17 @@ fn unreserved_stockpiles(world: &mut World, swarm: SwarmId) -> Vec<(Entity, u32)
         }
     }
     let mut stockpiles = world
-        .query_filtered::<(Entity, &Stockpile, &OwnerSwarm), (
+        .query_filtered::<(Entity, &Stockpile, &OwnerSwarm, Option<&SupportCondition>), (
             Without<PlannedStructure>,
             Without<ProductionFacility>,
         )>()
         .iter(world)
-        .filter(|(_, stockpile, owner)| {
-            stockpile.kind == ResourceKind::Minerals && owners.contains(&owner.0)
+        .filter(|(_, stockpile, owner, condition)| {
+            stockpile.kind == ResourceKind::Minerals
+                && owners.contains(&owner.0)
+                && condition.is_none_or(SupportCondition::is_operational)
         })
-        .map(|(entity, stockpile, _)| {
+        .map(|(entity, stockpile, ..)| {
             let promised = promised.get(&entity).copied().unwrap_or_default();
             (entity, stockpile.amount.saturating_sub(promised))
         })
@@ -273,7 +286,7 @@ fn unreserved_stockpiles(world: &mut World, swarm: SwarmId) -> Vec<(Entity, u32)
     stockpiles
 }
 
-/// Takes up to `amount` minerals from the swarm's completed Stockpiles, the
+/// Takes up to `amount` minerals from the swarm's operational Stockpiles, the
 /// fullest first and the lowest identity among equals, never what a Hauler has
 /// promised, and leaves `keep` minerals in them all; returns what was taken.
 fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32, keep: u32) -> u32 {

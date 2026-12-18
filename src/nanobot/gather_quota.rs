@@ -680,9 +680,14 @@ mod tests {
             radius: 32.0,
         };
         let mine = IVec2::new(0, 0);
-        let (theirs, empty) = (IVec2::new(5, 5), IVec2::new(9, 9));
-        let ground = HeldGround::from_holders([(mine, SwarmId::PLAYER), (theirs, SwarmId(1))]);
-        let (here, there, spent) = (at(mine), at(theirs), at(empty));
+        let (theirs, empty, cut) = (IVec2::new(5, 5), IVec2::new(9, 9), IVec2::new(0, 5));
+        let held = |holder, cut_off| crate::nanobot::HeldCell { holder, cut_off };
+        let ground = HeldGround::from_held_cells([
+            (mine, held(SwarmId::PLAYER, false)),
+            (theirs, held(SwarmId(1), false)),
+            (cut, held(SwarmId::PLAYER, true)),
+        ]);
+        let (here, there, spent, severed) = (at(mine), at(theirs), at(empty), at(cut));
         let capacity = |deposits: Vec<(&ResourceDeposit, &Transform)>| {
             income_capacity(SwarmId::PLAYER, deposits, &ground, &tuning)
         };
@@ -693,8 +698,9 @@ mod tests {
         assert!((one - 7.76).abs() < 0.01, "{one}");
         assert_eq!(capacity(vec![(&full, &here), (&full, &here)]), 2.0 * one);
         // Nothing for a deposit on another swarm's ground, on ground held by
-        // nobody, or with no minerals left.
+        // nobody, on the swarm's own cut-off ground, or with no minerals left.
         assert_eq!(capacity(vec![(&full, &there), (&full, &spent)]), 0.0);
+        assert_eq!(capacity(vec![(&full, &severed)]), 0.0);
         assert_eq!(capacity(vec![(&deposit(0), &here)]), 0.0);
         assert_eq!(capacity(vec![]), 0.0);
     }
