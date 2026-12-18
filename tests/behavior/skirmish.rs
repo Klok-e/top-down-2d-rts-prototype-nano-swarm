@@ -157,6 +157,108 @@ fn a_front_cell_keeps_a_tenth_of_its_defenders_out_rounded_up_and_always_one_at_
     }
 }
 
+/// A Front Cell of forty Defenders (a party of four) beside an enemy cell
+/// holding `hostile` Defenders, after a review.
+fn forty_beside(hostile: usize, walking: bool) -> Scene {
+    let mut scene = scene(false, &[EAST]);
+    scene.defenders(PLAYER, FRONT, 40, walking);
+    let enemy = scene.enemy;
+    scene.defenders(enemy, EAST, hostile, false);
+    scene.advance(REVIEW_TICKS as usize + 5);
+    scene
+}
+
+#[test]
+fn a_party_does_not_set_out_into_a_cell_where_it_would_be_outnumbered_and_its_defenders_stay_posted()
+ {
+    let scene = &mut forty_beside(30, false);
+    assert_eq!(scene.party(PLAYER).len(), 0, "four against thirty");
+    assert_eq!(scene.target(PLAYER, FRONT), None);
+    // Its Defenders stay where they are posted, the Front Cell.
+    let world = scene.app.world_mut();
+    let at_home = world
+        .query::<(&SwarmMember, &Transform)>()
+        .iter(world)
+        .filter(|(member, transform)| {
+            member.0 == PLAYER && world_to_cell(transform.translation.truncate()) == FRONT
+        })
+        .count();
+    assert_eq!(at_home, 40);
+}
+
+#[test]
+fn a_party_sets_out_against_as_many_hostile_defenders_as_it_has_or_fewer_and_not_against_more() {
+    for (hostile, sent) in [(0, 4), (2, 4), (4, 4), (5, 0), (30, 0)] {
+        let scene = &mut forty_beside(hostile, false);
+        assert_eq!(
+            scene.party(PLAYER).len(),
+            sent,
+            "{hostile} hostile Defenders"
+        );
+    }
+}
+
+#[test]
+fn defenders_out_in_a_wave_or_a_party_do_not_make_a_stack() {
+    // Thirty hostile Defenders in the cell, all out in a party: nobody
+    // stands guard there.
+    let mut scene = scene(false, &[EAST]);
+    scene.defenders(PLAYER, FRONT, 40, false);
+    let enemy = scene.enemy;
+    let members = scene.defenders(enemy, EAST, 30, false);
+    for member in members {
+        scene.app.world_mut().entity_mut(member).insert(WaveMember {
+            stronghold: EAST,
+            returning_to: None,
+        });
+    }
+    scene.advance(REVIEW_TICKS as usize + 5);
+    assert_eq!(scene.party(PLAYER).len(), 4);
+}
+
+#[test]
+fn a_party_out_in_a_cell_that_fills_with_defenders_is_called_home() {
+    let mut scene = forty_beside(2, true);
+    let party = scene.party(PLAYER);
+    assert_eq!(party.len(), 4);
+    // The enemy fills its cell: thirty Defenders stand in it.
+    let enemy = scene.enemy;
+    scene.defenders(enemy, EAST, 30, false);
+    scene.advance(3 * REVIEW_TICKS as usize);
+    assert!(scene.party(PLAYER).is_empty(), "the party is called home");
+    assert_eq!(scene.target(PLAYER, FRONT), None);
+    // The members are marked no more and belong to the Front Cell as before,
+    // posted or called, which is what takes them home.
+    for member in party {
+        assert!(scene.app.world().get::<SkirmishMember>(member).is_none());
+    }
+}
+
+#[test]
+fn a_party_that_just_outnumbers_is_not_recalled_until_the_hostile_count_passes_a_quarter_more() {
+    // Four against five: set out would be refused, so seed the party against
+    // two and raise the count to five, then six.
+    let mut scene = forty_beside(2, false);
+    assert_eq!(scene.party(PLAYER).len(), 4);
+    let enemy = scene.enemy;
+    scene.defenders(enemy, EAST, 3, false);
+    scene.advance(2 * REVIEW_TICKS as usize);
+    assert_eq!(scene.party(PLAYER).len(), 4, "five against four stays");
+    scene.defenders(enemy, EAST, 1, false);
+    scene.advance(2 * REVIEW_TICKS as usize);
+    assert!(scene.party(PLAYER).is_empty(), "six against four goes home");
+}
+
+#[test]
+fn the_choice_to_send_a_party_is_the_same_on_every_run() {
+    let run = || {
+        let mut scene = forty_beside(3, false);
+        let party = scene.party(PLAYER);
+        (party, scene.target(PLAYER, FRONT))
+    };
+    assert_eq!(run(), run());
+}
+
 #[test]
 fn a_dead_member_is_replaced_at_the_next_review() {
     let mut scene = scene(false, &[EAST]);
@@ -270,8 +372,9 @@ fn the_party_goes_to_the_hostile_neighbour_with_the_fewest_defenders_and_stays_w
     scene.defenders(PLAYER, FRONT, 20, true);
     scene.advance(REVIEW_TICKS as usize + 5);
     assert_eq!(scene.target(PLAYER, FRONT), Some(EAST));
-    // More hostile Defenders move in: the party keeps its target.
-    scene.defenders(scene.enemy, EAST, 6, false);
+    // More hostile Defenders move in, to three against the party of two,
+    // short of a quarter more: the party keeps its target.
+    scene.defenders(scene.enemy, EAST, 2, false);
     scene.advance(3 * REVIEW_TICKS as usize);
     assert_eq!(scene.target(PLAYER, FRONT), Some(EAST));
     assert_eq!(scene.party(PLAYER).len(), 2);
@@ -316,7 +419,8 @@ fn the_party_fires_on_a_worker_a_hauler_and_a_structure_in_its_target() {
 fn the_defending_swarm_answers_the_party_as_a_threat() {
     let mut scene = scene(true, &[EAST]);
     let enemy = scene.enemy;
-    let defenders = scene.defenders(enemy, EAST, 3, false);
+    // Two hostile Defenders, as many as the party of two.
+    let defenders = scene.defenders(enemy, EAST, 2, false);
     scene.defenders(PLAYER, FRONT, 20, true);
     let mut answered = false;
     for _ in 0..2_000 {
@@ -453,11 +557,13 @@ fn every_swarm_skirmishes_by_the_same_rule() {
     let mut scene = scene(false, &[EAST]);
     let enemy = scene.enemy;
     scene.defenders(enemy, EAST, 20, false);
-    scene.defenders(PLAYER, FRONT, 4, false);
+    scene.defenders(PLAYER, FRONT, 2, false);
     scene.advance(REVIEW_TICKS as usize + 5);
+    // The opponent's party of two meets two Defenders and sets out; the
+    // player's party of one is outnumbered by twenty and does not.
     assert_eq!(scene.target(enemy, EAST), Some(FRONT));
     assert_eq!(scene.party(enemy).len(), 2);
-    assert_eq!(scene.party(PLAYER).len(), 1);
+    assert_eq!(scene.party(PLAYER).len(), 0);
 }
 
 #[test]

@@ -86,6 +86,20 @@ pub fn party_size(standing: usize, share: f32) -> usize {
     (ceil_product(standing as u32, share) as usize).min(standing.saturating_sub(1))
 }
 
+/// Whether a party of `size` may set out into an enemy cell where `hostile`
+/// Defenders stand: not while it is outnumbered there.
+pub(super) fn may_set_out(size: usize, hostile: usize) -> bool {
+    hostile <= size
+}
+
+/// Whether a party of `size` already out in an enemy cell where `hostile`
+/// Defenders stand is called home: once they outnumber it by more than a
+/// quarter of its size, so a count that wavers about the party's size does
+/// not send it out and home at every review.
+pub(super) fn must_recall(size: usize, hostile: usize) -> bool {
+    hostile > size + size.div_ceil(4)
+}
+
 /// A Defender belonging to a Front Cell, as the choice of its party sees it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PartyPick {
@@ -248,6 +262,29 @@ mod tests {
         assert_eq!(party_size(0, 0.1), 0);
         assert_eq!(party_size(2, 1.0), 1);
         assert_eq!(party_size(21, 0.1), 3);
+    }
+
+    #[test]
+    fn a_party_sets_out_unless_outnumbered_and_is_recalled_only_past_a_quarter_more() {
+        // Set out: at most as many hostile Defenders as the party has.
+        assert!(may_set_out(4, 0));
+        assert!(may_set_out(4, 4));
+        assert!(!may_set_out(4, 5));
+        assert!(!may_set_out(0, 1));
+        // Recalled: more than the size plus a quarter of it, rounded up.
+        assert!(!must_recall(4, 5));
+        assert!(must_recall(4, 6));
+        assert!(!must_recall(8, 10));
+        assert!(must_recall(8, 11));
+        assert!(must_recall(1, 3));
+        assert!(!must_recall(1, 2));
+        // The same inputs give the same answers, and the two do not
+        // alternate on a count that stays put: from 5 to 6 against a party
+        // of 4, the band between them keeps it where it is.
+        for hostile in 0..20 {
+            assert_eq!(may_set_out(4, hostile), may_set_out(4, hostile));
+            assert!(!(must_recall(4, hostile) && may_set_out(4, hostile)));
+        }
     }
 
     #[test]
