@@ -312,6 +312,37 @@ fn a_swarm_whose_income_cannot_keep_its_army_shrinks_to_what_the_income_keeps_an
     );
 }
 
+#[test]
+fn a_swarm_with_no_worker_pays_upkeep_only_from_stock_above_a_workers_cost() {
+    let worker_cost = Tuning::default().production.cycle_cost(NanobotType::Worker);
+    for workers in [1, 0] {
+        let mut scene = Scene::new(3.0);
+        // The swarm has a Worker for the first second, then loses it or not.
+        let worker = common::spawn_worker_at(&mut scene.app, Vec2::new(0.0, 600.0));
+        let stock = scene.stockpile(Vec2::new(0.0, 300.0), worker_cost + 20);
+        scene.defenders(60);
+        scene.seconds(2);
+        if workers == 0 {
+            scene.app.world_mut().despawn(worker);
+        }
+        scene.seconds(28);
+        if workers == 0 {
+            assert_eq!(
+                scene.amount(stock),
+                worker_cost,
+                "a Worker's cost is left to rebuild with"
+            );
+            assert_eq!(scene.account().paid, 20);
+            assert!(scene.account().debt > 0, "the rest is debt as usual");
+        } else {
+            assert!(
+                scene.amount(stock) < worker_cost,
+                "with a Worker it is all spent"
+            );
+        }
+    }
+}
+
 /// The gathering a swarm at its Defender Target does for upkeep.
 fn gathering_scene(per_minute: f32, source_amount: u32) -> Scene {
     let mut scene = Scene::new(per_minute);

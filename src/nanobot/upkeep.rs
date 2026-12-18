@@ -3,7 +3,7 @@
 //! as debt, and each time the debt reaches a Defender's Build Cost one
 //! Defender is disbanded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 
@@ -54,6 +54,9 @@ const HOLD_SECONDS: u32 = 30;
 pub struct DefenderUpkeep {
     tick: u64,
     swarms: BTreeMap<SwarmId, UpkeepAccount>,
+    /// The swarms that have had a living Worker: one that never had any, as in
+    /// a fixture that starts with Defenders only, has nothing to rebuild.
+    had_workers: BTreeSet<SwarmId>,
 }
 
 impl DefenderUpkeep {
@@ -105,6 +108,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         .copied()
         .collect::<Vec<_>>();
     let mut candidates = BTreeMap::<SwarmId, Vec<Candidate>>::new();
+    let mut with_workers = BTreeSet::<SwarmId>::new();
     let mut bots = world.query_filtered::<(
         Entity,
         &NanobotType,
@@ -119,6 +123,9 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
     for (entity, kind, member, health, in_wave, responding, in_party, identity, disbanded) in
         bots.iter(world)
     {
+        if *kind == NanobotType::Worker && health.is_none_or(|health| health.current > 0) {
+            with_workers.insert(member.0);
+        }
         if *kind == NanobotType::Defender
             && !disbanded
             && health.is_none_or(|health| health.current > 0)
@@ -131,6 +138,9 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         }
     }
     for swarm in swarm_ids {
+        if with_workers.contains(&swarm) {
+            upkeep.had_workers.insert(swarm);
+        }
         let defenders = candidates.remove(&swarm).unwrap_or_default();
         let account = upkeep.swarms.entry(swarm).or_default();
         if defenders.is_empty() {
@@ -143,7 +153,18 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         let due = account.carry.floor();
         account.carry -= due;
         account.debt = account.debt.saturating_add(due as u32);
-        let paid = take_minerals(world, swarm, account.debt);
+        // A swarm that has lost every Worker earns nothing: what it holds
+        // beyond a Worker's cost is all upkeep may take, so that it can still
+        // rebuild one (the rule of `detect_swarm_elimination`).
+        let keep = if upkeep.had_workers.contains(&swarm) && !with_workers.contains(&swarm) {
+            world
+                .resource::<Tuning>()
+                .production
+                .cycle_cost(NanobotType::Worker)
+        } else {
+            0
+        };
+        let paid = take_minerals(world, swarm, account.debt, keep);
         account.debt -= paid;
         account.paid += u64::from(paid);
         account.hold = if account.debt > 0 {
@@ -189,8 +210,9 @@ impl PopForDisbanding for Vec<Candidate> {
 }
 
 /// Takes up to `amount` minerals from the swarm's completed Stockpiles, the
-/// fullest first and the lowest identity among equals; returns what was taken.
-fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32) -> u32 {
+/// fullest first and the lowest identity among equals, and leaves `keep`
+/// minerals in them all; returns what was taken.
+fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32, keep: u32) -> u32 {
     if amount == 0 {
         return 0;
     }
@@ -214,6 +236,10 @@ fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32) -> u32 {
         .map(|(entity, stockpile, _)| (entity, stockpile.amount))
         .collect::<Vec<_>>();
     stockpiles.sort_unstable_by_key(|&(entity, held)| (std::cmp::Reverse(held), entity.index()));
+    let standing = stockpiles
+        .iter()
+        .fold(0u32, |total, &(_, held)| total.saturating_add(held));
+    let amount = amount.min(standing.saturating_sub(keep));
     let mut left = amount;
     for (entity, _) in stockpiles {
         if left == 0 {
