@@ -390,7 +390,11 @@ pub(crate) fn find_nearest_drop_off<'q>(
         )
     };
     let mut best: Option<(f32, DropOff<'q>, u32)> = None;
-    for drop_off in drop_offs.iter(kind, worker_swarm, area) {
+    // Each candidate may ask navigation for a route, so they are visited in the order of
+    // their identity, not of the query.
+    let mut candidates = drop_offs.iter(kind, worker_swarm, area).collect::<Vec<_>>();
+    candidates.sort_unstable_by_key(|drop_off| identity_key(drop_off.entity));
+    for drop_off in candidates {
         if Some(drop_off.entity) == excluding {
             continue;
         }
@@ -1129,19 +1133,23 @@ pub fn worker_gather_extract_system(
     mut counters: Option<ResMut<BattleCounters>>,
     held: HeldGroundRules,
     grid: Res<ClaimGrid>,
+    ids: Res<super::SimIds>,
 ) {
-    for (
-        entity,
-        mut progress,
-        transform,
-        assignment,
-        mut cargo,
-        mut reservation,
-        swarm,
-        mut work,
-        lease,
-    ) in &mut workers
-    {
+    for entity in ids.ordered(workers.iter().map(|row| row.0)) {
+        let Ok((
+            entity,
+            mut progress,
+            transform,
+            assignment,
+            mut cargo,
+            mut reservation,
+            swarm,
+            mut work,
+            lease,
+        )) = workers.get_mut(entity)
+        else {
+            continue;
+        };
         if reservation.is_added() {
             continue;
         }
@@ -1519,10 +1527,21 @@ pub fn worker_gather_delivery_system(
     mut sites: PlannedSites,
     mut expansion: Option<ResMut<super::expansion::ExpansionHistory>>,
     swarms: Query<&SwarmId, With<Swarm>>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, transform, mut load, returning, mut reservation, swarm_member, nanobot_type) in
-        &mut workers
-    {
+    for entity in ids.ordered(workers.iter().map(|row| row.0)) {
+        let Ok((
+            entity,
+            transform,
+            mut load,
+            returning,
+            mut reservation,
+            swarm_member,
+            nanobot_type,
+        )) = workers.get_mut(entity)
+        else {
+            continue;
+        };
         if *nanobot_type != NanobotType::Worker {
             continue;
         }

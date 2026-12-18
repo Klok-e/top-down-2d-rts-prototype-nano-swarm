@@ -333,7 +333,7 @@ pub fn move_velocity_system(
                 .and_then(|entry| entry.waiting_since)
                 .map_or(u64::MAX, f64::to_bits),
             approach.map_or(u64::MAX, |entry| entry.since.to_bits()),
-            entity.to_bits(),
+            ids.key(*entity),
         )
     });
     let mut traffic = TrafficSnapshot::default();

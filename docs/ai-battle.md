@@ -34,7 +34,7 @@ For fast gameplay diagnostics, run AI Battle without graphics or frame pacing. F
 cargo run --release -- --simulation-only --scenario ai-battle --layout standard --seed 11 --max-ticks 7200
 ```
 
-For verification, apply the [test duration and interactive control guidance](agents/testing.md#commands). Use rendered self-play to verify outcomes in the player runtime. Runs with the same seed can follow different trajectories across modes.
+For verification, apply the [test duration and interactive control guidance](agents/testing.md#commands). Use rendered self-play to verify outcomes in the player runtime. Runs with the same seed, tuning and orders play the same match in every mode: simulation-only or rendered, at any frame pace, with or without screenshots ([ADR 0086](adr/0086-a-match-is-a-function-of-its-orders.md)).
 
 ## Sweep layouts and seeds
 
@@ -120,4 +120,4 @@ Strategic Controller fields are recorded for each swarm.
 
 The `battle.stats` summary uses schema version 27. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
-Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.
+Compare the initial configuration and edit history as well as the seed when comparing runs. The seed, the tuning and the orders (an AI Battle has none beyond its controllers') decide the match: two runs of one build agree at every tick, which `state.checksum` shows. A different build is a different function, so compare revisions by their statistics, not tick by tick. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

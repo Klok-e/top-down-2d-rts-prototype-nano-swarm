@@ -160,6 +160,12 @@ fn long_a_standard_match_agrees_in_every_simulation_only_mode() {
         &[
             Mode::reference(),
             Mode::new(
+                "the reference again",
+                Pacing::Ticks(1),
+                Churn::None,
+                Render::Off,
+            ),
+            Mode::new(
                 "simulation only, 4 ticks a frame, cosmetic entities",
                 Pacing::Ticks(4),
                 Churn::Entities(101),

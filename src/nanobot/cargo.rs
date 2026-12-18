@@ -206,10 +206,12 @@ pub fn reconcile_logistics_tuning(
             Option<&Cargo>,
             Option<&super::NanobotType>,
             Has<super::SpareGathering>,
+            Option<&super::SimId>,
         )>()
         .iter(world)
-        .map(|(entity, reservation, cargo, kind, spare)| {
+        .map(|(entity, reservation, cargo, kind, spare, identity)| {
             (
+                super::sim_key(entity, identity),
                 entity,
                 *reservation,
                 cargo.map_or(0, |cargo| cargo.amount),
@@ -218,10 +220,10 @@ pub fn reconcile_logistics_tuning(
             )
         })
         .collect();
-    reservations.sort_by_key(|(entity, _, carried, _, spare)| {
-        (*carried == 0, *carried == 0 && *spare, entity.to_bits())
+    reservations.sort_by_key(|(key, _, _, carried, _, spare)| {
+        (*carried == 0, *carried == 0 && *spare, *key)
     });
-    for (entity, mut reservation, carried, kind, spare) in reservations {
+    for (_, entity, mut reservation, carried, kind, spare) in reservations {
         let worker = kind == Some(super::NanobotType::Worker);
         let carry_capacity = if worker {
             new.logistics.worker_carry_capacity

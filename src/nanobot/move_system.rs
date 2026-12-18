@@ -488,7 +488,19 @@ pub fn velocity_system(
         })
         .collect();
     let mut demanded_regions = Vec::new();
-    for (entity, approach) in &approaches {
+    // A body steps away from the first region demanded of its swarm that it stands
+    // at, so the regions are listed in the order of the identity of who demands them.
+    let mut approaching: Vec<_> = approaches
+        .iter()
+        .map(|(entity, approach)| {
+            let key = indices
+                .get(&entity)
+                .map_or(u64::MAX, |&index| bodies[index].0.key);
+            (key, entity, approach)
+        })
+        .collect();
+    approaching.sort_unstable_by_key(|&(key, entity, _)| (key, entity.to_bits()));
+    for (_, entity, approach) in approaching {
         let Ok(body) = transit_bodies.get(entity) else {
             continue;
         };

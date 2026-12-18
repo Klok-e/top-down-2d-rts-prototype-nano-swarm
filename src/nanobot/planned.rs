@@ -214,6 +214,7 @@ pub fn sink_stockpile_demand_system(
     deposits: Query<(&ResourceDeposit, &Transform)>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     held: super::HeldGroundRules,
+    ids: Res<super::SimIds>,
 ) {
     let mut access_layout = access.snapshot();
     let swarm_by_id: HashMap<SwarmId, Entity> = swarms.iter().map(|(e, id)| (*id, e)).collect();
@@ -269,7 +270,7 @@ pub fn sink_stockpile_demand_system(
     for transform in &filaments {
         obstacles.push(super::placement::placement_obstacle(transform, true));
     }
-    demand_sites.sort_by_key(|site| (site.cell.x, site.cell.y, site.facility));
+    demand_sites.sort_by_key(|site| (site.cell.x, site.cell.y, ids.key(site.facility)));
 
     let mut paying = HashSet::new();
     let mut newly_planned: Vec<Vec2> = Vec::new();

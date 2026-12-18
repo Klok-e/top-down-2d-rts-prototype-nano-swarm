@@ -53,6 +53,19 @@ impl SimIds {
     }
 }
 
+impl SimIds {
+    /// `entities` in the order of their identity: the order to visit them in when each
+    /// visit changes what the next one sees.
+    pub fn ordered(&self, entities: impl IntoIterator<Item = Entity>) -> Vec<Entity> {
+        let mut keyed = entities
+            .into_iter()
+            .map(|entity| (self.key(entity), entity))
+            .collect::<Vec<_>>();
+        keyed.sort_unstable();
+        keyed.into_iter().map(|(_, entity)| entity).collect()
+    }
+}
+
 fn assign_sim_id(mut world: DeferredWorld, context: HookContext) {
     let mut ids = world.resource_mut::<SimIds>();
     let identity = ids.next;

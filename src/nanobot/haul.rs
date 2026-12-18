@@ -79,8 +79,12 @@ pub fn hauler_arrive_source_system(
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: Query<(&Stockpile, &Transform)>,
     conditions: Query<&SupportCondition>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, transform, assignment, reservation) in &haulers {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, transform, assignment, reservation)) = haulers.get(entity) else {
+            continue;
+        };
         if !endpoint_is_operational(assignment.source, &conditions) {
             release_hauler_trip(&mut commands, entity);
             continue;
@@ -144,10 +148,14 @@ pub fn hauler_load_system(
     conditions: Query<&SupportCondition>,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, mut cargo, transform, assignment, mut reservation, swarm, mut work, lease) in
-        &mut haulers
-    {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, mut cargo, transform, assignment, mut reservation, swarm, mut work, lease)) =
+            haulers.get_mut(entity)
+        else {
+            continue;
+        };
         let target_amount = reservation
             .as_ref()
             .map(|reservation| reservation.amount)
@@ -635,8 +643,14 @@ pub fn hauler_carry_assign_system(
     >,
     destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, transform, cargo, assignment, swarm_member, returning) in &haulers {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, transform, cargo, assignment, swarm_member, returning)) =
+            haulers.get(entity)
+        else {
+            continue;
+        };
         if !reservation_covers_destination(
             reservations
                 .get(entity)
@@ -702,6 +716,7 @@ pub fn hauler_delivery_system(
     >,
     mut destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
+    ids: Res<super::SimIds>,
 ) {
     let mut destination_claims = std::collections::HashMap::<Entity, u32>::new();
     for (_, reservation) in &reservations {
@@ -711,9 +726,20 @@ pub fn hauler_delivery_system(
         *total = total.saturating_add(reservation.destination_remaining);
     }
 
-    for (entity, transform, mut load, assignment, reservation, swarm_member, returning, work) in
-        &mut haulers
-    {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((
+            entity,
+            transform,
+            mut load,
+            assignment,
+            reservation,
+            swarm_member,
+            returning,
+            work,
+        )) = haulers.get_mut(entity)
+        else {
+            continue;
+        };
         if !reservation_covers_destination(reservation, assignment.sink, load.amount) {
             continue;
         }

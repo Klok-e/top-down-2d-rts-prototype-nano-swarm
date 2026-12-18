@@ -318,6 +318,7 @@ pub fn clear_finished_structures_system(
     engagements: Option<Res<super::DefenderEngagements>>,
     mut counters: Option<ResMut<BattleCounters>>,
     mut ledger: Option<ResMut<ResourceLedger>>,
+    ids: Res<super::SimIds>,
 ) {
     let physical = world.p0().snapshot();
     let mut plans = world.p1();
@@ -335,7 +336,17 @@ pub fn clear_finished_structures_system(
     let layout = access.p0().snapshot();
     let layout_key = layout.validation_key(&grid);
     let mut bodies = None;
-    for (entity, plan, transform, mut clearing, owner) in &mut plans {
+    // The checks below ask for routes, and finishing plans spends from the ledger, in
+    // the order of the plans' identity, whatever order the query has.
+    let mut order = plans
+        .iter()
+        .map(|(entity, ..)| (ids.key(entity), entity))
+        .collect::<Vec<_>>();
+    order.sort_unstable();
+    for (_, entity) in order {
+        let Ok((entity, plan, transform, mut clearing, owner)) = plans.get_mut(entity) else {
+            continue;
+        };
         let swarm = owner
             .and_then(|owner| swarms.get(owner.0).ok())
             .copied()

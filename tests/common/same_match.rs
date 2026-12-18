@@ -440,20 +440,39 @@ pub fn first_divergence(left: &[SimChecksum], right: &[SimChecksum]) -> Option<D
 }
 
 /// The navigation requests that differ between two modes at `tick`: the first few.
-pub fn explain_navigation(spec: &MatchSpec, left: &Mode, right: &Mode, tick: u64) -> String {
+pub fn explain_navigation(
+    spec: &MatchSpec,
+    left: &Mode,
+    right: &Mode,
+    tick: u64,
+    every: u64,
+) -> String {
     let requests = |mode: &Mode| {
         let mut run = Run::new(mode.clone(), spec);
-        run.advance_to(tick);
+        let marks = run.trace(tick, every);
+        let last = marks.last().unwrap();
+        let category = last
+            .categories
+            .iter()
+            .find(|c| c.name == "navigation")
+            .unwrap();
+        eprintln!(
+            "explain: tick {} navigation {:016x} ({} records)",
+            last.tick, category.value, category.records
+        );
         let navigation =
             run.app()
                 .world()
                 .resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>();
-        (navigation.request_fingerprint(), navigation.work())
+        (
+            navigation.request_fingerprint(),
+            (navigation.work(), navigation.revision()),
+        )
     };
     let ((left, left_work), (right, right_work)) = (requests(left), requests(right));
     let mut lines = vec![format!("{} requests against {}", left.len(), right.len())];
-    lines.push(format!("work {left_work:?}"));
-    lines.push(format!("work {right_work:?}"));
+    lines.push(format!("work and revision {left_work:?}"));
+    lines.push(format!("work and revision {right_work:?}"));
     for (a, b) in left.iter().zip(&right) {
         if a != b {
             lines.push(format!(
@@ -470,10 +489,16 @@ pub fn explain_navigation(spec: &MatchSpec, left: &Mode, right: &Mode, tick: u64
 }
 
 /// Which Nanobots, and which of their fields, differ between two modes at `tick`: the first few.
-pub fn explain_nanobots(spec: &MatchSpec, left: &Mode, right: &Mode, tick: u64) -> String {
+pub fn explain_nanobots(
+    spec: &MatchSpec,
+    left: &Mode,
+    right: &Mode,
+    tick: u64,
+    every: u64,
+) -> String {
     let mut runs = [left, right].map(|mode| {
         let mut run = Run::new(mode.clone(), spec);
-        run.advance_to(tick);
+        run.trace(tick, every);
         run
     });
     let [left, right] = &mut runs;
@@ -560,22 +585,27 @@ pub fn compare_modes(
         .iter()
         .map(|mode| {
             let trace = Run::new(mode.clone(), spec).trace(until, every);
-            let divergence = first_divergence(&baseline, &trace).map(|mut divergence| {
-                match divergence.category {
-                    "nanobots" => {
-                        divergence.detail = explain_nanobots(spec, reference, mode, divergence.tick)
-                    }
-                    "navigation" => {
-                        divergence.detail =
-                            explain_navigation(spec, reference, mode, divergence.tick)
-                    }
-                    _ => {}
-                }
-                divergence
-            });
+            let divergence = first_divergence(&baseline, &trace)
+                .map(|divergence| explained(spec, reference, mode, every, divergence));
             (mode.name.clone(), divergence)
         })
         .collect()
+}
+
+/// `divergence` with, when it is in the Nanobots or the navigation, what differs.
+fn explained(
+    spec: &MatchSpec,
+    reference: &Mode,
+    mode: &Mode,
+    every: u64,
+    mut divergence: Divergence,
+) -> Divergence {
+    divergence.detail = match divergence.category {
+        "nanobots" => explain_nanobots(spec, reference, mode, divergence.tick, every),
+        "navigation" => explain_navigation(spec, reference, mode, divergence.tick, every),
+        _ => String::new(),
+    };
+    divergence
 }
 
 /// The traces of `modes`, each played from the same match.
@@ -775,7 +805,12 @@ pub fn long_run_ticks() -> u64 {
 /// and its result against the first mode, and returns the divergences.
 pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
     let until = long_run_ticks();
-    let played = traces(&push_match(), modes, until, every);
+    let every = std::env::var("SAME_MATCH_MARK_EVERY")
+        .ok()
+        .and_then(|every| every.parse().ok())
+        .unwrap_or(every);
+    let spec = push_match();
+    let played = traces(&spec, modes, until, every);
     let (reference, baseline, reference_cost) = &played[0];
     println!(
         "{:<58} {:>10}  {:>8}  result",
@@ -789,7 +824,8 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
     );
     let mut failures = Vec::new();
     for (mode, trace, cost) in &played[1..] {
-        let divergence = first_divergence(baseline, trace);
+        let divergence = first_divergence(baseline, trace)
+            .map(|divergence| explained(&spec, &reference.clone(), mode, every, divergence));
         let result = divergence
             .as_ref()
             .map_or("agrees at every mark".to_string(), |d| d.to_string());

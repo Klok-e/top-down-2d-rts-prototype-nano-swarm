@@ -363,6 +363,7 @@ pub fn haul_quota_system(
     swarm_ids: Query<&SwarmId, With<Swarm>>,
     facilities: Query<
         (
+            Entity,
             &ProductionFacility,
             &OwnerSwarm,
             &Transform,
@@ -382,6 +383,7 @@ pub fn haul_quota_system(
         ),
         Without<PlannedStructure>,
     >,
+    ids: Res<crate::nanobot::SimIds>,
 ) {
     quotas.tick += 1;
     let tick = quotas.tick;
@@ -395,36 +397,54 @@ pub fn haul_quota_system(
     let operational = |condition: Option<&SupportCondition>| {
         condition.is_none_or(SupportCondition::is_operational)
     };
-    let terminals = facilities
+    let mut terminals = facilities
         .iter()
         .filter(|(.., condition)| operational(*condition))
-        .filter_map(|(facility, owner, transform, _)| {
+        .filter_map(|(entity, facility, owner, transform, _)| {
             let kind = facility.production_type()?;
             Some((
-                swarm_ids.get(owner.0).copied().ok()?,
-                *transform,
-                spending_capacity([kind], &tuning),
+                ids.key(entity),
+                (
+                    swarm_ids.get(owner.0).copied().ok()?,
+                    *transform,
+                    spending_capacity([kind], &tuning),
+                ),
             ))
         })
         .collect::<Vec<_>>();
-    let pickups = stockpiles
+    // Routes are asked for, and shares summed, in the order of the identity of the
+    // facilities and Stockpiles, whatever order the queries have.
+    terminals.sort_unstable_by_key(|&(key, _)| key);
+    let terminals = terminals
+        .into_iter()
+        .map(|(_, terminal)| terminal)
+        .collect::<Vec<_>>();
+    let mut pickups = stockpiles
         .iter()
         .filter(|(_, stockpile, .., condition)| {
             stockpile.kind == ResourceKind::Minerals && operational(*condition)
         })
         .filter_map(|(entity, stockpile, owner, transform, role, _)| {
-            Some(Pickup {
-                swarm: swarm_ids.get(owner.0).copied().ok()?,
-                transform: *transform,
-                // Minerals kept for upkeep are not stock a Hauler can bring.
-                stock: stockpile.amount.saturating_sub(
-                    upkeep
-                        .as_ref()
-                        .map_or(0, |upkeep| upkeep.reserved_at(entity)),
-                ),
-                role: role.copied().unwrap_or(StockpileRole::Source),
-            })
+            Some((
+                ids.key(entity),
+                Pickup {
+                    swarm: swarm_ids.get(owner.0).copied().ok()?,
+                    transform: *transform,
+                    // Minerals kept for upkeep are not stock a Hauler can bring.
+                    stock: stockpile.amount.saturating_sub(
+                        upkeep
+                            .as_ref()
+                            .map_or(0, |upkeep| upkeep.reserved_at(entity)),
+                    ),
+                    role: role.copied().unwrap_or(StockpileRole::Source),
+                },
+            ))
         })
+        .collect::<Vec<_>>();
+    pickups.sort_unstable_by_key(|&(key, _)| key);
+    let pickups = pickups
+        .into_iter()
+        .map(|(_, pickup)| pickup)
         .collect::<Vec<_>>();
     let mut haulers = BTreeMap::<SwarmId, u32>::new();
     for (kind, member) in &bots {
