@@ -65,12 +65,27 @@ fn setup_scene(world: &mut World) {
         world.despawn(entity);
     }
     clear_claims(world);
-    let (player, _) = swarm(world, true);
-    let (opponent, _) = swarm(world, false);
+    let (player, player_id) = swarm(world, true);
+    let (opponent, opponent_id) = swarm(world, false);
     world.entity_mut(opponent).remove::<StrategicController>();
     world.entity_mut(player).remove::<StrategicController>();
     hold_ground(world, player, nav(WEST), &[nav(STRONGHOLD)]);
     hold_ground(world, opponent, nav(ENEMY), &[]);
+    // A swarm left without a Worker cannot rebuild and is eliminated (ADR
+    // 0081), which ends the match and the player's input: each swarm keeps
+    // a Worker beside its ground.
+    for (swarm, cell, side) in [(player_id, WEST, -1.0), (opponent_id, ENEMY, 1.0)] {
+        let at = cell_center(cell) + Vec2::new(side * 200.0, -200.0);
+        world.spawn((
+            Nanobot {},
+            NanobotType::Worker,
+            Commitment::Idle,
+            VelocityComponent::default(),
+            Health::default(),
+            SwarmMember::new(swarm),
+            Transform::from_translation(at.extend(GAMEPLAY_SPRITE_Z)),
+        ));
+    }
     world
         .resource_mut::<Tuning>()
         .presentation
