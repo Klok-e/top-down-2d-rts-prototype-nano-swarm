@@ -230,11 +230,16 @@ impl ResponseWorkIndex {
         affected
     }
 
+    /// The page of Threats for one group: from the most dangerous tier that
+    /// has any `reachable` Threat, in order of region distance, within the
+    /// bounds. Threats nobody in the group may answer neither hide the lower
+    /// tiers nor use up the bounds.
     fn bounded(
         &self,
         side: Side,
         source_region: AllocationRegion,
         bounds: CandidateBounds,
+        reachable: impl Fn(&ThreatSnapshot) -> bool,
     ) -> Vec<ThreatSnapshot> {
         if bounds.max_regions == 0 || bounds.max_candidates == 0 {
             return Vec::new();
@@ -242,21 +247,35 @@ impl ResponseWorkIndex {
         let Some(tiers) = self.by_swarm.get(&side) else {
             return Vec::new();
         };
-        let Some((_, regions)) = tiers.first_key_value() else {
-            return Vec::new();
-        };
-        let mut ordered_regions = regions.keys().copied().collect::<Vec<_>>();
-        ordered_regions
-            .sort_by_key(|region| (region_distance(source_region, *region), region.y, region.x));
-        let mut candidates = Vec::new();
-        for region in ordered_regions.into_iter().take(bounds.max_regions) {
-            let remaining = bounds.max_candidates.saturating_sub(candidates.len());
-            candidates.extend(regions[&region].values().copied().take(remaining));
-            if candidates.len() >= bounds.max_candidates {
-                break;
+        for regions in tiers.values() {
+            let mut ordered_regions = regions
+                .iter()
+                .filter(|(_, threats)| threats.values().any(&reachable))
+                .map(|(region, _)| *region)
+                .collect::<Vec<_>>();
+            if ordered_regions.is_empty() {
+                continue;
             }
+            ordered_regions.sort_by_key(|region| {
+                (region_distance(source_region, *region), region.y, region.x)
+            });
+            let mut candidates = Vec::new();
+            for region in ordered_regions.into_iter().take(bounds.max_regions) {
+                let remaining = bounds.max_candidates.saturating_sub(candidates.len());
+                candidates.extend(
+                    regions[&region]
+                        .values()
+                        .filter(|threat| reachable(threat))
+                        .copied()
+                        .take(remaining),
+                );
+                if candidates.len() >= bounds.max_candidates {
+                    break;
+                }
+            }
+            return candidates;
         }
-        candidates
+        Vec::new()
     }
 }
 
@@ -380,7 +399,11 @@ impl ResponseGroup {
         pending: &mut BinaryHeap<Reverse<ResponsePair>>,
     ) {
         let source = &states[self.defenders[0]];
-        let page = work.bounded(source.side, source.region, bounds);
+        let page = work.bounded(source.side, source.region, bounds, |threat| {
+            self.defenders
+                .iter()
+                .any(|&index| states[index].may_answer(threat.cell))
+        });
         let mut candidates = EntityHashMap::with_capacity(page.len());
         for target in page {
             candidates.insert(target.entity, target);
@@ -709,7 +732,7 @@ mod tests {
             }
         }
         index
-            .bounded(SwarmId::PLAYER.into(), defender_region, bounds)
+            .bounded(SwarmId::PLAYER.into(), defender_region, bounds, |_| true)
             .into_iter()
             .min_by_key(|target| pair_rank(0, defender_position, defender_region, *target))
     }

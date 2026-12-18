@@ -446,6 +446,65 @@ mod reach {
         assert!(!answers(&app, beyond));
     }
 
+    fn hostile_worker_at(app: &mut App, cell: IVec2, owner: SwarmId) -> Entity {
+        let worker = common::spawn_worker_at(app, common::cell_world_center(cell));
+        app.world_mut()
+            .entity_mut(worker)
+            .insert(SwarmMember::new(owner));
+        worker
+    }
+
+    #[test]
+    fn a_lesser_threat_in_reach_is_answered_beside_a_greater_one_nobody_can_reach() {
+        let row = (0..12).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        // A hostile Defender, the most dangerous Threat, stands nine cells from
+        // the post; a hostile Worker stands beside it.
+        let unreachable =
+            common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(11, 2)));
+        app.world_mut()
+            .entity_mut(unreachable)
+            .insert(SwarmMember::new(opponent));
+        let worker = hostile_worker_at(&mut app, THREAT, opponent);
+        let defender = posted_to(&mut app, THREAT);
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(worker),
+            "the Worker beside the post is answered"
+        );
+    }
+
+    #[test]
+    fn more_threats_than_the_candidate_bound_out_of_reach_do_not_hide_one_in_reach() {
+        let row = (0..16).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        // The Defender stands in the first allocation region and is posted in
+        // the second. 130 Workers stand beside it, twelve cells from its post.
+        for _ in 0..130 {
+            hostile_worker_at(&mut app, IVec2::new(1, 2), opponent);
+        }
+        let in_reach = hostile_worker_at(&mut app, IVec2::new(14, 2), opponent);
+        let defender =
+            common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(1, 2)));
+        app.world_mut().entity_mut(defender).insert(GarrisonPost {
+            cell: IVec2::new(13, 2),
+        });
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(in_reach)
+        );
+    }
+
     #[test]
     fn a_threat_nobody_in_reach_can_answer_still_counts_toward_defender_demand() {
         let (mut app, _) = row_with_a_hostile_defender();
