@@ -1434,6 +1434,8 @@ fn collect_agent_state(
                 "garrison": roles.garrison,
                 "stronghold": roles.stronghold,
                 "wave": roles.wave,
+                "returning": roles.returning,
+                "party": roles.party,
             },
             "attack_counts": {
                 "ordered": counts.ordered,

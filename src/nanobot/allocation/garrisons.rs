@@ -40,7 +40,7 @@ pub struct GarrisonPost {
 #[derive(bevy::ecs::query::QueryData)]
 pub struct DefenderPosture {
     stronghold: Has<super::StrongholdMember>,
-    out: Has<super::WaveMember>,
+    out: Option<&'static super::WaveMember>,
     party: Has<super::SkirmishMember>,
     routing: Has<crate::nanobot::DefenderRout>,
     transform: &'static Transform,
@@ -50,7 +50,8 @@ impl DefenderPostureItem<'_, '_> {
     pub fn standing(&self) -> DefenderStanding {
         DefenderStanding {
             stronghold: self.stronghold,
-            out: self.out,
+            out: self.out.is_some(),
+            returning: self.out.is_some_and(|out| out.returning_to.is_some()),
             party: self.party,
             routing: self.routing,
             position: self.transform.translation.truncate(),
@@ -65,6 +66,8 @@ pub struct DefenderStanding {
     pub stronghold: bool,
     /// Out in a Wave, returning ones included.
     pub out: bool,
+    /// Out in a Wave and on its way back, its Attack having ended.
+    pub returning: bool,
     /// Out in a Skirmish Party.
     pub party: bool,
     /// In a Rout.
@@ -89,20 +92,29 @@ pub struct DefenderRoles {
     pub garrison: u32,
     /// Called by a Stronghold, not out in its Wave.
     pub stronghold: u32,
-    /// Out in a Wave, returning ones included.
+    /// Out in the Wave of an Attack that is under way.
     pub wave: u32,
+    /// Members of a Wave whose Attack has ended, on their way back.
+    pub returning: u32,
     /// Out in a Skirmish Party. A party member is counted in its other role
     /// too, so this is no part of their sum.
     pub party: u32,
 }
 
 impl DefenderRoles {
+    /// The living Defenders: every role but the overlapping party.
+    pub fn living(&self) -> u32 {
+        self.garrison + self.stronghold + self.wave + self.returning
+    }
+
     /// Count a living Defender.
     pub fn count(&mut self, defender: DefenderStanding) {
         if defender.party {
             self.party += 1;
         }
-        if defender.out {
+        if defender.returning {
+            self.returning += 1;
+        } else if defender.out {
             self.wave += 1;
         } else if defender.stronghold {
             self.stronghold += 1;

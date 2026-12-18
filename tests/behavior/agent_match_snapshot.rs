@@ -719,7 +719,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
             "automatic_claims": 0,
             "strongholds": [],
             "attacks": [],
-            "defenders": { "garrison": 0, "stronghold": 0, "wave": 0 },
+            "defenders": { "garrison": 0, "stronghold": 0, "wave": 0, "returning": 0, "party": 0 },
             "attack_counts": { "ordered": 0, "cancelled": 0, "won": 0, "lost": 0 },
         })
     );
@@ -742,7 +742,7 @@ fn state_get_reports_each_swarms_ground_claims_and_objective() {
     );
     assert_eq!(
         state["swarms"][0]["ground"]["defenders"],
-        json!({ "garrison": 3, "stronghold": 0, "wave": 0 }),
+        json!({ "garrison": 3, "stronghold": 0, "wave": 0, "returning": 0, "party": 0 }),
         "three Defenders spread over two Garrisons of four"
     );
 
@@ -848,7 +848,7 @@ fn state_get_reports_each_swarms_strongholds_attacks_and_wave_members() {
     );
     assert_eq!(
         ground["defenders"],
-        json!({ "garrison": 0, "stronghold": 0, "wave": 5 })
+        json!({ "garrison": 0, "stronghold": 0, "wave": 5, "returning": 0, "party": 0 })
     );
     assert_eq!(
         ground["attack_counts"],

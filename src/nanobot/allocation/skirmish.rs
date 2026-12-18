@@ -17,9 +17,9 @@ use super::garrisons::ceil_product;
 use crate::{
     ai::get_world_from_zone,
     battle_statistics::{BattleCounters, BattleEvent},
-    claim::{ClaimAction, ClaimGrid},
+    claim::{ClaimClass, ClaimGrid},
     nanobot::{AutomaticClaims, HeldGround, SwarmId, SwarmMember},
-    reachability::{SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{SwarmReachabilityMap, apply_reachable_claim_as},
 };
 
 /// A Defender out in its swarm's Skirmish Party at the Front Cell `front`,
@@ -171,11 +171,15 @@ pub(super) fn skirmish_system(
     }
     for (swarm, target) in claims {
         let made = match reachability.as_deref() {
-            Some(reachability) => {
-                apply_reachable_claim(&mut grid, reachability, swarm, target, ClaimAction::Claim)
-                    .is_ok()
-            }
-            None => grid.claim(target, swarm),
+            Some(reachability) => apply_reachable_claim_as(
+                &mut grid,
+                reachability,
+                swarm,
+                target,
+                ClaimClass::Automatic,
+            )
+            .is_ok(),
+            None => grid.claim_as(target, swarm, ClaimClass::Automatic),
         };
         if made && let Some(automatic) = automatic.as_deref_mut() {
             automatic.record_made(swarm, 1);

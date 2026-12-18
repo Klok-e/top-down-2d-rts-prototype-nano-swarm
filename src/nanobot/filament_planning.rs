@@ -863,7 +863,7 @@ pub fn filament_planning_system(
             commands.queue(move |world: &mut World| {
                 let mut grid = world.resource_mut::<ClaimGrid>();
                 for cell in automatic_claims {
-                    grid.claim(cell, swarm);
+                    grid.claim_as(cell, swarm, crate::claim::ClaimClass::Automatic);
                 }
             });
         }

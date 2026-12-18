@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    claim::{ClaimAction, ClaimGrid},
+    claim::{ClaimAction, ClaimClass, ClaimGrid},
     nanobot::{
         AutomaticClaims, Cargo, Commitment, GatherAssignment, HeldGroundPlugin,
         MaintenanceAssignment, MaintenancePlugin, PlannedKind, PlannedStructure,
@@ -239,7 +239,10 @@ fn an_automatic_claim_is_served_in_claim_order_and_can_be_released() {
     common::claim_cells(&mut app, SwarmId::PLAYER, [later]);
     let grid = app.world().resource::<ClaimGrid>();
     let order = |cell| grid.claim_order(SwarmId::PLAYER, cell).unwrap();
-    assert!(order(earlier) < order(auto) && order(auto) < order(later));
+    assert!(
+        order(earlier) < order(later) && order(later) < order(auto),
+        "the controller's claims are served before the swarm's own, oldest first"
+    );
 
     // It is an ordinary claim: releasing it removes it and it stays released.
     app.world_mut()
@@ -409,4 +412,72 @@ fn a_release_through_a_controllers_path_refuses_the_cell() {
         vec![cell(-1, 0)],
         "the released cell is the lowest row, and is left alone"
     );
+}
+
+#[test]
+fn a_claim_an_attack_made_is_grown_into_first_and_the_controllers_before_the_automatic_claims() {
+    // Six held cells in a row, ten Automatic Claims beside them, then a claim
+    // by the controller and one by an Attack that won, both made later.
+    let held = (0..6).map(|x| cell(x, 0)).collect::<Vec<_>>();
+    let (mut app, _) = swarm_on(&held, 0, 16);
+    app.init_resource::<PlanLog>().add_observer(log_plan);
+    let automatic = (0..6)
+        .map(|x| cell(x, 1))
+        .chain((0..4).map(|x| cell(x, -1)))
+        .collect::<Vec<_>>();
+    let (by_hand, by_attack) = (cell(4, -1), cell(5, -1));
+    {
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        for &cell in &automatic {
+            grid.claim_as(cell, SwarmId::PLAYER, ClaimClass::Automatic);
+        }
+        grid.claim(by_hand, SwarmId::PLAYER);
+        grid.claim_as(by_attack, SwarmId::PLAYER, ClaimClass::Attack);
+    }
+    review(&mut app);
+    let planned = app.world().resource::<PlanLog>().0.clone();
+    let at = |wanted: IVec2| {
+        planned
+            .iter()
+            .position(|&cell| cell == wanted)
+            .unwrap_or_else(|| panic!("{wanted} is planned: {planned:?}"))
+    };
+    assert!(at(by_attack) < at(by_hand), "{planned:?}");
+    assert!(
+        automatic.iter().all(|&cell| at(by_hand) < at(cell)),
+        "{planned:?}"
+    );
+    assert!(
+        at(automatic[0]) < at(automatic[9]),
+        "oldest first within the class: {planned:?}"
+    );
+}
+
+#[test]
+fn a_claim_keeps_its_class_and_the_controller_claiming_an_automatic_claim_makes_it_its_own() {
+    let mut grid = ClaimGrid::new(8, 8);
+    let (first, second) = (cell(0, 0), cell(1, 0));
+    grid.claim_as(first, SwarmId::PLAYER, ClaimClass::Automatic);
+    grid.claim_as(second, SwarmId::PLAYER, ClaimClass::Automatic);
+    assert_eq!(
+        grid.claim_class(SwarmId::PLAYER, first),
+        Some(ClaimClass::Automatic)
+    );
+    grid.claim(first, SwarmId::PLAYER);
+    assert_eq!(
+        grid.claim_class(SwarmId::PLAYER, first),
+        Some(ClaimClass::Controller)
+    );
+    // Claiming again by the swarm itself changes nothing, and neither does an
+    // Attack's claim on the controller's.
+    grid.claim_as(first, SwarmId::PLAYER, ClaimClass::Automatic);
+    grid.claim_as(first, SwarmId::PLAYER, ClaimClass::Attack);
+    assert_eq!(
+        grid.claim_class(SwarmId::PLAYER, first),
+        Some(ClaimClass::Controller)
+    );
+    // An Attack's claim on an Automatic Claim makes it the Attack's, in its place.
+    grid.claim_as(second, SwarmId::PLAYER, ClaimClass::Attack);
+    let order = |cell| grid.claim_order(SwarmId::PLAYER, cell).unwrap();
+    assert!(order(second) < order(first));
 }

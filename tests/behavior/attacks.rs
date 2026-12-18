@@ -3,10 +3,10 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    claim::ClaimGrid,
+    claim::{ClaimClass, ClaimGrid},
     nanobot::{
-        AttackRefusal, Attacks, CombatPlugin, GarrisonPost, HeldGround, StrongholdMember,
-        Strongholds, SwarmId, SwarmMember, WaveMember, world_to_cell,
+        AttackRefusal, Attacks, CombatPlugin, DefenderPosture, DefenderRoles, GarrisonPost,
+        HeldGround, StrongholdMember, Strongholds, SwarmId, SwarmMember, WaveMember, world_to_cell,
     },
     tuning::Tuning,
 };
@@ -883,4 +883,143 @@ fn losing_the_strongholds_cell_cancels_its_attack() {
             "the Wave goes back to live ground"
         );
     }
+}
+
+/// The player's Defenders counted by role, as the state and the panel count them.
+fn roles(scene: &mut Scene) -> DefenderRoles {
+    let world = scene.app.world_mut();
+    let mut roles = DefenderRoles::default();
+    for (member, posture) in world.query::<(&SwarmMember, DefenderPosture)>().iter(world) {
+        if member.0 == PLAYER {
+            roles.count(posture.standing());
+        }
+    }
+    roles
+}
+
+/// A Wave of `members` walkers holding TARGET after the opponent's ground
+/// there is gone and the swarm has claimed it.
+fn wave_holding_a_cleared_target(members: usize) -> (Scene, Vec<Entity>) {
+    let mut scene = scene_with(50, false, &[TARGET]);
+    let called = scene.walkers_called_at(STRONGHOLD, members);
+    scene.advance(20);
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(600);
+    let opponent = scene.opponent.take().unwrap();
+    for filament in opponent.filaments.into_values().flatten() {
+        scene.app.world_mut().despawn(filament);
+    }
+    scene.advance(3);
+    (scene, called)
+}
+
+fn claim_class(scene: &Scene) -> Option<ClaimClass> {
+    scene
+        .app
+        .world()
+        .resource::<ClaimGrid>()
+        .claim_class(PLAYER, TARGET)
+}
+
+#[test]
+fn a_second_order_from_a_stronghold_whose_wave_holds_a_cleared_target_sends_the_defenders_standing_there_to_join_it()
+ {
+    let (mut scene, _) = wave_holding_a_cleared_target(4);
+    assert!(scene.attack().is_some());
+    assert_eq!(scene.wave().len(), 4);
+    scene.called_at(STRONGHOLD, 3);
+    scene.advance(2);
+    assert_eq!(
+        scene.order(TARGET),
+        Ok(()),
+        "nobody holds the target, and the order still reinforces"
+    );
+    scene.advance(3);
+    assert_eq!(scene.wave().len(), 7);
+    assert_eq!(scene.attack().unwrap().set_out, 7);
+
+    // Another target, and a Stronghold with no Attack at a cell nobody holds,
+    // are refused as ever.
+    assert_eq!(scene.order(DEEP), Err(AttackRefusal::AttackUnderWay));
+    assert_eq!(scene.set_stronghold(ROW[2], 5), Ok(()));
+    assert_eq!(
+        scene.order_from(ROW[2], TARGET),
+        Err(AttackRefusal::TargetNotHostile)
+    );
+}
+
+#[test]
+fn an_attack_that_is_lost_or_cancelled_releases_the_claim_it_made_and_a_claim_the_controller_made_stays()
+ {
+    for (cancel, by_hand) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (mut scene, members) = wave_holding_a_cleared_target(3);
+        assert_eq!(
+            claim_class(&scene),
+            Some(ClaimClass::Attack),
+            "the Attack made the claim"
+        );
+        if by_hand {
+            scene
+                .app
+                .world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(TARGET, PLAYER);
+            assert_eq!(claim_class(&scene), Some(ClaimClass::Controller));
+        }
+        if cancel {
+            scene
+                .app
+                .world_mut()
+                .resource_mut::<Attacks>()
+                .cancel(PLAYER, TARGET)
+                .unwrap();
+        } else {
+            for member in members {
+                scene.app.world_mut().despawn(member);
+            }
+        }
+        scene.advance(3);
+        assert!(scene.attack().is_none());
+        let counts = scene.app.world().resource::<Attacks>().counts(PLAYER);
+        assert_eq!(
+            (counts.cancelled, counts.lost),
+            (u32::from(cancel), u32::from(!cancel))
+        );
+        assert_eq!(
+            claim_class(&scene).is_some(),
+            by_hand,
+            "cancel {cancel}, claimed by hand {by_hand}"
+        );
+        assert!(
+            !scene
+                .app
+                .world()
+                .resource::<ClaimGrid>()
+                .is_refused(TARGET, PLAYER),
+            "the controller released nothing"
+        );
+    }
+}
+
+#[test]
+fn after_a_won_attack_the_members_are_returning_until_they_stand_in_the_stronghold_and_none_is_out_without_an_attack()
+ {
+    let (mut scene, members) = wave_holding_a_cleared_target(4);
+    let out = roles(&mut scene);
+    assert_eq!((out.wave, out.returning), (4, 0));
+    assert_eq!(out.living(), 4);
+
+    scene.player.extend(&mut scene.app, STRONGHOLD, TARGET);
+    scene.advance(3);
+    assert!(scene.attack().is_none(), "the Attack is won");
+    let back = roles(&mut scene);
+    assert_eq!(
+        (back.wave, back.returning, back.living()),
+        (0, 4, 4),
+        "no Defender is out in a Wave without an Attack"
+    );
+    scene.advance(900);
+    let home = roles(&mut scene);
+    assert_eq!((home.wave, home.returning, home.stronghold), (0, 0, 4));
+    drop(members);
 }

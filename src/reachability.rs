@@ -12,7 +12,7 @@ use bevy::{
 
 use crate::{
     ZONE_BLOCK_SIZE,
-    claim::{ClaimAction, ClaimGrid},
+    claim::{ClaimAction, ClaimClass, ClaimGrid},
     nanobot::{HeldGround, SwarmId, world_to_cell},
     navigation::{Navigation, Obstacle},
 };
@@ -220,6 +220,25 @@ pub fn apply_reachable_claim(
     apply_claim(grid, reachability, None, owner, cell, action)
 }
 
+/// [`apply_reachable_claim`] for a claim the swarm makes by `class`.
+pub fn apply_reachable_claim_as(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    owner: SwarmId,
+    cell: IVec2,
+    class: ClaimClass,
+) -> Result<bool, ClaimWriteError> {
+    write_claim(
+        grid,
+        reachability,
+        None,
+        owner,
+        cell,
+        ClaimAction::Claim,
+        class,
+    )
+}
+
 /// [`apply_reachable_claim`] under the rule of play: a claim on a cell another
 /// swarm holds in `ground` is refused. The paint, agent control and the
 /// Strategic Controller write claims through it.
@@ -230,6 +249,26 @@ pub fn apply_claim(
     owner: SwarmId,
     cell: IVec2,
     action: ClaimAction,
+) -> Result<bool, ClaimWriteError> {
+    write_claim(
+        grid,
+        reachability,
+        ground,
+        owner,
+        cell,
+        action,
+        ClaimClass::Controller,
+    )
+}
+
+fn write_claim(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    ground: Option<&HeldGround>,
+    owner: SwarmId,
+    cell: IVec2,
+    action: ClaimAction,
+    class: ClaimClass,
 ) -> Result<bool, ClaimWriteError> {
     let before = grid
         .cell(cell)
@@ -244,7 +283,7 @@ pub fn apply_claim(
         return Err(ClaimWriteError::HeldByAnother);
     }
     match action {
-        ClaimAction::Claim => grid.claim(cell, owner),
+        ClaimAction::Claim => grid.claim_as(cell, owner, class),
         ClaimAction::Release => grid.release(cell, owner),
     };
     Ok(before != *grid.cell(cell).expect("validated claim cell"))

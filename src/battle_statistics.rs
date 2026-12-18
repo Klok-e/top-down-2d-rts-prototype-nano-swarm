@@ -280,6 +280,9 @@ pub struct SwarmSample {
     pub border_posted_defenders: u64,
     #[serde(default)]
     pub wave_defenders: u64,
+    /// Members of a Wave whose Attack has ended, on their way back.
+    #[serde(default)]
+    pub returning_defenders: u64,
     /// Living Defenders out in a Skirmish Party at sample time, who are also
     /// counted in their other role.
     #[serde(default)]
@@ -456,7 +459,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 25,
+                schema_version: 26,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -621,6 +624,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "front_posted_defenders": s.front_posted_defenders,
                 "border_posted_defenders": s.border_posted_defenders,
                 "wave_defenders": s.wave_defenders,
+                "returning_defenders": s.returning_defenders,
                 "party_defenders": s.party_defenders,
                 "party_deaths": c.party_deaths,
                 "party_cells_taken": c.party_cells_taken,
@@ -752,7 +756,9 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if let Some(post) = post.filter(|_| !standing.out && !standing.stronghold) {
                     posts.push((owner.0, post.cell));
                 }
-                if standing.out {
+                if standing.returning {
+                    s.returning_defenders += 1;
+                } else if standing.out {
                     s.wave_defenders += 1;
                 } else if standing.stronghold {
                     s.stronghold_defenders += 1;

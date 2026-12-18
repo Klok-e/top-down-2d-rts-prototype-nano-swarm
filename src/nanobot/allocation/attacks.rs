@@ -18,12 +18,12 @@ use bevy::{math::FloatOrd, prelude::*};
 use super::strongholds::{Strongholds, is_standing_in};
 use crate::{
     ai::get_world_from_zone,
-    claim::{ClaimAction, ClaimGrid},
+    claim::{ClaimClass, ClaimGrid},
     nanobot::{
         DefenderRout, Health, HeldGround, Nanobot, NanobotType, StrongholdMember, SwarmId,
         SwarmMember, world_to_cell,
     },
-    reachability::{SwarmReachabilityMap, apply_reachable_claim},
+    reachability::{SwarmReachabilityMap, apply_reachable_claim_as},
 };
 
 /// A Defender out in a Wave: the Stronghold whose Attack it set out in and,
@@ -183,7 +183,7 @@ impl Attacks {
     /// another swarm holds: the write path of the player's menu, agent control
     /// and the scripted plans. The called Defenders standing in the Stronghold
     /// set out at the next fixed tick; from a Stronghold whose Attack is under
-    /// way, the ones standing there then join it.
+    /// way, the ones standing there then join it, whoever holds the target.
     pub fn order(
         &mut self,
         strongholds: &Strongholds,
@@ -195,13 +195,14 @@ impl Attacks {
         let Some(stronghold) = strongholds.get(swarm, from) else {
             return Err(AttackRefusal::NotAStronghold);
         };
-        if !ground.holder(target).is_some_and(|holder| holder != swarm) {
-            return Err(AttackRefusal::TargetNotHostile);
-        }
-        if let Some(attack) = self.by_stronghold.get(&key(swarm, from))
-            && attack.target != target
-        {
-            return Err(AttackRefusal::AttackUnderWay);
+        match self.by_stronghold.get(&key(swarm, from)) {
+            // Reinforcing works whoever holds the target at that moment.
+            Some(attack) if attack.target == target => {}
+            Some(_) => return Err(AttackRefusal::AttackUnderWay),
+            None if !ground.holder(target).is_some_and(|holder| holder != swarm) => {
+                return Err(AttackRefusal::TargetNotHostile);
+            }
+            None => {}
         }
         if stronghold.standing == 0 {
             return Err(AttackRefusal::NobodyStanding);
@@ -382,6 +383,8 @@ pub(super) fn attack_system(
     // stays in it until the swarm holds it: a target its wire cannot reach is
     // held by the Wave until the Attack is cancelled.
     let mut ended = HashSet::<Key>::new();
+    // Attacks that ended without the swarm holding their target.
+    let mut unwon = Vec::<(SwarmId, IVec2)>::new();
     for (&attack_key, attack) in &attacks.by_stronghold {
         let swarm = attack_key.0;
         let cancelled = attacks
@@ -391,28 +394,31 @@ pub(super) fn attack_system(
         if cancelled {
             attacks.counts.entry(swarm).or_default().cancelled += 1;
             ended.insert(attack_key);
+            unwon.push((swarm, attack.target));
         } else if ground.is_held_by(attack.target, swarm) {
             attacks.counts.entry(swarm).or_default().won += 1;
             ended.insert(attack_key);
         } else if attack.alive == 0 {
             attacks.counts.entry(swarm).or_default().lost += 1;
             ended.insert(attack_key);
+            unwon.push((swarm, attack.target));
         } else if ground.holder(attack.target).is_none()
-            && !grid
-                .cell(attack.target)
-                .is_some_and(|claims| claims.is_claimed_by(swarm))
+            && !matches!(
+                grid.claim_class(swarm, attack.target),
+                Some(ClaimClass::Attack | ClaimClass::Controller)
+            )
         {
             let _ = match reachability.as_deref() {
-                Some(reachability) => apply_reachable_claim(
+                Some(reachability) => apply_reachable_claim_as(
                     &mut grid,
                     reachability,
                     swarm,
                     attack.target,
-                    ClaimAction::Claim,
+                    ClaimClass::Attack,
                 )
                 .map(|_| ()),
                 None => {
-                    grid.claim(attack.target, swarm);
+                    grid.claim_as(attack.target, swarm, ClaimClass::Attack);
                     Ok(())
                 }
             };
@@ -422,6 +428,18 @@ pub(super) fn attack_system(
         .by_stronghold
         .retain(|attack_key, _| !ended.contains(attack_key));
     attacks.cancelling.clear();
+    // The claim an Attack made ends with it, unless another Attack of the swarm
+    // is still at the target or the controller has claimed the cell itself.
+    for (swarm, target) in unwon {
+        if !ground.is_held_by(target, swarm)
+            && !attacks
+                .by_stronghold
+                .iter()
+                .any(|(key, attack)| key.0 == swarm && attack.target == target)
+        {
+            grid.release_claim_of_class(target, swarm, ClaimClass::Attack);
+        }
+    }
 
     for (&swarm, members) in &out {
         let mut live = None;

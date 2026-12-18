@@ -19,6 +19,18 @@ pub enum ClaimAction {
     Release,
 }
 
+/// Who made a claim, which decides when its wire is grown: claims are served
+/// in this order, oldest first within each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ClaimClass {
+    /// Made by an Attack that won its target.
+    Attack,
+    /// Made by the swarm's controller: the paint, agent control or a plan.
+    Controller,
+    /// Made by the swarm itself.
+    Automatic,
+}
+
 /// The swarms that claim one cell, in ascending swarm-ID order. Claims are
 /// independent: a swarm's claim never changes another swarm's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -79,7 +91,7 @@ pub struct ClaimGrid {
     height: i32,
     revision: u64,
     /// The revision that made each current claim, which orders claims.
-    claims: HashMap<(SwarmId, IVec2), u64>,
+    claims: HashMap<(SwarmId, IVec2), (ClaimClass, u64)>,
     /// Cells whose claim a swarm's controller released: refused to that
     /// swarm's Automatic Claims until the controller claims them again or
     /// another swarm comes to hold them.
@@ -134,10 +146,18 @@ impl ClaimGrid {
         self.revision
     }
 
-    /// The order of a current claim. Claiming again leaves its place;
-    /// releasing and claiming again puts it at the end.
+    /// The order in which a current claim is served: its class first, then
+    /// its age. Claiming again leaves its place within the class; releasing and
+    /// claiming again puts it at the end.
     pub fn claim_order(&self, swarm: SwarmId, cell: IVec2) -> Option<u64> {
-        self.claims.get(&(swarm, cell)).copied()
+        self.claims
+            .get(&(swarm, cell))
+            .map(|&(class, order)| ((class as u64) << 60) | order)
+    }
+
+    /// Who made the current claim of `swarm` on `cell`.
+    pub fn claim_class(&self, swarm: SwarmId, cell: IVec2) -> Option<ClaimClass> {
+        self.claims.get(&(swarm, cell)).map(|&(class, _)| class)
     }
 
     /// True when `point` falls inside the grid bounds.
@@ -166,9 +186,18 @@ impl ClaimGrid {
             .is_some_and(|cell| cell.is_claimed_by(swarm))
     }
 
-    /// Claim `point` for `swarm` without changing any other swarm's claim.
-    /// Returns whether `point` is in bounds; claiming a claimed cell is a no-op.
+    /// Claim `point` for `swarm`'s controller without changing any other
+    /// swarm's claim. Returns whether `point` is in bounds; a claim the swarm
+    /// already has keeps its place and becomes the controller's.
     pub fn claim(&mut self, point: IVec2, swarm: SwarmId) -> bool {
+        self.claim_as(point, swarm, ClaimClass::Controller)
+    }
+
+    /// [`ClaimGrid::claim`] by `class`. A claim the swarm already has keeps its
+    /// place: the controller's claim makes it the controller's, an Attack's
+    /// makes an Automatic Claim the Attack's, and an Automatic Claim changes
+    /// nothing.
+    pub fn claim_as(&mut self, point: IVec2, swarm: SwarmId, class: ClaimClass) -> bool {
         if !self.in_bounds(point) {
             return false;
         }
@@ -179,9 +208,37 @@ impl ClaimGrid {
                 self.insert_active(point);
             }
             self.mark_dirty(point);
-            self.claims.insert((swarm, point), self.revision);
+            self.claims.insert((swarm, point), (class, self.revision));
+        } else if let Some((current, _)) = self.claims.get_mut(&(swarm, point)) {
+            match class {
+                ClaimClass::Controller => *current = class,
+                ClaimClass::Attack if *current == ClaimClass::Automatic => *current = class,
+                _ => {}
+            }
         }
-        self.refused.remove(&(swarm, point));
+        if class != ClaimClass::Automatic {
+            self.refused.remove(&(swarm, point));
+        }
+        true
+    }
+
+    /// End `swarm`'s claim of `class` on `point`, if it has that claim, without
+    /// refusing the cell to its Automatic Claims: the controller released
+    /// nothing.
+    pub fn release_claim_of_class(
+        &mut self,
+        point: IVec2,
+        swarm: SwarmId,
+        class: ClaimClass,
+    ) -> bool {
+        if self.claim_class(swarm, point) != Some(class) {
+            return false;
+        }
+        let refused = self.refused.contains(&(swarm, point));
+        self.release(point, swarm);
+        if !refused {
+            self.refused.remove(&(swarm, point));
+        }
         true
     }
 

@@ -455,9 +455,7 @@ fn strategic_claim_system(
             strongholds
                 .iter()
                 .map(|(owner, cell, stronghold)| {
-                    let living = defender_roles
-                        .get(&owner)
-                        .map_or(0, |roles| roles.garrison + roles.stronghold + roles.wave);
+                    let living = defender_roles.get(&owner).map_or(0, |roles| roles.living());
                     StrongholdState {
                         owner,
                         cell,

@@ -126,12 +126,15 @@ fn format_spectator_details(state: &SwarmHudState) -> String {
 /// its share, the Defenders standing in it and those it has called, and each
 /// Attack with its living members and those that set out.
 fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
-    let living = state.roles.garrison + state.roles.stronghold + state.roles.wave;
+    let living = state.roles.living();
     let mut text = format!("Defenders {living} / {}", state.defender_target);
     if keys {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
     text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
+    if state.roles.returning > 0 {
+        text.push_str(&format!("\n  Returning: {}", state.roles.returning));
+    }
     if state.roles.party > 0 {
         text.push_str(&format!("\n  Skirmishing: {}", state.roles.party));
     }
