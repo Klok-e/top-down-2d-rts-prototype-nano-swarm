@@ -51,7 +51,39 @@ pub(crate) struct UngrownClaims {
     /// has claimed, once the claims before them are held.
     pub waiting: Vec<IVec2>,
     /// No way for wire leads to them through those cells.
-    pub blocked: Vec<IVec2>,
+    pub blocked: Vec<BlockedClaim>,
+}
+
+/// A pending claim that wire cannot reach from live ground through the cells
+/// the swarm holds or has claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockedClaim {
+    pub cell: IVec2,
+    pub reason: BlockedReason,
+}
+
+/// What is known of a way to a blocked claim, from the swarm's latest search
+/// for one: it searches when it has nothing growing and a Worker idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedReason {
+    /// The swarm has not opened a way yet.
+    NoWay,
+    /// Every way leads through a cell whose claim the controller released.
+    WayReleased,
+    /// No way leads there: terrain, structures or another swarm's ground
+    /// close the claim off.
+    WalledIn,
+}
+
+impl BlockedReason {
+    /// The name agent control reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoWay => "no_way",
+            Self::WayReleased => "way_released",
+            Self::WalledIn => "walled_in",
+        }
+    }
 }
 
 impl PendingClaims {
@@ -63,7 +95,7 @@ impl PendingClaims {
     }
 
     /// `swarm`'s blocked claims, by row then column.
-    pub fn blocked(&self, swarm: SwarmId) -> &[IVec2] {
+    pub fn blocked(&self, swarm: SwarmId) -> &[BlockedClaim] {
         self.by_swarm
             .get(&swarm)
             .map_or(&[], |claims| claims.blocked.as_slice())

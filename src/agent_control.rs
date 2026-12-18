@@ -1488,7 +1488,12 @@ fn collect_agent_state(
                 claims
                     .blocked(id)
                     .iter()
-                    .map(|cell| serde_json::json!({ "cell": [cell.x, cell.y] }))
+                    .map(|claim| {
+                        serde_json::json!({
+                            "cell": [claim.cell.x, claim.cell.y],
+                            "reason": claim.reason.name(),
+                        })
+                    })
                     .collect()
             }),
             "strongholds": strongholds.map_or_else(Vec::new, |strongholds| {

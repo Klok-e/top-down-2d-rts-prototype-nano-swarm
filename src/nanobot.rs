@@ -49,7 +49,9 @@ pub use automatic_claims::{AutomaticClaims, choose_claims};
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
-pub use claims::{GrowingCells, PendingClaims, claimed_cells, pending_cells};
+pub use claims::{
+    BlockedClaim, BlockedReason, GrowingCells, PendingClaims, claimed_cells, pending_cells,
+};
 pub use combat::*;
 pub use combat_presentation::*;
 pub use components::*;

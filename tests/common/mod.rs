@@ -1074,6 +1074,22 @@ pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFix
     fixture
 }
 
+/// Replace every planned Filament with a completed one of `owner`'s.
+pub fn build_planned_filaments(app: &mut App, owner: Entity) {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
+    let world = app.world_mut();
+    let plans = world
+        .query::<(Entity, &PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(_, plan, _)| plan.kind == PlannedKind::Filament)
+        .map(|(entity, _, transform)| (entity, transform.translation.truncate()))
+        .collect::<Vec<_>>();
+    for (plan, position) in plans {
+        app.world_mut().despawn(plan);
+        spawn_filament(app, owner, position);
+    }
+}
+
 /// Make every cell `swarm` does not claim refused to its Automatic Claims, as
 /// if its controller had released it, so that the swarm claims nothing by
 /// itself. A test that needs a still swarm for another reason sets this up

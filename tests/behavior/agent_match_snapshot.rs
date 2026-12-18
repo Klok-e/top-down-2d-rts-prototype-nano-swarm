@@ -882,5 +882,8 @@ fn state_get_reports_which_pending_claims_wait_and_which_wire_cannot_reach() {
     let ground = &state["swarms"][0]["ground"];
     assert_eq!(ground["growing_cells"], json!([[1, 0]]));
     assert_eq!(ground["waiting_claims"], json!([[2, 0]]));
-    assert_eq!(ground["blocked_claims"], json!([{ "cell": [-1, -1] }]));
+    assert_eq!(
+        ground["blocked_claims"],
+        json!([{ "cell": [-1, -1], "reason": "no_way" }])
+    );
 }

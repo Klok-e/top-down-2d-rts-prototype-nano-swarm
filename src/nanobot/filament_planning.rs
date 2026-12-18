@@ -6,7 +6,9 @@
 //! the swarm's own Filaments free to reuse; a path's new Filaments are planned
 //! all at once. Each review, per swarm:
 //!
-//! - every candidate no other swarm holds is a growing cell;
+//! - every candidate no other swarm holds is a growing cell; the controller's
+//!   other pending claims wait for wire or are blocked from it, and the swarm's
+//!   Automatic Claims open a way to the blocked ones first (see `ways`);
 //! - **Rejoin:** every group of its built Filaments that is not joined to its
 //!   live wire, and stands in a cell of live ground or beside one, gets the
 //!   cheapest path of Filaments to live wire, with new Filaments only in
@@ -22,6 +24,8 @@
 //! A swarm plans no Filament in a cell another swarm holds. Swarms are planned
 //! in id order and each plan of the review is occupied ground for every plan
 //! made after it.
+
+mod ways;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
@@ -44,6 +48,8 @@ use crate::{
     tuning::Tuning,
 };
 
+use ways::{BlockedReasons, WayGround, claim_cells, joined_cells, open_ways, spread};
+
 use super::{
     AutomaticClaims, Cargo, Commitment, Filament, GatherAssignment, HeldGround,
     LogisticsReservation, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
@@ -51,12 +57,15 @@ use super::{
     SwarmMember,
     allocation::{BusyNanobot, is_spare_gatherer, is_unassigned},
     choose_claims,
-    claims::{GrowingCells, PendingClaims, UngrownClaims},
+    claims::{BlockedClaim, BlockedReason, GrowingCells, PendingClaims, UngrownClaims},
     filament::{EDGE_NEIGHBOURS, footprint_cells, nav_cell_center},
     gather::world_to_cell,
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
+/// How long a search that found no way to a blocked claim stands while no
+/// claim changes.
+const WAY_SEARCH_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
@@ -131,6 +140,29 @@ impl FilamentPlanningInputs<'_, '_> {
 #[derive(Default)]
 pub struct FilamentPlanning {
     last_review: Option<Duration>,
+    /// Each swarm's latest search for a way to its blocked claims, when it left
+    /// some without one.
+    closed_ways: HashMap<SwarmId, ClosedWays>,
+}
+
+/// A search that found no way to some blocked claims.
+struct ClosedWays {
+    searched_at: Duration,
+    /// The claims it was made with: the grid's revision and the blocked ones.
+    revision: u64,
+    blocked: Vec<IVec2>,
+    /// Why each claim was left without a way.
+    reasons: BlockedReasons,
+}
+
+impl ClosedWays {
+    /// Whether searching again would find nothing new: no claim changed since,
+    /// and it is not yet time to look whether ground or structures did.
+    fn still_holds(&self, now: Duration, revision: u64, blocked: &[IVec2]) -> bool {
+        self.revision == revision
+            && self.blocked == blocked
+            && now.saturating_sub(self.searched_at) < WAY_SEARCH_PERIOD
+    }
 }
 
 /// A swarm's built or planned Filament.
@@ -349,11 +381,8 @@ fn grow_target(explored: &Explored, cell: IVec2, aim: Vec2) -> Option<IVec2> {
         })
 }
 
-/// The navigation cell in which `swarm`'s Grow path into `cell` ends while it
-/// is free and reachable: one of the cell's navigation cells at least one
-/// navigation cell inside its edge, picked by a fixed hash of the cell and
-/// the swarm, so each cell's wire ends somewhere of its own.
-pub fn growth_point(cell: IVec2, swarm: SwarmId) -> IVec2 {
+/// The navigation cells that stand in Claim Grid `cell`, by row then column.
+fn nav_cells_in(cell: IVec2) -> impl Iterator<Item = IVec2> {
     let low = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
         .floor()
         .as_ivec2()
@@ -361,10 +390,17 @@ pub fn growth_point(cell: IVec2, swarm: SwarmId) -> IVec2 {
     let high = ((cell + IVec2::ONE).as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
         .ceil()
         .as_ivec2();
-    let inside = (low.y..=high.y)
-        .flat_map(|y| (low.x..=high.x).map(move |x| IVec2::new(x, y)))
-        .filter(|nav| stands_in(*nav) == cell)
-        .collect::<Vec<_>>();
+    (low.y..=high.y)
+        .flat_map(move |y| (low.x..=high.x).map(move |x| IVec2::new(x, y)))
+        .filter(move |nav| stands_in(*nav) == cell)
+}
+
+/// The navigation cell in which `swarm`'s Grow path into `cell` ends while it
+/// is free and reachable: one of the cell's navigation cells at least one
+/// navigation cell inside its edge, picked by a fixed hash of the cell and
+/// the swarm, so each cell's wire ends somewhere of its own.
+pub fn growth_point(cell: IVec2, swarm: SwarmId) -> IVec2 {
+    let inside = nav_cells_in(cell).collect::<Vec<_>>();
     let inner = inside
         .iter()
         .copied()
@@ -554,42 +590,6 @@ fn reachable_claims(
     found
 }
 
-/// Every navigation cell wire could come to from `reached` through the cells
-/// `rule` allows, those of `reached` included.
-fn spread(map: &CellMap, rule: &PathRule, mut reached: HashSet<IVec2>) -> HashSet<IVec2> {
-    let mut queue = reached.iter().copied().collect::<Vec<_>>();
-    while let Some(cell) = queue.pop() {
-        for step in EDGE_NEIGHBOURS {
-            let next = cell + step;
-            if !reached.contains(&next) && map.step_cost(rule, next).is_some() {
-                reached.insert(next);
-                queue.push(next);
-            }
-        }
-    }
-    reached
-}
-
-/// Whether a chain of cells `own` allows, each sharing an edge with the next,
-/// leads from a cell of `live` to a cell of `claims`.
-fn touches_through(live: &[IVec2], claims: &[IVec2], own: &dyn Fn(IVec2) -> bool) -> bool {
-    let mut seen = live.iter().copied().collect::<HashSet<_>>();
-    let mut queue = live.to_vec();
-    while let Some(cell) = queue.pop() {
-        for step in EDGE_NEIGHBOURS {
-            let next = cell + step;
-            if !seen.contains(&next) && own(next) {
-                if claims.contains(&next) {
-                    return true;
-                }
-                seen.insert(next);
-                queue.push(next);
-            }
-        }
-    }
-    false
-}
-
 pub fn filament_planning_system(
     mut commands: Commands,
     inputs: FilamentPlanningInputs,
@@ -755,29 +755,32 @@ pub fn filament_planning_system(
                     && !candidates.contains(cell)
             })
             .collect::<Vec<_>>();
-        let reached_claims = if touches_through(&live_cells, &ungrown, &reusable) {
-            let explored =
-                explored.get_or_insert_with(|| explore(&map, &held_rule, &live_start, |_| false));
-            let reached = explored.cost.keys().chain(&live_start).copied().collect();
-            let own_rule = PathRule {
-                new: &reusable,
-                reuse: &reusable,
-            };
-            spread(&map, &own_rule, reached)
-                .into_iter()
-                .map(stands_in)
-                .collect()
-        } else {
-            HashSet::new()
+        let own_rule = PathRule {
+            new: &reusable,
+            reuse: &reusable,
         };
+        let mut wire_reach = |map: &CellMap| {
+            let explored =
+                explored.get_or_insert_with(|| explore(map, &held_rule, &live_start, |_| false));
+            let reached = explored.cost.keys().chain(&live_start).copied().collect();
+            spread(map, &own_rule, reached)
+        };
+        let joined = if ungrown.is_empty() {
+            HashSet::new()
+        } else {
+            joined_cells(&live_cells, &reusable)
+        };
+        let mut reached = ungrown
+            .iter()
+            .any(|cell| joined.contains(cell))
+            .then(|| wire_reach(&map));
+        let reached_claims = reached.as_ref().map(claim_cells).unwrap_or_default();
         let (waiting, blocked) = ungrown
             .into_iter()
-            .partition(|cell| reached_claims.contains(cell));
-        PendingClaims::publish(
-            &mut pending_claims,
-            swarm,
-            UngrownClaims { waiting, blocked },
-        );
+            .partition::<Vec<_>, _>(|cell| reached_claims.contains(cell));
+        if blocked.is_empty() {
+            planning.closed_ways.remove(&swarm);
+        }
         // With no Growing Cell, an Automatic Claim for each idle Worker. A
         // claim that a free navigation cell reaches is a candidate, which
         // the tree already explored shows.
@@ -793,22 +796,56 @@ pub fn filament_planning_system(
                     .as_deref()
                     .is_none_or(|map| map.contains(swarm, cell, &grid))
             };
-            let chosen = if idle > 0 {
-                choose_claims(
-                    idle,
-                    &live_cells,
-                    |cell| claimed(cell) || !grid.in_bounds(cell) || !reaches(cell),
-                    |cell| {
-                        grid.in_bounds(cell)
-                            && ground.holder(cell).is_none()
-                            && !claimed(cell)
-                            && !grid.is_refused(cell, swarm)
-                            && reaches(cell)
-                    },
-                )
-            } else {
-                Vec::new()
+            let clear = |cell: IVec2| {
+                grid.in_bounds(cell)
+                    && ground.holder(cell).is_none()
+                    && !claimed(cell)
+                    && reaches(cell)
             };
+            let claimable = |cell: IVec2| !grid.is_refused(cell, swarm) && clear(cell);
+            // First the cells that open a way to the controller's blocked
+            // claims, nearest claim first, then the cells the swarm chooses
+            // for itself. Each claim counts for the next.
+            let search_is_due = idle > 0
+                && !blocked.is_empty()
+                && planning
+                    .closed_ways
+                    .get(&swarm)
+                    .is_none_or(|closed| !closed.still_holds(now, grid.revision(), &blocked));
+            if search_is_due {
+                let reasons = open_ways(
+                    &map,
+                    reached.take().unwrap_or_else(|| wire_reach(&map)),
+                    &blocked,
+                    WayGround {
+                        own: &reusable,
+                        free: &claimable,
+                        free_or_released: &clear,
+                    },
+                    &automatic_claims,
+                    idle as usize,
+                );
+                match reasons {
+                    Some(reasons) => planning.closed_ways.insert(
+                        swarm,
+                        ClosedWays {
+                            searched_at: now,
+                            revision: grid.revision(),
+                            blocked: blocked.clone(),
+                            reasons,
+                        },
+                    ),
+                    None => planning.closed_ways.remove(&swarm),
+                };
+            }
+            let for_itself = choose_claims(
+                idle - automatic_claims.borrow().len() as u32,
+                &live_cells,
+                |cell| claimed(cell) || !grid.in_bounds(cell) || !reaches(cell),
+                claimable,
+            );
+            automatic_claims.borrow_mut().extend(for_itself);
+            let chosen = automatic_claims.borrow().clone();
             if !chosen.is_empty() {
                 let wanted = chosen
                     .iter()
@@ -821,9 +858,25 @@ pub fn filament_planning_system(
                     candidates.extend(reachable_claims(&map, &explored, &live_start, &wanted));
                     candidates.sort_unstable_by_key(|cell| (cell.y, cell.x));
                 }
-                *automatic_claims.borrow_mut() = chosen;
             }
         }
+        let reasons = planning.closed_ways.get(&swarm);
+        PendingClaims::publish(
+            &mut pending_claims,
+            swarm,
+            UngrownClaims {
+                waiting,
+                blocked: blocked
+                    .into_iter()
+                    .map(|cell| BlockedClaim {
+                        cell,
+                        reason: reasons
+                            .and_then(|closed| closed.reasons.get(&cell).copied())
+                            .unwrap_or(BlockedReason::NoWay),
+                    })
+                    .collect(),
+            },
+        );
         // Every candidate no other swarm holds grows at once.
         let growing = candidates
             .iter()
