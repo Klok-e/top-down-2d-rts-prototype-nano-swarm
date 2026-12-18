@@ -134,6 +134,12 @@ impl PickupBuffer {
 /// load.
 pub(super) const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
 
+/// Whether a pickup `delivery` away from a terminal is near enough to it, next
+/// to its nearest stocked pickup `nearest` away, for Haulers to draw from.
+pub(super) fn within_nearest_pickup_slack(delivery: f32, nearest: f32) -> bool {
+    delivery <= nearest + NEAREST_TERMINAL_SOURCE_SLACK
+}
+
 /// Terminals skip a refilling Sink sliver rather than spend a round trip on it.
 pub(super) fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
     inbound > 0 && unclaimed < hauler_capacity

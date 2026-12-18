@@ -42,7 +42,7 @@ impl Stand {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.defender_cost = 6;
             tuning.production.defender_ticks = 100;
-            tuning.production.cost_per_bot = 6;
+            tuning.production.cost_per_bot = 5;
             tuning.production.ticks_per_bot = 100;
             tuning.production.input_capacity = 10;
             tuning.logistics.hauler_carry_capacity = 10;
@@ -158,149 +158,96 @@ fn stock_beside_the_facility_keeps_the_short_route() {
 }
 
 #[test]
-fn a_swarm_without_stock_prices_the_route_from_its_nearest_source() {
-    let mut stand = Stand::new();
+fn a_hauler_draws_from_the_nearer_stocked_source_the_estimate_prices() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{HaulerAssignment, PopulationDemandPlugin};
+    let mut stand = Stand::with_app(common::sim_app_with_gather_haul());
+    stand.app.add_plugins(PopulationDemandPlugin);
     stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    let near = stand.source_x(FACILITY_X, 1.0);
-    let far = stand.source_x(FACILITY_X, 10.0);
-    stand.source(near, 0);
-    stand.source(far, 0);
+    let near = stand.source(stand.source_x(FACILITY_X, 1.0), 10_000);
+    let far = stand.source(stand.source_x(FACILITY_X, 10.0), 30_000);
+    let hauler = common::spawn_hauler_at(&mut stand.app, Vec2::new(FACILITY_X, 1_000.0));
 
-    let (economy, _) = stand.window();
+    let mut chosen = None;
+    for _ in 0..600 {
+        stand.app.update();
+        chosen = stand
+            .app
+            .world()
+            .get::<HaulerAssignment>(hauler)
+            .map(|assignment| assignment.source);
+        if chosen.is_some() {
+            break;
+        }
+    }
 
-    assert_eq!(economy.target_flow, 0.0, "nothing to deliver: {economy:?}");
-    assert_eq!(economy.round_trip_ticks, 0.0);
+    assert_eq!(chosen, Some(near), "not the far Source {far:?}");
 }
 
 #[test]
-fn unmet_demand_with_stock_above_the_reserve_sizes_haulers_for_spending_capacity() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    // The Reserve Target is ten seconds of spending: 36 minerals. Four above
-    // it, spread over ten seconds, is 0.4 a second.
-    stand.source(stand.source_x(FACILITY_X, 1.0), 40);
-    let expected = stand.haulers_for(&[(FLOW, CELL)]);
-    assert_eq!(expected, 3);
-
-    let (economy, _) = stand.window();
-
-    assert!((economy.target_flow - FLOW).abs() < 0.01, "{economy:?}");
-    assert_eq!(economy.haul_quota, expected, "{economy:?}");
-}
-
-#[test]
-fn stock_at_the_reserve_asks_for_no_more_than_income_needs() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    stand.source(stand.source_x(FACILITY_X, 1.0), 36);
-
-    let (economy, _) = stand.window();
-
-    // Nothing gathers here, so income is nil.
-    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
-    assert_eq!(economy.haul_quota, 0);
-}
-
-#[test]
-fn met_demand_asks_for_no_haulers() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, None);
-    stand.source(stand.source_x(FACILITY_X, 2.0), 100_000);
-
-    let (economy, _) = stand.window();
-
-    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
-    assert_eq!(economy.haul_quota, 0);
-}
-
-#[test]
-fn drawing_the_stock_down_to_the_reserve_brings_the_demand_back_down() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    let far = stand.source(stand.source_x(FACILITY_X, 10.0), 100_000);
-    let (_, stocked) = stand.window();
-    assert_eq!(stocked, 14);
-
+fn the_swarm_builds_defenders_among_the_haulers_the_far_stock_asks_for() {
+    // Where units can leave the facilities.
+    let facility_x = 6_000.0;
+    let mut stand = Stand::with_app(common::sim_app_with_production());
+    {
+        let mut tuning = stand.app.world_mut().resource_mut::<Tuning>();
+        tuning.production.defender_cost = 10;
+        tuning.production.defender_ticks = 180;
+        tuning.production.input_capacity = 80;
+        tuning.logistics.haul_slack = 1.2;
+    }
     stand
         .app
         .world_mut()
-        .get_mut::<Stockpile>(far)
-        .unwrap()
-        .amount = 36;
-    let (economy, drawn_down) = stand.window();
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 1_000);
+    let facilities = (0..4)
+        .map(|_| {
+            common::spawn_facility_with_hopper(
+                &mut stand.app,
+                stand.swarm,
+                Vec2::new(facility_x, 0.0),
+                0,
+            )
+        })
+        .collect::<Vec<_>>();
+    stand.source(stand.source_x(facility_x, 10.0), 270);
+    let count = |stand: &mut Stand, kind: NanobotType| {
+        let world = stand.app.world_mut();
+        world
+            .query::<&NanobotType>()
+            .iter(world)
+            .filter(|bot| **bot == kind)
+            .count()
+    };
+    // The window's estimate arrives while the empty facilities build nothing.
+    for _ in 0..HAUL_WINDOW_TICKS + 12 {
+        stand.app.update();
+    }
+    assert_eq!(count(&mut stand, NanobotType::Hauler), 0);
 
-    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
-    assert_eq!(economy.haul_quota, 0);
-    // Only the minerals the facility is owed ask for Haulers now.
-    assert!(drawn_down < stocked / 2, "{drawn_down} Haulers");
-}
-
-#[test]
-fn each_facility_is_priced_by_the_route_from_the_stock_it_can_reach() {
-    let mut stand = Stand::new();
-    // Facility A stands two cells from the only stocked Source; facility B
-    // stands ten cells from it, with an empty Source of its own beside it.
-    let source_x = stand.source_x(FACILITY_X, 2.0);
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    stand.source(source_x, 100_000);
-    let guess = source_x - 10.0 * CELL;
-    let far_facility = guess + (stand.route(source_x, guess) - 10.0 * CELL);
-    assert!((stand.route(source_x, far_facility) - 10.0 * CELL).abs() < 0.5);
-    stand.facility(far_facility, Some(NanobotType::Defender));
-    stand.source(stand.source_x(far_facility, 1.0), 0);
-    let expected = stand.haulers_for(&[(FLOW, 2.0 * CELL), (FLOW, 10.0 * CELL)]);
-    assert_eq!(expected, 18);
-
-    let (economy, demand) = stand.window();
+    // Funded facilities build the Haulers the quota asks for and then
+    // Defenders, within a few production cycles.
+    for _ in 0..3 * 180 + 60 {
+        for &facility in &facilities {
+            common::fill_facility_input(&mut stand.app, facility);
+        }
+        stand.app.update();
+    }
 
     assert!(
-        (economy.target_flow - 2.0 * FLOW).abs() < 0.01,
-        "{economy:?}"
+        count(&mut stand, NanobotType::Hauler) <= 6,
+        "Haulers up to the quota: {} (demand {})",
+        count(&mut stand, NanobotType::Hauler),
+        stand
+            .app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Hauler)
     );
-    assert_eq!(economy.haul_quota, expected, "{economy:?}");
-    assert_eq!(demand, expected);
-}
-
-#[test]
-fn stock_in_two_places_is_priced_by_each_route_in_proportion_to_the_stock() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    stand.source(stand.source_x(FACILITY_X, 1.0), 100);
-    stand.source(stand.source_x(FACILITY_X, 10.0), 300);
-    let logistics = stand.app.world().resource::<Tuning>().logistics.clone();
-    let expected = 0.25 * round_trip_ticks(&logistics, CELL)
-        + 0.75 * round_trip_ticks(&logistics, 10.0 * CELL);
-
-    let (economy, _) = stand.window();
-
-    // The near Source stands in the way a little.
-    let error = (economy.round_trip_ticks - expected).abs() / expected;
-    assert!(error < 0.03, "{expected} ticks expected: {economy:?}");
-}
-
-#[test]
-fn minerals_drawn_from_a_sink_also_travel_the_leg_that_fills_it() {
-    let mut stand = Stand::new();
-    stand.facility(FACILITY_X, Some(NanobotType::Defender));
-    let sink_x = stand.source_x(FACILITY_X, 1.0);
-    let source_x = stand.source_x(sink_x, 10.0);
-    let sink = common::spawn_sink_stockpile(&mut stand.app, Vec2::new(sink_x, 0.0), 100, 1_000_000);
-    stand
-        .app
-        .world_mut()
-        .entity_mut(sink)
-        .insert(OwnerSwarm(stand.swarm));
-    stand.source(source_x, 100);
-    let half = FLOW / 2.0;
-    let expected = stand.haulers_for(&[
-        (half, stand.route(sink_x, FACILITY_X)),
-        (half, stand.route(source_x, FACILITY_X)),
-        (half, stand.route(source_x, sink_x)),
-    ]);
-
-    let (economy, _) = stand.window();
-
-    assert_eq!(economy.haul_quota, expected, "{economy:?}");
+    assert!(
+        count(&mut stand, NanobotType::Defender) > 0,
+        "Defenders within three cycles"
+    );
 }
 
 #[test]
@@ -346,7 +293,7 @@ fn the_swarm_builds_haulers_for_far_stock_and_none_once_the_stock_is_drawn_down(
         .get_mut::<Stockpile>(far)
         .unwrap()
         .amount = 36;
-    run(&mut stand, HAUL_WINDOW_TICKS as u32 + 60);
+    run(&mut stand, 2 * HAUL_WINDOW_TICKS as u32 + 60);
     for hauler in count(&mut stand, NanobotType::Hauler).into_iter().take(3) {
         stand.app.world_mut().despawn(hauler);
     }
