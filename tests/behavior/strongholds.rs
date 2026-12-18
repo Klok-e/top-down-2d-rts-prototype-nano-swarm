@@ -379,3 +379,100 @@ fn called_defenders_walk_to_the_stronghold_and_count_as_standing_there() {
     }
     assert_eq!(standing(&scene).standing, 5, "now they stand in its cell");
 }
+
+/// The Defenders the Stronghold in `cell` has called, as a sorted set.
+fn called_set(scene: &Scene, cell: IVec2) -> Vec<Entity> {
+    let mut called = scene.called(cell);
+    called.sort();
+    called
+}
+
+#[test]
+fn a_stronghold_keeps_its_called_defenders_while_the_swarm_gains_three_border_cells() {
+    let mut scene = scene([5, 5, 5, 5]);
+    assert_eq!(scene.set(ROW[3], 50), Ok(()));
+    scene.review();
+    let called = called_set(&scene, ROW[3]);
+    assert_eq!(called.len(), 10);
+
+    // Each new Border Cell changes the division of the posts at its review.
+    let more = [IVec2::new(0, 2), IVec2::new(1, 2), IVec2::new(2, 2)];
+    for (from, to) in [ROW[0], ROW[1], ROW[2]].into_iter().zip(more) {
+        scene.fixture.extend(&mut scene.app, from, to);
+        common::claim_cells(&mut scene.app, PLAYER, [to]);
+        for _ in 0..12 {
+            scene.app.update();
+        }
+        scene.review();
+        assert_eq!(called_set(&scene, ROW[3]), called, "after gaining {to}");
+        assert!(
+            scene.called(ROW[3]).iter().all(|&defender| scene
+                .app
+                .world()
+                .get::<GarrisonPost>(defender)
+                .is_none()),
+            "a called Defender holds no post"
+        );
+    }
+}
+
+#[test]
+fn called_defenders_answering_a_threat_stay_called_and_walk_back_to_the_stronghold() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderResponse;
+
+    let mut scene = scene([0, 0, 0, 0]);
+    let walkers = (0..10)
+        .map(|index| {
+            common::spawn_defender_at(
+                &mut scene.app,
+                common::cell_world_center(ROW[3]) + Vec2::new(index as f32 * 12.0 - 60.0, 120.0),
+            )
+        })
+        .collect::<Vec<_>>();
+    scene.defenders.extend(&walkers);
+    assert_eq!(scene.set(ROW[3], 50), Ok(()));
+    scene.review();
+    for _ in 0..600 {
+        scene.app.update();
+    }
+    let called = called_set(&scene, ROW[3]);
+    assert_eq!(called.len(), 5);
+
+    // An enemy Defender stands in a held cell: the Defenders answer it, the
+    // called ones among them, and stay called while they are away.
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut scene.app, Vec2::ZERO, &[]);
+    let enemy = *scene.app.world().get::<SwarmId>(opponent).unwrap();
+    let hostile = common::spawn_stationary_defender_at(
+        &mut scene.app,
+        common::cell_world_center(ROW[2]),
+        enemy,
+    );
+    let mut answered = false;
+    for _ in 0..600 {
+        scene.app.update();
+        answered |= called.iter().any(|&defender| {
+            scene
+                .app
+                .world()
+                .get::<DefenderResponse>(defender)
+                .is_some()
+        });
+    }
+    assert!(answered, "a called Defender answered the Threat");
+    scene.review();
+    assert_eq!(called_set(&scene, ROW[3]), called, "away, they stay called");
+
+    scene.app.world_mut().despawn(hostile);
+    for _ in 0..1_500 {
+        scene.app.update();
+    }
+    scene.review();
+    let stronghold = scene
+        .app
+        .world()
+        .resource::<Strongholds>()
+        .get(PLAYER, ROW[3])
+        .unwrap();
+    assert_eq!((stronghold.called, stronghold.standing), (5, 5));
+    assert_eq!(called_set(&scene, ROW[3]), called);
+}
