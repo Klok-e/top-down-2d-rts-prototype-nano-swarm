@@ -39,6 +39,10 @@ const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
 const PLANNED_FILAMENT_THICKNESS: f32 = 6.0;
+/// At far zoom planned Filaments draw a pixel wide at this share of their
+/// opacity, fainter than built wire.
+const PLANNED_FILAMENT_FAR_ALPHA: f32 = 0.4;
+const PLANNED_FILAMENT_FAR_PIXELS: f32 = 1.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -202,13 +206,22 @@ fn extract_effect_sprites(
             commands: &mut commands,
         };
 
+        let (planned_thickness, planned_alpha) = if view.tier == CombatZoomTier::Far {
+            (
+                PLANNED_FILAMENT_FAR_PIXELS * view.world_per_pixel,
+                PLANNED_FILAMENT_FAR_ALPHA,
+            )
+        } else {
+            (PLANNED_FILAMENT_THICKNESS, 1.0)
+        };
         for segment in filaments.iter() {
             let along = segment.to - segment.from;
+            let colour = segment.color;
             batch.sized(
                 (segment.from + segment.to) / 2.0,
-                Vec2::new(along.length() * 0.52, PLANNED_FILAMENT_THICKNESS),
+                Vec2::new(along.length() * 0.52, planned_thickness),
                 along.to_angle(),
-                segment.color,
+                colour.with_alpha(colour.alpha() * planned_alpha),
                 Art::RingSegment,
             );
         }

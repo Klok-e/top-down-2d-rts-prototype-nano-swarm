@@ -86,7 +86,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let stripe = abs(fract((local.x + local.y * direction) * 5.0) - 0.5);
         let half_width = pending.w * 0.5;
         let hatch = 1.0 - smoothstep(half_width - soft, half_width + soft, stripe);
-        alpha = max(mix(pending.y, pending.x, hatch), border * pending.z);
+        // Zoomed out, where a cell is under about a hundred pixels wide, its
+        // outline is dashed, ten pixels on and six off, so that it does not
+        // read as held ground's edge.
+        let along_pixels = (local.x + local.y) / max(pixel.x, pixel.y);
+        let zoomed_out = smoothstep(0.006, 0.012, max(pixel.x, pixel.y));
+        let dash = mix(1.0, step(fract(along_pixels / 16.0), 0.625), zoomed_out);
+        alpha = max(mix(pending.y, pending.x, hatch), border * pending.z * dash);
     }
     let divider = select(0.0, 1.0 - smoothstep(pixel.y * 0.55, pixel.y * 1.55, abs(local.y - 0.5)), overlap);
     return vec4<f32>(mix(color.rgb, vec3<f32>(0.72), divider), mix(alpha, 0.48, divider) * inside);

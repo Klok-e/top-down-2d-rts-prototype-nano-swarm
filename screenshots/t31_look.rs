@@ -158,13 +158,16 @@ pub fn border_fight(ctx: &mut TestContext) -> TestFlow {
     })
 }
 
-/// Cells beside the player's ground that it claims and grows into.
-const PLANNED_INTO: [IVec2; 4] = [
-    IVec2::new(4, 8),
-    IVec2::new(5, 8),
-    IVec2::new(6, 8),
-    IVec2::new(2, 6),
-];
+/// Twenty cells around the player's ground that it claims and plans
+/// Filaments into: the rows above it and the columns either side.
+fn planned_into() -> impl Iterator<Item = IVec2> {
+    let (min, max) = PLAYER_BLOCK;
+    let above = (min.x - 1..=max.x + 1).map(move |x| IVec2::new(x, max.y + 1));
+    let further = (min.x..=max.x).map(move |x| IVec2::new(x, max.y + 2));
+    let sides =
+        (min.y..=max.y).flat_map(move |y| [IVec2::new(min.x - 1, y), IVec2::new(max.x + 1, y)]);
+    above.chain(further).chain(sides)
+}
 
 fn lay_player_ground(world: &mut World) {
     clear_scene(world);
@@ -174,7 +177,7 @@ fn lay_player_ground(world: &mut World) {
 fn claim_beside(world: &mut World) {
     let (_, player) = swarm_entity(world, true);
     let mut grid = world.resource_mut::<ClaimGrid>();
-    for cell in PLANNED_INTO {
+    for cell in planned_into() {
         grid.claim(cell, player);
     }
 }
