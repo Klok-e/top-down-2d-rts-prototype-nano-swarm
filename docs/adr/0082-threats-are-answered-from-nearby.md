@@ -23,7 +23,7 @@ The Attacks of Dec 18 lost: a Wave of 105 at the nearest enemy cell fell to 3, a
 
 ## Measured
 
-Scripted Standard matches with the play kit (both swarms at a Defender Target of 150, the player's 50 percent Stronghold ordering an Attack at the nearest enemy-held cell once 60 stood in it) are in the gameplay observations. At the default, at 2 and at 1000 the Wave of 75 reached the target and died within one to six minutes, killing 30 to 77 Defenders: the target was always the cell of the opponent's own 50 percent Stronghold, with 61 to 78 of its Defenders standing in it, so a Threat there was answered by Defenders that were already in the cell.
+Scripted Standard matches with the play kit (both swarms at a Defender Target of 150, the player's 50 percent Stronghold ordering an Attack at the nearest enemy-held cell once 60 stood in it) are in the gameplay observations. At the default, at 2 and at 1000 the Wave of 75 reached the target and died within one to six minutes, killing 30 to 77 Defenders: the target was always the cell of the opponent's own 50 percent Stronghold, with 61 to 78 of its Defenders standing in it, so a Threat there was answered by Defenders that were already in the cell. Two more matches aimed at a cell beyond the reach of the opponent's Stronghold (4 to 5 cells past it) lost the Wave of 66 to 69 down to 4 to 10 in 30 seconds with the reach at 3 and at 1000 alike.
 
 ## Consequences
 

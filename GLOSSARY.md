@@ -49,7 +49,7 @@ A resource or hostile for which the swarm has no suitable approach on its Swarm-
 _Avoid_: Deferred target, exterior objective, blocked target
 
 **Claim**:
-A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims by class (an Attack's claim on its won target, then its controller's, then Automatic Claims) and oldest first within each class ([ADR 0081](docs/adr/0081-attacks-keep-what-they-take-and-a-swarm-that-cannot-recover-is-eliminated.md)). A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed.
+A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims by class (an Attack's claim on its won target, then its controller's, then Automatic Claims) and oldest first within each class ([ADR 0081](docs/adr/0081-attacks-keep-what-they-take-and-a-swarm-that-cannot-recover-is-eliminated.md)). A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed. A claim is withdrawn, whatever its class, when another swarm comes to hold its cell.
 _Avoid_: Defend Zone, Defend paint, Intent Zone, order, zone
 
 **Stockpile**:
@@ -77,7 +77,7 @@ A carrying nanobot's temporary claim on source minerals and destination capacity
 _Avoid_: Resource transfer, inventory deduction, delivery
 
 **Filament**:
-A one-navigation-cell structure that, once completed, holds the Claim Grid cell it stands in. A swarm's Filaments that stand in cells it claims are joined into a network wherever two stand in navigation cells that share an edge. A swarm grows its Filaments into a cell along the cheapest path to the cell's growth point, a navigation cell inside its edge fixed by its coordinates and the swarm, so wires branch off one another and end scattered over their cells rather than at their centres. Where wire is broken or built out of order, the swarm joins it again with the cheapest path of new Filaments, and Workers build those first. A live Filament never ages, and Workers repair it when damaged. A withering one receives no Maintenance and is removed after `wither_ticks` consecutive ticks of withering. The swarm plans Filaments itself and they cost only Worker time; they never block movement.
+A one-navigation-cell structure that, once completed, holds the Claim Grid cell it stands in. A swarm's Filaments that stand in cells it claims are joined into a network wherever two stand in navigation cells that share an edge. A swarm grows its Filaments into a cell along the cheapest path to the cell's growth point, a navigation cell inside its edge fixed by its coordinates and the swarm, so wires branch off one another and end scattered over their cells rather than at their centres. Where wire is broken or built out of order, the swarm joins it again with the cheapest path of new Filaments, and Workers build those first. A live Filament never ages, and Workers repair it when damaged. A withering one receives no Maintenance and is removed after `wither_ticks` (7200, two minutes) consecutive ticks of withering. The swarm plans Filaments itself and they cost only Worker time; they never block movement.
 _Avoid_: Power Line, cable, wire, conduit
 
 **Live**:
@@ -89,7 +89,7 @@ A Claim Grid cell in which one of a swarm's completed Filaments stands; a struct
 _Avoid_: Territory, owned cell, Swarm Tile
 
 **Cut off**:
-A Held Cell in which no live Filament stands: its Filaments belong to a smaller network, or their wire is broken, or its holder has released its claim. A cut-off cell is still held, and its Filaments wither.
+A Held Cell in which no live Filament stands: its Filaments belong to a smaller network, or their wire is broken, or its holder has released its claim. A cut-off cell is still held, and its Filaments wither and are removed after two minutes unless the cut is mended.
 _Avoid_: Lost, disconnected
 
 **Live ground**:
@@ -113,7 +113,7 @@ The Defenders posted to one Border Cell. Every Defender that no Stronghold has c
 _Avoid_: Squad, guard post, defend group
 
 **Defender Target**:
-The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target at each decision to the smaller of four for each cell it claims and holds and the Defenders whose Upkeep is at most 60 percent of its present Income, never below 16 (four for each cell alone while Defenders cost no Upkeep), and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. A target the swarm's Income cannot keep is not held: Upkeep disbands the surplus. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
+The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target at each decision to the smaller of four for each cell it claims and holds and the Defenders whose Upkeep is at most 60 percent of its Income Capacity, never below 16 (four for each cell alone while Defenders cost no Upkeep), and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. A target the swarm's Income cannot keep is not held: Upkeep disbands the surplus. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
 _Avoid_: Garrison size, army cap, Defender quota
 
 **Border Cell**:
@@ -161,7 +161,7 @@ A non-player swarm governed by the same claim, production, logistics, maintenanc
 _Avoid_: Enemy AI faction, scripted attackers
 
 **Swarm Elimination**:
-A swarm's loss of its last Held Cell, or its loss of its last Nanobot with no operational Production Facility building one or holding the minerals for a Worker. Its structures and surviving Nanobots do not prevent the first.
+A swarm's loss of its last Held Cell, or its loss of its last Worker when no operational Production Facility is making one, holds the minerals for one in its input, or can be brought them by a Hauler from a Stockpile of the swarm; a swarm with a Worker is never eliminated by that rule. Its structures and surviving Nanobots do not prevent the first.
 _Avoid_: Production Collapse, population wipeout, king unit death
 
 **Match Outcome**:
@@ -258,7 +258,7 @@ The minerals per second a swarm's ground could yield: for each Resource Deposit 
 _Avoid_: Potential income, mineral rate
 
 **Upkeep**:
-The minerals a swarm's living Defenders cost to keep: `defender_upkeep_per_minute` (3 by default; 0 turns the rule off) for each, paid once a second from the minerals standing in the swarm's completed Source and Sink Stockpiles, the fullest first. Minerals in facility inputs, in cargo and held for Planned Structures are not touched. The Upkeep it cannot pay accumulates as debt, and each time the debt reaches a Defender's Build Cost one Defender is disbanded: the newest that is not out in a Wave or a Skirmish Party and not answering a Threat, else the newest. A disbanded Defender leaves as a death of its own kind, counted apart from combat deaths. Upkeep is Spending Capacity, so Workers gather for it and the Reserve Target holds seconds of it. The status panel shows it under the Income line, and warns while debt is accumulating.
+The minerals a swarm's living Defenders cost to keep: `defender_upkeep_per_minute` (3 by default; 0 turns the rule off) for each, paid once a second from the minerals standing in the swarm's completed Source and Sink Stockpiles, the fullest first. Minerals in facility inputs, in cargo and held for Planned Structures are not touched. The Upkeep it cannot pay accumulates as debt, and each time the debt reaches a Defender's Build Cost one Defender is disbanded: the newest that is not out in a Wave or a Skirmish Party and not answering a Threat, else the newest. A disbanded Defender leaves as a death of its own kind, counted apart from combat deaths. Upkeep is Spending Capacity, so Workers gather for it and the Reserve Target holds seconds of it, and it is paid first: the swarm keeps `upkeep_reserve_seconds` (10) of it in its Stockpiles, where Haulers do not take it for a facility. For 30 seconds after a Defender is disbanded none is built. The status panel shows it under the Income line, warns while debt is accumulating, and says under the Defenders line how many Defenders the deposits could keep (`Deposits keep ~150 Defenders`, or `Deposits keep none`) while Defenders cost Upkeep.
 _Avoid_: Maintenance (a structure's), tax, army cap
 
 **Spending Capacity**:
