@@ -65,7 +65,7 @@
     filament: (
         filament_work_ticks: 120,
         filament_health: 100,
-        wither_ticks: 3600,
+        wither_ticks: 7200,
     ),
     growth: (
         thread_brightness: 0.35,
