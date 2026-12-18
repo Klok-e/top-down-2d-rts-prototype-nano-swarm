@@ -641,6 +641,7 @@ pub(super) fn review_garrison_posts_system(
                 .unwrap_or_default();
             let own = own.as_slice();
             let size = super::party_size(own.len(), tuning.combat.skirmish_share);
+            let max_odds = tuning.combat.skirmish_max_odds;
             if size == 0 {
                 parties.remove(swarm, front);
                 continue;
@@ -663,16 +664,20 @@ pub(super) fn review_garrison_posts_system(
                 }
                 counts
             });
-            // A party is never in an enemy cell where it is outnumbered: it
-            // does not set out into one, and is called home from one when
-            // the Defenders there come to outnumber it by more than a quarter
-            // of its size. A cell no swarm holds is not an enemy cell.
+            // A party does not walk into a stack: it sets out into an enemy
+            // cell only against `skirmish_max_odds` Defenders for each of its
+            // members, and is called home once they pass that number by more
+            // than a quarter. A cell no swarm holds is not an enemy cell.
             let held_by_another =
                 |cell: IVec2| ground.holder(cell).is_some_and(|holder| holder != swarm);
             let target = match parties.target_of(swarm, front) {
                 Some(target)
                     if held_by_another(target)
-                        && super::skirmish::must_recall(size, counts.hostile(target, swarm)) =>
+                        && super::skirmish::must_recall(
+                            size,
+                            counts.hostile(target, swarm),
+                            max_odds,
+                        ) =>
                 {
                     None
                 }
@@ -684,7 +689,9 @@ pub(super) fn review_garrison_posts_system(
                     |cell| counts.hostile(cell, swarm),
                     |cell| parties.is_unreachable(swarm, cell),
                 )
-                .filter(|&cell| super::skirmish::may_set_out(size, counts.hostile(cell, swarm))),
+                .filter(|&cell| {
+                    super::skirmish::may_set_out(size, counts.hostile(cell, swarm), max_odds)
+                }),
             };
             let Some(target) = target else {
                 parties.remove(swarm, front);

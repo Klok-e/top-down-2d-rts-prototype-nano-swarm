@@ -187,8 +187,8 @@ fn a_party_does_not_set_out_into_a_cell_where_it_would_be_outnumbered_and_its_de
 }
 
 #[test]
-fn a_party_sets_out_against_as_many_hostile_defenders_as_it_has_or_fewer_and_not_against_more() {
-    for (hostile, sent) in [(0, 4), (2, 4), (4, 4), (5, 0), (30, 0)] {
+fn a_party_sets_out_against_up_to_two_hostile_defenders_for_each_member_and_not_against_more() {
+    for (hostile, sent) in [(0, 4), (4, 4), (8, 4), (9, 0), (30, 0)] {
         let scene = &mut forty_beside(hostile, false);
         assert_eq!(
             scene.party(PLAYER).len(),
@@ -235,18 +235,22 @@ fn a_party_out_in_a_cell_that_fills_with_defenders_is_called_home() {
 }
 
 #[test]
-fn a_party_that_just_outnumbers_is_not_recalled_until_the_hostile_count_passes_a_quarter_more() {
-    // Four against five: set out would be refused, so seed the party against
-    // two and raise the count to five, then six.
+fn a_party_out_is_not_recalled_until_the_hostile_count_passes_a_quarter_more_than_it_sets_out_against()
+ {
+    // Four set out against up to eight. Ten would be refused, so seed the
+    // party against two and raise the count to ten, then eleven.
     let mut scene = forty_beside(2, false);
     assert_eq!(scene.party(PLAYER).len(), 4);
     let enemy = scene.enemy;
-    scene.defenders(enemy, EAST, 3, false);
+    scene.defenders(enemy, EAST, 8, false);
     scene.advance(2 * REVIEW_TICKS as usize);
-    assert_eq!(scene.party(PLAYER).len(), 4, "five against four stays");
+    assert_eq!(scene.party(PLAYER).len(), 4, "ten against four stays");
     scene.defenders(enemy, EAST, 1, false);
     scene.advance(2 * REVIEW_TICKS as usize);
-    assert!(scene.party(PLAYER).is_empty(), "six against four goes home");
+    assert!(
+        scene.party(PLAYER).is_empty(),
+        "eleven against four goes home"
+    );
 }
 
 #[test]

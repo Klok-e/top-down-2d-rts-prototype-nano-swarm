@@ -57,6 +57,7 @@
         garrison_review_ticks: 300,
         front_share: 0.5,
         skirmish_share: 0.1,
+        skirmish_max_odds: 2.0,
         threat_response_reach_cells: 3,
     ),
     held_ground: (

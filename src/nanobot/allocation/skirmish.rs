@@ -86,18 +86,25 @@ pub fn party_size(standing: usize, share: f32) -> usize {
     (ceil_product(standing as u32, share) as usize).min(standing.saturating_sub(1))
 }
 
+/// The most hostile Defenders a party of `size` goes in against: `max_odds`
+/// for each of its members.
+fn most_faced(size: usize, max_odds: f32) -> usize {
+    (size as f32 * max_odds.max(0.0)).floor() as usize
+}
+
 /// Whether a party of `size` may set out into an enemy cell where `hostile`
-/// Defenders stand: not while it is outnumbered there.
-pub(super) fn may_set_out(size: usize, hostile: usize) -> bool {
-    hostile <= size
+/// Defenders stand: while they outnumber it by no more than `max_odds` to one.
+pub(super) fn may_set_out(size: usize, hostile: usize, max_odds: f32) -> bool {
+    hostile <= most_faced(size, max_odds)
 }
 
 /// Whether a party of `size` already out in an enemy cell where `hostile`
-/// Defenders stand is called home: once they outnumber it by more than a
-/// quarter of its size, so a count that wavers about the party's size does
-/// not send it out and home at every review.
-pub(super) fn must_recall(size: usize, hostile: usize) -> bool {
-    hostile > size + size.div_ceil(4)
+/// Defenders stand is called home: once they pass the number it would set out
+/// against by more than a quarter, so a count that wavers about that number
+/// does not send it out and home at every review.
+pub(super) fn must_recall(size: usize, hostile: usize, max_odds: f32) -> bool {
+    let faced = most_faced(size, max_odds);
+    hostile > faced + faced.div_ceil(4)
 }
 
 /// A Defender belonging to a Front Cell, as the choice of its party sees it.
@@ -265,25 +272,28 @@ mod tests {
     }
 
     #[test]
-    fn a_party_sets_out_unless_outnumbered_and_is_recalled_only_past_a_quarter_more() {
-        // Set out: at most as many hostile Defenders as the party has.
-        assert!(may_set_out(4, 0));
-        assert!(may_set_out(4, 4));
-        assert!(!may_set_out(4, 5));
-        assert!(!may_set_out(0, 1));
-        // Recalled: more than the size plus a quarter of it, rounded up.
-        assert!(!must_recall(4, 5));
-        assert!(must_recall(4, 6));
-        assert!(!must_recall(8, 10));
-        assert!(must_recall(8, 11));
-        assert!(must_recall(1, 3));
-        assert!(!must_recall(1, 2));
-        // The same inputs give the same answers, and the two do not
-        // alternate on a count that stays put: from 5 to 6 against a party
-        // of 4, the band between them keeps it where it is.
-        for hostile in 0..20 {
-            assert_eq!(may_set_out(4, hostile), may_set_out(4, hostile));
-            assert!(!(must_recall(4, hostile) && may_set_out(4, hostile)));
+    fn a_party_sets_out_up_to_the_odds_and_is_recalled_only_past_a_quarter_more() {
+        // At two to one a party of 4 goes in against up to 8.
+        assert!(may_set_out(4, 0, 2.0));
+        assert!(may_set_out(4, 8, 2.0));
+        assert!(!may_set_out(4, 9, 2.0));
+        assert!(!may_set_out(0, 1, 2.0));
+        // Recalled: more than that number plus a quarter of it, rounded up.
+        assert!(!must_recall(4, 10, 2.0));
+        assert!(must_recall(4, 11, 2.0));
+        assert!(!must_recall(1, 3, 2.0));
+        assert!(must_recall(1, 4, 2.0));
+        // At even odds it never goes in outnumbered.
+        assert!(may_set_out(4, 4, 1.0));
+        assert!(!may_set_out(4, 5, 1.0));
+        assert!(!must_recall(4, 5, 1.0));
+        assert!(must_recall(4, 6, 1.0));
+        // Odds of 1.5 round the number faced down: 3 members face 4.
+        assert!(may_set_out(3, 4, 1.5));
+        assert!(!may_set_out(3, 5, 1.5));
+        // A count that stays put never both recalls a party and sends it out.
+        for hostile in 0..40 {
+            assert!(!(must_recall(4, hostile, 2.0) && may_set_out(4, hostile, 2.0)));
         }
     }
 
