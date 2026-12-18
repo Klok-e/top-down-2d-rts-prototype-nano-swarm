@@ -23,7 +23,7 @@ const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
 const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// Shown beside the player's Defenders: the keys that lower and raise the
 /// Defender Target.
-const DEFENDER_TARGET_KEYS: &str = "   [-] [=]";
+const DEFENDER_TARGET_KEYS: &str = " [-] [=]";
 /// Lines of Strongholds and Attacks, legends included, the panel shows.
 const ARMY_LINES: usize = 8;
 
@@ -168,7 +168,7 @@ fn format_spectator_details(state: &SwarmHudState) -> String {
 /// Attack with its living members and those that set out.
 fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
     let living = state.roles.living();
-    let mut text = format!("Defenders {living} (target {})", state.defender_target);
+    let mut text = format!("Defenders {living} (want {})", state.defender_target);
     if keys {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
@@ -792,7 +792,7 @@ mod tests {
         let text = panel_with_stronghold(false);
         assert!(
             text.contains(
-                "\nDefenders 4 (target 16)   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
+                "\nDefenders 4 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
             ),
             "{text}"
         );
@@ -804,7 +804,7 @@ mod tests {
         let text = panel_with_stronghold(true);
         assert!(
             text.contains(
-                "\nDefenders 6 (target 16)   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
+                "\nDefenders 6 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
             ),
             "{text}"
         );

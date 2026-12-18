@@ -180,7 +180,7 @@ pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
         1 => {
             assert!(hud_shows_text(
                 ctx.world,
-                "Defenders 3 (target 16)   [-] [=]"
+                "Defenders 3 (want 16) [-] [=]"
             ));
             ctx.world.write_message(KeyboardInput {
                 key_code: KeyCode::Equal,
@@ -194,7 +194,7 @@ pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
         4 => {
             assert!(hud_shows_text(
                 ctx.world,
-                "Defenders 3 (target 26)   [-] [=]"
+                "Defenders 3 (want 26) [-] [=]"
             ));
             return TestFlow::Screenshot("hud_defender_target".into());
         }
