@@ -8,8 +8,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
     claim::ClaimGrid,
     nanobot::{
-        DefenderResponse, DefenderTargets, DefenderUpkeep, GatherQuotas, Health, Nanobot,
-        NanobotType, SwarmId, WaveMember, nanobot_death_cleanup_system,
+        DefenderResponse, DefenderTargets, DefenderUpkeep, GatherQuotas, Health,
+        LogisticsReservation, Nanobot, NanobotType, PopulationDemand, SwarmId, WaveMember,
+        nanobot_death_cleanup_system,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     tuning::Tuning,
@@ -341,6 +342,124 @@ fn a_swarm_with_no_worker_pays_upkeep_only_from_stock_above_a_workers_cost() {
             );
         }
     }
+}
+
+#[test]
+fn minerals_a_hauler_has_promised_are_not_touched() {
+    let mut scene = Scene::new(3.0);
+    let stock = scene.stockpile(Vec2::new(0.0, 300.0), 60);
+    let destination = scene.app.world_mut().spawn_empty().id();
+    scene.app.world_mut().spawn(LogisticsReservation::new(
+        stock,
+        destination,
+        ResourceKind::Minerals,
+        40,
+    ));
+    scene.defenders(60);
+    scene.seconds(30);
+    assert_eq!(scene.amount(stock), 40, "only the 20 unpromised were taken");
+    assert_eq!(scene.account().paid, 20);
+    assert!(scene.account().debt > 0);
+}
+
+#[test]
+fn ten_seconds_of_upkeep_are_held_in_the_stockpiles_against_haulers() {
+    let mut scene = Scene::new(3.0);
+    let (first, second) = (
+        scene.stockpile(Vec2::new(0.0, 300.0), 100),
+        scene.stockpile(Vec2::new(300.0, 0.0), 10),
+    );
+    scene.defenders(60);
+    scene.seconds(2);
+    let upkeep = scene.app.world().resource::<DefenderUpkeep>();
+    // 60 Defenders at 3 a minute for ten seconds: 30 minerals, from the fullest.
+    assert_eq!(upkeep.reserved_at(first), 30);
+    assert_eq!(upkeep.reserved_at(second), 0);
+}
+
+#[test]
+fn turning_the_key_to_zero_clears_debt_and_the_hold() {
+    let mut scene = Scene::new(3.0);
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 400);
+    scene.defenders(60);
+    scene.seconds(5);
+    assert!(scene.account().holds_the_army(), "no minerals: debt stands");
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<Tuning>()
+        .production
+        .defender_upkeep_per_minute = 0.0;
+    scene.seconds(2);
+    assert_eq!(scene.account(), Default::default());
+    assert!(!scene.account().holds_the_army());
+    assert_eq!(
+        demanded_defenders(&scene),
+        400,
+        "building is not held for ever"
+    );
+}
+
+fn demanded_defenders(scene: &Scene) -> u32 {
+    scene
+        .app
+        .world()
+        .resource::<PopulationDemand>()
+        .desired_for(SwarmId::PLAYER, NanobotType::Defender)
+}
+
+#[test]
+fn the_hold_ends_thirty_seconds_after_upkeep_is_paid_and_building_resumes() {
+    let mut scene = Scene::new(3.0);
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 400);
+    scene.defenders(60);
+    scene.seconds(5);
+    let living = scene.living() as u32;
+    assert_eq!(
+        demanded_defenders(&scene),
+        living,
+        "held at the living Defenders"
+    );
+    // Minerals arrive: the debt is paid and the hold runs out.
+    scene.stockpile(Vec2::new(0.0, 300.0), 1_000);
+    scene.seconds(2);
+    assert_eq!(scene.account().debt, 0);
+    assert_eq!(
+        demanded_defenders(&scene),
+        living,
+        "still held for thirty seconds"
+    );
+    scene.seconds(25);
+    assert_eq!(demanded_defenders(&scene), living, "held at 27 seconds");
+    scene.seconds(6);
+    assert_eq!(demanded_defenders(&scene), 400, "building resumes");
+}
+
+#[test]
+fn a_swarm_with_no_defender_is_never_held() {
+    let mut scene = Scene::new(3.0);
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 400);
+    let defenders = scene.defenders(20);
+    scene.seconds(5);
+    assert!(scene.account().holds_the_army());
+    for defender in defenders {
+        scene.app.world_mut().despawn(defender);
+    }
+    scene.seconds(2);
+    assert!(!scene.account().holds_the_army());
+    assert_eq!(demanded_defenders(&scene), 400);
 }
 
 /// The gathering a swarm at its Defender Target does for upkeep.

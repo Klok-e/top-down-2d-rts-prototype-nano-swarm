@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy::prelude::*;
 
 use super::{
-    DefenderResponse, Health, Nanobot, NanobotType, OwnerSwarm, PlannedStructure,
-    ProductionFacility, SkirmishMember, Swarm, SwarmId, SwarmMember, WaveMember,
+    DefenderResponse, Health, LogisticsReservation, Nanobot, NanobotType, OwnerSwarm,
+    PlannedStructure, ProductionFacility, SkirmishMember, Swarm, SwarmId, SwarmMember, WaveMember,
     combat_identity::{CombatIdentity, combat_key},
 };
 use crate::resources::{ResourceKind, ResourceLedger, Stockpile};
@@ -57,11 +57,27 @@ pub struct DefenderUpkeep {
     /// The swarms that have had a living Worker: one that never had any, as in
     /// a fixture that starts with Defenders only, has nothing to rebuild.
     had_workers: BTreeSet<SwarmId>,
+    /// Minerals in each Stockpile that Haulers and plans may not take: the
+    /// upkeep reserve, set at each payment.
+    reserved: BTreeMap<Entity, u32>,
 }
 
 impl DefenderUpkeep {
     pub fn account(&self, swarm: SwarmId) -> UpkeepAccount {
         self.swarms.get(&swarm).copied().unwrap_or_default()
+    }
+
+    /// Minerals of `stockpile` kept for upkeep: not for Haulers to carry to a
+    /// facility.
+    pub fn reserved_at(&self, stockpile: Entity) -> u32 {
+        self.reserved.get(&stockpile).copied().unwrap_or_default()
+    }
+
+    /// Iterates the Stockpiles holding an upkeep reserve and its size.
+    pub fn reserves(&self) -> impl Iterator<Item = (Entity, u32)> + '_ {
+        self.reserved
+            .iter()
+            .map(|(&stockpile, &held)| (stockpile, held))
     }
 }
 
@@ -100,8 +116,13 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         )
     };
     if per_minute <= 0.0 {
+        // Nothing is owed any more: no debt stands and no building is held.
+        upkeep.swarms.clear();
+        upkeep.reserved.clear();
         return;
     }
+    upkeep.reserved.clear();
+    let reserve_seconds = world.resource::<Tuning>().production.upkeep_reserve_seconds;
     let swarm_ids = world
         .query_filtered::<&SwarmId, With<Swarm>>()
         .iter(world)
@@ -167,6 +188,17 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
         let paid = take_minerals(world, swarm, account.debt, keep);
         account.debt -= paid;
         account.paid += u64::from(paid);
+        // Hold the next seconds of upkeep where the Haulers cannot take them.
+        let mut reserve = (upkeep_per_second(defenders.len() as u32, world.resource::<Tuning>())
+            * reserve_seconds.max(0.0))
+        .ceil() as u32;
+        for (stockpile, held) in unreserved_stockpiles(world, swarm) {
+            let hold = held.min(reserve);
+            if hold > 0 {
+                upkeep.reserved.insert(stockpile, hold);
+                reserve -= hold;
+            }
+        }
         account.hold = if account.debt > 0 {
             HOLD_SECONDS
         } else {
@@ -209,19 +241,21 @@ impl PopForDisbanding for Vec<Candidate> {
     }
 }
 
-/// Takes up to `amount` minerals from the swarm's completed Stockpiles, the
-/// fullest first and the lowest identity among equals, and leaves `keep`
-/// minerals in them all; returns what was taken.
-fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32, keep: u32) -> u32 {
-    if amount == 0 {
-        return 0;
-    }
+/// The swarm's completed Stockpiles with the minerals in each that no Hauler
+/// has promised, the fullest first and the lowest identity among equals.
+fn unreserved_stockpiles(world: &mut World, swarm: SwarmId) -> Vec<(Entity, u32)> {
     let owners = world
         .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
         .iter(world)
         .filter(|(_, id)| **id == swarm)
         .map(|(entity, _)| entity)
         .collect::<Vec<_>>();
+    let mut promised = BTreeMap::<Entity, u32>::new();
+    for reservation in world.query::<&LogisticsReservation>().iter(world) {
+        if reservation.kind == ResourceKind::Minerals {
+            *promised.entry(reservation.source).or_default() += reservation.source_remaining;
+        }
+    }
     let mut stockpiles = world
         .query_filtered::<(Entity, &Stockpile, &OwnerSwarm), (
             Without<PlannedStructure>,
@@ -229,24 +263,37 @@ fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32, keep: u32) -> u
         )>()
         .iter(world)
         .filter(|(_, stockpile, owner)| {
-            stockpile.kind == ResourceKind::Minerals
-                && stockpile.amount > 0
-                && owners.contains(&owner.0)
+            stockpile.kind == ResourceKind::Minerals && owners.contains(&owner.0)
         })
-        .map(|(entity, stockpile, _)| (entity, stockpile.amount))
+        .map(|(entity, stockpile, _)| {
+            let promised = promised.get(&entity).copied().unwrap_or_default();
+            (entity, stockpile.amount.saturating_sub(promised))
+        })
+        .filter(|(_, held)| *held > 0)
         .collect::<Vec<_>>();
     stockpiles.sort_unstable_by_key(|&(entity, held)| (std::cmp::Reverse(held), entity.index()));
+    stockpiles
+}
+
+/// Takes up to `amount` minerals from the swarm's completed Stockpiles, the
+/// fullest first and the lowest identity among equals, never what a Hauler has
+/// promised, and leaves `keep` minerals in them all; returns what was taken.
+fn take_minerals(world: &mut World, swarm: SwarmId, amount: u32, keep: u32) -> u32 {
+    if amount == 0 {
+        return 0;
+    }
+    let stockpiles = unreserved_stockpiles(world, swarm);
     let standing = stockpiles
         .iter()
         .fold(0u32, |total, &(_, held)| total.saturating_add(held));
     let amount = amount.min(standing.saturating_sub(keep));
     let mut left = amount;
-    for (entity, _) in stockpiles {
+    for (entity, held) in stockpiles {
         if left == 0 {
             break;
         }
         if let Some(mut stockpile) = world.get_mut::<Stockpile>(entity) {
-            let taken = left.min(stockpile.amount);
+            let taken = left.min(held).min(stockpile.amount);
             stockpile.amount -= taken;
             left -= taken;
         }
@@ -285,5 +332,32 @@ mod tests {
             .map(|candidate| candidate.key)
             .collect::<Vec<_>>();
         assert_eq!(order, [5, 1, 9, 2]);
+    }
+
+    #[test]
+    fn a_new_session_starts_with_no_debt_hold_count_or_phase() {
+        let mut world = World::new();
+        let mut upkeep = DefenderUpkeep {
+            tick: 125,
+            ..default()
+        };
+        upkeep.swarms.insert(
+            SwarmId::PLAYER,
+            UpkeepAccount {
+                debt: 7,
+                paid: 90,
+                disbanded: 3,
+                carry: 0.5,
+                hold: 20,
+            },
+        );
+        upkeep.had_workers.insert(SwarmId::PLAYER);
+        upkeep.reserved.insert(Entity::PLACEHOLDER, 5);
+        world.insert_resource(upkeep);
+        crate::nanobot::reset_session(&mut world);
+        let upkeep = world.resource::<DefenderUpkeep>();
+        assert_eq!(upkeep.tick, 0);
+        assert_eq!(upkeep.account(SwarmId::PLAYER), UpkeepAccount::default());
+        assert!(upkeep.had_workers.is_empty() && upkeep.reserved.is_empty());
     }
 }

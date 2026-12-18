@@ -12,6 +12,7 @@
         backlog_travel_seconds: 2.0,
         facility_margin: 1.0,
         defender_upkeep_per_minute: 3.0,
+        upkeep_reserve_seconds: 10.0,
     ),
     construction: (
         work_ticks: 300,

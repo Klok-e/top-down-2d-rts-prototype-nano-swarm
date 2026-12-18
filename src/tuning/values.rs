@@ -138,8 +138,10 @@ tuning_schema! {
         facility_margin: f32 = 1.0 => ("Hauler cost per facility cost to expand", "×", 1.0, 0.1, 0.0, 100.0);
         // Upkeep defaults to free so balance files from before it keep an army free to keep.
         defender_upkeep_per_minute: f32 = 0.0 => ("Defender upkeep", "/min", 1.0, 0.5, 0.0, 1_000.0);
+        // Seconds of upkeep kept in the Stockpiles where Haulers cannot take them.
+        upkeep_reserve_seconds: f32 = 10.0 => ("Upkeep reserve", "s of upkeep", 1.0, 1.0, 0.0, 3600.0);
     }
-    => ignore [saturation_seconds] => added [defender_cost, defender_ticks, backlog_horizon_seconds, backlog_travel_seconds, facility_margin, defender_upkeep_per_minute]
+    => ignore [saturation_seconds] => added [defender_cost, defender_ticks, backlog_horizon_seconds, backlog_travel_seconds, facility_margin, defender_upkeep_per_minute, upkeep_reserve_seconds]
     // Build costs default to free so balance files from before them keep free construction.
     construction: ConstructionTuning {
         work_ticks: u32 = 1500 => ("Work duration", "s", 1.0 / 60.0, 1.0 / 60.0, 1.0, 1_000_000_000.0);

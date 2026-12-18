@@ -24,7 +24,11 @@ Upkeep is spending. It is summed with the Production Facilities' spending where 
 
 The status panel's income line reads `Income: 5.8/s in, 5.5/s spent` with `(upkeep 2.1/s)` under it, the spent figure including upkeep, and `Upkeep unpaid: Defenders are disbanding` while debt stands. Agent control's economy object and the AI Battle statistics report `upkeep`, `upkeep_paid`, `upkeep_debt` and `defenders_disbanded` (agent protocol version 8, battle statistics schema version 23).
 
-The scripted plans would otherwise build an army their swarm cannot keep. A plan's Defender Target is now the smaller of four for each cell it claims and holds and the number of Defenders whose upkeep is at most 60 percent of its present income, never below 16. The income is the `OwnIncome` figure every plan already reads in the observation. With upkeep at 0 the plans keep four for each cell, as before. `src/brush_policy/plan.rs` and `training/plans.py` play the same rule.
+The scripted plans would otherwise build an army their swarm cannot keep. A plan's Defender Target is now the smaller of four for each cell it claims and holds and the number of Defenders whose upkeep is at most 60 percent of its present income, never below 16. The income is the `OwnIncome` figure every plan already reads in the observation: the Rust plans read it exactly, the Python plans read it as a log-scale byte accurate to about 5 percent. With upkeep at 0 the plans keep four for each cell, as before. `src/brush_policy/plan.rs` and `training/plans.py` play the same rule.
+
+## Upkeep is paid first
+
+Facilities and upkeep draw on the same Stockpiles, and Haulers empty them into facility inputs, so upkeep lost seconds it could have paid and Defenders were disbanded while income was steady. The swarm therefore keeps `upkeep_reserve_seconds` (10) of its upkeep in its Stockpiles, held over them in total, fullest first: the Haulers' pickup planning counts that stock as promised (`regional_allocation_acquisition_system`, `src/nanobot/allocation/runtime.rs`, through `DefenderUpkeep::reserves`). Production gets what is left, so an army grows until upkeep is about the income and then stops growing, its facilities short of minerals; Defenders are disbanded only when income falls. Upkeep takes only minerals no Hauler has promised, and while a swarm that has had a Worker has none, only what stands above a Worker's cost, so it can rebuild one. Setting the key to 0 clears debt and the hold.
 
 ## The default
 

@@ -557,6 +557,7 @@ pub fn regional_allocation_acquisition_system(
     mut planned: PlannedSites,
     structures: Query<&Transform>,
     stockpiles: Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
+    upkeep: Option<Res<crate::nanobot::DefenderUpkeep>>,
     mut terminal: AllocationInputs,
 ) {
     let restart_refill_inputs = &terminal.restart_refills;
@@ -585,6 +586,10 @@ pub fn regional_allocation_acquisition_system(
     }
     let mut reserved_source = BTreeMap::<Entity, u32>::new();
     let mut reserved_destination = BTreeMap::<Entity, u32>::new();
+    // The minerals upkeep will take next are not for a Hauler to carry away.
+    for (stockpile, held) in upkeep.iter().flat_map(|upkeep| upkeep.reserves()) {
+        *reserved_source.entry(stockpile).or_default() += held;
+    }
     for reservation in &reservations {
         *reserved_source.entry(reservation.source).or_default() += reservation.source_remaining;
         *reserved_destination

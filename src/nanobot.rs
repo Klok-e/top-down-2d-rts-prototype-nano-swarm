@@ -222,6 +222,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<PopulationDemand>(world);
     reset_resource::<GatherQuotas>(world);
     reset_resource::<HaulQuotas>(world);
+    reset_resource::<DefenderUpkeep>(world);
     reset_resource::<ProductionPressure>(world);
     reset_resource::<HeldGround>(world);
     reset_resource::<GrowingCells>(world);
