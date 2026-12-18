@@ -69,7 +69,11 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `mineral_income` | Minerals the swarm extracted during the window. |
 | `mineral_starved_facility_seconds` | Simulated seconds summed across operational Production Facilities that had unmet Population Demand and too few minerals in their input buffer to start production. Two such facilities idle for one second contribute two facility-seconds. |
 | `unspent_minerals` | Minerals held by the swarm at sample time in surviving Stockpiles, Production Facilities, planned structures, and Nanobot cargo. |
-| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate. |
+| `spending_capacity` | Minerals per second the swarm would spend at sample time: Production Facilities producing or waiting to produce for Population Demand, each at its current or needed Nanobot Type's continuous rate, plus its Defenders' `upkeep`. |
+| `upkeep` | Minerals per second the swarm's living Defenders cost to keep at sample time: `defender_upkeep_per_minute` for each, over 60. |
+| `upkeep_paid` | Minerals the swarm has paid as upkeep since battle start. |
+| `upkeep_debt` | Upkeep minerals owed and not yet paid at sample time; each time it reaches a Defender's Build Cost a Defender is disbanded and the debt falls by that cost. |
+| `defenders_disbanded` | Defenders disbanded for want of upkeep since battle start. Not counted in `deaths` or `defender_deaths`. |
 | `reserve_target` | Reserve Target at sample time: `reserve_seconds` of Spending Capacity, in minerals. |
 | `reserve_stock` | Minerals in the swarm's operational Source and Sink Stockpiles at sample time, each counted by how soon it could reach the nearest Production Facility (in full within `reserve_seconds`). |
 | `gather_quota` | Gather Quota at sample time: the number of Workers required for gathering. |
@@ -114,6 +118,6 @@ Strategic Controller fields are recorded for each swarm.
 | `controller_reviews`, `controller_claim_edits` | Cumulative decisions and the claim and release edits they applied. |
 | `controller_planning_micros` | Cumulative wall-clock microseconds spent deciding. It varies with the machine and its load, so compare it only between runs on the same host. |
 
-The `battle.stats` summary uses schema version 26. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
+The `battle.stats` summary uses schema version 27. `tuning` contains the full native-unit configuration at battle start. `tuning_edits` records accepted changes with `revision`, `key`, `old_value`, `value`, and `fixed_tick`. Edit values use the editor's display units; ticks are relative to the current battle's start. Earlier-session edits are excluded, and a fresh battle snapshots the current configuration. Unchanged assignments and rejected edits add no revision.
 
 Compare the initial configuration and edit history as well as the seed when comparing runs. The seed improves repeatability but does not guarantee identical outcomes. Inspect economy, sustained attacks, recovery, and finishing behavior when evaluating a run.

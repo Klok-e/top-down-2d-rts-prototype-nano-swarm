@@ -52,7 +52,7 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 8;
+pub const AGENT_PROTOCOL_VERSION: u32 = 9;
 pub const SUPPORTED_METHODS: [&str; 22] = [
     "session.hello",
     "state.get",
@@ -1345,12 +1345,18 @@ fn collect_agent_state(
     let ledger = world.get_resource::<ResourceLedger>().cloned();
     let gather = world.get_resource::<GatherQuotas>();
     let haul = world.get_resource::<HaulQuotas>();
+    let upkeep = world.get_resource::<crate::nanobot::DefenderUpkeep>();
     let economy = |id, swarm_entity| {
         let gather = gather.and_then(|quotas| quotas.economy(id));
         let haul = haul.and_then(|quotas| quotas.economy(id));
+        let account = upkeep.map(|upkeep| upkeep.account(id));
         serde_json::json!({
             "income": haul.map(|haul| haul.income),
             "spending_capacity": gather.map(|gather| gather.spending_capacity),
+            "upkeep": gather.map(|gather| gather.upkeep),
+            "upkeep_paid": account.map(|account| account.paid),
+            "upkeep_debt": account.map(|account| account.debt),
+            "defenders_disbanded": account.map(|account| account.disbanded),
             "reserve_target": gather.map(|gather| gather.reserve_target),
             "reserve_stock": gather.map(|gather| gather.reserve_stock),
             "source_stockpiles": sources.iter().filter(|owner| **owner == swarm_entity).count(),
@@ -2776,7 +2782,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 8);
+        assert_eq!(result["protocol_version"], 9);
         assert!(
             result["methods"]
                 .as_array()

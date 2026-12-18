@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 from plan_table import Planned, RunMismatch, Table, claim, load_rows, planned_matches, run, selection
-from plans import CELLS, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
+from plans import CELLS, INCOME_FULL_SCALE, OWN_INCOME_SCALAR, PLANS, SIDE, decode, edge_neighbours, with_exact_counts
 
 # The decoder finds planes by name, so any order works; this one differs from the game's.
 PLANES = ["Reachable", "OpenGround", "OwnHome", "HostileHome", "Deposit", "OwnDeposit", "HostileDeposit",
@@ -205,7 +205,7 @@ class Board:
     its link cell and its home deposit's cell, and claims as the game's start does."""
 
     def __init__(self):
-        self.raw = np.zeros(len(PLANES) * CELLS + 3, np.uint8)
+        self.raw = np.zeros(len(PLANES) * CELLS + 16, np.uint8)
         self.set("Reachable", np.ones((SIDE, SIDE), bool))
         self.set("OpenGround", np.ones((SIDE, SIDE), bool))
         self.mark("OwnHome", HOME)
@@ -477,20 +477,35 @@ def check_army_orders():
 def check_targets():
     # A plan's Defender Target is four for each cell the swarm claims and holds: a claim on ground it does not
     # hold, and held ground it does not claim, add none.
+    # (with the game charging no upkeep; the rule with upkeep follows).
     board = Board()
+    free = lambda plan: plan.target(board.view(), upkeep_per_minute=0)
     for name, plan in PLANS.items():
-        assert plan(PLANES).target(board.view()) == 12, name
+        assert free(plan(PLANES)) == 12, name
     plan = PLANS["expand"](PLANES)
     board.mark("OwnClaim", (5, 5))
-    assert plan.target(board.view()) == 12, "a claim of ground not held"
+    assert free(plan) == 12, "a claim of ground not held"
     board.mark("OwnHeld", (5, 5))
-    assert plan.target(board.view()) == 16
+    assert free(plan) == 16
     board.mark("OwnHeld", (6, 6))
-    assert plan.target(board.view()) == 16, "held ground not claimed"
+    assert free(plan) == 16, "held ground not claimed"
     board.mark("OwnCutOff", (5, 5))
-    assert plan.target(board.view()) == 16, "cut-off ground is still held"
+    assert free(plan) == 16, "cut-off ground is still held"
     board.mark("OwnClaim", HOME, 0)
-    assert plan.target(board.view()) == 12, "a released claim"
+    assert free(plan) == 12, "a released claim"
+    # With upkeep a plan keeps what 60 percent of its present income pays for, never fewer than 16: at 3 a minute,
+    # 4 minerals a second keep 48 and 0 keep 16. The observation writes income on a log scale.
+    board = Board()
+    for cell in [(r, c) for r in range(12) for c in range(12)]:
+        board.mark("OwnClaim", cell)
+        board.mark("OwnHeld", cell)
+    plan = PLANS["expand"](PLANES)
+    assert plan.target(board.view(), upkeep_per_minute=3.0) == 16, "no income"
+    for income, kept in ((4.0, 48), (2.0, 24), (0.5, 16), (30.0, 360)):
+        encoded = round(np.log1p(income) / np.log1p(INCOME_FULL_SCALE) * 255)
+        board.raw[len(PLANES) * CELLS + OWN_INCOME_SCALAR] = encoded
+        got = plan.target(board.view(), upkeep_per_minute=3.0)
+        assert abs(got - kept) <= max(1, kept // 20), (income, got, kept)
 
 
 def check_driver_sets_the_target():
@@ -513,7 +528,8 @@ def check_driver_sets_the_target():
     Recorded(None, "expand", 1, log=lambda _: None).step()
     assert ("state.get", {"cell_limit": 1}) in sent, "the driver reads the swarm's exact counts"
     targets = [params for method, params in sent if method == "army.target"]
-    assert targets == [{"swarm": 1, "count": 12}], targets
+    # Three claimed and held cells with no income: the floor of 16, which upkeep leaves a plan.
+    assert targets == [{"swarm": 1, "count": 16}], targets
     assert sent.index(("army.target", targets[0])) > max(
         (i for i, (method, _) in enumerate(sent) if method in ("claim", "release")), default=-1), "after its edits"
 

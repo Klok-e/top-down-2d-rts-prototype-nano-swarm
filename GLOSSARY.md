@@ -113,7 +113,7 @@ The Defenders posted to one Border Cell. Every Defender that no Stronghold has c
 _Avoid_: Squad, guard post, defend group
 
 **Defender Target**:
-The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target to four for each cell it claims and holds at each decision, and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
+The number of Defenders a swarm's controller asks for: a whole number, never below 0, that starts at `defender_target_start` (16) and that the player raises and lowers by 10 with `=` and `-`, or by 50 with Shift held. A scripted plan sets its swarm's target at each decision to the smaller of four for each cell it claims and holds and the Defenders whose Upkeep is at most 60 percent of its present Income, never below 16 (four for each cell alone while Defenders cost no Upkeep), and a Strategic Controller that sets none is given that rule, a swarm left to an outside driver until the driver first sets its target; agent control sets any swarm's. A target the swarm's Income cannot keep is not held: Upkeep disbands the surplus. Defender Population Demand is the target, or the swarm's active Threat count if that is greater. Lowering the target removes no Defender: the surplus stays posted and is not replaced as it dies. A match that starts, or restarts, gives each swarm the starting value.
 _Avoid_: Garrison size, army cap, Defender quota
 
 **Border Cell**:
@@ -253,8 +253,12 @@ _Avoid_: Population cap, unit quota
 The minerals per second a swarm's Workers gather from Resource Deposits.
 _Avoid_: Mineral production, mining rate
 
+**Upkeep**:
+The minerals a swarm's living Defenders cost to keep: `defender_upkeep_per_minute` (3 by default; 0 turns the rule off) for each, paid once a second from the minerals standing in the swarm's completed Source and Sink Stockpiles, the fullest first. Minerals in facility inputs, in cargo and held for Planned Structures are not touched. The Upkeep it cannot pay accumulates as debt, and each time the debt reaches a Defender's Build Cost one Defender is disbanded: the newest that is not out in a Wave or a Skirmish Party and not answering a Threat, else the newest. A disbanded Defender leaves as a death of its own kind, counted apart from combat deaths. Upkeep is Spending Capacity, so Workers gather for it and the Reserve Target holds seconds of it. The status panel shows it under the Income line, and warns while debt is accumulating.
+_Avoid_: Maintenance (a structure's), tax, army cap
+
 **Spending Capacity**:
-The mineral rate a swarm would spend if its operational Production Facilities with demand to serve produced their current or needed Nanobot Types continuously.
+The mineral rate a swarm would spend if its operational Production Facilities with demand to serve produced their current or needed Nanobot Types continuously, plus the Upkeep of its Defenders.
 _Avoid_: Expenditure, consumption rate, burn rate
 
 **Reserve Target**:

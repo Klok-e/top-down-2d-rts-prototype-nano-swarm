@@ -239,3 +239,5 @@ pub(crate) fn reset_session(world: &mut World) {
 
 pub mod structure_lifecycle;
 pub use structure_lifecycle::*;
+mod upkeep;
+pub use upkeep::*;

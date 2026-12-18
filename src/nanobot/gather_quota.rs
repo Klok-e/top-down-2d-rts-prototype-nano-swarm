@@ -28,7 +28,7 @@ pub enum GatherStop {
     /// No deposit on the swarm's held ground to gather from.
     NoDeposit,
     /// The quota asks for gatherers and none gathers: every Worker is on wire
-    /// or upkeep. Reported once that has lasted [`STALL_TICKS`].
+    /// or maintenance. Reported once that has lasted [`STALL_TICKS`].
     NoFreeWorker,
 }
 
@@ -40,8 +40,10 @@ pub const STALL_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SwarmEconomy {
     /// Minerals per second the swarm would spend at the full rate of its
-    /// operational facilities serving demand.
+    /// operational facilities serving demand, plus its Defenders' upkeep.
     pub spending_capacity: f32,
+    /// The part of `spending_capacity` that is Defender upkeep.
+    pub upkeep: f32,
     pub reserve_target: u32,
     /// Minerals in the swarm's operational Source and Sink Stockpiles, each
     /// counted by how soon it could reach a consumer: see
@@ -463,7 +465,11 @@ pub fn gather_quota_system(
                 productive.get(&swarm).copied().unwrap_or_default(),
             )
             .unwrap_or(tuning.production.gather_rate_fallback);
-        let spending = facility_spending.remove(&swarm).unwrap_or_default();
+        // Upkeep is spending like a facility's: Workers gather for it and the
+        // reserve holds seconds of it.
+        let upkeep =
+            super::upkeep_per_second(defenders.get(&swarm).copied().unwrap_or_default(), &tuning);
+        let spending = facility_spending.remove(&swarm).unwrap_or_default() + upkeep;
         let reserve_stock = weighted_stock
             .get(&swarm)
             .copied()
@@ -568,6 +574,7 @@ pub fn gather_quota_system(
             swarm,
             SwarmEconomy {
                 spending_capacity: spending,
+                upkeep,
                 reserve_target: reserve_target(spending, reserve_seconds),
                 reserve_stock,
                 gather_rate,

@@ -54,11 +54,14 @@ fn spawn_sandbox(
 }
 
 /// A Sandbox match on the shipped balance, with Filaments withering away
-/// after `wither_ticks`.
+/// after `wither_ticks`, and Defenders that cost nothing to keep: these
+/// matches have no income, and a Defender disbanded for want of upkeep would
+/// change the posts the tests watch.
 fn sandbox(wither_ticks: u32) -> App {
     let mut app = common::minimal_app();
     let (_, mut tuning) = TuningStore::load(TuningStore::default_path()).unwrap();
     tuning.filament.wither_ticks = wither_ticks;
+    tuning.production.defender_upkeep_per_minute = 0.0;
     app.insert_resource(tuning)
         .insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .add_plugins(TaskPoolPlugin::default())

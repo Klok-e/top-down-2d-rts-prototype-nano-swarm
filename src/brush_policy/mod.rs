@@ -27,7 +27,8 @@ pub use observation::{
 };
 pub use plan::{
     ATTACK_HOSTILE_ODDS, ATTACK_READY_FRACTION, ArmyOrder, CANCEL_BELOW_FRACTION,
-    DEFENDERS_PER_HELD_CLAIM, Plan, SHARE_PER_WANTED_CELL, defender_target,
+    DEFENDER_TARGET_FLOOR, DEFENDERS_PER_HELD_CLAIM, Plan, SHARE_PER_WANTED_CELL,
+    UPKEEP_SHARE_OF_INCOME_PERCENT, defender_target,
 };
 
 /// Fixed ticks between a swarm's decisions.

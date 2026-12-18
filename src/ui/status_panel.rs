@@ -5,11 +5,11 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas,
-        GatherStop, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotSprites, NanobotType,
-        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact,
-        Stronghold, Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-        swarm_presentation_color,
+        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, DefenderUpkeep, Filament,
+        GatherQuotas, GatherStop, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotSprites,
+        NanobotType, OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility,
+        ResolvedCombatFact, Stronghold, Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember,
+        TerritorySnapshot, swarm_presentation_color,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     session::SessionRules,
@@ -65,9 +65,13 @@ struct SwarmHudState {
     producing_haulers: u32,
     producing_defenders: u32,
     production_status: ProductionStatus,
-    /// Minerals a second Workers gathered and the facilities spent, as the
-    /// Haul Quota last measured them.
+    /// Minerals a second Workers gathered and the swarm spent, upkeep
+    /// included, as the Haul Quota last measured the facilities' part.
     income: Option<(f32, f32)>,
+    /// Minerals a second the Defenders cost to keep.
+    upkeep: f32,
+    /// Upkeep is owed that the swarm's Stockpiles could not pay.
+    upkeep_unpaid: bool,
     /// Why gathering is stopped, when it is.
     gathering_stopped: Option<GatherStop>,
 }
@@ -128,11 +132,19 @@ fn format_income(state: &SwarmHudState) -> String {
         return "Income: measuring".into();
     };
     let mut text = format!("Income: {gathered:.1}/s in, {spent:.1}/s spent");
+    if state.upkeep > 0.0 {
+        text.push_str(&format!("\n  (upkeep {:.1}/s)", state.upkeep));
+    }
+    if state.upkeep_unpaid {
+        text.push_str("\nUpkeep unpaid: Defenders\n  are disbanding");
+    }
     if let Some(reason) = state.gathering_stopped {
         text.push_str(match reason {
             GatherStop::StorageFull => "\nGathering stopped:\n  storage full, nothing to build",
             GatherStop::NoDeposit => "\nGathering stopped:\n  no deposit on held ground",
-            GatherStop::NoFreeWorker => "\nGathering stopped:\n  no free Worker (wire, upkeep)",
+            GatherStop::NoFreeWorker => {
+                "\nGathering stopped:\n  no free Worker (wire, maintenance)"
+            }
         });
     }
     text
@@ -338,7 +350,11 @@ pub(super) fn update_status_panel_system(
         Query<&OwnerSwarm, With<Filament>>,
         Query<(&Stockpile, &OwnerSwarm)>,
     ),
-    (gather_quotas, haul_quotas): (Option<Res<GatherQuotas>>, Option<Res<HaulQuotas>>),
+    (gather_quotas, haul_quotas, defender_upkeep): (
+        Option<Res<GatherQuotas>>,
+        Option<Res<HaulQuotas>>,
+        Option<Res<DefenderUpkeep>>,
+    ),
     (ledger, population_demand, targets, territory, outcome, generation): (
         Res<ResourceLedger>,
         Option<Res<PopulationDemand>>,
@@ -489,10 +505,14 @@ pub(super) fn update_status_panel_system(
         let gather = gather_quotas
             .as_deref()
             .and_then(|quotas| quotas.economy(id));
+        state.upkeep = gather.map_or(0.0, |economy| economy.upkeep);
+        state.upkeep_unpaid = defender_upkeep
+            .as_deref()
+            .is_some_and(|upkeep| upkeep.account(id).debt > 0);
         state.income = haul_quotas
             .as_deref()
             .and_then(|quotas| quotas.economy(id))
-            .map(|haul| (haul.income, haul.delivered_rate));
+            .map(|haul| (haul.income, haul.delivered_rate + state.upkeep));
         state.gathering_stopped = gather.and_then(|economy| economy.gather_stop);
         let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
         let has_shortage = state.workers < state.worker_demand
@@ -828,10 +848,25 @@ mod tests {
         assert_eq!(format_income(&state), "Income: measuring");
         state.income = Some((3.7, 3.3));
         assert_eq!(format_income(&state), "Income: 3.7/s in, 3.3/s spent");
+        state.upkeep = 2.1;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\n  (upkeep 2.1/s)"
+        );
+        state.upkeep_unpaid = true;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\n  (upkeep 2.1/s)\nUpkeep unpaid: Defenders\n  are disbanding"
+        );
+        state.upkeep = 0.0;
+        state.upkeep_unpaid = false;
         for (reason, words) in [
             (GatherStop::StorageFull, "storage full, nothing to build"),
             (GatherStop::NoDeposit, "no deposit on held ground"),
-            (GatherStop::NoFreeWorker, "no free Worker (wire, upkeep)"),
+            (
+                GatherStop::NoFreeWorker,
+                "no free Worker (wire, maintenance)",
+            ),
         ] {
             state.income = Some((0.0, 0.0));
             state.gathering_stopped = Some(reason);

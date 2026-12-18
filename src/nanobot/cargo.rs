@@ -99,6 +99,7 @@ pub fn nanobot_death_cleanup_system(
             &super::NanobotType,
             Option<&Cargo>,
             Has<super::SkirmishMember>,
+            Has<super::Disbanded>,
         ),
         (With<Nanobot>, Changed<Health>),
     >,
@@ -111,11 +112,15 @@ pub fn nanobot_death_cleanup_system(
         .filter(|(_, health, ..)| health.current == 0)
         .collect::<Vec<_>>();
     deaths.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
-    for (entity, _, swarm, kind, cargo, skirmishing) in deaths {
+    for (entity, _, swarm, kind, cargo, skirmishing, disbanded) in deaths {
         if let Some(counters) = counters.as_deref_mut() {
-            counters.record(swarm.0, BattleEvent::Death(*kind));
-            if skirmishing {
-                counters.record(swarm.0, BattleEvent::PartyDeath);
+            if disbanded {
+                counters.record(swarm.0, BattleEvent::Disbanded);
+            } else {
+                counters.record(swarm.0, BattleEvent::Death(*kind));
+                if skirmishing {
+                    counters.record(swarm.0, BattleEvent::PartyDeath);
+                }
             }
         }
         if let Some(cargo) = cargo {

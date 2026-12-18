@@ -28,6 +28,8 @@ mod defender_response;
 mod defender_retreat;
 #[path = "behavior/defender_staging.rs"]
 mod defender_staging;
+#[path = "behavior/defender_upkeep.rs"]
+mod defender_upkeep;
 #[path = "behavior/engaged_movement.rs"]
 mod engaged_movement;
 #[path = "behavior/filament_planning.rs"]

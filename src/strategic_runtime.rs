@@ -600,7 +600,14 @@ fn strategic_claim_system(
                 || claimed_cells(&grid, owner).len(),
                 |ground| garrisoned_cells(&grid, ground, owner).len(),
             );
-            targets.set(owner, defender_target(held));
+            targets.set(
+                owner,
+                defender_target(
+                    held,
+                    rates.get(&owner).copied().unwrap_or_default(),
+                    tuning.production.defender_upkeep_per_minute,
+                ),
+            );
         }
     }
     // A plan's orders go through the write functions the player's do. A

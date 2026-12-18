@@ -121,6 +121,9 @@ struct HaulWindow {
     started: u64,
     at_start: LedgerMarks,
     spending_capacity_ticks: f32,
+    /// The part of `spending_capacity_ticks` that is Defender upkeep, which no
+    /// Hauler delivers.
+    upkeep_ticks: f32,
     /// Reserve stock summed over the window's ticks, for its mean.
     stock_ticks: f32,
     windows_over_capacity: u32,
@@ -133,6 +136,7 @@ impl HaulWindow {
             started: tick,
             at_start,
             spending_capacity_ticks: 0.0,
+            upkeep_ticks: 0.0,
             stock_ticks: 0.0,
             windows_over_capacity: 0,
             economy: None,
@@ -144,6 +148,7 @@ impl HaulWindow {
         self.started = tick;
         self.at_start = at_start;
         self.spending_capacity_ticks = 0.0;
+        self.upkeep_ticks = 0.0;
         self.stock_ticks = 0.0;
     }
 }
@@ -441,6 +446,7 @@ pub fn haul_quota_system(
         }
         let economy = gather.economy(swarm).unwrap_or_default();
         window.spending_capacity_ticks += economy.spending_capacity * SAMPLE_TICKS as f32;
+        window.upkeep_ticks += economy.upkeep * SAMPLE_TICKS as f32;
         window.stock_ticks += economy.reserve_stock as f32 * SAMPLE_TICKS as f32;
         let elapsed = tick - window.started;
         if elapsed >= HAUL_WINDOW_TICKS {
@@ -449,6 +455,10 @@ pub fn haul_quota_system(
             let seconds = elapsed as f32 / TICKS_PER_SECOND as f32;
             let income = accrued.extracted as f32 / seconds;
             let spending_capacity = window.spending_capacity_ticks / elapsed as f32;
+            // Haulers deliver to facilities only: upkeep is paid where the
+            // minerals stand.
+            let facility_capacity =
+                (window.spending_capacity_ticks - window.upkeep_ticks) / elapsed as f32;
             window.windows_over_capacity = if income > spending_capacity {
                 window.windows_over_capacity + 1
             } else {
@@ -461,7 +471,7 @@ pub fn haul_quota_system(
                 reserve_target(spending_capacity, tuning.production.reserve_seconds),
                 tuning.production.reserve_seconds,
                 tuning.production.backlog_horizon_seconds,
-                spending_capacity,
+                facility_capacity,
             );
             window.economy = Some(HaulEconomy {
                 income,

@@ -20,6 +20,16 @@ EDGES = ((-1, 0), (0, -1), (0, 1), (1, 0))
 # A plan sets its swarm's Defender Target to this many Defenders for each cell it claims and holds, at each decision.
 # `src/brush_policy/plan.rs` plays the same rule, and the game gives it to a swarm no plan or driver sets a target for.
 DEFENDERS_PER_HELD_CLAIM = 4
+# The game charges each Defender this many minerals a minute (`config/balance.ron`, `defender_upkeep_per_minute`), and a
+# plan keeps no more Defenders than 60 percent of its present income pays for, never fewer than 16. With 0 the game
+# charges nothing and the plan keeps four for each cell. `src/brush_policy/plan.rs` plays the same rule.
+DEFENDER_UPKEEP_PER_MINUTE = 3.0
+UPKEEP_SHARE_OF_INCOME_PERCENT = 60.0
+DEFENDER_TARGET_FLOOR = 16
+# The observation encodes a swarm's income on a log scale that saturates at this many minerals a second.
+INCOME_FULL_SCALE = 50.0
+# Where `OwnIncome` stands among the scalars that follow the planes (`src/brush_policy/encoding.rs`, `Scalar`).
+OWN_INCOME_SCALAR = 7
 # A plan orders its Attack once the Defenders standing in the Stronghold reach this fraction of its share, or this
 # many times the hostile Defenders within NEAR_TARGET_CELLS of the target, whichever is more.
 ATTACK_READY_FRACTION = 0.75
@@ -55,6 +65,7 @@ class View:
     set_out: np.ndarray  # int [SIDE, SIDE]: and the members that set out; Attacks at one cell count together
     attacked: np.ndarray  # bool [SIDE, SIDE]: the cells the swarm attacks
     hostile_count: np.ndarray  # int [SIDE, SIDE]: hostile Defenders in each cell
+    income: float = 0.0  # the swarm's present income in minerals a second, as the observation encodes it
 
 
 def starting_cells(home, home_deposit, own_ground):
@@ -69,6 +80,14 @@ def starting_cells(home, home_deposit, own_ground):
     corners = [(home[0], home_deposit[1]), (home_deposit[0], home[1])]
     links = [cell for cell in corners if own_ground[cell]] or corners
     return (home, *sorted(links), home_deposit)
+
+
+def own_income(raw, planes):
+    """The swarm's income in minerals a second from the `OwnIncome` scalar, which the observation writes on a log scale."""
+    index = len(planes) * CELLS + OWN_INCOME_SCALAR
+    if len(raw) <= index:
+        return 0.0
+    return float(np.expm1(raw[index] / 255 * np.log1p(INCOME_FULL_SCALE)))
 
 
 def decode(raw, planes):
@@ -99,6 +118,7 @@ def decode(raw, planes):
         enemy_home=cell("HostileHome"),
         deposits=cells(deposit),
         neutral_deposits=cells(deposit & ~exclusive),
+        income=own_income(raw, planes),
         stronghold=np.floor(plane("OwnStronghold").astype(float) * 100 / 255 + 0.5).astype(int),
         share_size=count("OwnShareSize"),
         standing=count("OwnStanding"),
@@ -265,9 +285,15 @@ class Plan:
         """The Stronghold and Attack orders for the enemy cells the plan wants, as `army_orders` gives them."""
         return army_orders(view, self.wanted(view))
 
-    def target(self, view):
-        """The Defender Target the plan sets: Defenders for each cell the swarm claims and holds."""
-        return DEFENDERS_PER_HELD_CLAIM * int((view.claimed & view.own_ground).sum())
+    def target(self, view, upkeep_per_minute=DEFENDER_UPKEEP_PER_MINUTE):
+        """The Defender Target the plan sets: four Defenders for each cell the swarm claims and holds, at most the
+        Defenders whose upkeep is 60 percent of its present income, and never fewer than 16. With no upkeep, four for each
+        cell stands."""
+        wanted = DEFENDERS_PER_HELD_CLAIM * int((view.claimed & view.own_ground).sum())
+        if upkeep_per_minute <= 0:
+            return wanted
+        affordable = math.floor(UPKEEP_SHARE_OF_INCOME_PERCENT * view.income * 60 / (100 * upkeep_per_minute))
+        return max(min(wanted, affordable), DEFENDER_TARGET_FLOOR)
 
     def choose(self, raw):
         """The edit lists for `[batch, INPUT_BYTES]` observations, as `worker.play_matches` asks."""

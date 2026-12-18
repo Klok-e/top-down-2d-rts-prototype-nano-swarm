@@ -6,11 +6,11 @@ use crate::{
     ai_battle::AiBattleConfig,
     claim::ClaimGrid,
     nanobot::{
-        Attacks, AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, Filament, GarrisonPost,
-        GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome, Nanobot, NanobotType,
-        OwnerSwarm, PlannedStructure, ProductionFacility, Strongholds, Structure, Swarm,
-        SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember, border_cells,
-        claimed_cells, pending_cells, world_to_cell,
+        Attacks, AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, DefenderUpkeep,
+        Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, OwnerSwarm, PlannedStructure, ProductionFacility, Strongholds,
+        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
+        border_cells, claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     reachability::SwarmReachabilityMap,
@@ -45,6 +45,9 @@ pub struct BattleTotals {
     pub worker_deaths: u64,
     pub hauler_deaths: u64,
     pub defender_deaths: u64,
+    /// Defenders disbanded for want of upkeep: not counted in `deaths`.
+    #[serde(default)]
+    pub defenders_disbanded: u64,
     pub minerals_gathered: u64,
     pub minerals_consumed: u64,
     pub structures_built: u64,
@@ -64,6 +67,8 @@ pub struct BattleTotals {
 pub enum BattleEvent {
     Birth,
     Death(NanobotType),
+    /// A Defender disbanded for want of upkeep.
+    Disbanded,
     FilamentBuilt,
     FilamentLost,
     /// Build Cost minerals a completed structure used up.
@@ -119,6 +124,7 @@ impl BattleCounters {
                     NanobotType::Defender => &mut total.defender_deaths,
                 } += 1;
             }
+            BattleEvent::Disbanded => total.defenders_disbanded += 1,
             BattleEvent::FilamentBuilt => total.filaments_built += 1,
             BattleEvent::FilamentLost => total.filaments_lost += 1,
             BattleEvent::ConstructionSpent(amount) => {
@@ -309,6 +315,14 @@ pub struct SwarmSample {
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
+    /// Minerals per second the swarm's Defenders cost to keep, minerals of it
+    /// paid since the match began, and the debt not yet paid.
+    #[serde(default)]
+    pub upkeep: f32,
+    #[serde(default)]
+    pub upkeep_paid: u64,
+    #[serde(default)]
+    pub upkeep_debt: u32,
     #[serde(default)]
     pub reserve_target: u32,
     #[serde(default)]
@@ -459,7 +473,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 26,
+                schema_version: 27,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -640,6 +654,10 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "construction_minerals_spent": c.construction_minerals_spent,
                 "claims_released": controller.claims_released,
                 "spending_capacity": s.spending_capacity,
+                "upkeep": s.upkeep,
+                "upkeep_paid": s.upkeep_paid,
+                "upkeep_debt": s.upkeep_debt,
+                "defenders_disbanded": c.defenders_disbanded,
                 "reserve_target": s.reserve_target,
                 "reserve_stock": s.reserve_stock,
                 "gather_quota": s.gather_quota,
@@ -802,12 +820,20 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         for (id, economy) in quotas.iter() {
             if let Some(swarm) = swarms.get_mut(&id.0) {
                 swarm.spending_capacity = economy.spending_capacity;
+                swarm.upkeep = economy.upkeep;
                 swarm.reserve_target = economy.reserve_target;
                 swarm.reserve_stock = economy.reserve_stock;
                 swarm.gather_quota = economy.gather_quota;
                 swarm.gathering_workers = economy.gathering_workers;
                 swarm.gather_rate = economy.gather_rate;
             }
+        }
+    }
+    if let Some(upkeep) = world.get_resource::<DefenderUpkeep>() {
+        for (id, swarm) in &mut swarms {
+            let account = upkeep.account(SwarmId(*id));
+            swarm.upkeep_paid = account.paid;
+            swarm.upkeep_debt = account.debt;
         }
     }
     if let Some(quotas) = world.get_resource::<HaulQuotas>() {
