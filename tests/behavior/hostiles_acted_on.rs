@@ -108,6 +108,19 @@ fn out_in_a_wave(app: &mut App, defender: Entity) {
     });
 }
 
+/// No Defender is out in a Skirmish Party: posts are reviewed only before any
+/// Defender exists, so the Defenders here are posted and none has crossed.
+fn assert_no_party(app: &mut App) {
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .query::<&top_down_2d_rts_prototype_nano_swarm::nanobot::SkirmishMember>()
+            .iter(world)
+            .count(),
+        0
+    );
+}
+
 fn health(app: &App, entity: Entity) -> u32 {
     app.world().get::<Health>(entity).unwrap().current
 }
@@ -119,7 +132,7 @@ fn advance(app: &mut App, ticks: usize) {
 }
 
 #[test]
-fn two_garrisons_within_range_across_a_border_neither_fire_nor_rout() {
+fn two_posted_defenders_in_no_party_within_range_across_a_border_neither_fire_nor_rout() {
     let Border { mut app, enemy, .. } = border();
     // A weak player Garrison faces three hostile Defenders 80 units away.
     let own = garrison(&mut app, at_border(-40.0), SwarmId::PLAYER);
@@ -139,10 +152,11 @@ fn two_garrisons_within_range_across_a_border_neither_fire_nor_rout() {
         app.world().get::<DefenderRout>(own).is_none(),
         "hostiles it does not act on count toward no Rout"
     );
+    assert_no_party(&mut app);
 }
 
 #[test]
-fn two_garrisons_within_engagement_range_across_a_border_do_not_close() {
+fn two_posted_defenders_in_no_party_within_engagement_range_across_a_border_do_not_close() {
     let Border { mut app, enemy, .. } = border();
     // 200 units apart: beyond the attack range, within the engagement range.
     let own = common::spawn_defender_at(&mut app, at_border(-100.0));
@@ -162,6 +176,7 @@ fn two_garrisons_within_engagement_range_across_a_border_do_not_close() {
     }
     assert!(closest > 150.0, "the Garrisons closed to {closest}");
     assert_eq!((health(&app, own), health(&app, hostile)), (100, 100));
+    assert_no_party(&mut app);
 }
 
 fn position(app: &App, entity: Entity) -> Vec2 {
@@ -173,12 +188,13 @@ fn position(app: &App, entity: Entity) -> Vec2 {
 }
 
 #[test]
-fn a_worker_beside_a_hostile_garrisons_border_is_left_alone() {
+fn a_worker_beside_a_hostile_garrisons_border_is_left_alone_outside_a_partys_target_cell() {
     let Border { mut app, enemy, .. } = border();
     let worker = common::spawn_worker_at(&mut app, at_border(-40.0));
     garrison(&mut app, at_border(40.0), enemy);
     advance(&mut app, 300);
     assert_eq!(health(&app, worker), 100);
+    assert_no_party(&mut app);
 }
 
 #[test]
@@ -368,7 +384,7 @@ fn structure_health(app: &App, structure: Entity) -> u32 {
 }
 
 #[test]
-fn a_rout_ends_beside_a_hostile_garrison_across_the_border() {
+fn a_rout_ends_beside_a_hostile_garrison_in_no_party_across_the_border() {
     let Border { mut app, enemy, .. } = border();
     app.world_mut().resource_mut::<Tuning>().combat.rout_radius = 500.0;
     let across =
@@ -400,4 +416,5 @@ fn a_rout_ends_beside_a_hostile_garrison_across_the_border() {
         app.world().get::<DefenderRout>(own).is_none(),
         "a hostile it does not act on keeps no Rout going"
     );
+    assert_no_party(&mut app);
 }

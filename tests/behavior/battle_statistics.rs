@@ -1722,3 +1722,46 @@ fn skirmish_parties_are_counted_out_lost_in_and_for_cells_taken() {
     let row = latest_row(&mut app, 0);
     assert_eq!(row["party_cells_taken"], 1);
 }
+
+#[test]
+fn two_front_cells_sharing_a_target_count_one_cell_taken() {
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, tuning::Tuning};
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(ClaimGrid::new(32, 32));
+    record_battle(&mut app);
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = 20;
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    // Both (3, 1) and (4, 0) share an edge with the target (4, 1).
+    let (front, other, target) = (IVec2::new(3, 1), IVec2::new(4, 0), IVec2::new(4, 1));
+    let cells = [front, IVec2::new(3, 0), other];
+    let mut wire = common::hold_cells(&mut app, player, &cells);
+    let mut enemy_wire = common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, cells);
+    advance(&mut app, 12);
+    for cell in [front, other] {
+        for index in 0..20 {
+            common::spawn_stationary_defender_at(
+                &mut app,
+                common::cell_world_center(cell)
+                    + Vec2::new((index % 8) as f32 * 24.0 - 84.0, 24.0 * (index / 8) as f32),
+                SwarmId::PLAYER,
+            );
+        }
+    }
+    advance(&mut app, 60);
+    assert_eq!(
+        latest_row(&mut app, 0)["party_defenders"],
+        2,
+        "both parties are out"
+    );
+    enemy_wire.release(&mut app, target);
+    advance(&mut app, 5);
+    wire.extend(&mut app, front, target);
+    advance(&mut app, 70);
+    assert_eq!(latest_row(&mut app, 0)["party_cells_taken"], 1);
+}

@@ -158,9 +158,9 @@ fn a_front_cell_keeps_a_tenth_of_its_defenders_out_rounded_up_and_always_one_at_
 }
 
 #[test]
-fn a_dead_member_is_replaced_at_the_next_review_and_a_wave_in_the_front_cell_is_not_drawn_on() {
+fn a_dead_member_is_replaced_at_the_next_review() {
     let mut scene = scene(false, &[EAST]);
-    let defenders = scene.defenders(PLAYER, FRONT, 20, false);
+    scene.defenders(PLAYER, FRONT, 20, false);
     scene.advance(REVIEW_TICKS as usize + 5);
     let party = scene.party(PLAYER);
     assert_eq!(party.len(), 2);
@@ -175,27 +175,90 @@ fn a_dead_member_is_replaced_at_the_next_review_and_a_wave_in_the_front_cell_is_
     assert_eq!(now.len(), 2, "the dead are replaced");
     assert!(!now.contains(&party[0]));
     assert!(now.contains(&party[1]), "the survivor stays out");
+}
 
-    // Ten more stand out in a Wave elsewhere: the party is a tenth of the ten
-    // left, not of the twenty.
-    for &defender in &defenders[10..] {
+#[test]
+fn a_wave_standing_in_the_front_cell_is_not_drawn_on() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{StrongholdMember, Strongholds};
+    let mut scene = scene(false, &[EAST]);
+    // A Wave of ten, made by a real order, stands in the Front Cell: its
+    // Stronghold's one called Defender sets out, and nine more join it.
+    scene
+        .app
+        .world_mut()
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(world.resource::<HeldGround>(), PLAYER, FRONT, 5)
+                .unwrap();
+        });
+    let wave = scene.defenders(PLAYER, FRONT, 10, false);
+    scene
+        .app
+        .world_mut()
+        .entity_mut(wave[0])
+        .insert(StrongholdMember { cell: FRONT });
+    scene.advance(3);
+    scene
+        .app
+        .world_mut()
+        .resource_scope(|world, mut attacks: Mut<Attacks>| {
+            attacks
+                .order(
+                    world.resource::<Strongholds>(),
+                    world.resource::<HeldGround>(),
+                    PLAYER,
+                    FRONT,
+                    EAST,
+                )
+                .unwrap();
+        });
+    scene.advance(3);
+    for &member in &wave[1..] {
+        scene.app.world_mut().entity_mut(member).insert(WaveMember {
+            stronghold: FRONT,
+            returning_to: None,
+        });
+    }
+    scene.defenders(PLAYER, FRONT, 20, false);
+    scene.advance(REVIEW_TICKS as usize + 5);
+    for &member in &wave {
+        assert_eq!(scene.cell_of(member), FRONT, "the Wave stands in the cell");
+        assert!(scene.app.world().get::<WaveMember>(member).is_some());
+    }
+    assert_eq!(
+        scene.party(PLAYER).len(),
+        2,
+        "a tenth of the twenty, not of the thirty"
+    );
+}
+
+#[test]
+fn a_defender_away_from_its_cell_is_neither_counted_nor_picked() {
+    let mut scene = scene(false, &[EAST]);
+    let defenders = scene.defenders(PLAYER, FRONT, 20, false);
+    scene.advance(REVIEW_TICKS as usize + 5);
+    let party = scene.party(PLAYER);
+    assert_eq!(party.len(), 2);
+    // Sixteen of the others go away, answering a Threat elsewhere: four
+    // stand in the cell, the two members among them, so one is out.
+    let away = defenders
+        .iter()
+        .copied()
+        .filter(|defender| !party.contains(defender))
+        .take(16)
+        .collect::<Vec<_>>();
+    for &defender in &away {
         scene
             .app
             .world_mut()
             .get_mut::<Transform>(defender)
             .unwrap()
-            .translation = common::cell_world_center(IVec2::new(10, 10)).extend(0.0);
-        scene
-            .app
-            .world_mut()
-            .entity_mut(defender)
-            .insert(WaveMember {
-                stronghold: FRONT,
-                returning_to: Some(FRONT),
-            });
+            .translation = common::cell_world_center(IVec2::new(2, 1)).extend(0.0);
     }
-    scene.advance(REVIEW_TICKS as usize + 5);
-    assert_eq!(scene.party(PLAYER).len(), 1);
+    scene.advance(3 * REVIEW_TICKS as usize);
+    let now = scene.party(PLAYER);
+    assert_eq!(now.len(), 1, "a tenth of the four standing in the cell");
+    assert!(away.iter().all(|defender| !now.contains(defender)));
 }
 
 #[test]
@@ -395,4 +458,72 @@ fn every_swarm_skirmishes_by_the_same_rule() {
     assert_eq!(scene.target(enemy, EAST), Some(FRONT));
     assert_eq!(scene.party(enemy).len(), 2);
     assert_eq!(scene.party(PLAYER).len(), 1);
+}
+
+#[test]
+fn a_party_whose_front_cell_is_lost_goes_home_while_it_is_out() {
+    let mut scene = scene(false, &[EAST]);
+    scene.defenders(PLAYER, FRONT, 20, false);
+    scene.advance(REVIEW_TICKS as usize + 5);
+    assert_eq!(scene.party(PLAYER).len(), 2);
+    scene.player.release(&mut scene.app, FRONT);
+    scene.advance(3);
+    assert!(scene.target(PLAYER, FRONT).is_none());
+    assert!(
+        scene.party(PLAYER).is_empty(),
+        "the members are marked no more"
+    );
+}
+
+#[test]
+fn an_emptied_target_the_swarm_cannot_claim_ends_the_party_and_none_is_sent_while_nobody_holds_it()
+{
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::AutomaticClaims, navigation::Obstacle, reachability::SwarmReachabilityMap,
+    };
+    let mut scene = scene(false, &[EAST, CORNER, NORTH]);
+    // Rock fills EAST, which the swarm's own map does not reach, while NORTH
+    // keeps FRONT a Front Cell. NORTH holds more Defenders, so EAST is chosen.
+    let centre = common::cell_world_center(EAST);
+    common::spawn_rock_rectangle(&mut scene.app, centre, Vec2::splat(257.0));
+    let reachability = SwarmReachabilityMap::new(
+        scene.app.world().resource::<ClaimGrid>(),
+        [Obstacle::Rectangle {
+            center: centre,
+            half: Vec2::splat(257.0),
+        }],
+        [(PLAYER, common::cell_world_center(FRONT))],
+    )
+    .unwrap();
+    scene.app.insert_resource(reachability);
+    let enemy = scene.enemy;
+    scene.defenders(enemy, NORTH, 3, false);
+    scene.defenders(PLAYER, FRONT, 20, true);
+    scene.advance(REVIEW_TICKS as usize + 5);
+    assert_eq!(scene.target(PLAYER, FRONT), Some(EAST));
+    scene.opponent.release(&mut scene.app, EAST);
+    scene.advance(5);
+    assert_ne!(
+        scene.target(PLAYER, FRONT),
+        Some(EAST),
+        "the party at EAST ends"
+    );
+    assert!(
+        scene
+            .party(PLAYER)
+            .iter()
+            .all(|&member| scene.cell_of(member) != EAST),
+        "nobody is stuck in the cell"
+    );
+    scene.advance(5 * REVIEW_TICKS as usize);
+    assert_ne!(
+        scene.target(PLAYER, FRONT),
+        Some(EAST),
+        "and none is sent while nobody holds the cell: the party goes to NORTH"
+    );
+    assert!(!scene.claimed(EAST));
+    assert_eq!(
+        scene.app.world().resource::<AutomaticClaims>().made(PLAYER),
+        0
+    );
 }

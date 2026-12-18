@@ -619,7 +619,27 @@ pub(super) fn review_garrison_posts_system(
             }
         }
         for front in fronts {
-            let own = belongs_to.get(&front).map_or(&[][..], Vec::as_slice);
+            // Only Defenders standing in the cell count and can be sent, with the
+            // members already out: one away answering a Threat does neither.
+            let own = belongs_to
+                .get(&front)
+                .map(|belonging| {
+                    belonging
+                        .iter()
+                        .copied()
+                        .filter(|&index| {
+                            candidates[index]
+                                .party
+                                .is_some_and(|party| party.front == front)
+                                || super::strongholds::is_standing_in(
+                                    candidates[index].position,
+                                    front,
+                                )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let own = own.as_slice();
             let size = super::party_size(own.len(), tuning.combat.skirmish_share);
             let target = match parties.target_of(swarm, front) {
                 Some(target) => Some(target),
@@ -638,9 +658,13 @@ pub(super) fn review_garrison_posts_system(
                         }
                         counts
                     });
-                    super::skirmish::choose_target(front, swarm, ground, |cell| {
-                        counts.hostile(cell, swarm)
-                    })
+                    super::skirmish::choose_target(
+                        front,
+                        swarm,
+                        ground,
+                        |cell| counts.hostile(cell, swarm),
+                        |cell| parties.is_unreachable(swarm, cell),
+                    )
                 }
                 None => None,
             };

@@ -9,7 +9,7 @@
 //! holds any more is claimed for the swarm, an Automatic Claim, and the party
 //! stays in it until the swarm holds it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use bevy::{math::FloatOrd, prelude::*};
 
@@ -42,6 +42,9 @@ fn key(swarm: SwarmId, front: IVec2) -> Key {
 pub struct SkirmishParties {
     /// The enemy cell each party is in or goes to.
     targets: BTreeMap<Key, IVec2>,
+    /// Emptied cells a swarm cannot claim, which no party is sent at while
+    /// nobody holds them.
+    unreachable: BTreeSet<Key>,
 }
 
 impl SkirmishParties {
@@ -68,6 +71,11 @@ impl SkirmishParties {
 
     pub(super) fn remove(&mut self, swarm: SwarmId, front: IVec2) {
         self.targets.remove(&key(swarm, front));
+    }
+
+    /// Whether `swarm` has found `cell` unclaimable while nobody holds it.
+    pub(super) fn is_unreachable(&self, swarm: SwarmId, cell: IVec2) -> bool {
+        self.unreachable.contains(&key(swarm, cell))
     }
 }
 
@@ -119,11 +127,13 @@ pub(super) fn choose_target(
     swarm: SwarmId,
     ground: &HeldGround,
     hostile_defenders: impl Fn(IVec2) -> usize,
+    skip: impl Fn(IVec2) -> bool,
 ) -> Option<IVec2> {
     [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
         .into_iter()
         .map(|step| front + step)
         .filter(|&cell| ground.holder(cell).is_some_and(|holder| holder != swarm))
+        .filter(|&cell| !skip(cell))
         .min_by_key(|&cell| (hostile_defenders(cell), cell.y, cell.x))
 }
 
@@ -148,8 +158,13 @@ pub(super) fn skirmish_system(
     let Some(ground) = ground else {
         return;
     };
+    // A cell held again may be claimable again.
+    parties
+        .unreachable
+        .retain(|&(_, (y, x))| ground.holder(IVec2::new(x, y)).is_none());
     let mut ended = Vec::new();
     let mut claims = Vec::new();
+    let mut taken = HashSet::new();
     for (&(swarm, (y, x)), &target) in &parties.targets {
         let front = IVec2::new(x, y);
         if !ground.is_live_ground(front, swarm) {
@@ -159,17 +174,27 @@ pub(super) fn skirmish_system(
         match ground.holder(target) {
             Some(holder) if holder != swarm => {}
             Some(_) => {
-                if let Some(counters) = counters.as_deref_mut() {
+                // Taken by a party only when the swarm's own claim made it the
+                // swarm's, not an Attack's or the controller's.
+                if grid.claim_class(swarm, target) == Some(ClaimClass::Automatic)
+                    && taken.insert((swarm, target.to_array()))
+                    && let Some(counters) = counters.as_deref_mut()
+                {
                     counters.record(swarm, BattleEvent::PartyTookCell);
                 }
                 ended.push((swarm, front));
             }
             None if grid.is_claimed_by(target, swarm) => {}
             None if grid.is_refused(target, swarm) => ended.push((swarm, front)),
-            None => claims.push((swarm, target)),
+            None => {
+                if !claims.contains(&(swarm, target.to_array())) {
+                    claims.push((swarm, target.to_array()));
+                }
+            }
         }
     }
     for (swarm, target) in claims {
+        let target = IVec2::from_array(target);
         let made = match reachability.as_deref() {
             Some(reachability) => apply_reachable_claim_as(
                 &mut grid,
@@ -177,12 +202,27 @@ pub(super) fn skirmish_system(
                 swarm,
                 target,
                 ClaimClass::Automatic,
-            )
-            .is_ok(),
-            None => grid.claim_as(target, swarm, ClaimClass::Automatic),
+            ),
+            None => Ok(grid.claim_as(target, swarm, ClaimClass::Automatic)),
         };
-        if made && let Some(automatic) = automatic.as_deref_mut() {
-            automatic.record_made(swarm, 1);
+        match made {
+            Ok(true) => {
+                if let Some(automatic) = automatic.as_deref_mut() {
+                    automatic.record_made(swarm, 1);
+                }
+            }
+            Ok(false) => {}
+            // A cell the swarm cannot claim ends the parties at it, and none is
+            // sent while nobody holds it.
+            Err(_) => {
+                parties.unreachable.insert(key(swarm, target));
+                ended.extend(
+                    parties
+                        .of(swarm)
+                        .filter(|&(_, at)| at == target)
+                        .map(|(front, _)| (swarm, front)),
+                );
+            }
         }
     }
     for (swarm, front) in ended {
@@ -218,12 +258,18 @@ mod tests {
             (IVec2::new(0, -1), SwarmId(0)),
         ]);
         let target = |counts: &[((i32, i32), usize)]| {
-            choose_target(IVec2::ZERO, SwarmId(0), &ground, |cell| {
-                counts
-                    .iter()
-                    .find(|(at, _)| *at == (cell.x, cell.y))
-                    .map_or(0, |(_, count)| *count)
-            })
+            choose_target(
+                IVec2::ZERO,
+                SwarmId(0),
+                &ground,
+                |cell| {
+                    counts
+                        .iter()
+                        .find(|(at, _)| *at == (cell.x, cell.y))
+                        .map_or(0, |(_, count)| *count)
+                },
+                |_| false,
+            )
         };
         // Rows are `y`: (-1, 0) and (1, 0) are in row 0, (0, 1) in row 1.
         assert_eq!(target(&[]), Some(IVec2::new(-1, 0)));
