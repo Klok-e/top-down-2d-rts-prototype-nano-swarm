@@ -33,21 +33,22 @@ pub struct UpkeepAccount {
     pub disbanded: u64,
     /// The part of a second's upkeep below one mineral, carried to the next.
     carry: f32,
-    /// Seconds left in which no Defender is built, since upkeep last went
-    /// unpaid.
+    /// Seconds left in which no Defender is built, since one was last
+    /// disbanded.
     hold: u32,
 }
 
 impl UpkeepAccount {
-    /// Whether the swarm should build no Defender: upkeep is unpaid, or was a
-    /// moment ago. The debt alone clears the second the next delivery lands,
-    /// and the facility would start another Defender in the gap.
+    /// Whether the swarm should build no Defender: one was disbanded within
+    /// the last `HOLD_SECONDS`. A debt below a Defender's Build Cost holds
+    /// nothing, so a match's first Defenders, owing upkeep before any mineral
+    /// is stocked, do not stop the army from growing.
     pub fn holds_the_army(&self) -> bool {
-        self.debt > 0 || self.hold > 0
+        self.hold > 0
     }
 }
 
-/// Seconds after upkeep was last unpaid in which no Defender is built.
+/// Seconds after a Defender was last disbanded in which no Defender is built.
 const HOLD_SECONDS: u32 = 30;
 
 #[derive(Debug, Default, Resource)]
@@ -199,11 +200,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
                 reserve -= hold;
             }
         }
-        account.hold = if account.debt > 0 {
-            HOLD_SECONDS
-        } else {
-            account.hold.saturating_sub(1)
-        };
+        account.hold = account.hold.saturating_sub(1);
         let mut defenders = defenders;
         defenders.sort_unstable_by_key(|candidate| (candidate.busy, candidate.key));
         while account.debt >= cost.max(1) {
@@ -212,6 +209,7 @@ fn pay_and_disband(world: &mut World, upkeep: &mut DefenderUpkeep) {
             };
             account.debt -= cost.max(1);
             account.disbanded += 1;
+            account.hold = HOLD_SECONDS;
             let mut entity = world.entity_mut(candidate.entity);
             entity.insert(Disbanded);
             match entity.get_mut::<Health>() {

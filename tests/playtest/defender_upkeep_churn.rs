@@ -1,5 +1,5 @@
 //! A swarm whose Defender Target is more than its income keeps builds no
-//! Defender while its upkeep goes unpaid, so it does not build Defenders only
+//! Defender for a while after it disbands one, so it does not build Defenders only
 //! to disband them. The sandbox's income keeps about 100 Defenders at 3 a
 //! minute; after sixteen minutes the army is within a few of that.
 

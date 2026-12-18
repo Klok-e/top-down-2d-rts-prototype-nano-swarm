@@ -387,7 +387,7 @@ fn turning_the_key_to_zero_clears_debt_and_the_hold() {
         .set(SwarmId::PLAYER, 400);
     scene.defenders(60);
     scene.seconds(5);
-    assert!(scene.account().holds_the_army(), "no minerals: debt stands");
+    assert!(scene.account().holds_the_army(), "a Defender was disbanded");
     scene
         .app
         .world_mut()
@@ -413,7 +413,7 @@ fn demanded_defenders(scene: &Scene) -> u32 {
 }
 
 #[test]
-fn the_hold_ends_thirty_seconds_after_upkeep_is_paid_and_building_resumes() {
+fn the_hold_ends_thirty_seconds_after_the_last_disbanding_and_building_resumes() {
     let mut scene = Scene::new(3.0);
     scene
         .app
@@ -428,7 +428,7 @@ fn the_hold_ends_thirty_seconds_after_upkeep_is_paid_and_building_resumes() {
         living,
         "held at the living Defenders"
     );
-    // Minerals arrive: the debt is paid and the hold runs out.
+    // Minerals arrive: no further Defender is disbanded and the hold runs out.
     scene.stockpile(Vec2::new(0.0, 300.0), 1_000);
     scene.seconds(2);
     assert_eq!(scene.account().debt, 0);
@@ -437,10 +437,25 @@ fn the_hold_ends_thirty_seconds_after_upkeep_is_paid_and_building_resumes() {
         living,
         "still held for thirty seconds"
     );
-    scene.seconds(25);
+    scene.seconds(20);
     assert_eq!(demanded_defenders(&scene), living, "held at 27 seconds");
-    scene.seconds(6);
+    scene.seconds(15);
     assert_eq!(demanded_defenders(&scene), 400, "building resumes");
+}
+
+#[test]
+fn the_first_defenders_owing_upkeep_before_any_stock_do_not_stop_defender_production() {
+    let mut scene = Scene::new(3.0);
+    scene
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 16);
+    scene.defenders(3);
+    scene.seconds(10);
+    assert!(scene.account().debt > 0, "empty Stockpiles: upkeep is owed");
+    assert!(!scene.account().holds_the_army());
+    assert_eq!(demanded_defenders(&scene), 16);
 }
 
 #[test]
@@ -451,7 +466,7 @@ fn a_swarm_with_no_defender_is_never_held() {
         .world_mut()
         .resource_mut::<DefenderTargets>()
         .set(SwarmId::PLAYER, 400);
-    let defenders = scene.defenders(20);
+    let defenders = scene.defenders(60);
     scene.seconds(5);
     assert!(scene.account().holds_the_army());
     for defender in defenders {
