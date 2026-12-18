@@ -166,6 +166,25 @@ pub fn border_cells(
         .collect()
 }
 
+/// Living Defenders by the cell they stand in.
+#[derive(Default)]
+struct CellCounts {
+    total: HashMap<IVec2, usize>,
+    by_swarm: HashMap<(IVec2, SwarmId), usize>,
+}
+
+impl CellCounts {
+    /// The Defenders in `cell` that do not belong to `swarm`.
+    fn hostile(&self, cell: IVec2, swarm: SwarmId) -> usize {
+        self.total.get(&cell).copied().unwrap_or_default()
+            - self
+                .by_swarm
+                .get(&(cell, swarm))
+                .copied()
+                .unwrap_or_default()
+    }
+}
+
 /// The fixed tick of the latest review of posts.
 #[derive(Debug, Default, Resource)]
 pub(super) struct GarrisonReview {
@@ -451,17 +470,12 @@ pub(super) fn review_garrison_posts_system(
     // Attack they set out in.
     let mut out_in_waves = BTreeMap::<SwarmId, u32>::new();
     let mut out_of = BTreeMap::<(SwarmId, (i32, i32)), u32>::new();
-    // Living Defenders by the cell they stand in and their swarm.
-    let mut standing = HashMap::<(IVec2, SwarmId), usize>::new();
     for (entity, transform, kind, member, health, post, identity, (out, called, party)) in
         &defenders
     {
         if *kind != NanobotType::Defender || health.is_some_and(|health| health.current == 0) {
             continue;
         }
-        *standing
-            .entry((world_to_cell(transform.translation.truncate()), member.0))
-            .or_default() += 1;
         // A Defender out in a Wave is neither posted nor called.
         if let Some(out) = out {
             *out_in_waves.entry(member.0).or_default() += 1;
@@ -481,6 +495,8 @@ pub(super) fn review_garrison_posts_system(
     }
     let empty_ground = HeldGround::default();
     let ground = ground.as_deref().unwrap_or(&empty_ground);
+    // Living Defenders by cell, counted when a party first needs a target.
+    let mut cell_counts = None::<CellCounts>;
     for (swarm, mut candidates) in by_swarm {
         candidates.sort_unstable_by_key(|candidate| candidate.combat_key);
         let border = border_cells(&grid, ground, reachability.as_deref(), swarm);
@@ -519,16 +535,22 @@ pub(super) fn review_garrison_posts_system(
             })
             .unwrap_or_default();
         // The review sees a party member standing in its Front Cell.
-        let reviewed = candidates
+        let out = candidates
             .iter()
-            .map(|candidate| PostCandidate {
-                position: candidate
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                candidate
                     .party
-                    .map_or(candidate.position, |party| get_world_from_zone(party.front)),
-                ..*candidate
+                    .map(|party| (index, candidate.position, party.front))
             })
             .collect::<Vec<_>>();
-        let postings = review_posts(&border, &reviewed, tuning.combat.front_share, &calls);
+        for &(index, _, front) in &out {
+            candidates[index].position = get_world_from_zone(front);
+        }
+        let postings = review_posts(&border, &candidates, tuning.combat.front_share, &calls);
+        for &(index, position, _) in &out {
+            candidates[index].position = position;
+        }
         let mut belonging = Vec::with_capacity(candidates.len());
         for (candidate, posting) in candidates.iter().zip(postings) {
             let post = match posting {
@@ -578,24 +600,38 @@ pub(super) fn review_garrison_posts_system(
             }
         }
         let mut party_of = vec![None; candidates.len()];
+        let mut belongs_to = HashMap::<IVec2, Vec<usize>>::new();
+        for (index, cell) in belonging.iter().enumerate() {
+            if let Some(cell) = cell {
+                belongs_to.entry(*cell).or_default().push(index);
+            }
+        }
         for front in fronts {
-            let own = (0..candidates.len())
-                .filter(|&index| belonging[index] == Some(front))
-                .collect::<Vec<_>>();
+            let own = belongs_to.get(&front).map_or(&[][..], Vec::as_slice);
             let size = super::party_size(own.len(), tuning.combat.skirmish_share);
-            let target = parties.target_of(swarm, front).or_else(|| {
-                if size == 0 {
-                    return None;
+            let target = match parties.target_of(swarm, front) {
+                Some(target) => Some(target),
+                None if size > 0 => {
+                    let counts = cell_counts.get_or_insert_with(|| {
+                        let mut counts = CellCounts::default();
+                        for (_, transform, kind, member, health, ..) in &defenders {
+                            if *kind != NanobotType::Defender
+                                || health.is_some_and(|health| health.current == 0)
+                            {
+                                continue;
+                            }
+                            let cell = world_to_cell(transform.translation.truncate());
+                            *counts.total.entry(cell).or_default() += 1;
+                            *counts.by_swarm.entry((cell, member.0)).or_default() += 1;
+                        }
+                        counts
+                    });
+                    super::skirmish::choose_target(front, swarm, ground, |cell| {
+                        counts.hostile(cell, swarm)
+                    })
                 }
-                let hostile = |cell: IVec2| {
-                    standing
-                        .iter()
-                        .filter(|&(&(at, owner), _)| at == cell && owner != swarm)
-                        .map(|(_, count)| *count)
-                        .sum()
-                };
-                super::skirmish::choose_target(front, swarm, ground, hostile)
-            });
+                None => None,
+            };
             let Some(target) = target.filter(|_| size > 0) else {
                 parties.remove(swarm, front);
                 continue;

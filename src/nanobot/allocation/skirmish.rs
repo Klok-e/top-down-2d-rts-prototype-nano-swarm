@@ -91,9 +91,15 @@ pub(super) struct PartyPick {
 /// simulation identity. So a dead member is replaced by the nearest Defender
 /// of the cell.
 pub(super) fn pick_party(picks: &[PartyPick], size: usize, target: IVec2) -> Vec<usize> {
+    if size >= picks.len() {
+        return (0..picks.len()).collect();
+    }
+    if size == 0 {
+        return Vec::new();
+    }
     let centre = get_world_from_zone(target);
     let mut order = (0..picks.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&index| {
+    order.select_nth_unstable_by_key(size - 1, |&index| {
         let pick = picks[index];
         (
             !pick.out,
