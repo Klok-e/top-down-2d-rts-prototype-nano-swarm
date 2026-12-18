@@ -114,3 +114,40 @@ fn a_claim_whose_cell_another_swarm_later_takes_is_withdrawn_and_sends_nobody() 
         .count();
     assert_eq!(sent, 0, "no Filament of the claimant goes there");
 }
+
+#[test]
+fn a_cell_a_wave_of_the_claimant_keeps_after_a_win_keeps_its_claim() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::WaveMember;
+    let (mut app, mut player, mut opponent) = scene();
+    // The Wave wins the cell: the opponent loses it, the claimant's ground
+    // reaches it, and a member of the Wave stands in it.
+    opponent.release(&mut app, HOSTILE);
+    for (from, to) in [
+        (OWN[1], FREE),
+        (FREE, IVec2::new(3, 1)),
+        (IVec2::new(3, 1), HOSTILE),
+    ] {
+        player.extend(&mut app, from, to);
+    }
+    common::claim_cells(&mut app, PLAYER, [FREE, IVec2::new(3, 1), HOSTILE]);
+    let member = common::spawn_defender_in_cell(&mut app, HOSTILE);
+    app.world_mut().entity_mut(member).insert(WaveMember {
+        stronghold: OWN[1],
+        returning_to: None,
+    });
+    for _ in 0..300 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<HeldGround>().holder(HOSTILE),
+        Some(PLAYER)
+    );
+    assert!(
+        app.world()
+            .resource::<ClaimGrid>()
+            .cell(HOSTILE)
+            .unwrap()
+            .is_claimed_by(PLAYER),
+        "the claim on a cell its own swarm holds is not withdrawn"
+    );
+}
