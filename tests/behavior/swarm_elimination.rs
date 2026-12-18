@@ -461,6 +461,36 @@ mod recovery {
     }
 
     #[test]
+    fn a_swarms_stockpiles_together_can_fund_a_worker_though_none_holds_its_cost_alone() {
+        use top_down_2d_rts_prototype_nano_swarm::{nanobot::PlannedKind, resources::Stockpile};
+        let (mut app, player) = match_with_a_mixed_swarm();
+        let cost = app
+            .world()
+            .resource::<Tuning>()
+            .production
+            .cycle_cost(NanobotType::Worker);
+        let held = [cost / 2 + 1, cost / 2 + 1];
+        assert!(held[0] < cost && held[0] + held[1] >= cost);
+        for amount in held {
+            let stockpile = common::spawn_empty_completed_structure(
+                &mut app,
+                player,
+                PlannedKind::SourceStockpile,
+            );
+            app.world_mut()
+                .get_mut::<Stockpile>(stockpile)
+                .unwrap()
+                .amount = amount;
+        }
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(
+            !eliminated(&app, SwarmId::PLAYER),
+            "two Stockpiles, a Hauler"
+        );
+    }
+
+    #[test]
     fn a_swarm_with_one_worker_and_nothing_else_is_not_eliminated() {
         let (mut app, _) = match_with_a_mixed_swarm();
         let world = app.world_mut();

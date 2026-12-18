@@ -80,12 +80,18 @@ fn detect_swarm_elimination(
         // A swarm with a Worker can build; one without needs a facility that
         // is making a Worker, holds the minerals for one, or can be brought
         // them: minerals in its Stockpile and a Hauler to carry them.
-        let stocked = stockpiles.iter().any(|(stockpile, owner, condition)| {
-            owner.0 == entity
-                && stockpile.kind == ResourceKind::Minerals
-                && stockpile.amount >= worker
-                && condition.is_none_or(SupportCondition::is_operational)
-        }) && with_haulers.contains(id);
+        // The swarm's Stockpiles together: a Hauler carries from every one.
+        let stock = stockpiles
+            .iter()
+            .filter(|(stockpile, owner, condition)| {
+                owner.0 == entity
+                    && stockpile.kind == ResourceKind::Minerals
+                    && condition.is_none_or(SupportCondition::is_operational)
+            })
+            .fold(0u32, |total, (stockpile, ..)| {
+                total.saturating_add(stockpile.amount)
+            });
+        let stocked = stock >= worker && with_haulers.contains(id);
         let can_recover = with_workers.contains(id)
             || !had_workers.0.contains(id)
             || facilities.iter().any(|(facility, owner, condition)| {
