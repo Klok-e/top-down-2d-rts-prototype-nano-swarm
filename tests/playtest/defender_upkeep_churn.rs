@@ -14,9 +14,10 @@ use top_down_2d_rts_prototype_nano_swarm::{
 use crate::held_ground_growth::sandbox_with_upkeep;
 
 const SECONDS: usize = 60;
-/// Defenders built beyond those lost in combat that two minutes may show: the
-/// debt clears and builds one now and then.
-const BUILT_ALLOWANCE: i64 = 4;
+/// Defenders built beyond those lost in combat that two minutes may show: each
+/// hold ends thirty seconds after a disbanding and lets one more be built, against
+/// the twenty a swarm built to disband with no hold at all.
+const BUILT_ALLOWANCE: i64 = 8;
 
 fn living_defenders(app: &mut App) -> i64 {
     let world = app.world_mut();

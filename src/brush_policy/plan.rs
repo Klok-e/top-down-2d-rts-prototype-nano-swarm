@@ -41,6 +41,10 @@ pub const NECK_MIN_CUT: u32 = 3;
 /// Defenders a cut-off enemy cell is worth against the hostile Defenders near
 /// a target: the plans' own rule of Defenders for a held cell.
 pub const CUT_VALUE: f64 = DEFENDERS_PER_HELD_CLAIM as f64;
+/// What a cell that stands between the swarm's cut-off ground and the rest is
+/// worth to attack, for each of its cut-off cells: the ground it would win
+/// back, at the value of ground the enemy loses.
+pub const REJOIN_VALUE: f64 = CUT_VALUE;
 /// A front of this many of the plan's own cells touching the enemy's is long:
 /// its Stronghold takes at most [`LONG_FRONT_MAX_SHARE`] percent, so the rest
 /// of the Defenders can keep every Front Cell manned.
@@ -97,6 +101,8 @@ pub struct View {
     pub claimed: Vec<bool>,
     /// The swarm's Held Cells.
     pub own_ground: Vec<bool>,
+    /// Those of them that are cut off from the swarm's live ground.
+    pub own_cut_off: Vec<bool>,
     /// The Held Cells of another swarm, which a claim may not be made on.
     pub hostile_ground: Vec<bool>,
     pub home: Position,
@@ -244,6 +250,7 @@ impl View {
             claimed: flags("OwnClaim")?,
             home,
             home_cells: starting_cells(home, first("OwnDeposit"), &own_ground),
+            own_cut_off: flags("OwnCutOff")?,
             own_ground,
             hostile_ground: flags("HostileHeld")?,
             enemy_home: first("HostileHome"),
@@ -396,6 +403,17 @@ impl Default for ArmyRules {
     }
 }
 
+/// What it takes for the swarm's cut-off ground to rejoin the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rejoin {
+    /// Unheld cells to claim, nearest the live ground first.
+    claims: Vec<Position>,
+    /// The enemy cell on the way that holds the grounds apart.
+    blocker: Option<Position>,
+    /// The swarm's cut-off cells.
+    cut_off: usize,
+}
+
 /// The enemy cell a plan attacks and what it knows of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TargetChoice {
@@ -483,6 +501,84 @@ impl View {
         total - home_part.unwrap_or(best)
     }
 
+    /// How the swarm's cut-off ground rejoins the rest: the cheapest line over
+    /// cells nobody holds, or through an enemy cell at a high price, from its
+    /// live ground to a cut-off cell. `claims` are the unheld cells before the
+    /// first enemy cell on the line, the whole line when it has none; that
+    /// first enemy cell, if any, is what holds the ground apart.
+    fn rejoin(&self) -> Rejoin {
+        let cut_off = (0..CELLS).filter(|&cell| self.own_cut_off[cell]).count();
+        let none = Rejoin {
+            claims: Vec::new(),
+            blocker: None,
+            cut_off,
+        };
+        if cut_off == 0 {
+            return none;
+        }
+        const ENEMY_STEP: u32 = 100;
+        let live = |cell: usize| self.own_ground[cell] && !self.own_cut_off[cell];
+        let mut cost = vec![u32::MAX; CELLS];
+        let mut previous = vec![None; CELLS];
+        let mut heap = BinaryHeap::new();
+        for cell in (0..CELLS).filter(|&cell| live(cell)) {
+            cost[cell] = 0;
+            heap.push(Reverse((0u32, cell)));
+        }
+        let mut reached = None;
+        while let Some(Reverse((spent, cell))) = heap.pop() {
+            if spent > cost[cell] {
+                continue;
+            }
+            if self.own_cut_off[cell] {
+                reached = Some(cell);
+                break;
+            }
+            for step in edge_neighbours(position(cell)).map(index) {
+                if !self.reachable[step] && !self.own_ground[step] {
+                    continue;
+                }
+                let price = if self.own_ground[step] {
+                    0
+                } else if self.hostile_ground[step] {
+                    ENEMY_STEP
+                } else {
+                    1
+                };
+                if spent + price < cost[step] {
+                    cost[step] = spent + price;
+                    previous[step] = Some(cell);
+                    heap.push(Reverse((spent + price, step)));
+                }
+            }
+        }
+        let Some(mut at) = reached else {
+            return none;
+        };
+        let mut line = vec![at];
+        while let Some(before) = previous[at] {
+            line.push(before);
+            at = before;
+        }
+        line.reverse();
+        let blocker = line
+            .iter()
+            .copied()
+            .find(|&cell| self.hostile_ground[cell])
+            .map(position);
+        let claims = line
+            .into_iter()
+            .take_while(|&cell| !self.hostile_ground[cell])
+            .filter(|&cell| !self.own_ground[cell] && !self.claimed[cell])
+            .map(position)
+            .collect();
+        Rejoin {
+            claims,
+            blocker,
+            cut_off,
+        }
+    }
+
     /// The enemy cell to attack. The candidates are the enemy cells that touch
     /// the plan's own ground, and a cell one further in whose loss cuts off
     /// more than [`NECK_MIN_CUT`] enemy cells while few Defenders stand near
@@ -497,6 +593,7 @@ impl View {
             return None;
         }
         let baseline = self.cut_off_without(None);
+        let rejoin = self.rejoin();
         let deeper = (0..CELLS)
             .map(position)
             .filter(|&cell| {
@@ -513,10 +610,18 @@ impl View {
         {
             let hostile_near = self.hostile_within(cell, rules.reach);
             let gain = self.cut_off_without(Some(cell)).saturating_sub(baseline) as u32;
-            if is_deep && (gain <= NECK_MIN_CUT || hostile_near > FEW_HOSTILE_DEFENDERS) {
+            if is_deep
+                && Some(cell) != rejoin.blocker
+                && (gain <= NECK_MIN_CUT || hostile_near > FEW_HOSTILE_DEFENDERS)
+            {
                 continue;
             }
-            let score = CUT_VALUE * f64::from(gain) - f64::from(hostile_near);
+            let rejoins = if Some(cell) == rejoin.blocker {
+                REJOIN_VALUE * rejoin.cut_off as f64
+            } else {
+                0.0
+            };
+            let score = CUT_VALUE * f64::from(gain) + rejoins - f64::from(hostile_near);
             let better = best.is_none_or(|(top, other, _)| {
                 score > top || (score == top && index(cell) < index(other))
             });
@@ -555,13 +660,15 @@ pub enum Plan {
 
 impl Plan {
     /// The claims the plan wants, most urgent first: the cells the swarm
-    /// starts with, then its own.
+    /// starts with, those that join its cut-off ground to the rest, then its
+    /// own.
     fn wanted(self, view: &View) -> Vec<Position> {
         let own = match self {
             Self::Expand => expand_claims(view),
         };
         let mut wanted = Vec::new();
-        for cell in view.home_cells.iter().copied().chain(own) {
+        let rejoin = view.rejoin().claims;
+        for cell in view.home_cells.iter().copied().chain(rejoin).chain(own) {
             if !wanted.contains(&cell) {
                 wanted.push(cell);
             }
@@ -726,6 +833,7 @@ mod tests {
             open_ground: vec![1.0; CELLS],
             claimed: vec![false; CELLS],
             own_ground: vec![false; CELLS],
+            own_cut_off: vec![false; CELLS],
             hostile_ground: vec![false; CELLS],
             home,
             home_cells: vec![home],
@@ -1262,6 +1370,89 @@ mod tests {
             line.windows(2)
                 .all(|pair| pair[0].0.abs_diff(pair[1].0) + pair[0].1.abs_diff(pair[1].1) == 1),
             "{line:?} is four-connected"
+        );
+    }
+
+    /// Live ground at row 14, columns 10 to 12 and cut-off ground at columns 16
+    /// and 17, with the cells between them a one-cell corridor in the rock.
+    fn cut_apart() -> View {
+        let mut view = open_view((14, 10));
+        for (row, column) in (0..CELLS).map(position) {
+            if (13..=15).contains(&column) && row != 14 {
+                view.reachable[index((row, column))] = false;
+            }
+        }
+        for column in [10, 11, 12] {
+            view.own_ground[index((14, column))] = true;
+            view.claimed[index((14, column))] = true;
+        }
+        for column in [16, 17] {
+            view.own_ground[index((14, column))] = true;
+            view.own_cut_off[index((14, column))] = true;
+            view.claimed[index((14, column))] = true;
+        }
+        view
+    }
+
+    #[test]
+    fn a_plan_with_cut_off_ground_claims_the_cells_that_rejoin_it_before_its_outward_claims() {
+        let mut view = cut_apart();
+        view.neutral_deposits = vec![(8, 10)];
+        assert_eq!(
+            cells(Plan::Expand.claim(&view).into_iter().take(3).collect()),
+            [(14, 13), (14, 14), (14, 15)]
+        );
+        // The outward line is wanted once nothing is cut off.
+        view.own_cut_off.fill(false);
+        assert!(!cells(Plan::Expand.claim(&view)).contains(&(14, 13)));
+    }
+
+    #[test]
+    fn an_enemy_cell_that_holds_the_grounds_apart_is_attacked_before_a_better_held_one() {
+        let rules = ArmyRules::default();
+        let mut view = cut_apart();
+        view.own_ground[index((9, 10))] = true;
+        // The gap's first cell is the enemy's, with five Defenders near it; a
+        // second enemy cell touches the swarm's ground elsewhere, unguarded.
+        view.hostile_ground[index((14, 13))] = true;
+        view.hostile_count[index((14, 13))] = 5;
+        view.hostile_ground[index((8, 10))] = true;
+        assert_eq!(
+            view.rejoin(),
+            Rejoin {
+                claims: Vec::new(),
+                blocker: Some((14, 13)),
+                cut_off: 2,
+            }
+        );
+        assert_eq!(view.choose_target(&rules).unwrap().target, (14, 13));
+        // Without the cut-off ground the unguarded cell comes first.
+        view.own_cut_off.fill(false);
+        assert_eq!(view.choose_target(&rules).unwrap().target, (8, 10));
+    }
+
+    #[test]
+    fn the_claims_stop_at_the_enemy_cell_on_the_way_and_none_are_made_when_no_way_exists() {
+        let mut view = cut_apart();
+        view.hostile_ground[index((14, 14))] = true;
+        assert_eq!(
+            view.rejoin(),
+            Rejoin {
+                claims: vec![(14, 13)],
+                blocker: Some((14, 14)),
+                cut_off: 2,
+            }
+        );
+        // The corridor is blocked by rock: nothing joins them.
+        let mut view = cut_apart();
+        view.reachable[index((14, 14))] = false;
+        assert_eq!(
+            view.rejoin(),
+            Rejoin {
+                claims: Vec::new(),
+                blocker: None,
+                cut_off: 2,
+            }
         );
     }
 }

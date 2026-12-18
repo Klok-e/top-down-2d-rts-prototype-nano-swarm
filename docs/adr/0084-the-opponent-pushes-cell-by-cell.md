@@ -41,3 +41,4 @@ At 15 minutes the new plan had ordered nothing: the grounds had not touched, so 
 
 - An opponent waits for contact before it attacks; a player who keeps clear of its ground is not attacked.
 - A player's Waves meet an opponent that attacks at good odds and finishes.
+- When part of the plan's own ground is cut off, it rejoins the parts first: it claims the unheld cells of the cheapest line from its live ground to the cut-off cells, ahead of its outward claims, and when an enemy cell holds the line apart it attacks that cell, which counts for each cut-off cell as an enemy cell's loss does. An unheld detour counts as the cheapest line, so an enemy cell is attacked only when it is the way. Widening an enemy's neck stays as the plan's choice of a cell one further in.
