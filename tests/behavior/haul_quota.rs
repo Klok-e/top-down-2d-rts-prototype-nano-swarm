@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{
-        HAUL_WINDOW_TICKS, HaulEconomy, HaulQuotas, InteractionRegion, NanobotType, OwnerSwarm,
-        PopulationDemand, ProductionFacility, SwarmId, hauler_demand, round_trip_ticks,
+        DefenderTargets, HAUL_WINDOW_TICKS, HaulEconomy, HaulQuotas, InteractionRegion,
+        NanobotType, OwnerSwarm, PopulationDemand, ProductionFacility, SwarmId, hauler_demand,
+        round_trip_ticks,
     },
     resources::Stockpile,
     tuning::Tuning,
@@ -300,4 +301,61 @@ fn minerals_drawn_from_a_sink_also_travel_the_leg_that_fills_it() {
     let (economy, _) = stand.window();
 
     assert_eq!(economy.haul_quota, expected, "{economy:?}");
+}
+
+#[test]
+fn the_swarm_builds_haulers_for_far_stock_and_none_once_the_stock_is_drawn_down() {
+    // Where Defenders can leave the facility.
+    let facility_x = 6_000.0;
+    let mut stand = Stand::with_app(common::sim_app_with_production());
+    let facility =
+        common::spawn_facility_at(&mut stand.app, stand.swarm, Vec2::new(facility_x, 0.0));
+    let far = stand.source(stand.source_x(facility_x, 10.0), 100_000);
+    // An army the facility never finishes.
+    stand
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 1_000);
+    let count = |stand: &mut Stand, kind: NanobotType| {
+        let world = stand.app.world_mut();
+        world
+            .query::<(Entity, &NanobotType)>()
+            .iter(world)
+            .filter(|(_, bot)| **bot == kind)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>()
+    };
+    let run = |stand: &mut Stand, ticks: u32| {
+        for _ in 0..ticks {
+            common::fill_facility_input(&mut stand.app, facility);
+            stand.app.update();
+        }
+    };
+
+    // The far stock asks for the Haulers its long route needs, and the
+    // facility builds them.
+    run(&mut stand, 4_000);
+    let haulers = count(&mut stand, NanobotType::Hauler).len();
+    assert!((14..=16).contains(&haulers), "{haulers} Haulers");
+
+    // The stock is drawn down to the reserve and three Haulers die.
+    stand
+        .app
+        .world_mut()
+        .get_mut::<Stockpile>(far)
+        .unwrap()
+        .amount = 36;
+    run(&mut stand, HAUL_WINDOW_TICKS as u32 + 60);
+    for hauler in count(&mut stand, NanobotType::Hauler).into_iter().take(3) {
+        stand.app.world_mut().despawn(hauler);
+    }
+    let defenders = count(&mut stand, NanobotType::Defender).len();
+    run(&mut stand, 1_200);
+
+    assert_eq!(count(&mut stand, NanobotType::Hauler).len(), haulers - 3);
+    assert!(
+        count(&mut stand, NanobotType::Defender).len() > defenders,
+        "the facility kept producing"
+    );
 }
