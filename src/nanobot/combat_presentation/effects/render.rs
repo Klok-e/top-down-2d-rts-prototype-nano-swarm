@@ -17,7 +17,9 @@ use bevy::{
 
 use crate::{
     GAMEPLAY_SPRITE_Z,
-    nanobot::{PresentedNanobot, SwarmMember, swarm_presentation_color},
+    nanobot::{
+        PresentedNanobot, SkirmishMember, SwarmMember, WaveMember, swarm_presentation_color,
+    },
     navigation::STRUCTURE_SPRITE_SIZE,
     tuning::Tuning,
 };
@@ -86,14 +88,28 @@ struct EffectExtraction<'w, 's> {
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
     nanobots: Extract<'w, 's, Query<'static, 'static, &'static PresentedNanobot>>,
-    members:
-        Extract<'w, 's, Query<'static, 'static, (&'static PresentedNanobot, &'static SwarmMember)>>,
+    members: Extract<'w, 's, Query<'static, 'static, DotMember>>,
     cameras: CombatCameras<'w, 's>,
 }
 
 /// Screen pixels across the dot in its swarm's colour that marks each
 /// Nanobot from the far zoom, where its sprite is a speck.
+/// A Nanobot as its far dot sees it: where it is, its swarm and whether it is
+/// out in a Skirmish Party or a Wave.
+type DotMember = (
+    &'static PresentedNanobot,
+    &'static SwarmMember,
+    Has<SkirmishMember>,
+    Has<WaveMember>,
+);
+
 const FAR_DOT_PIXELS: f32 = 4.5;
+/// From the middle zoom, a Defender out in a Skirmish Party or a Wave is
+/// marked by a larger dot in a brighter tone of its swarm's colour inside a
+/// soft halo, so that fighting at the border shows from far.
+const FIGHTER_DOT_PIXELS: f32 = 7.0;
+const FIGHTER_HALO_PIXELS: f32 = 26.0;
+const FIGHTER_HALO_ALPHA: f32 = 0.5;
 
 fn extract_effect_sprites(
     mut commands: Commands,
@@ -114,7 +130,7 @@ fn extract_effect_sprites(
         members,
         cameras,
     } = extraction;
-    let draw_far_dots = view.tier == CombatZoomTier::Far && !members.is_empty();
+    let draw_far_dots = view.tier != CombatZoomTier::Close && !members.is_empty();
     let draw_casualties = view.tier == CombatZoomTier::Far && !effects.casualties.is_empty();
     let draw_arcs = draw_scaled_health_arc(&view) && indicators.iter().len() > 0;
     if bolts.is_empty()
@@ -218,19 +234,43 @@ fn extract_effect_sprites(
         batch.begin_layer(EFFECT_Z);
 
         if draw_far_dots {
-            let size = Vec2::splat(FAR_DOT_PIXELS * view.world_per_pixel);
-            for (bot, member) in &members {
-                let position = bot.sprite_translation().truncate();
-                if !view.contains_with_margin(position, size.x) {
+            let pixel = view.world_per_pixel;
+            let far = view.tier == CombatZoomTier::Far;
+            for (bot, member, skirmishing, in_wave) in &members {
+                let fighting = skirmishing || in_wave;
+                if !far && !fighting {
                     continue;
                 }
-                batch.sized(
-                    position,
-                    size,
-                    0.0,
-                    swarm_presentation_color(member.0),
-                    Art::Disc,
-                );
+                let position = bot.sprite_translation().truncate();
+                if !view.contains_with_margin(position, FIGHTER_HALO_PIXELS * pixel) {
+                    continue;
+                }
+                let colour = swarm_presentation_color(member.0);
+                if fighting {
+                    let bright = colour.mix(&Color::WHITE, 0.35);
+                    batch.sized(
+                        position,
+                        Vec2::splat(FIGHTER_HALO_PIXELS * pixel),
+                        0.0,
+                        bright.with_alpha(FIGHTER_HALO_ALPHA),
+                        Art::Smoke,
+                    );
+                    batch.sized(
+                        position,
+                        Vec2::splat(FIGHTER_DOT_PIXELS * pixel),
+                        0.0,
+                        bright,
+                        Art::Disc,
+                    );
+                } else {
+                    batch.sized(
+                        position,
+                        Vec2::splat(FAR_DOT_PIXELS * pixel),
+                        0.0,
+                        colour,
+                        Art::Disc,
+                    );
+                }
             }
         }
 

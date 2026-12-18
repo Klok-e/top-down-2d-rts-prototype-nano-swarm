@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
     claim::ClaimGrid,
-    nanobot::{NanobotType, SkirmishMember, WaveMember},
+    nanobot::{NanobotType, SkirmishMember, SkirmishParties, WaveMember},
 };
 
 use crate::{
@@ -108,6 +108,9 @@ fn spawn_fighters(world: &mut World) {
                         front: own,
                         target: enemy,
                     });
+                    world
+                        .resource_mut::<SkirmishParties>()
+                        .set(swarm, own, enemy);
                 } else if swarm == player && row == PLAYER_BLOCK.1.y && k < 5 {
                     world.entity_mut(entity).insert(WaveMember {
                         stronghold: own,

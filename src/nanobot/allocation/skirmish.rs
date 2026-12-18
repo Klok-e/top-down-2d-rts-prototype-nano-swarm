@@ -65,7 +65,8 @@ impl SkirmishParties {
             .map(|(&(_, (y, x)), &target)| (IVec2::new(x, y), target))
     }
 
-    pub(super) fn set(&mut self, swarm: SwarmId, front: IVec2, target: IVec2) {
+    /// Sends the party at `front` to `target`.
+    pub fn set(&mut self, swarm: SwarmId, front: IVec2, target: IVec2) {
         self.targets.insert(key(swarm, front), target);
     }
 
