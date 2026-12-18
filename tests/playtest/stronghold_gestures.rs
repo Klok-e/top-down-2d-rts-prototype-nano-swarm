@@ -440,7 +440,7 @@ fn the_attack_icon_is_refused_while_nobody_stands_in_the_stronghold() {
     assert!(scene.gesture().targeting.is_none());
     assert_eq!(
         scene.app.world().resource::<BrushFeedback>().notice,
-        Some("No Defender stands in the Stronghold yet")
+        Some("No Defender stands in the Stronghold yet: wait for the called ones to walk in")
     );
 }
 

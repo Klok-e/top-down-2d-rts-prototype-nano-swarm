@@ -64,10 +64,10 @@ impl AttackRefusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotAStronghold => "That cell is not a Stronghold",
-            Self::TargetNotHostile => "Attack a cell another swarm holds",
-            Self::NobodyStanding => "No Defender stands in the Stronghold yet",
-            Self::AttackUnderWay => "This Stronghold is attacking elsewhere: cancel that first",
-            Self::NoAttack => "No Attack is out at that cell",
+            Self::TargetNotHostile => "No other swarm holds that cell (if you took it, its Attack is over)",
+            Self::NobodyStanding => "No Defender stands in the Stronghold yet: wait for the called ones to walk in",
+            Self::AttackUnderWay => "This Stronghold has an Attack out at another cell: cancel it or wait",
+            Self::NoAttack => "No Attack is out at that cell: it may have been won, lost or cancelled",
         }
     }
 }
