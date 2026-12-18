@@ -5,11 +5,11 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Attack, AttackStage, Attacks, DefenderPosture, DefenderRoles, DefenderTargets,
-        DefenderUpkeep, Filament, GatherQuotas, GatherStop, HaulQuotas, Health, HeldGround,
-        MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold, Strongholds,
-        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember,
+        Attack, AttackStage, Attacks, BlockedClaim, BlockedReason, DefenderPosture, DefenderRoles,
+        DefenderTargets, DefenderUpkeep, Filament, GatherQuotas, GatherStop, HaulQuotas, Health,
+        HeldGround, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        PendingClaims, PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold,
+        Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember,
         swarm_presentation_color, world_to_cell,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
@@ -65,6 +65,8 @@ struct SwarmHudState {
     attacks: Vec<(IVec2, Attack, AttackStage)>,
     facilities: u32,
     filaments: u32,
+    /// The swarm's pending claims that wire cannot reach.
+    blocked_claims: Vec<BlockedClaim>,
     producing_workers: u32,
     producing_haulers: u32,
     producing_defenders: u32,
@@ -118,8 +120,10 @@ impl ProductionStatus {
 }
 
 fn format_player_panel(state: &SwarmHudState, home_deposit_minerals: u32) -> String {
+    let blocked = format_blocked_claims(&state.blocked_claims)
+        .map_or_else(String::new, |line| format!("\n{line}"));
     format!(
-        "Minerals: {}\n{}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation: alive (want)\nWorkers: {}\nHaulers: {}\n{}\n\nProduction: {}",
+        "Minerals: {}\n{}\nHome deposit minerals: {}\nFacilities: {}\n{}{blocked}\n\nPopulation: alive (want)\nWorkers: {}\nHaulers: {}\n{}\n\nProduction: {}",
         state.minerals,
         format_income(state),
         home_deposit_minerals,
@@ -244,6 +248,20 @@ fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
         text.push_str(&format!("\n  +{more} more"));
     }
     text
+}
+
+/// The claims wire cannot reach, while there are any. A way the player closed
+/// by releasing a cell is theirs to open again, so that is said.
+fn format_blocked_claims(claims: &[BlockedClaim]) -> Option<String> {
+    let released = claims
+        .iter()
+        .all(|claim| claim.reason == BlockedReason::WayReleased);
+    let reason = if released {
+        "way released"
+    } else {
+        "no way for wire"
+    };
+    (!claims.is_empty()).then(|| format!("Claims blocked: {} ({reason})", claims.len()))
 }
 
 fn format_filaments(state: &SwarmHudState) -> String {
@@ -375,9 +393,10 @@ pub(super) fn update_status_panel_system(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
     rules: Res<SessionRules>,
     nanobots: Query<(&NanobotType, &SwarmMember, DefenderPosture, Option<&Health>), With<Nanobot>>,
-    (strongholds, attacks, tuning): (
+    (strongholds, attacks, pending_claims, tuning): (
         Option<Res<Strongholds>>,
         Option<Res<Attacks>>,
+        Option<Res<PendingClaims>>,
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
@@ -508,6 +527,9 @@ pub(super) fn update_status_panel_system(
             }
         }
 
+        if let Some(claims) = &pending_claims {
+            state.blocked_claims = claims.blocked(id).to_vec();
+        }
         for owner in &filaments {
             state.filaments += u32::from(owner.0 == swarm);
         }
@@ -973,6 +995,38 @@ mod tests {
         );
         state.deposits_keep = Some(0);
         assert!(format_defenders(&state, true).contains("\n  Deposits keep none\n"));
+    }
+
+    #[test]
+    fn the_panel_counts_the_players_blocked_claims_and_says_when_it_released_the_way() {
+        let claims = |reasons: &[BlockedReason]| {
+            reasons
+                .iter()
+                .enumerate()
+                .map(|(x, &reason)| BlockedClaim {
+                    cell: IVec2::new(x as i32, 0),
+                    reason,
+                })
+                .collect::<Vec<_>>()
+        };
+        use BlockedReason::{NoWay, WalledIn, WayReleased};
+        assert_eq!(format_blocked_claims(&[]), None);
+        assert_eq!(
+            format_blocked_claims(&claims(&[NoWay, WalledIn, WayReleased])).as_deref(),
+            Some("Claims blocked: 3 (no way for wire)")
+        );
+        assert_eq!(
+            format_blocked_claims(&claims(&[WayReleased; 2])).as_deref(),
+            Some("Claims blocked: 2 (way released)")
+        );
+        let mut state = SwarmHudState::default();
+        assert!(!format_player_panel(&state, 0).contains("blocked"));
+        state.blocked_claims = claims(&[NoWay; 6]);
+        let text = format_player_panel(&state, 0);
+        assert!(
+            text.contains("\nFilaments: 0\nClaims blocked: 6 (no way for wire)\n\n"),
+            "{text}"
+        );
     }
 
     #[test]

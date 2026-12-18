@@ -3,9 +3,10 @@
 //!
 //! The claims go first to the cells that open a way for wire to its
 //! controller's blocked claims, which Filament planning finds
-//! (`filament_planning::ways`). Past those, the cell chosen is the candidate with the most edges touching the swarm's
-//! own ground, so a claim fills a notch before it extends a side. Filament
-//! planning makes the claims at each review, before the Grow plans.
+//! (`filament_planning::ways`). Past those, the cell chosen is the candidate
+//! with the most edges touching the swarm's own ground, so a claim fills a
+//! notch before it extends a side. Filament planning makes the claims at each
+//! review, before the Grow plans.
 
 use std::collections::{BTreeMap, HashSet};
 

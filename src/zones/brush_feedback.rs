@@ -2,7 +2,7 @@ use bevy::{prelude::*, ui::FocusPolicy};
 
 use crate::{ZONE_BLOCK_SIZE, ui::NoPointerCapture};
 
-const UNREACHABLE_NOTICE: &str = "Cannot paint an unreachable cell";
+const UNREACHABLE_NOTICE: &str = "Rock: it cannot be claimed";
 const HELD_BY_ANOTHER_NOTICE: &str = "Cannot paint a cell another swarm holds";
 const PROMPT_COLOR: Color = Color::WHITE;
 /// The colours of an Attack's verdict: those of a victory banner, a warning

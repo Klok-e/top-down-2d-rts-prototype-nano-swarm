@@ -5,8 +5,8 @@
 use std::{cell::RefCell, cmp::Reverse, collections::BinaryHeap};
 
 use super::{
-    BlockedReason, CellMap, EDGE_NEIGHBOURS, HashMap, HashSet, IVec2, PathRule, nav_cells_in,
-    stands_in,
+    BlockedReason, CellMap, EDGE_NEIGHBOURS, Explored, HashMap, HashSet, IVec2, PathRule, default,
+    nav_cells_in, stands_in,
 };
 
 pub(super) type BlockedReasons = HashMap<IVec2, BlockedReason>;
@@ -28,24 +28,68 @@ struct Line {
     cells: Vec<IVec2>,
 }
 
-/// Every navigation cell wire could come to from `reached` through the cells
-/// `rule` allows, those of `reached` included.
-pub(super) fn spread(
-    map: &CellMap,
-    rule: &PathRule,
-    mut reached: HashSet<IVec2>,
-) -> HashSet<IVec2> {
-    let mut queue = reached.iter().copied().collect::<Vec<_>>();
-    while let Some(cell) = queue.pop() {
-        for step in EDGE_NEIGHBOURS {
-            let next = cell + step;
-            if !reached.contains(&next) && map.step_cost(rule, next).is_some() {
-                reached.insert(next);
-                queue.push(next);
-            }
+/// Every navigation cell wire could come to from the live wire through the
+/// swarm's own cells.
+pub(super) struct Reach<'r> {
+    /// The tree explored through the cells the swarm holds.
+    held: &'r Explored,
+    live_wire: &'r HashSet<IVec2>,
+    /// The cells past it, which a way through claims not yet held leads to.
+    beyond: HashSet<IVec2>,
+}
+
+impl<'r> Reach<'r> {
+    pub(super) fn new(held: &'r Explored, live_wire: &'r HashSet<IVec2>) -> Self {
+        Self {
+            held,
+            live_wire,
+            beyond: HashSet::new(),
         }
     }
-    reached
+
+    fn contains(&self, nav: IVec2) -> bool {
+        self.held.cost.contains_key(&nav)
+            || self.beyond.contains(&nav)
+            || self.live_wire.contains(&nav)
+    }
+
+    fn is_beside(&self, nav: IVec2) -> bool {
+        EDGE_NEIGHBOURS
+            .iter()
+            .any(|step| self.contains(nav + *step))
+    }
+
+    /// Whether wire could come to a navigation cell of `claim`, which the swarm
+    /// does not hold.
+    pub(super) fn enters(&self, claim: IVec2) -> bool {
+        nav_cells_in(claim).any(|nav| self.beyond.contains(&nav))
+    }
+
+    /// Go on through `claims`, the swarm's own cells it does not hold, and
+    /// whatever `own` cells lie past them.
+    pub(super) fn extend(
+        &mut self,
+        map: &CellMap,
+        own: &dyn Fn(IVec2) -> bool,
+        claims: impl IntoIterator<Item = IVec2>,
+    ) {
+        let rule = PathRule {
+            new: own,
+            reuse: own,
+        };
+        let mut queue = claims
+            .into_iter()
+            .flat_map(nav_cells_in)
+            .filter(|&nav| self.is_beside(nav))
+            .collect::<Vec<_>>();
+        while let Some(nav) = queue.pop() {
+            if self.contains(nav) || map.step_cost(&rule, nav).is_none() {
+                continue;
+            }
+            self.beyond.insert(nav);
+            queue.extend(EDGE_NEIGHBOURS.iter().map(|step| nav + *step));
+        }
+    }
 }
 
 /// The cells `own` allows that a chain of such cells, each sharing an edge with
@@ -65,30 +109,33 @@ pub(super) fn joined_cells(from: &[IVec2], own: &dyn Fn(IVec2) -> bool) -> HashS
     joined
 }
 
-/// The cells to claim so that wire comes from `reached` to the nearest of
+/// The cells to claim so that wire comes within `reach` of the nearest of
 /// `blocked`, from the one beside the swarm's own cells outward: the line of
-/// `free` cells with the fewest cells, then the fewest new Filaments, then by
-/// row and column. `None` when no line leads to any of them.
+/// free cells with the fewest cells, then the fewest new Filaments, then by row
+/// and column. `None` when no line leads to any of them.
 ///
-/// `reached` is every navigation cell wire can come to through `own` cells, so
-/// the search sets out from the blocked claims: closed-off claims end it
+/// The search sets out from the blocked claims, so claims closed off end it
 /// within their pocket.
 fn line_to_nearest(
     map: &CellMap,
-    reached: &HashSet<IVec2>,
+    reach: &Reach,
     blocked: &[IVec2],
-    WayGround { own, free, .. }: WayGround,
+    ground: WayGround,
 ) -> Option<Line> {
-    let allowed = |cell| own(cell) || free(cell);
-    let rule = PathRule {
-        new: &allowed,
-        reuse: &allowed,
+    // Whether each Claim Grid cell asked about is one to claim, or `None` when
+    // wire may not stand in it.
+    let mut to_claim = HashMap::<IVec2, Option<bool>>::new();
+    let mut to_claim = |cell: IVec2| {
+        *to_claim.entry(cell).or_insert_with(|| {
+            let own = (ground.own)(cell);
+            (own || (ground.free)(cell)).then_some(!own)
+        })
     };
     let mut cost = HashMap::<IVec2, (u32, u32)>::new();
     let mut onward = HashMap::<IVec2, IVec2>::new();
     let mut queue = BinaryHeap::new();
     for nav in blocked.iter().flat_map(|&claim| nav_cells_in(claim)) {
-        if let Some(wire) = map.step_cost(&rule, nav) {
+        if let Some(wire) = map.wire_cost(nav) {
             cost.insert(nav, (0, wire));
             queue.push(Reverse(((0, wire), (nav.y, nav.x))));
         }
@@ -98,25 +145,22 @@ fn line_to_nearest(
         if here > cost[&nav] {
             continue;
         }
-        if EDGE_NEIGHBOURS
-            .iter()
-            .any(|step| reached.contains(&(nav + *step)))
-        {
+        if reach.is_beside(nav) {
             let path = std::iter::successors(Some(nav), |nav| onward.get(nav).copied());
             let mut cells = path.map(stands_in).collect::<Vec<_>>();
             let claim = *cells.last().expect("the path holds the cell it starts on");
             let mut seen = HashSet::new();
-            cells.retain(|&cell| !own(cell) && seen.insert(cell));
+            cells.retain(|&cell| to_claim(cell) == Some(true) && seen.insert(cell));
             return Some(Line { claim, cells });
         }
+        let from = stands_in(nav);
         for step in EDGE_NEIGHBOURS {
             let next = nav + step;
-            let Some(wire) = map.step_cost(&rule, next) else {
+            let into = stands_in(next);
+            let (Some(claims), Some(wire)) = (to_claim(into), map.wire_cost(next)) else {
                 continue;
             };
-            let into = stands_in(next);
-            let claims = u32::from(into != stands_in(nav) && !own(into));
-            let total = (here.0 + claims, here.1 + wire);
+            let total = (here.0 + u32::from(claims && into != from), here.1 + wire);
             if cost.get(&next).is_none_or(|known| total < *known) {
                 cost.insert(next, total);
                 onward.insert(next, nav);
@@ -127,48 +171,61 @@ fn line_to_nearest(
     None
 }
 
-/// Add to `claims`, up to `count` of them, the cells that open a way for wire
-/// from `reached` to `blocked`, the nearest claim first. `ground.own` reports
-/// the cells of `claims` too, so each counts for the next. Returns why each
-/// claim is left without a way, when any is.
-pub(super) fn open_ways(
-    map: &CellMap,
-    mut reached: HashSet<IVec2>,
-    blocked: &[IVec2],
-    ground: WayGround,
-    claims: &RefCell<Vec<IVec2>>,
-    count: usize,
-) -> Option<BlockedReasons> {
-    let rule = PathRule {
-        new: ground.own,
-        reuse: ground.own,
-    };
-    let mut left = blocked.to_vec();
-    while !left.is_empty() && claims.borrow().len() < count {
-        let Some(line) = line_to_nearest(map, &reached, &left, ground) else {
-            return Some(closed_reasons(map, &reached, &left, ground));
-        };
-        let room = count - claims.borrow().len();
-        claims
-            .borrow_mut()
-            .extend(line.cells.into_iter().take(room));
-        reached = spread(map, &rule, reached);
-        let opened = claim_cells(&reached);
-        left.retain(|claim| !opened.contains(claim));
-    }
-    None
+/// What a search for ways to blocked claims came to.
+pub(super) struct Ways {
+    /// The next cell to claim on each way, nearest claim first.
+    pub claims: Vec<IVec2>,
+    /// Why each claim no way leads to is left without one, when the search got
+    /// that far.
+    pub closed: BlockedReasons,
 }
 
-/// The Claim Grid cells in which navigation cells `reached` stand.
-pub(super) fn claim_cells(reached: &HashSet<IVec2>) -> HashSet<IVec2> {
-    reached.iter().map(|&cell| stands_in(cell)).collect()
+/// Find ways for wire to `blocked`, the nearest claim first, until they give
+/// `count` cells to claim or every claim is seen to. A way gives its first cell,
+/// when that cell is beside live ground; the way counts as open for the claims
+/// after it, so claims that can share it do.
+pub(super) fn open_ways(
+    map: &CellMap,
+    mut reach: Reach,
+    blocked: &[IVec2],
+    ground: WayGround,
+    beside_live_ground: &dyn Fn(IVec2) -> bool,
+    count: usize,
+) -> Ways {
+    let on_a_way = RefCell::new(HashSet::<IVec2>::new());
+    let own = |cell| (ground.own)(cell) || on_a_way.borrow().contains(&cell);
+    let ground = WayGround {
+        own: &own,
+        ..ground
+    };
+    let mut claims = Vec::new();
+    let mut left = blocked.to_vec();
+    while !left.is_empty() && claims.len() < count {
+        let Some(line) = line_to_nearest(map, &reach, &left, ground) else {
+            let closed = closed_reasons(map, &reach, &left, ground);
+            return Ways { claims, closed };
+        };
+        claims.extend(
+            line.cells
+                .first()
+                .copied()
+                .filter(|&cell| beside_live_ground(cell)),
+        );
+        on_a_way.borrow_mut().extend(&line.cells);
+        reach.extend(map, &own, line.cells);
+        left.retain(|&claim| claim != line.claim && !reach.enters(claim));
+    }
+    Ways {
+        claims,
+        closed: default(),
+    }
 }
 
 /// Why no line of free cells leads to each of `blocked`: whether one would if
 /// the released cells were free too.
 fn closed_reasons(
     map: &CellMap,
-    reached: &HashSet<IVec2>,
+    reach: &Reach,
     blocked: &[IVec2],
     ground: WayGround,
 ) -> BlockedReasons {
@@ -181,7 +238,7 @@ fn closed_reasons(
         .map(|&claim| (claim, BlockedReason::WalledIn))
         .collect::<BlockedReasons>();
     let mut left = blocked.to_vec();
-    while let Some(line) = line_to_nearest(map, reached, &left, with_released) {
+    while let Some(line) = line_to_nearest(map, reach, &left, with_released) {
         // Claims the same own cells join share the way.
         let group = joined_cells(&[line.claim], ground.own);
         for claim in left.extract_if(.., |claim| group.contains(claim)) {

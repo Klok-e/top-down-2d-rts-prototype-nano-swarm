@@ -22,7 +22,7 @@ use crate::{
 pub enum ClaimWriteError {
     #[error("claim cell is outside the map")]
     OutOfBounds,
-    #[error("claim cell is outside the swarm-reachable map")]
+    #[error("rock: it cannot be claimed")]
     Unreachable,
     #[error("claim cell is held by another swarm")]
     HeldByAnother,

@@ -2604,10 +2604,7 @@ mod tests {
         assert!(!response.ok);
         let error = response.error.unwrap();
         assert_eq!(error.code, "unreachable_claim_cell");
-        assert_eq!(
-            error.message,
-            "claim cell is outside the swarm-reachable map"
-        );
+        assert_eq!(error.message, "rock: it cannot be claimed");
         assert!(
             app.world()
                 .resource::<ClaimGrid>()

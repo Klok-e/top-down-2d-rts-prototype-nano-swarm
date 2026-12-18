@@ -198,26 +198,26 @@ fn the_swarm_opens_a_way_to_a_claim_that_touches_its_ground_only_by_a_corner() {
 }
 
 #[test]
-fn a_way_of_two_cells_is_claimed_a_cell_for_each_idle_worker() {
-    // One Worker claims the near cell first, and the far one once it is held.
-    let (mut app, swarm) = swarm_on(&[cell(0, 0)], 1);
+fn a_way_is_claimed_a_cell_at_a_time_and_the_other_idle_workers_claim_elsewhere() {
+    let (mut app, swarm) = swarm_on(&NOTCHED, 2);
     common::claim_cells(&mut app, PLAYER, [cell(3, 0)]);
     review(&mut app);
-    assert_eq!(automatic(&app), [cell(1, 0)]);
+    assert_eq!(automatic(&app), [cell(1, 0), NOTCH]);
+    assert_eq!(blocked(&app), [cell(3, 0)]);
     common::build_planned_filaments(&mut app, swarm);
     review(&mut app);
-    assert_eq!(automatic(&app), [cell(1, 0), cell(2, 0)]);
+    assert_eq!(automatic(&app)[2], cell(2, 0));
     common::build_planned_filaments(&mut app, swarm);
     review(&mut app);
     assert_eq!(growing(&app), [cell(3, 0)]);
+}
 
-    // Three Workers claim both cells in one review, then the notch.
+#[test]
+fn claims_blocked_apart_from_one_another_each_get_their_next_cell_before_any_claim_elsewhere() {
     let (mut app, _) = swarm_on(&NOTCHED, 3);
-    common::claim_cells(&mut app, PLAYER, [cell(3, 0)]);
+    common::claim_cells(&mut app, PLAYER, [cell(3, 0), cell(0, 3), cell(0, 4)]);
     review(&mut app);
-    assert_eq!(automatic(&app), [cell(1, 0), cell(2, 0), NOTCH]);
-    review(&mut app);
-    assert_eq!(waiting(&app), [cell(3, 0)]);
+    assert_eq!(automatic(&app), [cell(0, 2), cell(1, 0), NOTCH]);
 }
 
 #[test]

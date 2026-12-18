@@ -26,6 +26,7 @@ use std::path::Path;
 use libtest_mimic::{Arguments, Conclusion, Failed, Trial};
 
 mod background_terrain;
+mod blocked_claims;
 mod border_garrisons;
 mod brush_feedback;
 mod build_zone_placement;
@@ -268,6 +269,8 @@ fn main() -> std::process::ExitCode {
             run_with_validation(growth::growth, growth::compose_strip)
         })
         .with_ignored_flag(true),
+        Trial::test("blocked_claims", || run(blocked_claims::blocked_claims))
+            .with_ignored_flag(true),
         Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
             .with_ignored_flag(true),
         Trial::test("long_match_ground", || {
