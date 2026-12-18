@@ -40,6 +40,16 @@ pub struct UpkeepAccount {
 }
 
 impl UpkeepAccount {
+    /// The part of a second's upkeep carried to the next, for the simulation checksum.
+    pub(crate) fn carry(&self) -> f32 {
+        self.carry
+    }
+
+    /// Seconds the Defender Target stays capped, for the simulation checksum.
+    pub(crate) fn hold(&self) -> u32 {
+        self.hold
+    }
+
     /// Whether the swarm should build no Defender: one was disbanded within
     /// the last `HOLD_SECONDS`. A debt below a Defender's Build Cost holds
     /// nothing, so a match's first Defenders, owing upkeep before any mineral

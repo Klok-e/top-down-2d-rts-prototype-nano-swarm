@@ -128,6 +128,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `perf.hitches` | optional `after_id` | Closed hitch episodes with full frame detail and a count of evicted episodes |
 | `battle.stats` | optional `after_sample`, `after_hitch`, `after_mineral_starvation_onset` | AI Battle summary, per-second samples, compact hitch summaries, and mineral starvation onsets |
 | `state.get` | optional `cell_offset`, optional `cell_limit`, optional `map_revision`, optional boolean `details` | Sparse game-state snapshot page |
+| `state.checksum` | none | The simulation's checksum at the current fixed tick: `tick`, `total` and one `value` and `records` count for each of `nanobots`, `structures`, `planned_structures`, `filaments`, `held_ground`, `claims`, `stockpiles`, `deposits`, `army`, `defender_targets`, `upkeep` and `outcome`, values as 16 hexadecimal digits |
 | `button.press` | `button` | Activates a stable real UI button |
 | `menu.toggle` | none | Opens or closes the scenario menu, like Escape |
 | `tuning.get` | none | Revision, field metadata and values, editor state |
@@ -199,7 +200,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 11.
+`session.hello` reports protocol version 12.
 
 `state.get` returns:
 
@@ -209,6 +210,12 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 - Per-swarm `eliminated` flag, population, demand, `defender_target` (the swarm's Defender Target), aggregate health, centroid, minerals, and facility counts.
 
 Empty map cells are omitted. Active cells use deterministic row-major ordering. Each response includes at most 10,000 active cells with the swarms that claim each, `active_cell_total`, `next_cell_offset`, and `map_revision`. Pass both `next_cell_offset` and the unchanged `map_revision` into the next `state.get` call until the offset is `null`. Page zero contains the complete non-map snapshot; continuation pages contain only `map`, preventing live simulation changes from mixing newer swarm or match data into that snapshot. If the map changes between pages, the server returns `stale_state_page`; restart from offset zero. Each active cell is `{x, y, owners}`, where `owners` lists the swarm IDs that claim it in ascending order: `0` is the player and positive IDs are opponents. A cell claimed by several swarms appears once. There is no `defend_contests` field.
+
+### Simulation checksum
+
+`state.checksum` answers "is this the same simulation state as in another run?". It computes on request only, never in the game loop, and returns the number of completed fixed ticks of the match clock (`tick`), a `total` and the value of each category. A category's `records` counts the Nanobots, structures, cells or accounts that went into it, so two runs that differ show where: the first category that differs (in the order above) is where the simulation first diverged. Two calls on a paused or finished match, or in the same tick, return the same numbers.
+
+The values hash the fields that decide what happens next, not the display: each Nanobot's simulation identity, type, swarm, position, velocity, health, Commitment, cargo, movement order and assignments, the contents and condition of structures, Planned Structures, Filaments and Stockpiles, Held Cells, every claim with its class and age, Strongholds, Attacks and Skirmish Parties, Defender Targets, upkeep accounts and the Match Outcome. Floats go in as their bits and no `Entity` value or entity order is used (entities are visited in order of their simulation identity, or of their position for Resource Deposits), so the checksum is the same for two runs that spawned different cosmetic entities, which is what it is for. It does not cover presentation, navigation caches, allocation fairness ledgers or statistics. `python scripts/nano_swarm_control.py checksum` prints it.
 
 ### Execution detail
 

@@ -52,10 +52,11 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 11;
-pub const SUPPORTED_METHODS: [&str; 23] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 12;
+pub const SUPPORTED_METHODS: [&str; 24] = [
     "session.hello",
     "state.get",
+    "state.checksum",
     "perf.hitches",
     "battle.stats",
     "button.press",
@@ -119,6 +120,7 @@ pub enum AgentCommand {
         map_revision: Option<u64>,
         details: bool,
     },
+    StateChecksum,
     ButtonPress {
         button: ProtocolButton,
     },
@@ -745,6 +747,7 @@ fn execute_agent_command(
                 );
             }
         },
+        AgentCommand::StateChecksum => crate::sim_checksum::sim_checksum(world).to_json(),
         AgentCommand::ButtonPress { button } => {
             let entity = match resolve_button(world, button) {
                 Ok(entity) => entity,
@@ -2210,6 +2213,10 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 details: params.details,
             }
         }
+        "state.checksum" => {
+            require_empty_params(request.params)?;
+            AgentCommand::StateChecksum
+        }
         "button.press" => {
             let params = serde_json::from_value::<ButtonPressParams>(request.params)
                 .map_err(ProtocolError::InvalidJson)?;
@@ -2865,7 +2872,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 11);
+        assert_eq!(result["protocol_version"], 12);
         assert!(
             result["methods"]
                 .as_array()
@@ -2945,6 +2952,48 @@ mod tests {
         assert_eq!(
             state["map"]["active_cells"][0]["owners"],
             serde_json::json!([0])
+        );
+    }
+
+    #[test]
+    fn state_checksum_answers_the_same_twice_and_changes_with_the_simulation() {
+        use crate::claim::ClaimGrid;
+        use bevy::prelude::*;
+
+        let mut app = App::new();
+        app.insert_resource(ClaimGrid::new(7, 5));
+        let (control, plugin) = AgentControlCorePlugin::channel(4);
+        app.add_plugins(plugin);
+        let mut ask = |app: &mut App, id: u64| {
+            let response = control
+                .submit(
+                    parse_request_line(
+                        format!(r#"{{"id":{id},"method":"state.checksum"}}"#).as_bytes(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            app.update();
+            let response = response.recv().unwrap();
+            assert!(response.ok, "{:?}", response.error);
+            response.result.unwrap()
+        };
+
+        let first = ask(&mut app, 30);
+        let second = ask(&mut app, 31);
+        assert_eq!(first, second, "two calls at the same tick answer the same");
+        assert!(first["total"].is_string());
+        assert_eq!(first["categories"]["claims"]["records"], 0);
+
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(1, 1), SwarmId::PLAYER);
+        let third = ask(&mut app, 32);
+        assert_ne!(first["total"], third["total"]);
+        assert_ne!(first["categories"]["claims"], third["categories"]["claims"]);
+        assert_eq!(
+            first["categories"]["deposits"],
+            third["categories"]["deposits"]
         );
     }
 

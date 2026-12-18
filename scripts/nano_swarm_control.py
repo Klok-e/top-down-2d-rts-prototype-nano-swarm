@@ -123,6 +123,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="include bounded read-only execution facts on the first state page",
     )
 
+    commands.add_parser("checksum")
+
     perf_hitches = commands.add_parser("perf-hitches")
     perf_hitches.add_argument("--after-id", type=int)
 
@@ -210,6 +212,8 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         if args.details:
             params["details"] = True
         return "state.get", params
+    if args.command == "checksum":
+        return "state.checksum", None
     if args.command == "perf-hitches":
         if args.after_id is None:
             return "perf.hitches", None

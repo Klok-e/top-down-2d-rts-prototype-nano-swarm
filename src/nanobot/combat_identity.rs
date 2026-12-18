@@ -10,6 +10,12 @@ use super::{Nanobot, PlannedStructure, Structure};
 #[component(on_add = assign_combat_identity)]
 pub struct CombatIdentity(u64);
 
+impl CombatIdentity {
+    pub(crate) fn value(&self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct NextCombatIdentity(u64);
 

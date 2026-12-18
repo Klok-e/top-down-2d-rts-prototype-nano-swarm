@@ -27,6 +27,7 @@ pub mod scenario;
 pub mod scenario_selection;
 pub mod session;
 pub mod session_lifecycle;
+pub mod sim_checksum;
 pub mod spatial;
 pub mod strategic_runtime;
 pub mod structure_overlay;
