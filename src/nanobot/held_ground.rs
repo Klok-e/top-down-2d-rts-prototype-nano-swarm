@@ -515,6 +515,29 @@ pub struct HeldGroundSet;
 /// that grows the ground.
 pub struct HeldGroundPlugin;
 
+/// A claim whose cell another swarm holds is withdrawn, whoever made it: it
+/// would sit pending and sends nobody. The cell is not refused to the swarm's
+/// Automatic Claims; it may want it back once the holder loses it.
+fn withdraw_claims_on_hostile_held_cells_system(
+    ground: Res<HeldGround>,
+    mut grid: ResMut<crate::claim::ClaimGrid>,
+) {
+    let hostile = grid
+        .iter_active_cells()
+        .flat_map(|(cell, claims)| {
+            let holder = ground.holder(cell);
+            claims
+                .owners()
+                .filter(move |&owner| holder.is_some_and(|holder| holder != owner))
+                .map(move |owner| (cell, owner))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    for (cell, owner) in hostile {
+        grid.withdraw(cell, owner);
+    }
+}
+
 impl Plugin for HeldGroundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tuning>()
@@ -525,6 +548,7 @@ impl Plugin for HeldGroundPlugin {
                 FixedLast,
                 (
                     held_ground_system,
+                    withdraw_claims_on_hostile_held_cells_system,
                     super::structure_lifecycle::remove_displaced_filaments_system,
                     super::held_ground_buff::held_ground_buff_system,
                     ApplyDeferred,

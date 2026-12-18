@@ -232,7 +232,7 @@ pub(crate) fn reset_session(world: &mut World) {
     reset_resource::<construction_access::CancelledSites>(world);
     allocation::reset_session(world);
     reset_resource::<SwarmEliminationState>(world);
-    reset_resource::<SwarmsThatHadNanobots>(world);
+    reset_resource::<SwarmsThatHadWorkers>(world);
     reset_resource::<MatchOutcome>(world);
     combat_presentation::reset_session(world);
 }

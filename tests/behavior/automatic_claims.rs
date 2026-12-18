@@ -481,3 +481,29 @@ fn a_claim_keeps_its_class_and_the_controller_claiming_an_automatic_claim_makes_
     let order = |cell| grid.claim_order(SwarmId::PLAYER, cell).unwrap();
     assert!(order(second) < order(first));
 }
+
+#[test]
+fn a_claim_of_any_class_is_withdrawn_when_another_swarm_comes_to_hold_its_cell() {
+    let held = [cell(0, 0)];
+    let (mut app, _) = swarm_on(&held, 0, 16);
+    let theirs = [cell(3, 5), cell(4, 5), cell(5, 5)];
+    {
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim_as(theirs[0], SwarmId::PLAYER, ClaimClass::Automatic);
+        grid.claim_as(theirs[1], SwarmId::PLAYER, ClaimClass::Controller);
+        grid.claim_as(theirs[2], SwarmId::PLAYER, ClaimClass::Attack);
+    }
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::splat(4_000.0), &[]);
+    common::claim_cells(&mut app, OPPONENT, theirs);
+    common::hold_cells(&mut app, opponent, &theirs);
+    review(&mut app);
+    let grid = app.world().resource::<ClaimGrid>();
+    for cell in theirs {
+        assert!(!grid.is_claimed_by(cell, SwarmId::PLAYER), "{cell}");
+        assert!(grid.is_claimed_by(cell, OPPONENT), "their own claim stands");
+        assert!(
+            !grid.is_refused(cell, SwarmId::PLAYER),
+            "nothing is refused to the swarm's Automatic Claims: it may want {cell} back"
+        );
+    }
+}

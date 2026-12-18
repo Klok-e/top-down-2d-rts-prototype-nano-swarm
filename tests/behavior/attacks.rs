@@ -900,6 +900,15 @@ fn roles(scene: &mut Scene) -> DefenderRoles {
 /// A Wave of `members` walkers holding TARGET after the opponent's ground
 /// there is gone and the swarm has claimed it.
 fn wave_holding_a_cleared_target(members: usize) -> (Scene, Vec<Entity>) {
+    wave_holding_a_cleared_target_after(members, None)
+}
+
+/// [`wave_holding_a_cleared_target`] with the swarm's own claim on TARGET made
+/// by `class` before the Attack is ordered.
+fn wave_holding_a_cleared_target_after(
+    members: usize,
+    earlier: Option<ClaimClass>,
+) -> (Scene, Vec<Entity>) {
     let mut scene = scene_with(50, false, &[TARGET]);
     let called = scene.walkers_called_at(STRONGHOLD, members);
     scene.advance(20);
@@ -908,6 +917,15 @@ fn wave_holding_a_cleared_target(members: usize) -> (Scene, Vec<Entity>) {
     let opponent = scene.opponent.take().unwrap();
     for filament in opponent.filaments.into_values().flatten() {
         scene.app.world_mut().despawn(filament);
+    }
+    // A claim on a cell another swarm holds is withdrawn, so the earlier claim
+    // is made as the cell is cleared.
+    if let Some(class) = earlier {
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim_as(TARGET, PLAYER, class);
     }
     scene.advance(3);
     (scene, called)
@@ -975,7 +993,12 @@ fn an_attack_that_is_lost_or_cancelled_releases_the_claim_it_made_and_a_claim_th
                 .unwrap();
         } else {
             for member in members {
-                scene.app.world_mut().despawn(member);
+                scene
+                    .app
+                    .world_mut()
+                    .get_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(member)
+                    .unwrap()
+                    .current = 0;
             }
         }
         scene.advance(3);
@@ -1022,4 +1045,76 @@ fn after_a_won_attack_the_members_are_returning_until_they_stand_in_the_strongho
     let home = roles(&mut scene);
     assert_eq!((home.wave, home.returning, home.stronghold), (0, 0, 4));
     drop(members);
+}
+
+#[test]
+fn an_attack_that_took_over_an_automatic_claim_gives_it_back_when_it_is_lost_with_its_age() {
+    for cancel in [false, true] {
+        let (mut scene, members) =
+            wave_holding_a_cleared_target_after(3, Some(ClaimClass::Automatic));
+        let age = scene
+            .app
+            .world()
+            .resource::<ClaimGrid>()
+            .claim_age(PLAYER, TARGET)
+            .unwrap();
+        assert_eq!(claim_class(&scene), Some(ClaimClass::Attack));
+        if cancel {
+            scene
+                .app
+                .world_mut()
+                .resource_mut::<Attacks>()
+                .cancel(PLAYER, TARGET)
+                .unwrap();
+        } else {
+            for member in members {
+                scene
+                    .app
+                    .world_mut()
+                    .get_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::Health>(member)
+                    .unwrap()
+                    .current = 0;
+            }
+        }
+        scene.advance(3);
+        assert!(scene.attack().is_none());
+        assert_eq!(
+            claim_class(&scene),
+            Some(ClaimClass::Automatic),
+            "cancel {cancel}"
+        );
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .resource::<ClaimGrid>()
+                .claim_age(PLAYER, TARGET),
+            Some(age),
+            "the swarm's own claim stands with its original age"
+        );
+    }
+}
+
+#[test]
+fn a_reinforcing_order_in_the_tick_the_last_member_dies_keeps_the_attack_going() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::Health;
+    let (mut scene, members) = wave_holding_a_cleared_target(3);
+    scene.called_at(STRONGHOLD, 3);
+    scene.advance(2);
+    for member in members {
+        scene
+            .app
+            .world_mut()
+            .get_mut::<Health>(member)
+            .unwrap()
+            .current = 0;
+    }
+    assert_eq!(scene.order(TARGET), Ok(()));
+    scene.advance(3);
+    let attack = scene.attack().expect("the reinforcements keep it alive");
+    assert_eq!((attack.set_out, attack.alive), (6, 3));
+    assert_eq!(
+        scene.app.world().resource::<Attacks>().counts(PLAYER).lost,
+        0
+    );
 }

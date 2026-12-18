@@ -49,9 +49,26 @@ struct DefenderState {
     region: AllocationRegion,
     swarm: SwarmId,
     side: Side,
+    /// The cell its post is in (its Garrison's Border Cell, its Stronghold's
+    /// cell when called), or the cell it stands in without one.
+    post: IVec2,
+    /// Cells from its post within which it answers a new Threat; a member of a
+    /// Wave or a party answers only the Threats of its target cell and so
+    /// needs no reach.
+    reach: Option<u32>,
     available: bool,
     previous_response: Option<DefenderResponse>,
     target: Option<ThreatSnapshot>,
+}
+
+impl DefenderState {
+    /// Whether this Defender may be sent to a new Threat in `cell`.
+    fn may_answer(&self, cell: IVec2) -> bool {
+        self.reach.is_none_or(|reach| {
+            let apart = (self.post - cell).abs();
+            apart.x.max(apart.y) as u32 <= reach
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,7 +351,9 @@ impl ResponseGroup {
             .defenders
             .iter()
             .copied()
-            .filter(|&index| phase.permits(&states[index], target.kind))
+            .filter(|&index| {
+                phase.permits(&states[index], target.kind) && states[index].may_answer(target.cell)
+            })
             .min_by_key(|&index| {
                 let state = &states[index];
                 (
@@ -456,6 +475,8 @@ pub fn reconcile_defender_responses_system(
             Has<DefenderRout>,
             Option<&WaveMember>,
             Option<&super::SkirmishMember>,
+            Option<&super::GarrisonPost>,
+            Option<&super::StrongholdMember>,
         ),
         With<Nanobot>,
     >,
@@ -527,6 +548,8 @@ pub fn reconcile_defender_responses_system(
                 routing,
                 out,
                 skirmishing,
+                post,
+                called,
             )| {
                 let position = transform.translation.truncate();
                 DefenderState {
@@ -535,6 +558,12 @@ pub fn reconcile_defender_responses_system(
                     position,
                     region: AllocationRegion::for_cell(world_to_cell(position)),
                     swarm: member.0,
+                    post: post
+                        .map(|post| post.cell)
+                        .or(called.map(|called| called.cell))
+                        .unwrap_or_else(|| world_to_cell(position)),
+                    reach: (out.is_none() && skirmishing.is_none())
+                        .then_some(tuning.combat.threat_response_reach_cells),
                     side: Side {
                         swarm: member.0,
                         // A member out in a Wave answers only the Threats at the
@@ -901,6 +930,8 @@ mod tests {
             region: AllocationRegion::for_cell(IVec2::ZERO),
             swarm: SwarmId::PLAYER,
             side: SwarmId::PLAYER.into(),
+            post: IVec2::ZERO,
+            reach: None,
             available: true,
             previous_response: None,
             target: Some(threat(

@@ -344,3 +344,139 @@ fn existing_claim_crosses_diagonal_halo_but_halo_does_not_create_work() {
         "a hostile that starts in the halo must not originate response work",
     );
 }
+
+mod reach {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{GarrisonPost, StrongholdMember, TerritorySnapshot},
+        tuning::Tuning,
+    };
+
+    use super::*;
+
+    const THREAT: IVec2 = IVec2::new(2, 2);
+
+    /// The player holds a row of twelve cells; an enemy Defender stands in
+    /// the third.
+    fn row_with_a_hostile_defender() -> (App, Entity) {
+        let row = (0..12).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        let hostile = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(hostile)
+            .insert(SwarmMember::new(opponent));
+        (app, hostile)
+    }
+
+    /// A Defender standing in the Threat's cell, posted to `post`.
+    fn posted_to(app: &mut App, post: IVec2) -> Entity {
+        let defender = common::spawn_defender_at(app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(defender)
+            .insert(GarrisonPost { cell: post });
+        defender
+    }
+
+    fn answers(app: &App, defender: Entity) -> bool {
+        app.world().get::<DefenderResponse>(defender).is_some()
+    }
+
+    #[test]
+    fn a_threat_is_answered_by_defenders_posted_within_three_cells_and_by_none_further_away() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        let near = [IVec2::new(5, 2), IVec2::new(2, 2)].map(|post| posted_to(&mut app, post));
+        let far = [IVec2::new(6, 2), IVec2::new(11, 2)].map(|post| posted_to(&mut app, post));
+        app.update();
+        assert!(near.iter().all(|&defender| answers(&app, defender)));
+        assert!(
+            far.iter().all(|&defender| !answers(&app, defender)),
+            "posted beyond three cells they keep their posts, though they stand beside it"
+        );
+    }
+
+    #[test]
+    fn with_the_reach_at_a_large_value_every_defender_may_answer() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        app.world_mut()
+            .resource_mut::<Tuning>()
+            .combat
+            .threat_response_reach_cells = 1_000;
+        // Four Defenders for two places: the nearest two answer, wherever
+        // they are posted.
+        let defenders = [11, 8, 6, 5].map(|column| posted_to(&mut app, IVec2::new(column, 2)));
+        app.update();
+        let answering = defenders
+            .iter()
+            .filter(|&&defender| answers(&app, defender))
+            .count();
+        assert_eq!(answering, 2);
+    }
+
+    #[test]
+    fn a_called_defender_in_a_stronghold_within_reach_answers_and_one_called_further_away_does_not()
+    {
+        let (mut app, _) = row_with_a_hostile_defender();
+        for cell in [IVec2::new(4, 2), IVec2::new(9, 2)] {
+            app.world_mut().resource_scope(
+                |world, mut strongholds: Mut<top_down_2d_rts_prototype_nano_swarm::nanobot::Strongholds>| {
+                    strongholds
+                        .set(
+                            world.resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>(),
+                            SwarmId::PLAYER,
+                            cell,
+                            10,
+                        )
+                        .unwrap();
+                },
+            );
+        }
+        let in_reach = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(in_reach)
+            .insert(StrongholdMember {
+                cell: IVec2::new(4, 2),
+            });
+        let beyond = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut().entity_mut(beyond).insert(StrongholdMember {
+            cell: IVec2::new(9, 2),
+        });
+        app.update();
+        assert!(answers(&app, in_reach));
+        assert!(!answers(&app, beyond));
+    }
+
+    #[test]
+    fn a_threat_nobody_in_reach_can_answer_still_counts_toward_defender_demand() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        let far = posted_to(&mut app, IVec2::new(11, 2));
+        app.update();
+        assert!(!answers(&app, far));
+        assert_eq!(
+            app.world()
+                .resource::<TerritorySnapshot>()
+                .threat_count(SwarmId::PLAYER),
+            1
+        );
+    }
+
+    #[test]
+    fn a_responder_whose_threat_moves_out_of_reach_finishes_its_response() {
+        let (mut app, hostile) = row_with_a_hostile_defender();
+        let defender = posted_to(&mut app, IVec2::new(2, 2));
+        app.update();
+        assert!(answers(&app, defender));
+        app.world_mut()
+            .get_mut::<Transform>(hostile)
+            .unwrap()
+            .translation = common::cell_world_center(IVec2::new(9, 2)).extend(0.0);
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(hostile),
+            "it goes on answering the Threat that left its reach"
+        );
+    }
+}

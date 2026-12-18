@@ -551,7 +551,7 @@ pub fn production_facility_auto_creation_system(
                         .iter()
                         .min_by_key(|&&cell| {
                             (
-                                grid.claim_order(*swarm_id, cell).unwrap_or(u64::MAX),
+                                grid.claim_age(*swarm_id, cell).unwrap_or(u64::MAX),
                                 cell.y,
                                 cell.x,
                             )

@@ -364,8 +364,123 @@ mod recovery {
         );
     }
 
+    /// The player holds a cell with an empty facility, a Worker, two Haulers
+    /// and a Defender; the opponent holds a cell and has a Worker.
+    fn match_with_a_mixed_swarm() -> (App, Entity) {
+        let mut app = common::sim_app_with_elimination();
+        let player = common::spawn_swarm_with_nanobots(
+            &mut app,
+            Vec2::ZERO,
+            &[
+                (NanobotType::Worker, 1),
+                (NanobotType::Hauler, 2),
+                (NanobotType::Defender, 1),
+            ],
+        );
+        common::spawn_home(&mut app, player);
+        let opponent = common::spawn_opponent_swarm_with_nanobots(
+            &mut app,
+            Vec2::X * 500.0,
+            &[(NanobotType::Worker, 1)],
+        );
+        common::spawn_home(&mut app, opponent);
+        app.update();
+        (app, player)
+    }
+
+    fn kill_workers_of(app: &mut App, swarm: SwarmId) {
+        let world = app.world_mut();
+        let dead = world
+            .query_filtered::<(Entity, &SwarmMember, &NanobotType), With<Nanobot>>()
+            .iter(world)
+            .filter(|(_, member, kind)| member.0 == swarm && **kind == NanobotType::Worker)
+            .map(|(entity, ..)| entity)
+            .collect::<Vec<_>>();
+        assert!(!dead.is_empty());
+        for entity in dead {
+            world.despawn(entity);
+        }
+    }
+
     #[test]
-    fn a_swarm_that_never_had_a_nanobot_is_not_eliminated_for_having_none() {
+    fn a_swarm_with_haulers_and_defenders_but_no_worker_and_no_way_to_make_one_is_eliminated() {
+        let (mut app, _) = match_with_a_mixed_swarm();
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER));
+    }
+
+    #[test]
+    fn a_swarm_without_a_worker_is_not_eliminated_while_a_facility_holds_a_workers_cost_or_can_be_brought_it()
+     {
+        use top_down_2d_rts_prototype_nano_swarm::{nanobot::PlannedKind, resources::Stockpile};
+        let cost = |app: &App| {
+            app.world()
+                .resource::<Tuning>()
+                .production
+                .cycle_cost(NanobotType::Worker)
+        };
+        // The facility's own input holds the cost.
+        let (mut app, player) = match_with_a_mixed_swarm();
+        let facility = facility_of(&mut app, player);
+        let amount = cost(&app);
+        app.world_mut()
+            .get_mut::<ProductionFacility>(facility)
+            .unwrap()
+            .input_amount = amount;
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(!eliminated(&app, SwarmId::PLAYER), "minerals in the input");
+
+        // A Stockpile of the swarm holds the cost and a Hauler lives.
+        let (mut app, player) = match_with_a_mixed_swarm();
+        let stockpile =
+            common::spawn_empty_completed_structure(&mut app, player, PlannedKind::SourceStockpile);
+        let amount = cost(&app);
+        app.world_mut()
+            .get_mut::<Stockpile>(stockpile)
+            .unwrap()
+            .amount = amount;
+        kill_workers_of(&mut app, SwarmId::PLAYER);
+        app.update();
+        assert!(!eliminated(&app, SwarmId::PLAYER), "stock and a Hauler");
+
+        // The same stock with no Hauler left is no way to rebuild.
+        let world = app.world_mut();
+        let haulers = world
+            .query_filtered::<(Entity, &NanobotType), With<Nanobot>>()
+            .iter(world)
+            .filter(|(_, kind)| **kind == NanobotType::Hauler)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        for hauler in haulers {
+            world.despawn(hauler);
+        }
+        app.update();
+        assert!(eliminated(&app, SwarmId::PLAYER), "stock and no Hauler");
+    }
+
+    #[test]
+    fn a_swarm_with_one_worker_and_nothing_else_is_not_eliminated() {
+        let (mut app, _) = match_with_a_mixed_swarm();
+        let world = app.world_mut();
+        let others = world
+            .query_filtered::<(Entity, &NanobotType), With<Nanobot>>()
+            .iter(world)
+            .filter(|(_, kind)| **kind != NanobotType::Worker)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        for entity in others {
+            world.despawn(entity);
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(!eliminated(&app, SwarmId::PLAYER));
+    }
+
+    #[test]
+    fn a_swarm_that_never_had_a_worker_is_not_eliminated_for_having_none() {
         let mut app = common::sim_app_with_elimination();
         let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         common::spawn_home(&mut app, player);

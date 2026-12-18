@@ -212,7 +212,10 @@ fn losing_held_ground_cancels_all_plans_including_a_facility_that_is_clearing() 
             .unwrap()
             .is_claimed_by(SwarmId::PLAYER)
     );
-    assert!(grid.cell(NEIGHBOR).unwrap().is_claimed_by(OPPONENT));
+    assert!(
+        !grid.cell(NEIGHBOR).unwrap().is_claimed_by(OPPONENT),
+        "the opponent's claim on a cell the player held was withdrawn"
+    );
 }
 
 #[test]

@@ -81,7 +81,7 @@ fn a_claim_on_a_cell_another_swarm_holds_is_refused() {
 }
 
 #[test]
-fn a_claim_whose_cell_another_swarm_later_takes_stays_pending_and_sends_nobody() {
+fn a_claim_whose_cell_another_swarm_later_takes_is_withdrawn_and_sends_nobody() {
     let (mut app, player, mut opponent) = scene();
     opponent.extend(&mut app, HOSTILE, IVec2::new(3, 1));
     common::claim_cells(&mut app, PLAYER, [IVec2::new(3, 1)]);
@@ -94,12 +94,12 @@ fn a_claim_whose_cell_another_swarm_later_takes_stays_pending_and_sends_nobody()
         Some(SwarmId(1))
     );
     assert!(
-        app.world()
+        !app.world()
             .resource::<ClaimGrid>()
             .cell(cell)
             .unwrap()
             .is_claimed_by(PLAYER),
-        "the claim stays"
+        "the claim is withdrawn once the cell is held by another swarm"
     );
     let world = app.world_mut();
     let mut filaments = world.query_filtered::<(&OwnerSwarm, &Transform), With<Filament>>();
