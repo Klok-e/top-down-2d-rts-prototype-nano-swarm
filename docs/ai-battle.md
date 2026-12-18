@@ -77,7 +77,7 @@ The economy fields are recorded separately for each swarm. Window totals cover t
 | `gather_rate` | Minerals per second one productive gatherer brought in over the trailing 20 s, or `gather_rate_fallback` when that window measured nothing. |
 | `haul_target_flow` | Minerals per second the last 20 s Haul Quota window found to deliver: income plus stock above `reserve_target` spread over `reserve_seconds`, at most the mean `spending_capacity` over that window. |
 | `delivered_rate` | Minerals per second the swarm's Production Facilities consumed over that window. |
-| `haul_quota` | Haulers the swarm's flows need, refreshed every few ticks from `haul_target_flow` split over its producing facilities by what each can spend, each share over the route from the nearest Source Stockpile: rate times the round trip, over a Hauler's load, times `haul_slack`; 0 before the first window. |
+| `haul_quota` | Haulers the swarm's flows need, refreshed every few ticks from `haul_target_flow` split over its producing facilities by what each can spend, each share over the routes from its nearest stocked Stockpiles: rate times the round trip, over a Hauler's load, times `haul_slack`, with the Haulers beyond income's need bounded by a share of the excess stock (`haul_stock_cost_share`); 0 before the first window. |
 
 Each `mineral_starvation_onsets` entry records the first fixed tick of a continuous stall. Production captures it when an operational facility with unmet Population Demand checks its hopper and cannot fund a cycle, before allocation or delivery on that tick. Recovery followed by another shortage produces a new entry. The per-second `mineral_starved_facility_seconds` field still includes every tick of each stall.
 

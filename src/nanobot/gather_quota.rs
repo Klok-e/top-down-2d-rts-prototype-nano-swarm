@@ -469,6 +469,11 @@ pub fn gather_quota_system(
                 *income_headroom.entry(*source).or_default() += income;
             }
         }
+        // Nothing to spend: gathering goes on until the Source Stockpiles
+        // beside the gathered deposits are full, and then stops, so the bank
+        // is the storage built while spending and no Source is built for
+        // minerals with no use.
+        let storage_full = source_room.get(&swarm).copied().unwrap_or_default() == 0;
         let ceiling = floor.saturating_mul(slots).min(floor.saturating_add(loads));
         let gather_quota = gather_quota(
             spending,
@@ -480,6 +485,7 @@ pub fn gather_quota_system(
                 && reserve_stock > 0
                 && !planned_facilities.contains(&swarm)
                 && !defender_shortage
+                && storage_full
             {
                 0
             } else {

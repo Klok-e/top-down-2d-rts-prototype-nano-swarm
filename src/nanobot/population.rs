@@ -136,16 +136,28 @@ struct Backlog {
     owed: HashMap<Entity, (u32, HashSet<Entity>)>,
     /// Stock at each of those pickups.
     stock: HashMap<Entity, u32>,
+    /// The Terminal Consumers among them that are Planned Structures.
+    plans: HashSet<Entity>,
 }
 
 impl Backlog {
     /// Each Terminal Consumer's room, capped by the stock at its own pickups,
     /// and all of it by the stock at every pickup.
     fn owed_minerals(&self) -> u32 {
+        self.owed_minerals_where(|_| true)
+    }
+
+    /// The minerals owed to Planned Structures alone.
+    fn owed_to_plans(&self) -> u32 {
+        self.owed_minerals_where(|terminal| self.plans.contains(&terminal))
+    }
+
+    fn owed_minerals_where(&self, wanted: impl Fn(Entity) -> bool) -> u32 {
         let owed = self
             .owed
-            .values()
-            .map(|(room, pickups)| {
+            .iter()
+            .filter(|(terminal, _)| wanted(**terminal))
+            .map(|(_, (room, pickups))| {
                 (*room).min(pickups.iter().map(|pickup| self.stock[pickup]).sum())
             })
             .sum::<u32>();
@@ -234,6 +246,9 @@ pub fn population_demand_system(
                             (room, HashSet::new())
                         });
                         pickups.insert(source);
+                        if plans.contains(sink) {
+                            backlog.plans.insert(sink);
+                        }
                     }
                 }
             }
@@ -244,15 +259,20 @@ pub fn population_demand_system(
         let haul = haul_quotas.economy(swarm);
         let haul_quota = haul.map_or(0, |economy| economy.haul_quota);
         let round_trip = haul.map(|economy| economy.round_trip_ticks);
-        demand.add(
-            swarm,
-            NanobotType::Hauler,
-            haul_quota.max(backlog_haulers(
-                backlog.owed_minerals(),
-                round_trip,
-                &tuning,
-            )),
-        );
+        let owed_haulers = backlog_haulers(backlog.owed_minerals(), round_trip, &tuning);
+        // Minerals owed to facilities from stock above the reserve ask for no
+        // more Haulers than the Haul Quota's bound, and one: those Haulers are
+        // worth a share of the stock they move. Plans' Build Costs are asked
+        // in full.
+        let owed_haulers = haul.map_or(owed_haulers, |economy| {
+            let plans = backlog_haulers(backlog.owed_to_plans(), round_trip, &tuning);
+            owed_haulers.min(
+                plans
+                    .max(economy.haul_quota + economy.extra_haulers_affordable)
+                    .max(1),
+            )
+        });
+        demand.add(swarm, NanobotType::Hauler, haul_quota.max(owed_haulers));
         let gather_quota = quotas
             .economy(swarm)
             .map_or(0, |economy| economy.gather_quota);

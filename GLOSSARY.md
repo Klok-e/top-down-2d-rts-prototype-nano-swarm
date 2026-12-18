@@ -269,7 +269,7 @@ _Avoid_: Gather demand, worker cap
 Gathering done by existing Workers available after the swarm has staffed quota gathering, construction, and Maintenance.
 
 **Haul Quota**:
-The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals: its income plus stock above its Reserve Target, at most its Spending Capacity, carried over the routes from its Source Stockpiles to those terminals: each flow's rate times its estimated round trip, divided by a Hauler's load, with a tuned slack. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
+The number of Haulers a swarm wants so they can deliver the minerals it has to its terminals. The flow is its income (less the shortfall to its Reserve Target) plus a flow that moves the stock above the Reserve Target over the backlog horizon, at most its Spending Capacity; Haulers beyond what income needs are worth at most a tuned share of that excess stock. Each terminal's share is carried over the routes from its nearest stocked Stockpiles (those Haulers draw from), each in proportion to its stock, plus the filling leg from the nearest stocked Source for minerals taken from a Sink Stockpile; with no stock, from the nearest Source Stockpile: each flow's rate times its estimated round trip, divided by a Hauler's load, with a tuned slack. The Work Backlog's owed minerals still demand Haulers when they need more than the quota.
 _Avoid_: Hauler cap, haul demand
 
 **Production Pressure**:

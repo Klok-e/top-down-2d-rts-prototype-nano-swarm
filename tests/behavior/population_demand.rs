@@ -226,7 +226,7 @@ fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
         .set(SwarmId::PLAYER, 0);
-    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
     let facility = app
         .world_mut()
         .query_filtered::<Entity, With<ProductionFacility>>()
@@ -254,12 +254,49 @@ fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
 }
 
 #[test]
+fn an_idle_swarm_gathers_until_its_source_is_full_and_then_stops() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    // Stock in a Source with room left: the swarm goes on gathering.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 999;
+    app.update();
+    assert_eq!(quota(&app), 1, "one more load fits");
+
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    app.update();
+    assert_eq!(quota(&app), 0, "storage full");
+
+    // Spending a little of the bank reopens room, and gathering refills it.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 990;
+    app.update();
+    assert_eq!(quota(&app), 1);
+}
+
+#[test]
 fn planning_a_facility_restarts_gathering_after_idle() {
     let (mut app, _, source) = gather_quota_app();
     app.world_mut()
         .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
         .set(SwarmId::PLAYER, 0);
-    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
     let facility = app
         .world_mut()
         .query_filtered::<Entity, With<ProductionFacility>>()

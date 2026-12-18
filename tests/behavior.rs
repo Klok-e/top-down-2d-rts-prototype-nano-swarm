@@ -48,6 +48,8 @@ mod gather_zone;
 mod gradual_hauler_pickup;
 #[path = "behavior/growth.rs"]
 mod growth;
+#[path = "behavior/haul_quota.rs"]
+mod haul_quota;
 #[path = "behavior/hauler_reachability.rs"]
 mod hauler_reachability;
 #[path = "behavior/held_ground.rs"]

@@ -33,6 +33,7 @@
         bot_speed: 5.0,
         haul_urgency_cost: 50.0,
         haul_slack: 1.2,
+        haul_stock_cost_share: 0.25,
     ),
     combat: (
         rout_radius: 384.0,

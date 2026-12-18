@@ -33,7 +33,7 @@ use crate::{
         gather::PlannedSites,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
-            DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
+            DestinationRole, PickupBuffer, refilling_sliver, within_nearest_pickup_slack,
         },
         work_access::WorkReachability,
     },
@@ -1352,7 +1352,7 @@ fn choose_terminal_logistics_work(
                     .translation
                     .truncate()
                     .distance(sink_transform.translation.truncate());
-                if delivery > nearest + NEAREST_TERMINAL_SOURCE_SLACK {
+                if !within_nearest_pickup_slack(delivery, *nearest) {
                     continue;
                 }
             }

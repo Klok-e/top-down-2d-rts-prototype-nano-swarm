@@ -1,17 +1,19 @@
 //! Haul Quota: the Haulers a swarm needs to carry the minerals its Production
 //! Facilities spend, sized from an estimate. The flow to deliver is measured
 //! over windows of 20 seconds; each facility's share of it is carried from the
-//! nearest Source Stockpile by route, and a Hauler's round trip over that
-//! route, divided by its load, says how many Haulers the share needs.
+//! nearest Stockpiles that hold minerals, the ones Haulers draw from, each by
+//! its own route and in proportion to its stock, and a Hauler's round trip over
+//! a route, divided by its load, says how many Haulers the share needs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 
+use crate::nanobot::logistics_leg::within_nearest_pickup_slack;
 use crate::nanobot::{
     GatherQuotas, InteractionRegion, Nanobot, NanobotType, OwnerSwarm, PlannedStructure,
     ProductionFacility, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-    spending_capacity,
+    reserve_target, spending_capacity,
 };
 use crate::navigation::{Navigation, PhysicalRouteStatus};
 use crate::resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole};
@@ -31,10 +33,15 @@ pub struct HaulEconomy {
     pub income: f32,
     /// Mean Spending Capacity over the same window.
     pub spending_capacity: f32,
-    /// Minerals per second there are to deliver: income plus stock above the
-    /// Reserve Target spread over `reserve_seconds`, at most the mean Spending
-    /// Capacity.
+    /// Minerals per second there are to deliver: `base_flow` plus the flow
+    /// that moves the stock above the Reserve Target, at most the mean
+    /// Spending Capacity.
     pub target_flow: f32,
+    /// The part of `target_flow` that income and the refilling of the reserve
+    /// ask for.
+    pub base_flow: f32,
+    /// Minerals the window's mean stock held above the Reserve Target.
+    pub stock_excess: f32,
     /// Minerals per second the swarm's terminals consumed.
     pub delivered_rate: f32,
     pub haulers: u32,
@@ -46,6 +53,9 @@ pub struct HaulEconomy {
     pub round_trip_ticks: f32,
     /// Haulers the flows need, with `haul_slack`; refreshed every few ticks.
     pub haul_quota: u32,
+    /// Haulers beyond the quota that the stock above the Reserve Target could
+    /// pay for: a share of it, at a Hauler's Build Cost.
+    pub extra_haulers_affordable: u32,
 }
 
 /// Per-swarm Haul Quotas.
@@ -110,6 +120,8 @@ struct HaulWindow {
     started: u64,
     at_start: LedgerMarks,
     spending_capacity_ticks: f32,
+    /// Reserve stock summed over the window's ticks, for its mean.
+    stock_ticks: f32,
     windows_over_capacity: u32,
     economy: Option<HaulEconomy>,
 }
@@ -120,6 +132,7 @@ impl HaulWindow {
             started: tick,
             at_start,
             spending_capacity_ticks: 0.0,
+            stock_ticks: 0.0,
             windows_over_capacity: 0,
             economy: None,
         }
@@ -130,23 +143,33 @@ impl HaulWindow {
         self.started = tick;
         self.at_start = at_start;
         self.spending_capacity_ticks = 0.0;
+        self.stock_ticks = 0.0;
     }
 }
 
-/// Minerals per second there are to deliver: income plus the stock above the
-/// Reserve Target spread over `reserve_seconds`, between 0 and Spending
-/// Capacity. Stock below the target lowers it while gathering refills.
-pub fn target_flow(
+/// The flows to deliver, in minerals per second: the base flow, which is income
+/// less the shortfall to the Reserve Target spread over `reserve_seconds`
+/// (gathering refills the reserve first), between 0 and Spending Capacity; and
+/// the extra flow that moves the stock above the target over `horizon_seconds`,
+/// at most what Spending Capacity leaves over the base.
+pub fn flows_to_deliver(
     income: f32,
-    stock: u32,
+    stock: f32,
     reserve_target: u32,
     reserve_seconds: f32,
+    horizon_seconds: f32,
     spending_capacity: f32,
-) -> f32 {
+) -> (f32, f32) {
+    let spending_capacity = spending_capacity.max(0.0);
+    let target = reserve_target as f32;
     // `reserve_seconds` may be tuned to 0; the Gather Quota spreads its gap
     // over at least a second too.
-    let backlog = (stock as f32 - reserve_target as f32) / reserve_seconds.max(1.0);
-    (income + backlog).clamp(0.0, spending_capacity)
+    let shortfall = (target - stock).max(0.0) / reserve_seconds.max(1.0);
+    let base = (income - shortfall).clamp(0.0, spending_capacity);
+    let extra = ((stock - target).max(0.0) / horizon_seconds.max(1.0))
+        .min(spending_capacity - base)
+        .max(0.0);
+    (base, extra)
 }
 
 /// Ticks a Hauler needs to load, carry to a terminal `route_length` away,
@@ -222,26 +245,91 @@ fn route_length(
     }
 }
 
+/// A Stockpile of minerals a Hauler can take a load from.
+struct Pickup {
+    swarm: SwarmId,
+    transform: Transform,
+    stock: u32,
+    role: StockpileRole,
+}
+
+/// The legs of the route minerals take to `terminal`, as shares of its flow.
+/// Haulers draw from the terminal's nearest stocked pickups, those within the
+/// slack allocation allows of the nearest one, so the flow splits over them in
+/// proportion to their stock, each by its route. A Sink Stockpile's share was
+/// carried to it from the nearest stocked Source Stockpile: that filling leg
+/// carries the same share. Without stock anywhere the minerals come from the
+/// nearest Source, where Workers drop them.
+fn legs(
+    swarm: SwarmId,
+    terminal: &Transform,
+    load: u32,
+    pickups: &[Pickup],
+    navigation: Option<&Navigation>,
+) -> Vec<(f32, f32)> {
+    let own = || pickups.iter().filter(|pickup| pickup.swarm == swarm);
+    let stocked = || own().filter(|pickup| pickup.stock >= load);
+    let straight = |pickup: &Pickup| {
+        pickup
+            .transform
+            .translation
+            .truncate()
+            .distance(terminal.translation.truncate())
+    };
+    let nearest = stocked().map(straight).min_by(f32::total_cmp);
+    let supplies = stocked()
+        .filter(|pickup| {
+            nearest.is_some_and(|nearest| within_nearest_pickup_slack(straight(pickup), nearest))
+        })
+        .filter_map(|pickup| {
+            let route = route_length(navigation, &pickup.transform, terminal)?;
+            Some((pickup, route))
+        })
+        .collect::<Vec<_>>();
+    let stock = supplies
+        .iter()
+        .map(|(pickup, _)| pickup.stock as f32)
+        .sum::<f32>();
+    if stock <= 0.0 {
+        let nearest = own()
+            .filter(|pickup| pickup.role == StockpileRole::Source)
+            .filter_map(|pickup| route_length(navigation, &pickup.transform, terminal))
+            .min_by(f32::total_cmp);
+        return nearest.map(|route| (1.0, route)).into_iter().collect();
+    }
+    let mut legs = Vec::new();
+    for (pickup, route) in supplies {
+        let share = pickup.stock as f32 / stock;
+        legs.push((share, route));
+        if pickup.role == StockpileRole::Sink
+            && let Some(filling) = stocked()
+                .filter(|source| source.role == StockpileRole::Source)
+                .filter_map(|source| route_length(navigation, &source.transform, &pickup.transform))
+                .min_by(f32::total_cmp)
+        {
+            legs.push((share, filling));
+        }
+    }
+    legs
+}
+
 /// A swarm's flows: its `target_flow` split over its producing facilities by
-/// what each can spend, each over the route from the nearest Source Stockpile.
+/// what each can spend, each over the legs its minerals travel.
 fn flows(
     swarm: SwarmId,
     target_flow: f32,
+    load: u32,
     terminals: &[(SwarmId, Transform, f32)],
-    sources: &[(SwarmId, Transform)],
+    pickups: &[Pickup],
     navigation: Option<&Navigation>,
 ) -> Vec<(f32, f32)> {
-    // A terminal no route joins to a Source takes no share of the flow.
+    // A terminal no route joins to a pickup takes no share of the flow.
     let reached = terminals
         .iter()
         .filter(|(owner, ..)| *owner == swarm)
         .filter_map(|(_, terminal, share)| {
-            let route = sources
-                .iter()
-                .filter(|(owner, _)| *owner == swarm)
-                .filter_map(|(_, source)| route_length(navigation, source, terminal))
-                .min_by(f32::total_cmp)?;
-            Some((*share, route))
+            let legs = legs(swarm, terminal, load, pickups, navigation);
+            (!legs.is_empty()).then_some((*share, legs))
         })
         .collect::<Vec<_>>();
     let spending = reached.iter().map(|(share, _)| share).sum::<f32>();
@@ -250,7 +338,10 @@ fn flows(
     }
     reached
         .into_iter()
-        .map(|(share, route)| (target_flow * share / spending, route))
+        .flat_map(|(share, legs)| {
+            legs.into_iter()
+                .map(move |(part, route)| (target_flow * share / spending * part, route))
+        })
         .collect()
 }
 
@@ -308,15 +399,18 @@ pub fn haul_quota_system(
             ))
         })
         .collect::<Vec<_>>();
-    let sources = stockpiles
+    let pickups = stockpiles
         .iter()
-        .filter(|(stockpile, _, _, role, condition)| {
-            stockpile.kind == ResourceKind::Minerals
-                && role.is_none_or(|role| *role == StockpileRole::Source)
-                && operational(*condition)
+        .filter(|(stockpile, .., condition)| {
+            stockpile.kind == ResourceKind::Minerals && operational(*condition)
         })
-        .filter_map(|(_, owner, transform, ..)| {
-            Some((swarm_ids.get(owner.0).copied().ok()?, *transform))
+        .filter_map(|(stockpile, owner, transform, role, _)| {
+            Some(Pickup {
+                swarm: swarm_ids.get(owner.0).copied().ok()?,
+                transform: *transform,
+                stock: stockpile.amount,
+                role: role.copied().unwrap_or(StockpileRole::Source),
+            })
         })
         .collect::<Vec<_>>();
     let mut haulers = BTreeMap::<SwarmId, u32>::new();
@@ -346,6 +440,7 @@ pub fn haul_quota_system(
         }
         let economy = gather.economy(swarm).unwrap_or_default();
         window.spending_capacity_ticks += economy.spending_capacity * SAMPLE_TICKS as f32;
+        window.stock_ticks += economy.reserve_stock as f32 * SAMPLE_TICKS as f32;
         let elapsed = tick - window.started;
         if elapsed >= HAUL_WINDOW_TICKS {
             let now = LedgerMarks::of(ledger, swarm);
@@ -358,16 +453,23 @@ pub fn haul_quota_system(
             } else {
                 0
             };
+            let stock = window.stock_ticks / elapsed as f32;
+            let (base_flow, extra_flow) = flows_to_deliver(
+                income,
+                stock,
+                reserve_target(spending_capacity, tuning.production.reserve_seconds),
+                tuning.production.reserve_seconds,
+                tuning.production.backlog_horizon_seconds,
+                spending_capacity,
+            );
             window.economy = Some(HaulEconomy {
                 income,
                 spending_capacity,
-                target_flow: target_flow(
-                    income,
-                    economy.reserve_stock,
-                    economy.reserve_target,
-                    tuning.production.reserve_seconds,
-                    spending_capacity,
-                ),
+                target_flow: base_flow + extra_flow,
+                base_flow,
+                stock_excess: (stock
+                    - reserve_target(spending_capacity, tuning.production.reserve_seconds) as f32)
+                    .max(0.0),
                 delivered_rate: accrued.consumed as f32 / seconds,
                 windows_over_capacity: window.windows_over_capacity,
                 ..default()
@@ -377,7 +479,14 @@ pub fn haul_quota_system(
         let Some(economy) = window.economy.as_mut() else {
             continue;
         };
-        let flows = flows(swarm, economy.target_flow, &terminals, &sources, navigation);
+        let flows = flows(
+            swarm,
+            economy.target_flow,
+            tuning.logistics.hauler_carry_capacity.max(1),
+            &terminals,
+            &pickups,
+            navigation,
+        );
         let rate = flows.iter().map(|(rate, _)| rate).sum::<f32>();
         economy.round_trip_ticks = if rate > 0.0 {
             flows
@@ -388,7 +497,24 @@ pub fn haul_quota_system(
         } else {
             0.0
         };
-        economy.haul_quota = hauler_demand(&tuning.logistics, flows);
+        // Haulers beyond what income needs move the stock above the reserve;
+        // they are never worth more than a share of that stock.
+        let base_share = if economy.target_flow > 0.0 {
+            economy.base_flow / economy.target_flow
+        } else {
+            0.0
+        };
+        let base_flows = flows
+            .iter()
+            .map(|&(rate, route)| (rate * base_share, route))
+            .collect::<Vec<_>>();
+        let base_haulers = hauler_demand(&tuning.logistics, base_flows);
+        let all_haulers = hauler_demand(&tuning.logistics, flows);
+        let affordable = (tuning.logistics.haul_stock_cost_share.max(0.0) * economy.stock_excess
+            / tuning.production.cost_per_bot.max(1) as f32)
+            .floor() as u32;
+        economy.haul_quota =
+            base_haulers + all_haulers.saturating_sub(base_haulers).min(affordable);
         economy.haulers = haulers.get(&swarm).copied().unwrap_or_default();
     }
 }
@@ -435,15 +561,70 @@ mod tests {
     }
 
     #[test]
-    fn target_flow_adds_backlog_above_the_reserve_and_caps_at_spending() {
-        assert_eq!(target_flow(3.0, 100, 100, 10.0, 15.0), 3.0);
-        assert_eq!(target_flow(3.0, 200, 100, 10.0, 15.0), 13.0);
-        assert_eq!(target_flow(3.0, 400, 100, 10.0, 15.0), 15.0);
+    fn stock_above_the_reserve_adds_a_flow_over_the_horizon_up_to_spending_capacity() {
+        // Income alone at the target; 120 minerals above it over 60 s add 2.
         assert_eq!(
-            target_flow(3.0, 0, 100, 10.0, 15.0),
-            0.0,
-            "refilling the reserve"
+            flows_to_deliver(3.0, 100.0, 100, 10.0, 60.0, 15.0),
+            (3.0, 0.0)
         );
+        assert_eq!(
+            flows_to_deliver(3.0, 220.0, 100, 10.0, 60.0, 15.0),
+            (3.0, 2.0)
+        );
+        // Spending Capacity less income bounds the extra.
+        assert_eq!(
+            flows_to_deliver(3.0, 4_000.0, 100, 10.0, 60.0, 15.0),
+            (3.0, 12.0)
+        );
+        // Below the target gathering refills first.
+        assert_eq!(
+            flows_to_deliver(3.0, 90.0, 100, 10.0, 60.0, 15.0),
+            (2.0, 0.0)
+        );
+        assert_eq!(
+            flows_to_deliver(3.0, 0.0, 100, 10.0, 60.0, 15.0),
+            (0.0, 0.0)
+        );
+        // No facility serves demand.
+        assert_eq!(flows_to_deliver(3.0, 400.0, 0, 10.0, 60.0, 0.0), (0.0, 0.0));
+    }
+
+    fn pickup(x: f32, stock: u32, role: StockpileRole) -> Pickup {
+        Pickup {
+            swarm: SwarmId::PLAYER,
+            transform: Transform::from_xyz(x, 0.0, 0.0),
+            stock,
+            role,
+        }
+    }
+
+    #[test]
+    fn without_stock_the_minerals_come_from_the_nearest_source_where_workers_drop_them() {
+        let terminal = Transform::from_xyz(10_000.0, 0.0, 0.0);
+        let pickups = [
+            pickup(9_000.0, 0, StockpileRole::Source),
+            pickup(2_000.0, 5, StockpileRole::Source),
+            pickup(9_500.0, 0, StockpileRole::Sink),
+        ];
+        let legs = legs(SwarmId::PLAYER, &terminal, 10, &pickups, None);
+        assert_eq!(legs.len(), 1);
+        assert_eq!(legs[0].0, 1.0);
+        let near = route_length(None, &pickups[0].transform, &terminal).unwrap();
+        assert_eq!(legs[0].1, near);
+    }
+
+    #[test]
+    fn stock_beyond_the_nearest_pickups_slack_takes_no_share() {
+        let terminal = Transform::from_xyz(10_000.0, 0.0, 0.0);
+        let cell = crate::navigation::CELL_WIDTH;
+        let pickups = [
+            pickup(10_000.0 - 3.0 * cell, 100, StockpileRole::Source),
+            pickup(10_000.0 - 5.0 * cell, 100, StockpileRole::Source),
+            pickup(10_000.0 - 9.0 * cell, 800, StockpileRole::Source),
+        ];
+        let legs = legs(SwarmId::PLAYER, &terminal, 10, &pickups, None);
+        assert_eq!(legs.len(), 2, "{legs:?}");
+        assert!(legs.iter().all(|(share, _)| (share - 0.5).abs() < 1e-6));
     }
 
     #[test]
