@@ -182,3 +182,24 @@ fn long_a_standard_match_agrees_in_every_simulation_only_mode() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Cosmetic components added to and removed from Nanobots and structures between frames move
+/// them between archetypes and so change the order queries visit them in. Loops that still
+/// depend on that order show here (see the maintenance log).
+#[test]
+#[ignore = "known to differ: some loops still depend on query order; see docs/agents/maintenance.md"]
+fn long_a_standard_match_agrees_with_cosmetic_components_on_simulation_entities() {
+    let failures = report_agreement(
+        &[
+            Mode::reference(),
+            Mode::new(
+                "simulation only, cosmetic components on Nanobots and structures",
+                Pacing::Ticks(1),
+                Churn::EntitiesAndMarks(303),
+                Render::Off,
+            ),
+        ],
+        120,
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
