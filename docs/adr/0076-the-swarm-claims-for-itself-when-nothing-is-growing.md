@@ -41,3 +41,27 @@ One headless Standard match with the default opponent to 15 simulated minutes (3
 - **The swarms met late.** At minute 15 the opponent had an Objective at cell (0, 4), one of the player's Defenders had died and no Filament had been lost.
 - **Workers were the rate.** The player's eight Workers claimed 65 cells in 15 minutes, one about every 14 seconds, as fast as the wire they could build.
 - **Tick time.** The p95 of the fixed tick, as the one-second samples report it, averaged over the 30 seconds around each minute, was 5.3 ms at minute 5, 6.4 ms at minute 10 and 8.9 ms at minute 15, against a frame budget of 16.7 ms; the largest tick of each window was 15.6, 15.5 and 64.0 ms (the 64.0 ms tick stands alone). At minute 15 the grounds held 162 cells and about 1,100 Filaments. The same match before the speed-up measured 9.1, 8.3 and 13.4 ms (largest 20.0, 16.3 and 28.1 ms) at 140 Held Cells. Per tick at minute 15, the planning review fell from 1.15 to 0.47 ms and the two held-ground systems from 0.81 to 0.55 ms (timings of an instrumented run).
+
+## Addition of 19 December 2026: blocked claims come first
+
+Six playtesters in three rounds reported cells they had claimed that stayed pending for minutes while the swarm's Automatic Claims grew: a claim wire cannot enter is no Growing Cell, so the swarm, with nothing growing, claimed for itself at home, and the player was told nothing.
+
+- **Waiting and blocked.** At each review the pending claims the controller made that are no Growing Cells are classed. A claim is *waiting* when wire can come to it from live ground through cells the swarm holds or has claimed, so it is reached once the claims before it are held, and *blocked* when no such way exists. Claims of Attacks and Automatic Claims are not classed, and neither is a claim on a cell another swarm holds, which is withdrawn.
+- **Which cell, amended.** The claims a swarm makes in a review go first to its blocked claims. A way to a blocked claim is the line of cells no swarm holds, which the swarm may claim, that lets wire come to it from live ground with the fewest cells to claim, then the fewest new Filaments. The swarm finds the way to the nearest blocked claim and claims its first cell, then does the same for the nearest claim that way does not serve, and so on. What idle Workers are left claim as decided above. When, how many, the class of the claim and the refusal of released cells are unchanged, so each way advances a cell at a time.
+- **No way.** Nothing is claimed for a blocked claim that terrain, structures or another swarm's ground close off, nor for one whose every way leads through a cell the controller released. The claim stays blocked and says which of the two it is.
+- **Telling the player.** A blocked claim is edged in the warning colour of cut-off ground, the status panel counts the player's, and agent control and the battle statistics report waiting and blocked claims.
+
+**Considered: claiming the whole line at once**, a cell for each idle Worker. Rejected on a measured match (the orders of a recorded playtest with 22 claims strewn over a diagonal, then a row of nine cells): the long line of pending claims always had a Growing Cell at its head, so the swarm claimed nothing else, held 41 cells at minute 15 where it had held 68, and the claims `0,4` to `0,7` near its home, the last with a deposit, stayed blocked for five minutes.
+
+**Measured** in headless Standard matches on seed 0 in which the player claims the row `10,2` to `18,2` at minute 5, with rock closing its edge with the ground beside it. The second pair has the playtest's Defender Targets and, at minute 5, only the row `4,2` to `18,2`; both its matches are the same until then.
+
+| Orders | Build | First cell of the row held | All nine held | Held Cells at minute 15 |
+| --- | --- | --- | --- | --- |
+| The recorded playtest's | before | minute 14 | minute 17 | 68 |
+| The recorded playtest's | after | minute 9, lost again until minute 12 | minute 14 | 58 |
+| The row alone | before | not by minute 18 | not by minute 18 | 60 |
+| The row alone | after | minute 12 | minute 18 | 51 |
+
+The swarm holds fewer cells meanwhile: while a claim on the way to the row or of the row grows, it claims nothing for itself.
+
+**Cost.** The classing continues the search for Growing Cells through the pending claims that own cells join to live ground, and is left out when there are none to class: 0.2 ms of a 1.0 ms review on average over a 19-minute match in a development build. The search for ways runs only when claims are due and Workers idle, sets out from the blocked claims, and is not repeated within five seconds while no claim changes: 28 searches in that match, 6 ms each on average and 63 ms at most.

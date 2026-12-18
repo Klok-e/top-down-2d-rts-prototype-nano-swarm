@@ -261,7 +261,7 @@ fn format_blocked_claims(claims: &[BlockedClaim]) -> Option<String> {
     } else {
         "no way for wire"
     };
-    (!claims.is_empty()).then(|| format!("Claims blocked: {} ({reason})", claims.len()))
+    (!claims.is_empty()).then(|| format!("Claims blocked: {}\n  ({reason})", claims.len()))
 }
 
 fn format_filaments(state: &SwarmHudState) -> String {
@@ -1013,18 +1013,18 @@ mod tests {
         assert_eq!(format_blocked_claims(&[]), None);
         assert_eq!(
             format_blocked_claims(&claims(&[NoWay, WalledIn, WayReleased])).as_deref(),
-            Some("Claims blocked: 3 (no way for wire)")
+            Some("Claims blocked: 3\n  (no way for wire)")
         );
         assert_eq!(
             format_blocked_claims(&claims(&[WayReleased; 2])).as_deref(),
-            Some("Claims blocked: 2 (way released)")
+            Some("Claims blocked: 2\n  (way released)")
         );
         let mut state = SwarmHudState::default();
         assert!(!format_player_panel(&state, 0).contains("blocked"));
         state.blocked_claims = claims(&[NoWay; 6]);
         let text = format_player_panel(&state, 0);
         assert!(
-            text.contains("\nFilaments: 0\nClaims blocked: 6 (no way for wire)\n\n"),
+            text.contains("\nFilaments: 0\nClaims blocked: 6\n  (no way for wire)\n\n"),
             "{text}"
         );
     }

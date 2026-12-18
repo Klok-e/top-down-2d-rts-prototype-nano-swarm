@@ -57,8 +57,16 @@ A resource or hostile for which the swarm has no suitable approach on its Swarm-
 _Avoid_: Deferred target, exterior objective, blocked target
 
 **Claim**:
-A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims by class (an Attack's claim on its won target, then its controller's, then Automatic Claims) and oldest first within each class ([ADR 0081](docs/adr/0081-attacks-keep-what-they-take-and-a-swarm-that-cannot-recover-is-eliminated.md)). A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed. A claim is withdrawn, whatever its class, when another swarm comes to hold its cell.
+A swarm's standing request for a Claim Grid cell of its Swarm-Reachable Map, and the only thing a player paints. Its controller makes claims, and so does the swarm itself when nothing is growing (Automatic Claim): the swarm grows its Filaments into each Claimed cell and keeps it, serving its claims by class (an Attack's claim on its won target, then its controller's, then Automatic Claims) and oldest first within each class ([ADR 0081](docs/adr/0081-attacks-keep-what-they-take-and-a-swarm-that-cannot-recover-is-eliminated.md)). A claim is its swarm's alone: claiming and releasing touch no other swarm's claim on the cell, combat never captures or releases one, and a cell outside the Swarm-Reachable Map cannot be claimed. A claim is withdrawn, whatever its class, when another swarm comes to hold its cell. A pending claim of the controller's that is no Growing Cell is a Waiting Claim or a Blocked Claim.
 _Avoid_: Defend Zone, Defend paint, Intent Zone, order, zone
+
+**Waiting Claim**:
+A pending claim of the controller's that wire can come to from live ground through cells the swarm holds or has claimed, once the claims before it are held: it will be reached by itself.
+_Avoid_: Queued claim, reachable claim
+
+**Blocked Claim**:
+A pending claim of the controller's to which no way for wire leads from live ground through the cells the swarm holds or has claimed: it touches them only by a corner, lies apart from them, or rock, a deposit, a structure or another swarm's ground closes the edge between. The swarm's Automatic Claims open a way to it first. It stays blocked while no way exists (it is walled in) or every way leads through a cell whose claim the controller released. It is edged in the warning colour and counted in the status panel.
+_Avoid_: Unreachable claim, stuck claim, stalled claim
 
 **Stockpile**:
 A local resource buffer automatically created where sustained material flow is needed. Source stockpiles stage gathered resources near deposits; sink stockpiles stage minerals for terminal consumers. Terminal buffers receive minerals only through physical delivery.
@@ -109,11 +117,11 @@ The attack and defense bonus a Defender has while it stands on its swarm's live 
 _Avoid_: Charge, aura, ground power
 
 **Automatic Claim**:
-A claim a swarm makes for itself. A swarm with no Growing Cell makes one for each of its idle Workers, on the clear cell beside its live ground that touches its own ground on most edges, where rock it cannot reach and the map's edge count as its own ground. A cell whose claim its controller released is not claimed this way until the controller claims it again or another swarm has held it. It is a claim like any other: it has no marker, is served after the claims of the controller and of Attacks, oldest first among Automatic Claims, and can be released; claimed by hand, it becomes the controller's.
+A claim a swarm makes for itself. A swarm with no Growing Cell makes one for each of its idle Workers: first the next cell on the way to each of its controller's Blocked Claims, nearest claim first, then the clear cell beside its live ground that touches its own ground on most edges, where rock it cannot reach and the map's edge count as its own ground. A cell whose claim its controller released is not claimed this way until the controller claims it again or another swarm has held it. It is a claim like any other: it has no marker, is served after the claims of the controller and of Attacks, oldest first among Automatic Claims, and can be released; claimed by hand, it becomes the controller's.
 _Avoid_: Auto-expand, expansion order
 
 **Claimed cell**:
-A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A cell another swarm holds cannot be claimed; a swarm takes it with an Attack, and a claim whose cell another swarm later takes stays pending and sends nobody. A claimed cell is pending until the swarm holds it. Releasing a claim gives its Filaments up: they wither and are removed unless the cell is claimed again in time.
+A cell a swarm has claimed: the swarm is asked to grow into it and keep it. A cell another swarm holds cannot be claimed; a swarm takes it with an Attack, and a claim whose cell another swarm later takes is withdrawn. A claimed cell is pending until the swarm holds it. Releasing a claim gives its Filaments up: they wither and are removed unless the cell is claimed again in time.
 _Avoid_: Owned cell, Swarm Tile
 
 **Garrison**:
