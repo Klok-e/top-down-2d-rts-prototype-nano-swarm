@@ -5,12 +5,13 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, Health,
-        MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold, Strongholds,
-        SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, swarm_presentation_color,
+        Attack, Attacks, DefenderPosture, DefenderRoles, DefenderTargets, Filament, GatherQuotas,
+        GatherStop, HaulQuotas, Health, MatchOutcome, Nanobot, NanobotSprites, NanobotType,
+        OpponentSwarm, OwnerSwarm, PopulationDemand, ProductionFacility, ResolvedCombatFact,
+        Stronghold, Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
+        swarm_presentation_color,
     },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger},
+    resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     tuning::Tuning,
@@ -64,6 +65,19 @@ struct SwarmHudState {
     producing_haulers: u32,
     producing_defenders: u32,
     production_status: ProductionStatus,
+    /// Minerals a second Workers gathered and the facilities spent, as the
+    /// Haul Quota last measured them.
+    income: Option<(f32, f32)>,
+    /// Why gathering is stopped, when it is.
+    gathering_stopped: Option<GatheringStopped>,
+}
+
+/// Why a swarm's gathering has stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GatheringStopped {
+    StorageFull,
+    NoDeposit,
+    NoFreeWorker,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -71,7 +85,9 @@ enum ProductionStatus {
     #[default]
     DemandMet,
     Producing,
-    WaitingForDelivery,
+    /// Minerals stand in Stockpiles, this many, that no Hauler has brought.
+    WaitingForDelivery(u32),
+    NoMinerals,
     NoHaulers,
     Unavailable,
 }
@@ -86,34 +102,59 @@ impl ProductionStatus {
     fn color(self) -> Color {
         match self {
             Self::DemandMet | Self::Producing => Color::WHITE,
-            Self::WaitingForDelivery | Self::NoHaulers | Self::Unavailable => WARNING_COLOR,
+            Self::WaitingForDelivery(_)
+            | Self::NoMinerals
+            | Self::NoHaulers
+            | Self::Unavailable => WARNING_COLOR,
         }
     }
 }
 
 fn format_player_panel(state: &SwarmHudState, home_deposit_minerals: u32) -> String {
     format!(
-        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\n{}\n\nProduction: {}",
+        "Minerals: {}\n{}\nHome deposit minerals: {}\nFacilities: {}\n{}\n\nPopulation: alive (want)\nWorkers: {}\nHaulers: {}\n{}\n\nProduction: {}",
         state.minerals,
+        format_income(state),
         home_deposit_minerals,
         state.facilities,
         format_filaments(state),
-        state.workers,
-        state.worker_demand,
-        state.haulers,
-        state.hauler_demand,
+        format_count(state.workers, state.worker_demand),
+        format_count(state.haulers, state.hauler_demand),
         format_defenders(state, true),
         format_production(state),
     )
 }
 
+/// Living nanobots, then what the swarm wants of them.
+fn format_count(alive: u32, wanted: u32) -> String {
+    format!("{alive} (want {wanted})")
+}
+
+/// Minerals gathered and spent a second, and why gathering stopped when it has.
+fn format_income(state: &SwarmHudState) -> String {
+    let Some((gathered, spent)) = state.income else {
+        return "Income: measuring".into();
+    };
+    let mut text = format!("Income: {gathered:.1}/s in, {spent:.1}/s spent");
+    if let Some(reason) = state.gathering_stopped {
+        text.push_str(match reason {
+            GatheringStopped::StorageFull => {
+                "\nGathering stopped:\n  storage full, nothing to build"
+            }
+            GatheringStopped::NoDeposit => "\nGathering stopped:\n  no deposit on held ground",
+            GatheringStopped::NoFreeWorker => {
+                "\nGathering stopped:\n  no free Worker (wire, upkeep)"
+            }
+        });
+    }
+    text
+}
+
 fn format_spectator_details(state: &SwarmHudState) -> String {
     format!(
-        "\nWorkers: {} / {}    Haulers: {} / {}\n{}\nMinerals: {}    Facilities: {}",
-        state.workers,
-        state.worker_demand,
-        state.haulers,
-        state.hauler_demand,
+        "\nWorkers: {}    Haulers: {}\n{}\nMinerals: {}    Facilities: {}",
+        format_count(state.workers, state.worker_demand),
+        format_count(state.haulers, state.hauler_demand),
         format_defenders(state, false),
         state.minerals,
         state.facilities,
@@ -127,7 +168,7 @@ fn format_spectator_details(state: &SwarmHudState) -> String {
 /// Attack with its living members and those that set out.
 fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
     let living = state.roles.living();
-    let mut text = format!("Defenders {living} / {}", state.defender_target);
+    let mut text = format!("Defenders {living} (target {})", state.defender_target);
     if keys {
         text.push_str(DEFENDER_TARGET_KEYS);
     }
@@ -177,7 +218,10 @@ fn format_filaments(state: &SwarmHudState) -> String {
 fn format_production(state: &SwarmHudState) -> String {
     match state.production_status {
         ProductionStatus::DemandMet => "idle, demand met".into(),
-        ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
+        ProductionStatus::WaitingForDelivery(stock) => {
+            format!("waiting for delivery, {stock} minerals standing")
+        }
+        ProductionStatus::NoMinerals => "no minerals".into(),
         ProductionStatus::NoHaulers => "no Haulers to deliver".into(),
         ProductionStatus::Unavailable => "unavailable".into(),
         ProductionStatus::Producing => [
@@ -301,10 +345,12 @@ pub(super) fn update_status_panel_system(
         Option<Res<Tuning>>,
     ),
     deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
-    (facilities, filaments): (
+    (facilities, filaments, stockpiles): (
         Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
         Query<&OwnerSwarm, With<Filament>>,
+        Query<(&Stockpile, &OwnerSwarm)>,
     ),
+    (gather_quotas, haul_quotas): (Option<Res<GatherQuotas>>, Option<Res<HaulQuotas>>),
     (ledger, population_demand, targets, territory, outcome, generation): (
         Res<ResourceLedger>,
         Option<Res<PopulationDemand>>,
@@ -420,6 +466,29 @@ pub(super) fn update_status_panel_system(
             }
         }
 
+        let stock = stockpiles
+            .iter()
+            .filter(|(stockpile, owner)| {
+                owner.0 == swarm && stockpile.kind == ResourceKind::Minerals
+            })
+            .fold(0u32, |total, (stockpile, _)| {
+                total.saturating_add(stockpile.amount)
+            });
+        let gather = gather_quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(id));
+        state.income = haul_quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(id))
+            .map(|haul| (haul.income, haul.delivered_rate));
+        state.gathering_stopped = gather.and_then(|economy| match economy.gather_stop {
+            Some(GatherStop::StorageFull) => Some(GatheringStopped::StorageFull),
+            Some(GatherStop::NoDeposit) => Some(GatheringStopped::NoDeposit),
+            None => {
+                (economy.gather_quota > 0 && economy.gathering_workers == 0 && state.workers > 0)
+                    .then_some(GatheringStopped::NoFreeWorker)
+            }
+        });
         let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
         let has_shortage = state.workers < state.worker_demand
             || state.haulers < state.hauler_demand
@@ -432,8 +501,10 @@ pub(super) fn update_status_panel_system(
             ProductionStatus::Unavailable
         } else if state.haulers == 0 {
             ProductionStatus::NoHaulers
+        } else if stock >= tuning.production.defender_cost {
+            ProductionStatus::WaitingForDelivery(stock)
         } else {
-            ProductionStatus::WaitingForDelivery
+            ProductionStatus::NoMinerals
         };
         state
     };
@@ -721,7 +792,7 @@ mod tests {
         let text = panel_with_stronghold(false);
         assert!(
             text.contains(
-                "\nDefenders 4 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
+                "\nDefenders 4 (target 16)   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
             ),
             "{text}"
         );
@@ -733,7 +804,7 @@ mod tests {
         let text = panel_with_stronghold(true);
         assert!(
             text.contains(
-                "\nDefenders 6 / 16   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
+                "\nDefenders 6 (target 16)   [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out\n  A 0,0>1,0 2/3\n"
             ),
             "{text}"
         );
@@ -744,5 +815,53 @@ mod tests {
         let text = panel_with_stronghold(false);
         assert!(text.contains("\nFilaments: 0\n"), "{text}");
         assert!(text.ends_with("\nProduction: idle, demand met"), "{text}");
+    }
+
+    #[test]
+    fn the_income_line_gives_gathered_and_spent_and_why_gathering_stopped() {
+        let mut state = SwarmHudState::default();
+        assert_eq!(format_income(&state), "Income: measuring");
+        state.income = Some((3.7, 3.3));
+        assert_eq!(format_income(&state), "Income: 3.7/s in, 3.3/s spent");
+        for (reason, words) in [
+            (
+                GatheringStopped::StorageFull,
+                "storage full, nothing to build",
+            ),
+            (GatheringStopped::NoDeposit, "no deposit on held ground"),
+            (
+                GatheringStopped::NoFreeWorker,
+                "no free Worker (wire, upkeep)",
+            ),
+        ] {
+            state.income = Some((0.0, 0.0));
+            state.gathering_stopped = Some(reason);
+            assert_eq!(
+                format_income(&state),
+                format!("Income: 0.0/s in, 0.0/s spent\nGathering stopped:\n  {words}")
+            );
+        }
+    }
+
+    #[test]
+    fn counts_say_which_number_is_alive_and_which_is_wanted() {
+        assert_eq!(format_count(5, 3), "5 (want 3)");
+    }
+
+    #[test]
+    fn a_facility_not_building_says_why() {
+        let mut state = SwarmHudState::default();
+        for (status, words) in [
+            (ProductionStatus::DemandMet, "idle, demand met"),
+            (ProductionStatus::NoMinerals, "no minerals"),
+            (
+                ProductionStatus::WaitingForDelivery(343),
+                "waiting for delivery, 343 minerals standing",
+            ),
+            (ProductionStatus::NoHaulers, "no Haulers to deliver"),
+        ] {
+            state.production_status = status;
+            assert_eq!(format_production(&state), words);
+        }
     }
 }

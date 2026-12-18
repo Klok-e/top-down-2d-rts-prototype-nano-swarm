@@ -20,6 +20,15 @@ const TICKS_PER_SECOND: u64 = crate::SIMULATION_HZ as u64;
 /// Worker trips, so one delivery does not swing the quota.
 const RATE_WINDOW_TICKS: u64 = 20 * TICKS_PER_SECOND;
 
+/// Why a swarm's gathering is stopped by its Gather Quota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatherStop {
+    /// Nothing to spend and the Source Stockpiles are full.
+    StorageFull,
+    /// No deposit on the swarm's held ground to gather from.
+    NoDeposit,
+}
+
 /// One swarm's mineral economy as the Gather Quota sees it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SwarmEconomy {
@@ -37,6 +46,8 @@ pub struct SwarmEconomy {
     /// Workers gathering now: travelling to, working at, or returning from a deposit.
     pub gathering_workers: u32,
     pub gather_quota: u32,
+    /// Why the quota is zero, when it is.
+    pub gather_stop: Option<GatherStop>,
     /// Income per second that Workers in the free Work Positions of the
     /// swarm's Gather-painted deposits could add, as far as the room in the
     /// Source Stockpiles beside them allows. A deposit that turned one of the
@@ -56,6 +67,9 @@ pub struct GatherQuotas {
     income_headroom: BTreeMap<Entity, f32>,
     /// The tick each deposit last turned one of a swarm's Workers away.
     turned_away: BTreeMap<(SwarmId, Entity), u64>,
+    /// Workers a deposit held when it turned one away: the positions its ring
+    /// really has, while that stays in the rate window.
+    ring_size: BTreeMap<(SwarmId, Entity), u32>,
 }
 
 impl GatherQuotas {
@@ -391,11 +405,18 @@ pub fn gather_quota_system(
         rates,
         income_headroom,
         turned_away,
+        ring_size,
         ..
     } = &mut *quotas;
     swarms.clear();
     income_headroom.clear();
     turned_away.retain(|_, then| tick.saturating_sub(*then) < RATE_WINDOW_TICKS);
+    ring_size.retain(|key, _| turned_away.contains_key(key));
+    for &(swarm, deposit) in turned_away.keys() {
+        ring_size
+            .entry((swarm, deposit))
+            .or_insert_with(|| assigned.get(&deposit).copied().unwrap_or_default());
+    }
     rates.retain(|swarm, _| live_swarms.contains(swarm));
     for swarm in live_swarms {
         let gathering_workers = gathering.get(&swarm).copied().unwrap_or_default();
@@ -438,15 +459,17 @@ pub fn gather_quota_system(
         // a Worker away showed its ring has fewer positions than it counts.
         let mut swarm_headroom = 0.0;
         let slots = tuning.logistics.deposit_work_positions;
+        // A deposit that turned a Worker away has as many positions as it held
+        // then, so a gatherer that leaves frees its own.
         let free_work_positions = |deposit: Entity| {
-            slots.saturating_sub(assigned.get(&deposit).copied().unwrap_or_default())
+            let positions = ring_size.get(&(swarm, deposit)).copied().unwrap_or(slots);
+            positions.saturating_sub(assigned.get(&deposit).copied().unwrap_or_default())
         };
-        let has_free_work_positions = deposits.iter().any(|&deposit| {
-            !turned_away.contains_key(&(swarm, deposit)) && free_work_positions(deposit) > 0
-        });
+        let has_free_work_positions = deposits
+            .iter()
+            .any(|&deposit| free_work_positions(deposit) > 0);
         let mut filling = deposits
             .iter()
-            .filter(|deposit| !turned_away.contains_key(&(swarm, **deposit)))
             .filter_map(|deposit| {
                 let sources = deposit_sources.get(&(swarm, *deposit))?;
                 Some((sources.len(), *deposit, sources))
@@ -475,24 +498,27 @@ pub fn gather_quota_system(
         // minerals with no use.
         let storage_full = source_room.get(&swarm).copied().unwrap_or_default() == 0;
         let ceiling = floor.saturating_mul(slots).min(floor.saturating_add(loads));
+        let storage_full_and_idle = spending == 0.0
+            && reserve_stock > 0
+            && !planned_facilities.contains(&swarm)
+            && !defender_shortage
+            && storage_full;
         let gather_quota = gather_quota(
             spending,
             reserve_stock,
             reserve_seconds,
             tuning.production.backlog_horizon_seconds,
             gather_rate,
-            if spending == 0.0
-                && reserve_stock > 0
-                && !planned_facilities.contains(&swarm)
-                && !defender_shortage
-                && storage_full
-            {
-                0
-            } else {
-                floor
-            },
+            if storage_full_and_idle { 0 } else { floor },
             ceiling,
         );
+        let gather_stop = if gather_quota > 0 {
+            None
+        } else if floor == 0 {
+            Some(GatherStop::NoDeposit)
+        } else {
+            storage_full_and_idle.then_some(GatherStop::StorageFull)
+        };
         swarms.insert(
             swarm,
             SwarmEconomy {
@@ -502,6 +528,7 @@ pub fn gather_quota_system(
                 gather_rate,
                 gathering_workers,
                 gather_quota,
+                gather_stop,
                 income_headroom: swarm_headroom,
                 has_free_work_positions,
             },

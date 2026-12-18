@@ -164,7 +164,7 @@ fn swarm_hud_shows_distinct_graphical_combat_alerts_and_delivery_status() {
     app.update();
     let intrusion = visible_combat_alert(&mut app).expect("a hostile is inside player territory");
     assert!(!hud_shows(&mut app, "Hostiles in your territory"));
-    assert!(hud_shows(&mut app, "Workers: 1 / 0"));
+    assert!(hud_shows(&mut app, "Workers: 1 (want 0)"));
     assert!(hud_shows(&mut app, "Production: 1 Hauler"));
     let starting_health = app.world().get::<Health>(worker).unwrap().current;
 

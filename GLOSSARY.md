@@ -262,7 +262,7 @@ The stockpiled minerals a swarm aims to hold: a tuned number of seconds of its S
 _Avoid_: Mineral reserve, bank, buffer target
 
 **Gather Quota**:
-The number of Workers a swarm needs for gathering to cover its Spending Capacity and close the gap to its Reserve Target. It includes one Worker per Resource Deposit on the swarm's Held Cells, with additional quota limited by Work Positions and Source Stockpile room.
+The number of Workers a swarm needs for gathering to cover its Spending Capacity and close the gap to its Reserve Target. It includes one Worker per Resource Deposit on the swarm's Held Cells, with additional quota limited by Work Positions and Source Stockpile room. A swarm with nothing to spend keeps that floor until its Source Stockpiles are full, then the quota is zero: its bank is the storage it already built, and it builds no Stockpile for minerals it has no use for.
 _Avoid_: Gather demand, worker cap
 
 **Spare Gathering**:

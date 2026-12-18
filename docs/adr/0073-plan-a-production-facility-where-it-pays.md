@@ -69,15 +69,15 @@ Nobody was eliminated. The Opponent Swarm's Haulers grew with its flows and its 
 
 ### Haulers sized from the stock
 
-Standard matches on seed 1 with the unplayed player (swarm 0) and the Expand plan as swarm 1, headless and unbounded, before and after the change above. The first three minutes of swarm 0 are identical: Workers / Haulers / Defenders of 4 / 2 / 3 at 30 s, 4 / 3 / 12 at 60 s and 4 / 3 / 16 at 90, 120 and 180 s.
+Standard matches on seed 1 with the unplayed player (swarm 0) and the Expand plan as swarm 1, headless and unbounded, before the stock-priced estimate (`79df839`) and after it with the bound above. The first three minutes of swarm 0 are identical: Workers / Haulers / Defenders of 4 / 2 / 3 at 30 s, 4 / 3 / 12 at 60 s and 4 / 3 / 16 at 90, 120 and 180 s.
 
 Swarm 0 with its Defender Target set to 200 at the start, in minutes 3, 6, 9 and 12 (Defenders; Haulers / Hauler demand; minerals; reserve stock; delivered / Spending Capacity):
 
 | Minute | Before | After |
 | --- | --- | --- |
-| 3 | 54; 3 / 1; 47; 26; 5.0 / 6.7 | 54; 3 / 1; 47; 26; 5.0 / 6.7 |
-| 6 | 161; 5 / 3; 81; 34; 6.0 / 6.7 | 161; 5 / 2; 81; 42; 6.5 / 6.7 |
-| 9 | 200; 5 / 0; 109; 88; 0 / 0 | 200; 5 / 0; 94; 74; 0 / 0 |
-| 12 | 200; 5 / 0; 124; 104; 0 / 0 | 200; 5 / 0; 102; 82; 0 / 0 |
+| 3 | 54; 3 / 1; 47; 26; 5.0 / 6.7 | 56; 6 / 5; 134; 82; 5.8 / 6.7 |
+| 6 | 161; 5 / 3; 81; 34; 6.0 / 6.7 | 171; 6 / 6; 153; 90; 6.5 / 6.7 |
+| 9 | 200; 5 / 0; 109; 88; 0 / 0 | 200; 6 / 0; 143; 123; 0 / 0 |
+| 12 | 200; 5 / 0; 124; 104; 0 / 0 | 200; 6 / 0; 183; 163; 0 / 0 |
 
-Swarm 0 never stood far from its stock, and both runs reach the target at minute 8. In the same match continued to 24 minutes, with the target raised to 500 at minute 12, swarm 0 reached 500 Defenders at minute 23 before and 21 after, holding five Haulers either way. The Expand plan, whose stock stood far from its facilities, in minute 24 had 495 Defenders against a target of 608 with 10 Haulers and 331 reserve stock before (delivered 7.0 of 10.0 a second, one facility of three producing), and 639 against 660 with 80 Haulers and 308 reserve stock after (delivered 6.0 of 13.3, two of four producing; 12.5 of 13.3 in minute 21 with 506 against 516). Its Haulers cost 350 more minerals and did not retire once the stock was drawn down (48 Haulers at minute 15 with a Hauler demand of 0).
+Swarm 0 reaches the target a minute sooner (minute 7 against 8). Continued to 24 minutes with the target raised to 500 at minute 12, it reached 500 at minute 21 against 23. The Expand plan, whose stock stood far from its facilities, held 495 Defenders against a target of 608 with 10 Haulers and 331 reserve stock at minute 24 before, and 621 against 624 with 28 Haulers and 268 reserve stock after (delivered 9.5 of 10.0 a second, three of four facilities producing). An earlier form of the estimate, which carried Spending Capacity whenever stock stood above the target, ordered 80 Haulers there.

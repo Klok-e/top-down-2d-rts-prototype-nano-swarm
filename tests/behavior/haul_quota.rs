@@ -157,6 +157,212 @@ fn stock_beside_the_facility_keeps_the_short_route() {
     assert_eq!(economy.haul_quota, expected, "{economy:?}");
 }
 
+/// Stock a swarm of four Defender facilities, at the shipped Defender cost and
+/// time, holds in a Source ten cells away.
+fn four_facilities_with_far_stock(stand: &mut Stand, stock: u32) -> Entity {
+    {
+        let mut tuning = stand.app.world_mut().resource_mut::<Tuning>();
+        tuning.production.defender_cost = 10;
+        tuning.production.defender_ticks = 180;
+        tuning.logistics.haul_slack = 1.2;
+    }
+    for _ in 0..4 {
+        stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    }
+    stand.source(stand.source_x(FACILITY_X, 10.0), stock)
+}
+
+#[test]
+fn stock_just_above_the_reserve_orders_few_haulers_bounded_by_its_worth() {
+    let mut stand = Stand::new();
+    // 1,030 minerals ten cells away count for 270 toward the reserve, against
+    // a Reserve Target of 133.
+    four_facilities_with_far_stock(&mut stand, 1_030);
+
+    let (economy, demand) = stand.window();
+
+    // 131 minerals stand above the target. Carrying them over the horizon asks
+    // for 10 Haulers, which would cost 50 minerals; a quarter of the excess
+    // pays for 6. Carrying Spending Capacity for ever asked for 61.
+    assert!((economy.stock_excess - 131.0).abs() < 1.0, "{economy:?}");
+    assert_eq!(economy.base_flow, 0.0);
+    assert_eq!(economy.haul_quota, 6, "{economy:?}");
+    assert_eq!(demand, 6);
+}
+
+#[test]
+fn a_single_sample_of_stock_above_the_reserve_orders_no_haulers() {
+    let mut stand = Stand::new();
+    let far = four_facilities_with_far_stock(&mut stand, 100);
+    // Second one of the window, stock crosses the target and falls back.
+    for _ in 0..60 {
+        stand.app.update();
+    }
+    stand
+        .app
+        .world_mut()
+        .get_mut::<Stockpile>(far)
+        .unwrap()
+        .amount = 100_000;
+    stand.app.update();
+    stand
+        .app
+        .world_mut()
+        .get_mut::<Stockpile>(far)
+        .unwrap()
+        .amount = 100;
+
+    let (economy, demand) = stand.window();
+
+    assert!(economy.stock_excess < 1.0, "{economy:?}");
+    assert_eq!(economy.haul_quota, 0, "{economy:?}");
+    assert!(demand <= 1, "{demand} Haulers");
+}
+
+#[test]
+fn stock_at_the_reserve_asks_for_no_more_than_income_needs() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    stand.source(stand.source_x(FACILITY_X, 1.0), 36);
+
+    let (economy, _) = stand.window();
+
+    // Nothing gathers here, so income is nil.
+    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
+    assert_eq!(economy.haul_quota, 0);
+}
+
+#[test]
+fn met_demand_asks_for_no_haulers() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, None);
+    stand.source(stand.source_x(FACILITY_X, 2.0), 100_000);
+
+    let (economy, _) = stand.window();
+
+    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
+    assert_eq!(economy.haul_quota, 0);
+}
+
+#[test]
+fn drawing_the_stock_down_to_the_reserve_brings_the_demand_back_down() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    let far = stand.source(stand.source_x(FACILITY_X, 10.0), 100_000);
+    let (_, stocked) = stand.window();
+    assert_eq!(stocked, 14, "the stock raised the quota");
+
+    stand
+        .app
+        .world_mut()
+        .get_mut::<Stockpile>(far)
+        .unwrap()
+        .amount = 36;
+    // A window that mixes the old stock, then one that does not.
+    stand.window();
+    let (economy, drawn_down) = stand.window();
+
+    assert_eq!(economy.target_flow, 0.0, "{economy:?}");
+    assert_eq!(economy.haul_quota, 0);
+    // Only the facility's owed minerals ask for one.
+    assert!(drawn_down <= 1, "{drawn_down} Haulers");
+}
+
+#[test]
+fn each_facility_is_priced_by_the_route_from_the_stock_it_can_reach() {
+    let mut stand = Stand::new();
+    // Facility A stands two cells from the only stocked Source; facility B
+    // stands ten cells from it, with an empty Source of its own beside it.
+    let source_x = stand.source_x(FACILITY_X, 2.0);
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    stand.source(source_x, 100_000);
+    let guess = source_x - 10.0 * CELL;
+    let far_facility = guess + (stand.route(source_x, guess) - 10.0 * CELL);
+    assert!((stand.route(source_x, far_facility) - 10.0 * CELL).abs() < 0.5);
+    stand.facility(far_facility, Some(NanobotType::Defender));
+    stand.source(stand.source_x(far_facility, 1.0), 0);
+    let expected = stand.haulers_for(&[(FLOW, 2.0 * CELL), (FLOW, 10.0 * CELL)]);
+    assert_eq!(expected, 18);
+
+    let (economy, demand) = stand.window();
+
+    assert!(
+        (economy.target_flow - 2.0 * FLOW).abs() < 0.01,
+        "{economy:?}"
+    );
+    assert_eq!(economy.haul_quota, expected, "{economy:?}");
+    assert_eq!(demand, expected);
+}
+
+#[test]
+fn far_stock_is_not_priced_while_a_nearer_stocked_source_can_be_drawn() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    stand.source(stand.source_x(FACILITY_X, 1.0), 10_000);
+    stand.source(stand.source_x(FACILITY_X, 10.0), 30_000);
+    let logistics = stand.app.world().resource::<Tuning>().logistics.clone();
+    let expected = round_trip_ticks(&logistics, CELL);
+
+    let (economy, _) = stand.window();
+
+    // Haulers skip a pickup more than two cells beyond the nearest stocked
+    // one, whatever it holds.
+    let error = (economy.round_trip_ticks - expected).abs() / expected;
+    assert!(error < 0.03, "{expected} ticks expected: {economy:?}");
+}
+
+#[test]
+fn stock_within_the_slack_of_the_nearest_is_priced_in_proportion_to_the_stock() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    let near_x = stand.source_x(FACILITY_X, 4.0);
+    // Within the slack allocation allows: two navigation cells.
+    let beside = Vec2::new(near_x, 300.0);
+    stand.source(near_x, 3_000);
+    common::spawn_owned_source(&mut stand.app, stand.swarm, beside, 1_000, 1_000_000);
+    let logistics = stand.app.world().resource::<Tuning>().logistics.clone();
+    let route = |from: Vec2| {
+        let terminal = Transform::from_xyz(FACILITY_X, 0.0, 0.0);
+        let source = Transform::from_translation(from.extend(0.0));
+        let dropoff = InteractionRegion::structure(&terminal).approach(from);
+        InteractionRegion::structure(&source)
+            .approach(dropoff)
+            .distance(dropoff)
+    };
+    let expected = 0.75 * round_trip_ticks(&logistics, route(Vec2::new(near_x, 0.0)))
+        + 0.25 * round_trip_ticks(&logistics, route(beside));
+
+    let (economy, _) = stand.window();
+
+    let error = (economy.round_trip_ticks - expected).abs() / expected;
+    assert!(error < 0.03, "{expected} ticks expected: {economy:?}");
+}
+
+#[test]
+fn minerals_drawn_from_a_sink_travel_the_leg_that_filled_it_and_no_other() {
+    let mut stand = Stand::new();
+    stand.facility(FACILITY_X, Some(NanobotType::Defender));
+    let sink_x = stand.source_x(FACILITY_X, 1.0);
+    let source_x = stand.source_x(sink_x, 10.0);
+    let sink = common::spawn_sink_stockpile(&mut stand.app, Vec2::new(sink_x, 0.0), 100, 1_000_000);
+    stand
+        .app
+        .world_mut()
+        .entity_mut(sink)
+        .insert(OwnerSwarm(stand.swarm));
+    stand.source(source_x, 1_000);
+    let logistics = stand.app.world().resource::<Tuning>().logistics.clone();
+    // The Source stands beyond the nearer Sink's slack, so the flow is the
+    // Sink's, and it is carried from the Source to the Sink once as well.
+    let expected = 0.5 * round_trip_ticks(&logistics, stand.route(sink_x, FACILITY_X))
+        + 0.5 * round_trip_ticks(&logistics, stand.route(source_x, sink_x));
+
+    let (economy, _) = stand.window();
+
+    let error = (economy.round_trip_ticks - expected).abs() / expected;
+    assert!(error < 0.03, "{expected} ticks expected: {economy:?}");
+}
+
 #[test]
 fn a_hauler_draws_from_the_nearer_stocked_source_the_estimate_prices() {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{HaulerAssignment, PopulationDemandPlugin};

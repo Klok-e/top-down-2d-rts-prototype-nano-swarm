@@ -53,9 +53,10 @@ pub struct HaulEconomy {
     pub round_trip_ticks: f32,
     /// Haulers the flows need, with `haul_slack`; refreshed every few ticks.
     pub haul_quota: u32,
-    /// Haulers beyond the quota that the stock above the Reserve Target could
-    /// pay for: a share of it, at a Hauler's Build Cost.
-    pub extra_haulers_affordable: u32,
+    /// The most Haulers the minerals owed to facilities may ask for: those
+    /// income needs, plus the ones a share of the stock above the Reserve
+    /// Target pays for at a Hauler's Build Cost.
+    pub haul_bound: u32,
 }
 
 /// Per-swarm Haul Quotas.
@@ -513,6 +514,7 @@ pub fn haul_quota_system(
         let affordable = (tuning.logistics.haul_stock_cost_share.max(0.0) * economy.stock_excess
             / tuning.production.cost_per_bot.max(1) as f32)
             .floor() as u32;
+        economy.haul_bound = base_haulers + affordable;
         economy.haul_quota =
             base_haulers + all_haulers.saturating_sub(base_haulers).min(affordable);
         economy.haulers = haulers.get(&swarm).copied().unwrap_or_default();

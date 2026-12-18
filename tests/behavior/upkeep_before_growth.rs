@@ -253,7 +253,7 @@ fn idle_swarm_does_not_expand_full_source_storage() {
         .world_mut()
         .resource_mut::<DefenderTargets>()
         .set(SwarmId::PLAYER, 0);
-    let source = common::spawn_owned_source(
+    common::spawn_owned_source(
         &mut fixture.app,
         fixture.swarm,
         Fixture::center() + Vec2::new(0.0, 180.0),
@@ -410,7 +410,8 @@ fn full_source_expands_when_a_facility_has_unmet_demand() {
 }
 
 fn idle_restart_fixture() -> (Fixture, Entity, Entity) {
-    let mut app = common::sim_app_with_gather();
+    // Haulers spend the bank, which makes room for gathering to refill.
+    let mut app = common::sim_app_with_gather_haul();
     app.add_plugins(ProductionPlugin);
     let mut fixture = Fixture::with_app(app).with_deposit(false);
     common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
@@ -648,7 +649,7 @@ fn threats_above_target_restart_gathering_through_facility_demand() {
 }
 
 #[test]
-fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
+fn idle_bank_funds_a_plan_and_gathering_refills_the_room() {
     use top_down_2d_rts_prototype_nano_swarm::{
         nanobot::{NanobotType, OwnerSwarm},
         resources::{ResourceKind, ResourceLedger, Stockpile},
@@ -676,14 +677,14 @@ fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
         &mut fixture.app,
         fixture.swarm,
         Fixture::center() + Vec2::new(0.0, 180.0),
-        2,
-        2,
+        60,
+        60,
     );
     fixture
         .app
         .world_mut()
         .resource_mut::<ResourceLedger>()
-        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 2);
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 60);
     common::spawn_facility_with_hopper(
         &mut fixture.app,
         fixture.swarm,
@@ -711,9 +712,10 @@ fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
     let mut restarted = false;
     for _ in 0..900 {
         fixture.app.update();
-        emptied |= fixture.app.world().get::<Stockpile>(source).unwrap().amount == 0;
+        // Gathering restarts as soon as the Hauler's load makes room.
+        emptied |= fixture.app.world().get::<Stockpile>(source).unwrap().amount < 60;
         if fixture.quota() > 0 {
-            assert!(emptied, "stock drained before gathering restarted");
+            assert!(emptied, "gathering restarted before the bank made room");
             restarted = true;
         }
         if fixture
@@ -724,7 +726,7 @@ fn partly_funded_stockpile_plan_receives_its_five_minerals_after_idle() {
         {
             assert!(
                 emptied && restarted,
-                "stock drained and gathering restarted"
+                "the bank made room and gathering restarted"
             );
             return;
         }
@@ -1050,4 +1052,112 @@ fn a_full_source_stockpile_holds_no_worker_back() {
     fixture.deposits(1, Some(0));
 
     builds_beside_untakeable_gathering(&mut fixture);
+}
+
+#[test]
+fn raising_the_defender_target_builds_a_defender_from_the_bank() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+    let (mut fixture, _, _) = idle_restart_fixture();
+    let defenders = |fixture: &mut Fixture| {
+        let world = fixture.app.world_mut();
+        world
+            .query::<&NanobotType>()
+            .iter(world)
+            .filter(|kind| **kind == NanobotType::Defender)
+            .count()
+    };
+    assert_eq!(defenders(&mut fixture), 1);
+    // The Workers the quota will ask for once spending resumes.
+    fixture.workers(6, BESIDE + Vec2::new(0.0, 400.0));
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 2);
+    // The bank is carried to the facility and spent on the Defender.
+    let mut ticks = 0;
+    while defenders(&mut fixture) < 2 {
+        fixture.app.update();
+        ticks += 1;
+        assert!(ticks < 4_000, "no Defender from the bank");
+    }
+}
+
+/// Workers assigned to gathering, not counting spare gatherers.
+fn gatherers(fixture: &mut Fixture) -> usize {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::SpareGathering;
+    let world = fixture.app.world_mut();
+    world
+        .query_filtered::<&GatherAssignment, Without<SpareGathering>>()
+        .iter(world)
+        .count()
+}
+
+#[test]
+fn forty_pending_claims_do_not_take_the_workers_the_gather_quota_holds() {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType;
+    let mut fixture = Fixture::with_production().with_deposit(false);
+    common::refuse_automatic_claims(&mut fixture.app, SwarmId::PLAYER);
+    fixture
+        .app
+        .world_mut()
+        .resource_mut::<DefenderTargets>()
+        .set(SwarmId::PLAYER, 50);
+    fixture.source(Fixture::center() + Vec2::new(0.0, 180.0), 0);
+    common::spawn_facility_with_hopper(
+        &mut fixture.app,
+        fixture.swarm,
+        Fixture::center() + Vec2::new(200.0, 200.0),
+        0,
+    );
+    fixture.workers(8, BESIDE);
+    for i in 0..4 {
+        common::spawn_hauler_at(
+            &mut fixture.app,
+            Fixture::center() + Vec2::new(-300.0, i as f32 * 40.0),
+        );
+    }
+    for _ in 0..600 {
+        fixture.app.update();
+    }
+    let quota = fixture.quota() as usize;
+    let before = gatherers(&mut fixture);
+    assert!(quota > 1, "unmet demand asks for gatherers: {quota}");
+    assert!(before > 1, "gatherers before the claims: {before}");
+
+    // Forty claims beside the swarm's ground: wire to lay everywhere.
+    let cells = (0..16)
+        .flat_map(|x| (0..16).map(move |y| IVec2::new(x, y)))
+        .filter(|cell| *cell != GROUND)
+        .take(40)
+        .collect::<Vec<_>>();
+    common::claim_cells(&mut fixture.app, SwarmId::PLAYER, cells);
+    let mut fewest = usize::MAX;
+    let mut total = 0;
+    for _ in 0..3_600 {
+        fixture.app.update();
+        fewest = fewest.min(gatherers(&mut fixture));
+        total += gatherers(&mut fixture);
+    }
+    let workers = {
+        let world = fixture.app.world_mut();
+        world
+            .query::<&NanobotType>()
+            .iter(world)
+            .filter(|kind| **kind == NanobotType::Worker)
+            .count()
+    };
+    let wanted = fixture
+        .app
+        .world()
+        .resource::<PopulationDemand>()
+        .desired_for(SwarmId::PLAYER, NanobotType::Worker);
+    // Gatherers stay at the positions the deposit has: briefly fewer while a
+    // returning Worker is handed a job, never all of them gone for long.
+    let mean = total as f32 / 3_600.0;
+    assert!(
+        fewest >= 1 && mean >= 0.9 * before as f32,
+        "gatherers fell to {fewest}, mean {mean:.1}, from {before} (quota {}, {workers} Workers, {wanted} wanted)",
+        fixture.quota()
+    );
 }

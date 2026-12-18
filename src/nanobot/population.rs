@@ -266,11 +266,7 @@ pub fn population_demand_system(
         // in full.
         let owed_haulers = haul.map_or(owed_haulers, |economy| {
             let plans = backlog_haulers(backlog.owed_to_plans(), round_trip, &tuning);
-            owed_haulers.min(
-                plans
-                    .max(economy.haul_quota + economy.extra_haulers_affordable)
-                    .max(1),
-            )
+            owed_haulers.min(plans.max(economy.haul_bound).max(1))
         });
         demand.add(swarm, NanobotType::Hauler, haul_quota.max(owed_haulers));
         let gather_quota = quotas
