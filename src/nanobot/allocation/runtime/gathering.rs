@@ -36,6 +36,7 @@ pub(super) struct GatheringInputs<'w, 's> {
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             &'static SwarmMember,
             &'static NanobotType,
@@ -128,7 +129,11 @@ pub(super) fn assign_spare_gatherers(
         return;
     }
     let mut pending_required_routes = BTreeSet::new();
-    for (transform, member, kind, cargo, claim) in &gathering.deliveries {
+    let mut deliveries = gathering.deliveries.iter().collect::<Vec<_>>();
+    deliveries.sort_unstable_by_key(|(entity, ..)| {
+        crate::nanobot::sim_key(*entity, gathering.identities.get(*entity).ok())
+    });
+    for (_, transform, member, kind, cargo, claim) in deliveries {
         if *kind != NanobotType::Worker || cargo.amount == 0 {
             continue;
         }

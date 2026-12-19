@@ -27,18 +27,20 @@ use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    Presentation,
+    MainCamera, Presentation,
     ai::get_world_from_zone,
     build_app_with_presentation,
+    fly_camera::{CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
-        Commitment, Health, Nanobot, NanobotType, Structure, SwarmId, SwarmMember,
-        VelocityComponent,
+        Commitment, DefenderAttackCooldown, Health, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
+        ProductionFacility, SimId, Structure, Swarm, SwarmId, SwarmMember, VelocityComponent,
     },
     replay::{OrderSource, give_order},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     session_lifecycle::StartScenario,
     sim_checksum::{CategoryChecksum, SimChecksum, nanobot_fields, sim_checksum},
+    structure_sprites::StructureVisual,
     tuning::Tuning,
     watch::{WatchSpeed, WatchedSession},
 };
@@ -86,7 +88,17 @@ pub enum Render {
     Offscreen {
         draw_every: u32,
         screenshot_every: u32,
+        view: View,
     },
+}
+
+/// What the viewer of a drawn match does with the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Still,
+    /// Every half second it jumps and zooms: out over the whole map, half way, or close on a
+    /// fighting Defender, another Nanobot or a structure, chosen from this seed.
+    Roaming(u64),
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +196,12 @@ impl Run {
         } ^ match mode.churn {
             Churn::Entities(seed) | Churn::EntitiesAndMarks(seed) => seed,
             Churn::None => 0,
+        } ^ match mode.render {
+            Render::Offscreen {
+                view: View::Roaming(seed),
+                ..
+            } => seed,
+            _ => 0,
         };
         Self {
             mode,
@@ -273,8 +291,12 @@ impl Run {
         if let Render::Offscreen {
             draw_every,
             screenshot_every,
+            view,
         } = self.mode.render
         {
+            if view != View::Still && self.frame.is_multiple_of(30) {
+                self.roam();
+            }
             if draw_every != 0 && self.frame.is_multiple_of(u64::from(draw_every)) {
                 self.app
                     .world_mut()
@@ -294,6 +316,62 @@ impl Run {
     /// the checksum and the churn left out.
     pub fn milliseconds_per_tick(&self) -> f64 {
         self.stepping.as_secs_f64() * 1000.0 / self.ticks().max(1) as f64
+    }
+
+    /// Point the camera at `position`, as the viewer of a drawn match may at any time.
+    pub fn look_at(&mut self, position: Vec2, zoom: f32) {
+        let world = self.app.world_mut();
+        let (mut transform, mut projection, mut camera_zoom, mut movement) = world
+            .query_filtered::<(
+                &mut Transform,
+                &mut Projection,
+                &mut CameraZoom2d,
+                &mut FlyCamera2d,
+            ), With<MainCamera>>()
+            .single_mut(world)
+            .expect("a drawn match has one main camera");
+        set_camera_view(
+            &mut transform,
+            &mut projection,
+            &mut camera_zoom,
+            &mut movement,
+            position,
+            Some(zoom),
+        )
+        .unwrap();
+    }
+
+    fn roam(&mut self) {
+        const CLOSE: f32 = 2.0;
+        let (choice, random) = (self.next_random() % 5, self.next_random());
+        let world = self.app.world_mut();
+        let mut subjects = world
+            .query::<(
+                &SimId,
+                &Transform,
+                Has<Nanobot>,
+                Has<Structure>,
+                Has<DefenderAttackCooldown>,
+            )>()
+            .iter(world)
+            .filter(|(_, _, nanobot, structure, fighting)| match choice {
+                3 => *structure,
+                4 => *nanobot,
+                _ => *fighting,
+            })
+            .map(|(id, transform, ..)| (id.value(), transform.translation.truncate()))
+            .collect::<Vec<_>>();
+        subjects.sort_unstable_by_key(|(id, _)| *id);
+        let subject = match subjects.len() {
+            0 => Vec2::ZERO,
+            count => subjects[random as usize % count].1,
+        };
+        let zoom = match choice {
+            0 => 20.0,
+            1 => 5.0,
+            _ => CLOSE,
+        };
+        self.look_at(subject, zoom);
     }
 
     fn request_screenshot(&mut self) {
@@ -375,13 +453,20 @@ impl Run {
             .collect()
     }
 
-    /// Runs one frame too short to hold a fixed tick and returns the identities whose
-    /// entity changed archetype in it: what presentation did to simulation entities.
+    /// Runs one frame that ends just before the next fixed tick and returns the identities
+    /// whose entity changed archetype in it: what presentation did to simulation entities.
     pub fn presentation_archetype_changes(&mut self) -> Vec<u64> {
+        let (timestep, overstep) = {
+            let time = self.app.world().resource::<Time<Fixed>>();
+            (time.timestep(), time.overstep())
+        };
         let before = self.archetypes();
-        self.app
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(1)));
+        self.app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            (timestep * 9 / 10).saturating_sub(overstep),
+        ));
+        let tick = self.ticks();
         self.app.update();
+        assert_eq!(self.ticks(), tick, "the frame holds no fixed tick");
         let after = self.archetypes();
         before
             .into_iter()
@@ -498,9 +583,9 @@ pub fn explain_navigation(
     for (a, b) in left.iter().zip(&right) {
         if a != b {
             lines.push(format!(
-                "request {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}) against {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x})",
-                a[0], a[1], f32::from_bits(a[2] as u32), f32::from_bits(a[3] as u32), a[4], a[5], a[6], a[7],
-                b[0], b[1], f32::from_bits(b[2] as u32), f32::from_bits(b[3] as u32), b[4], b[5], b[6], b[7],
+                "request {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}, goal {:x}) against {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}, goal {:x})",
+                a[0], a[1], f32::from_bits(a[2] as u32), f32::from_bits(a[3] as u32), a[4], a[5], a[6], a[7], a[8],
+                b[0], b[1], f32::from_bits(b[2] as u32), f32::from_bits(b[3] as u32), b[4], b[5], b[6], b[7], b[8],
             ));
             if lines.len() > 4 {
                 break;
@@ -825,6 +910,94 @@ pub fn push_match() -> MatchSpec {
     }
 }
 
+const ARMY: usize = 24;
+
+/// Two armies, one of each swarm, standing 160 units apart in the middle of the map.
+pub fn two_armies_in_contact(world: &mut World) {
+    let health = Health::with_tuning(world.resource::<Tuning>());
+    let centre = get_world_from_zone(IVec2::new(12, 12));
+    for (swarm, side) in [(SwarmId::PLAYER, -1.0), (SwarmId(1), 1.0)] {
+        for index in 0..ARMY {
+            let column = (index % 6) as f32;
+            let row = (index / 6) as f32;
+            let position = centre + Vec2::new(side * (80.0 + row * 28.0), (column - 2.5) * 28.0);
+            spawn_defender(world, swarm, position, health);
+        }
+    }
+}
+
+/// A Standard match with two armies in contact from the start.
+pub fn contact_match() -> MatchSpec {
+    MatchSpec {
+        seed: 7,
+        setup: Some(two_armies_in_contact),
+        orders: vec![
+            (60, Order::DefenderTarget(40)),
+            (120, Order::Claim(IVec2::new(1, 1))),
+            (240, Order::Claim(IVec2::new(2, 2))),
+            (360, Order::DefenderTarget(60)),
+        ],
+    }
+}
+
+fn spawn_defender(world: &mut World, swarm: SwarmId, position: Vec2, health: Health) {
+    world.spawn((
+        Nanobot {},
+        NanobotType::Defender,
+        Commitment::Idle,
+        VelocityComponent::default(),
+        health,
+        SwarmMember::new(swarm),
+        Transform::from_translation(position.extend(0.0)),
+    ));
+}
+
+/// The player's Defenders standing around an opponent's Production Facility on the
+/// player's own ground, which they shoot at.
+fn enemy_facility_at_home(world: &mut World) {
+    let tuning = world.resource::<Tuning>().clone();
+    let health = Health::with_tuning(&tuning);
+    let target = player_facility(world) + ENEMY_FACILITY_OFFSET;
+    let opponent = world
+        .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+        .iter(world)
+        .find_map(|(entity, swarm)| (*swarm == SwarmId(1)).then_some(entity))
+        .expect("a Standard match has an opponent");
+    world.spawn((
+        ProductionFacility::with_tuning(&tuning),
+        OwnerSwarm(opponent),
+        StructureVisual::completed(PlannedKind::ProductionFacility).components(
+            Handle::default(),
+            PlannedKind::ProductionFacility.footprint_transform(target.extend(0.0)),
+        ),
+    ));
+    for index in 0..8 {
+        let around = Vec2::from_angle(index as f32 * std::f32::consts::FRAC_PI_4) * 90.0;
+        spawn_defender(world, SwarmId::PLAYER, target + around, health);
+    }
+}
+
+const ENEMY_FACILITY_OFFSET: Vec2 = Vec2::new(0.0, 160.0);
+
+/// Where the player's first Production Facility stands.
+pub fn player_facility(world: &mut World) -> Vec2 {
+    let mut query = world.query::<(&ProductionFacility, &OwnerSwarm, &Transform)>();
+    query
+        .iter(world)
+        .find(|(_, owner, _)| world.get::<SwarmId>(owner.0) == Some(&SwarmId::PLAYER))
+        .map(|(_, _, transform)| transform.translation.truncate())
+        .expect("the player starts with a Production Facility")
+}
+
+/// A Standard match in which a structure near the player's home is under fire from the start.
+pub fn structure_under_fire_match() -> MatchSpec {
+    MatchSpec {
+        seed: 7,
+        setup: Some(enemy_facility_at_home),
+        orders: Vec::new(),
+    }
+}
+
 /// The simulated minutes of a long run: 25, or `SAME_MATCH_MINUTES` for a shorter try.
 pub fn long_run_ticks() -> u64 {
     let minutes = std::env::var("SAME_MATCH_MINUTES")
@@ -898,41 +1071,4 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         }
     }
     failures
-}
-
-const ARMY: usize = 24;
-
-/// Two armies, one of each swarm, standing 160 units apart in the middle of the map.
-pub fn two_armies_in_contact(world: &mut World) {
-    let health = Health::with_tuning(world.resource::<Tuning>());
-    let centre = get_world_from_zone(IVec2::new(12, 12));
-    for (swarm, side) in [(SwarmId::PLAYER, -1.0), (SwarmId(1), 1.0)] {
-        for index in 0..ARMY {
-            let column = (index % 6) as f32;
-            let row = (index / 6) as f32;
-            let position = centre + Vec2::new(side * (80.0 + row * 28.0), (column - 2.5) * 28.0);
-            world.spawn((
-                Nanobot {},
-                NanobotType::Defender,
-                Commitment::Idle,
-                VelocityComponent::default(),
-                health,
-                SwarmMember::new(swarm),
-                Transform::from_translation(position.extend(0.0)),
-            ));
-        }
-    }
-}
-
-pub fn contact_match() -> MatchSpec {
-    MatchSpec {
-        seed: 7,
-        setup: Some(two_armies_in_contact),
-        orders: vec![
-            (60, Order::DefenderTarget(40)),
-            (120, Order::Claim(IVec2::new(1, 1))),
-            (240, Order::Claim(IVec2::new(2, 2))),
-            (360, Order::DefenderTarget(60)),
-        ],
-    }
 }

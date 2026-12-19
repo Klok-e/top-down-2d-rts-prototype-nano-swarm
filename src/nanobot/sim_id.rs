@@ -62,6 +62,11 @@ impl SimIds {
 }
 
 impl SimIds {
+    /// How many identities this session has handed out.
+    pub fn handed_out(&self) -> u64 {
+        self.next
+    }
+
     /// `entities` in the order of their identity: the order to visit them in when each
     /// visit changes what the next one sees.
     pub fn ordered(&self, entities: impl IntoIterator<Item = Entity>) -> Vec<Entity> {

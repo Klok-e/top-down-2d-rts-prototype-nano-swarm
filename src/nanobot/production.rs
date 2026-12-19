@@ -84,7 +84,7 @@ pub struct OwnerSwarm(pub Entity);
 
 /// Starts still due, including the first cycle that needed a delivery
 /// when the current demand returned.
-#[derive(Component, Default)]
+#[derive(Debug, Component, Default)]
 pub struct RestartCycles {
     remaining: Option<u32>,
     needed: bool,
@@ -654,6 +654,7 @@ pub fn production_facility_pick_target_system(
     )>,
     mut ledger: ResMut<ResourceLedger>,
     (mut counters, mut starvation): (Option<ResMut<BattleCounters>>, MineralStarvationObservation),
+    ids: Res<super::SimIds>,
 ) {
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
@@ -679,7 +680,13 @@ pub fn production_facility_pick_target_system(
             .or_default() += 1;
     }
 
-    for (entity, mut facility, owner, condition, mut restart) in &mut facility_queries.p1() {
+    // Each start counts towards what the next facility sees as wanted.
+    let mut facilities = facility_queries.p1();
+    for entity in ids.ordered(facilities.iter().map(|row| row.0)) {
+        let Ok((_, mut facility, owner, condition, mut restart)) = facilities.get_mut(entity)
+        else {
+            continue;
+        };
         if condition.is_some_and(|condition| !condition.is_operational()) {
             continue;
         }
@@ -974,6 +981,15 @@ pub struct FacilityClaimTimes {
     claims: HashMap<Entity, ClaimTime>,
 }
 
+impl FacilityClaimTimes {
+    /// When `hauler`'s claim was first seen, and whether it has arrived since.
+    pub(crate) fn claim_of(&self, hauler: Entity) -> Option<(u64, bool)> {
+        self.claims
+            .get(&hauler)
+            .map(|claim| (claim.claimed_at, claim.arrived))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ClaimTime {
     facility: Entity,
@@ -1005,12 +1021,17 @@ pub fn facility_lead_time_system(
         &Transform,
         Option<&SupportCondition>,
     )>,
+    ids: Res<super::SimIds>,
 ) {
     let now = clock.tick();
     let fixed_ticks_per_period =
         crate::nanobot::ALLOCATION_TICK_PERIOD.as_secs_f32() * crate::SIMULATION_HZ as f32;
     let mut live = std::collections::HashSet::new();
-    for (hauler, transform, reservation, cargo, moving) in &haulers {
+    // Two arrivals at one facility fold into its average one after the other.
+    for hauler in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((_, transform, reservation, cargo, moving)) = haulers.get(hauler) else {
+            continue;
+        };
         let Ok((mut facility, facility_transform, condition)) =
             facilities.get_mut(reservation.destination)
         else {

@@ -136,7 +136,9 @@ pub(crate) fn save_unfinished(world: &mut World) {
     let Some(recorder) = world.get_resource::<MatchRecorder>() else {
         return;
     };
-    if world.resource::<ReplaySettings>().save_by_itself
+    if world
+        .get_resource::<ReplaySettings>()
+        .is_some_and(|settings| settings.save_by_itself)
         && recorder.incomplete.is_none()
         && recorder.replay.outcome.is_none()
         && recorder.replay.end_tick >= SHORTEST_UNFINISHED

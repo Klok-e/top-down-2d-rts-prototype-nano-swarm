@@ -75,6 +75,11 @@ impl HeldGround {
         self.cells.get(&cell).copied()
     }
 
+    /// Consecutive ticks the Filament `filament` has withered.
+    pub(crate) fn withered_ticks(&self, filament: Entity) -> u32 {
+        self.withering.get(&filament).copied().unwrap_or_default()
+    }
+
     /// Every Held Cell, in no particular order.
     pub fn cells(&self) -> impl Iterator<Item = (IVec2, HeldCell)> + '_ {
         self.cells.iter().map(|(&cell, &held)| (cell, held))

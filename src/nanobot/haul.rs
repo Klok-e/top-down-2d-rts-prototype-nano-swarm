@@ -447,17 +447,20 @@ impl HaulDestinations<'_, '_> {
             .map_or(0, |(endpoint, ..)| endpoint.free_space)
     }
 
-    /// Every destination, flagged when it is a Stockpile.
-    fn candidates(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
+    /// Every destination in the order of its identity, which is the order routes to them
+    /// are asked for.
+    fn candidates(&self, ids: &super::SimIds) -> Vec<Entity> {
         let terminals = self
             .facilities
             .iter()
             .map(|(entity, ..)| entity)
             .chain(self.plans.iter().map(|(entity, ..)| entity));
-        self.stockpiles
-            .iter()
-            .map(|(entity, ..)| (entity, true))
-            .chain(terminals.map(|entity| (entity, false)))
+        ids.ordered(
+            self.stockpiles
+                .iter()
+                .map(|(entity, ..)| entity)
+                .chain(terminals),
+        )
     }
 }
 
@@ -481,20 +484,15 @@ pub fn hauler_reroute_system(
     destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
     navigation: Res<Navigation>,
-    identities: Query<&super::SimId>,
-    mut ordered: Local<Vec<(u64, Entity)>>,
+    ids: Res<super::SimIds>,
 ) {
     let mut same_tick_claims = std::collections::HashMap::<Entity, u32>::new();
-    let identity = |entity: Entity| super::sim_key(entity, identities.get(entity).ok());
-    ordered.clear();
-    ordered.extend(
-        haulers
-            .iter()
-            .filter(|(_, _, cargo, ..)| cargo.amount > 0)
-            .map(|(entity, ..)| (identity(entity), entity)),
-    );
-    ordered.sort_unstable();
-    for &(_, entity) in &*ordered {
+    let mut candidates = None;
+    let loaded = haulers
+        .iter()
+        .filter(|(_, _, cargo, ..)| cargo.amount > 0)
+        .map(|(entity, ..)| entity);
+    for entity in ids.ordered(loaded) {
         let Ok((_, transform, cargo, mut assignment, swarm_member, reservation, returning)) =
             haulers.get_mut(entity)
         else {
@@ -535,7 +533,11 @@ pub fn hauler_reroute_system(
         }
         let mut best: Option<(bool, f32, Entity, InteractionRegion)> = None;
         let mut pending_destination = false;
-        for (candidate, is_stockpile) in destinations.candidates() {
+        for &candidate in candidates
+            .get_or_insert_with(|| destinations.candidates(&ids))
+            .iter()
+        {
+            let is_stockpile = destinations.stockpiles.contains(candidate);
             let ordinary = (role != StockpileRole::Sink || !is_stockpile)
                 .then(|| endpoint(candidate, false, cargo.amount))
                 .flatten();
@@ -555,18 +557,9 @@ pub fn hauler_reroute_system(
                 }
                 ConnectivityStatus::Unreachable => continue,
             };
-            if best
-                .as_ref()
-                .is_none_or(|(old_return, old_cost, old_entity, _)| {
-                    (is_return, cost, identity(candidate), candidate.to_bits())
-                        < (
-                            *old_return,
-                            *old_cost,
-                            identity(*old_entity),
-                            old_entity.to_bits(),
-                        )
-                })
-            {
+            if best.as_ref().is_none_or(|(old_return, old_cost, ..)| {
+                (is_return, cost) < (*old_return, *old_cost)
+            }) {
                 best = Some((is_return, cost, candidate, target));
             }
         }

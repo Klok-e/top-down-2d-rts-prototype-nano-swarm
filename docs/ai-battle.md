@@ -12,7 +12,7 @@ Every launch opens the agent control interface. No AI Battle writes files or exi
 
 AI Battle is an ordinary symmetric self-play scenario. Both swarms use the same live [balance configuration](../config/balance.ron), shared with Standard and Sandbox. `--tuning-file PATH` selects a separate configuration for an experiment; accepted live edits save to that file.
 
-Headless runs use normal pacing by default. Add `--unbounded` to advance one 60 Hz simulation tick per application update without frame sleeping; this startup option applies to Standard and Sandbox as well:
+Headless runs use normal pacing by default. Add `--unbounded` to advance one 60 Hz simulation tick per application update without frame sleeping (an AI Battle set to 16x with `watch.speed` advances sixteen); this startup option applies to Standard and Sandbox as well:
 
 ```bash
 cargo run --release -- --headless --unbounded --scenario ai-battle --seed 42

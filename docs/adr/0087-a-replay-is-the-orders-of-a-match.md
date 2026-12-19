@@ -19,5 +19,5 @@ Decided for the replay of #166 (T38). [A match is a function of its orders](0086
 ## Consequences
 
 - A replay is tied to the code revision that recorded it: a changed rule is a different function. Another revision plays the file with the fact shown, and the checksums tell whether it still agrees.
-- It holds between drawn runs, headless ones included. The simulation alone (`--simulation-only`) is not proven to agree with a drawn match, so a replay recorded there may diverge in the game.
+- It holds whichever kind of run recorded the match, drawn or the simulation alone, at any watch speed and wherever the viewer's camera goes ([ADR 0086](0086-a-match-is-a-function-of-its-orders.md) lists what was compared).
 - A new way to give an order must log it, or replays of matches that use it diverge. Claims have a trap: claiming a cell the swarm already claims by itself returns "unchanged", yet makes the claim the controller's.

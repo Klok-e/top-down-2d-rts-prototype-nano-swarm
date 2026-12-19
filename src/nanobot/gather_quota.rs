@@ -99,6 +99,23 @@ impl GatherQuotas {
         self.turned_away.insert((swarm, deposit), self.tick);
     }
 
+    /// The state that outlives a tick besides what names a deposit: its clock, the
+    /// rate windows and the stalls, for the simulation checksum.
+    pub(crate) fn clocks(&self) -> impl std::fmt::Debug + '_ {
+        (self.tick, &self.swarms, &self.rates, &self.stalled)
+    }
+
+    /// Each deposit that turned a swarm's Workers away: when, and the positions read
+    /// at that time.
+    pub(crate) fn turn_aways(
+        &self,
+    ) -> impl Iterator<Item = (SwarmId, Entity, u64, Option<(u64, u32)>)> + '_ {
+        self.turned_away.iter().map(|(&(swarm, deposit), &tick)| {
+            let ring = self.ring_size.get(&(swarm, deposit)).copied();
+            (swarm, deposit, tick, ring)
+        })
+    }
+
     /// Income per second free Work Positions could bring to `stockpile`.
     pub fn income_headroom_at(&self, stockpile: Entity) -> f32 {
         self.income_headroom
