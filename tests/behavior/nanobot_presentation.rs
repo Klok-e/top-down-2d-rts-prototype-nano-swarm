@@ -212,6 +212,7 @@ fn authored_nanobots_render_through_one_neutral_presentation_child() {
 #[test]
 fn produced_nanobots_use_the_same_type_and_faction_visual_children() {
     let mut app = App::new();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
         8, 8,
     ));
@@ -265,6 +266,7 @@ fn produced_nanobots_use_the_same_type_and_faction_visual_children() {
 #[test]
 fn production_remains_asset_free_without_the_presentation_plugin() {
     let mut app = App::new();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.init_resource::<Tuning>();
     app.insert_resource(top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid::new(
         8, 8,

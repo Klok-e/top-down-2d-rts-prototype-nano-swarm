@@ -1492,6 +1492,7 @@ pub fn worker_gather_carry_assign_system(
 /// arrived. The movement system removes [`DirectMovementComponent`]
 /// when the bot stops, which is the trigger this system waits for.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn worker_gather_delivery_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
@@ -1631,6 +1632,7 @@ pub struct GatherPlugin;
 
 impl Plugin for GatherPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>().add_systems(
             FixedUpdate,
             (

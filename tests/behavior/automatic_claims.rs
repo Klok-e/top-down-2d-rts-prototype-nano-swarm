@@ -315,30 +315,33 @@ fn busy_workers_are_not_idle() {
         common::spawn_worker_at(&mut app, far),
         common::spawn_worker_at(&mut app, far),
     ];
+    // The workers stand on one spot and only the one with the lowest simulation identity is not
+    // held back there, so it is the one a job that stays valid: a spare gatherer. The others keep
+    // their jobs while they wait.
     let world = app.world_mut();
+    world.entity_mut(busy[0]).insert((
+        Commitment::Working,
+        SpareGathering,
+        Cargo::empty(ResourceKind::Minerals),
+    ));
     world
-        .entity_mut(busy[0])
+        .entity_mut(busy[1])
         .insert(GatherAssignment::new(cell(5, 5), target));
-    world.entity_mut(busy[1]).insert((
+    world.entity_mut(busy[2]).insert((
         Commitment::Carrying,
         Cargo {
             kind: ResourceKind::Minerals,
             amount: 5,
         },
     ));
-    world.entity_mut(busy[2]).insert(MaintenanceAssignment {
+    world.entity_mut(busy[3]).insert(MaintenanceAssignment {
         cell: cell(5, 5),
         target,
     });
-    world.entity_mut(busy[3]).insert(PlannedStructureClaim {
+    world.entity_mut(busy[4]).insert(PlannedStructureClaim {
         cell: cell(5, 5),
         target,
     });
-    world.entity_mut(busy[4]).insert((
-        Commitment::Working,
-        SpareGathering,
-        Cargo::empty(ResourceKind::Minerals),
-    ));
     review(&mut app);
     assert_eq!(
         gained(&app, SwarmId::PLAYER, &held).len(),

@@ -153,9 +153,7 @@ impl Plugin for NanobotPlugin {
         if !app.is_plugin_added::<crate::navigation_runtime::NavigationPlugin>() {
             app.add_plugins(crate::navigation_runtime::NavigationPlugin);
         }
-        if !app.is_plugin_added::<SimIdPlugin>() {
-            app.add_plugins(SimIdPlugin);
-        }
+        SimIdPlugin::ensure(app);
         app.init_resource::<DefenderEngagements>()
             .configure_sets(
                 FixedUpdate,

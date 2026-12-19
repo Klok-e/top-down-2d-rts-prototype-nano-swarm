@@ -89,7 +89,7 @@ pub fn spawn_rock_rectangle(app: &mut App, position: Vec2, half: Vec2) -> Entity
 /// Register deterministic fixed-tick movement and frame-driven debug drawing.
 /// Simulation plugins order their work after `move_velocity_system`.
 fn register_movement_systems(app: &mut App) {
-    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin);
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(app);
     app.init_resource::<DefenderEngagements>();
     app.configure_sets(
         FixedUpdate,

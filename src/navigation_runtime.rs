@@ -7,6 +7,7 @@ use bevy::prelude::*;
 pub struct NavigationPlugin;
 impl Plugin for NavigationPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .init_resource::<Navigation>()
             .init_resource::<crate::terrain::TerrainIndex>()

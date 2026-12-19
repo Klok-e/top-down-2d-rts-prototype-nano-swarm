@@ -323,6 +323,7 @@ pub struct PopulationDemandPlugin;
 
 impl Plugin for PopulationDemandPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<PopulationDemand>()
             .init_resource::<DefenderTargets>()

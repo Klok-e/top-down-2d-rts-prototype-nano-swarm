@@ -895,6 +895,7 @@ pub struct ProductionPlugin;
 
 impl Plugin for ProductionPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .init_resource::<ProductionPressure>()
             .init_resource::<ExpansionHistory>()

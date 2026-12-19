@@ -439,6 +439,7 @@ fn real_structure_requests_maintenance_without_build_paint() {
 #[test]
 fn degraded_stockpile_rejects_worker_delivery_without_losing_cargo() {
     let mut app = App::new();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.init_resource::<Tuning>();
     app.add_systems(Update, worker_gather_delivery_system);
     let mut condition = Structure::new(StructureKind::Basic);

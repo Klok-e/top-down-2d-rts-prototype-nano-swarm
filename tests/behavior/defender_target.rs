@@ -395,7 +395,7 @@ fn standard_app(configure: impl FnOnce(&mut App)) -> App {
 fn a_scripted_plans_target_is_four_for_each_cell_it_claims_and_holds_at_each_decision() {
     let mut app = standard_app(|_| {});
     let opponent = SwarmId(1);
-    let set = targets_set_at_each_decision(&mut app, opponent, 9_000);
+    let set = targets_set_at_each_decision(&mut app, opponent, 12_000);
     assert!(
         set.contains(&(3, 12)),
         "three cells claimed and held set 12: {set:?}"

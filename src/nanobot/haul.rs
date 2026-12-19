@@ -846,6 +846,7 @@ pub struct HaulPlugin;
 
 impl Plugin for HaulPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.add_systems(
             FixedUpdate,
             (
