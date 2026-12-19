@@ -60,6 +60,7 @@ pub use debug::*;
 pub use defender_target::*;
 pub use elimination::*;
 pub use engagement::*;
+pub(crate) use expansion::ExpansionHistory;
 pub use filament::*;
 pub(crate) use filament_planning::starting_filaments;
 pub use filament_planning::{filament_planning_system, growth_point};

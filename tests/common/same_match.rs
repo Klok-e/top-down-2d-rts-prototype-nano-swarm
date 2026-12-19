@@ -613,9 +613,9 @@ pub fn explain_navigation(
     for (a, b) in left.iter().zip(&right) {
         if a != b {
             lines.push(format!(
-                "request {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}) against {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x})",
-                a[0], a[1], f32::from_bits(a[2] as u32), f32::from_bits(a[3] as u32), a[4], a[5], a[6], a[7],
-                b[0], b[1], f32::from_bits(b[2] as u32), f32::from_bits(b[3] as u32), b[4], b[5], b[6], b[7],
+                "request {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}, goal {:x}) against {} (purpose {}, start {:?} {:?}, priority {}, made {}, served {}, state {:x}, goal {:x})",
+                a[0], a[1], f32::from_bits(a[2] as u32), f32::from_bits(a[3] as u32), a[4], a[5], a[6], a[7], a[8],
+                b[0], b[1], f32::from_bits(b[2] as u32), f32::from_bits(b[3] as u32), b[4], b[5], b[6], b[7], b[8],
             ));
             if lines.len() > 4 {
                 break;

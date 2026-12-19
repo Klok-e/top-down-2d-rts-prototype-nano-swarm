@@ -843,6 +843,13 @@ impl From<RouteGoal> for GoalKey {
         }
     }
 }
+/// A goal as one number, for comparing two runs.
+fn goal_digest(goal: RouteGoal) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    GoalKey::from(goal).hash(&mut hasher);
+    hasher.finish()
+}
 /// Untouched cache entries expire after this many ticks.
 const STALE_TICKS: u64 = 120;
 /// Expiring entries release their requests over several ticks, oldest first.
@@ -866,16 +873,13 @@ impl Scheduler {
         let tick = self.tick;
         REQUEST_LOG.with(|log| {
             if let Some(log) = log.borrow_mut().as_mut() {
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                format!("{goal:?}").hash(&mut hasher);
                 log.push([
                     id.0,
                     tick,
                     kind.purpose() as u64,
                     u64::from(start.x.to_bits()),
                     u64::from(start.y.to_bits()),
-                    hasher.finish(),
+                    goal_digest(goal),
                 ]);
             }
         });
@@ -959,8 +963,9 @@ impl Navigation {
 
     /// The scheduler's live requests in the order they were made: for each, the
     /// purpose, start, priority and tick it was made and last served, whether its
-    /// result is in, and whether it belongs to a bot. The simulation checksum reads it.
-    pub fn request_fingerprint(&self) -> Vec<[u64; 8]> {
+    /// result is in, whether it belongs to a bot, and a digest of its goal. The
+    /// simulation checksum reads it.
+    pub fn request_fingerprint(&self) -> Vec<[u64; 9]> {
         let scheduler = self.scheduler.lock().unwrap();
         let mut requests = scheduler
             .requests
@@ -980,6 +985,7 @@ impl Navigation {
                     request.submitted,
                     request.last_served,
                     result | u64::from(request.owner.is_some()) << 8,
+                    goal_digest(request.goal),
                 ]
             })
             .collect::<Vec<_>>();

@@ -84,7 +84,7 @@ pub struct OwnerSwarm(pub Entity);
 
 /// Starts still due, including the first cycle that needed a delivery
 /// when the current demand returned.
-#[derive(Component, Default)]
+#[derive(Debug, Component, Default)]
 pub struct RestartCycles {
     remaining: Option<u32>,
     needed: bool,
@@ -979,6 +979,15 @@ pub fn delivery_window(tuning: &Tuning, kind: NanobotType, pickup_distance: f32)
 #[derive(Debug, Default, Resource)]
 pub struct FacilityClaimTimes {
     claims: HashMap<Entity, ClaimTime>,
+}
+
+impl FacilityClaimTimes {
+    /// When `hauler`'s claim was first seen, and whether it has arrived since.
+    pub(crate) fn claim_of(&self, hauler: Entity) -> Option<(u64, bool)> {
+        self.claims
+            .get(&hauler)
+            .map(|claim| (claim.claimed_at, claim.arrived))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

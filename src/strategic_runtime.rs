@@ -113,6 +113,12 @@ impl StrategicController {
         }
     }
 
+    /// When it last decided and what an outside driver has edited since, for the
+    /// simulation checksum.
+    pub(crate) fn clocks(&self) -> impl std::fmt::Debug + '_ {
+        (self.last_decision, &self.outside_edits)
+    }
+
     /// The trained policy in control, if any.
     pub fn policy(&self) -> Option<&Arc<BrushModel>> {
         match &self.kind {

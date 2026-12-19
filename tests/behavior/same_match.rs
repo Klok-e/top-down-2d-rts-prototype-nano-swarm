@@ -10,10 +10,21 @@
 #[path = "../common/same_match.rs"]
 mod harness;
 
+use std::time::Duration;
+
 use bevy::prelude::*;
 use harness::{
     Churn, Mode, Order, Pacing, Render, Run, compare_modes, contact_match, first_divergence,
     report_agreement,
+};
+
+use top_down_2d_rts_prototype_nano_swarm::{
+    nanobot::{
+        AllocationClock, DefenderAttackCooldown, GatherQuotas, MaterialWorkProgress, Nanobot,
+        ProductionFacility, SwarmId,
+    },
+    navigation::{Navigation, RouteGoal, RoutePriority},
+    resources::ResourceDeposit,
 };
 
 /// Fixed ticks played: 25 seconds, in which the two armies meet and fight.
@@ -120,6 +131,88 @@ fn two_runs_of_the_same_mode_agree_and_the_checksum_tells_runs_apart() {
     let c = Run::new(Mode::reference(), &other).trace(300, mark_every());
     let difference = first_divergence(&a, &c).expect("another order changes the match");
     assert!(difference.tick > 90, "{difference}");
+}
+
+/// State no other record shows until it decides something later.
+#[test]
+fn the_checksum_sees_the_clocks_and_windows_that_decide_later_ticks() {
+    fn change_one<T: Component<Mutability = bevy::ecs::component::Mutable>>(
+        world: &mut World,
+        change: impl FnOnce(&mut T),
+    ) {
+        let mut query = world.query::<&mut T>();
+        change(&mut query.iter_mut(world).next().unwrap());
+    }
+    type Change = fn(&mut World);
+    let changes: [(&str, Change); 5] = [
+        ("structures", |world| {
+            change_one(world, |facility: &mut ProductionFacility| {
+                facility.measured_lead_ticks = Some(123.5);
+            });
+        }),
+        ("nanobots", |world| {
+            let mut bots = world.query_filtered::<Entity, With<Nanobot>>();
+            let bot = bots.iter(world).next().unwrap();
+            world
+                .entity_mut(bot)
+                .insert(MaterialWorkProgress { ticks_elapsed: 7 });
+        }),
+        ("nanobots", |world| {
+            let mut cooldowns = world.query::<&mut DefenderAttackCooldown>();
+            let mut cooldown = cooldowns.single_mut(world).unwrap();
+            let ticks_remaining = cooldown.ticks_remaining;
+            *cooldown = default();
+            cooldown.ticks_remaining = ticks_remaining;
+        }),
+        ("planning", |world| {
+            world
+                .resource_mut::<AllocationClock>()
+                .advance_by(Duration::from_millis(1));
+        }),
+        ("planning", |world| {
+            let deposit = world
+                .query_filtered::<Entity, With<ResourceDeposit>>()
+                .iter(world)
+                .next()
+                .unwrap();
+            world
+                .resource_mut::<GatherQuotas>()
+                .record_turned_away(SwarmId(1), deposit);
+        }),
+    ];
+    let mut run = Run::new(Mode::reference(), &contact_match());
+    run.advance_to(60);
+    // A shot already acquired, which the change takes back.
+    let world = run.app().world_mut();
+    let bot = world
+        .query_filtered::<Entity, With<Nanobot>>()
+        .iter(world)
+        .next()
+        .unwrap();
+    world.entity_mut(bot).insert(DefenderAttackCooldown::new(9));
+    for (index, (category, change)) in changes.into_iter().enumerate() {
+        let before = run.checksum();
+        change(run.app().world_mut());
+        let (first, ..) = before
+            .first_difference(&run.checksum())
+            .unwrap_or_else(|| panic!("change {index} leaves the checksum alone"));
+        assert_eq!(first, category, "change {index}");
+    }
+
+    // Two route requests that differ in nothing but their goal.
+    let [near, far] = [900.0, 950.0].map(|x| {
+        let mut run = Run::new(Mode::reference(), &contact_match());
+        run.app().world().resource::<Navigation>().request(
+            Vec2::ZERO,
+            RouteGoal::Point(Vec2::new(x, 900.0)),
+            SwarmId::PLAYER,
+            false,
+            RoutePriority::Routine,
+        );
+        run.checksum()
+    });
+    let (first, ..) = near.first_difference(&far).expect("the goals differ");
+    assert_eq!(first, "navigation");
 }
 
 /// The long run, without a GPU. Marks every half second.
