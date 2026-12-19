@@ -247,10 +247,10 @@ fn long_a_standard_match_agrees_in_every_simulation_only_mode() {
 }
 
 /// Cosmetic components added to and removed from Nanobots and structures between frames move
-/// them between archetypes and so change the order queries visit them in. Loops that still
-/// depend on that order show here (see the maintenance log).
+/// them between archetypes and so change the order queries visit them in: a loop that depends
+/// on that order shows here.
 #[test]
-#[ignore = "known to differ: some loops still depend on query order; see docs/agents/maintenance.md"]
+#[ignore = "plays a 25-minute Standard match twice, about ten minutes; run with `cargo test --test behavior same_match::long -- --ignored --nocapture` (SAME_MATCH_MINUTES shortens it)"]
 fn long_a_standard_match_agrees_with_cosmetic_components_on_simulation_entities() {
     let failures = report_agreement(
         &[
