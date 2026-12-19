@@ -14,7 +14,6 @@
 
 use bevy::prelude::*;
 
-use crate::ai::AiStateComponent;
 use crate::claim::ClaimGrid;
 use crate::nanobot::autonomy::Commitment;
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
@@ -111,7 +110,6 @@ pub fn spawn_opponent_swarm(
                     nanobot: Nanobot {},
                     nanobot_type: seed.kind,
                     velocity: VelocityComponent::default(),
-                    ai_state: AiStateComponent::new(),
                     health: Health::with_tuning(&tuning),
                     swarm_member: SwarmMember::new(swarm_id),
                 },

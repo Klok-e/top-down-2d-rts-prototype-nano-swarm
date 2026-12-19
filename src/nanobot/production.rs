@@ -35,7 +35,6 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::ai::AiStateComponent;
 use crate::battle_statistics::{BattleCounters, BattleEvent, MineralStarvationObservation};
 use crate::claim::ClaimGrid;
 use crate::nanobot::autonomy::{Commitment, NanobotType};
@@ -842,7 +841,6 @@ pub fn production_facility_work_system(
                 nanobot: Nanobot {},
                 nanobot_type: target,
                 velocity: VelocityComponent::default(),
-                ai_state: AiStateComponent::new(),
                 health: Health::with_tuning(&tuning),
                 swarm_member: SwarmMember::new(swarm_id),
             },

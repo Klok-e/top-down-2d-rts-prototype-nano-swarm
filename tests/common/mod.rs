@@ -466,7 +466,6 @@ pub fn spawn_swarm_with_nanobots(
                         nanobot: Nanobot {},
                         nanobot_type: *kind,
                         velocity: VelocityComponent::default(),
-                        ai_state: Default::default(),
                         health: Health::default(),
                         swarm_member: SwarmMember::new(SwarmId::PLAYER),
                     },

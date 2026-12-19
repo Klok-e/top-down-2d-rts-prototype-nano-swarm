@@ -9,7 +9,7 @@ use bevy::{math::vec3, prelude::*};
 
 use crate::{
     GAMEPLAY_SPRITE_Z,
-    ai::{AiStateComponent, get_world_from_zone},
+    ai::get_world_from_zone,
     ai_battle::{AiBattleConfig, AiBattleLayout},
     building::{Minerals, ProcessingFacility},
     claim::{ClaimAction, ClaimGrid},
@@ -304,7 +304,6 @@ fn spawn_seed_nanobots(
                     nanobot: Nanobot {},
                     nanobot_type: *kind,
                     velocity: VelocityComponent::default(),
-                    ai_state: AiStateComponent::new(),
                     health: Health::with_tuning(tuning),
                     swarm_member: SwarmMember::new(swarm_id),
                 },

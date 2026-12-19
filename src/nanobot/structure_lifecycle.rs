@@ -1087,7 +1087,6 @@ impl Plugin for PlannedStructurePlugin {
             .add_systems(
                 FixedUpdate,
                 crate::structure_overlay::animate_cancelled_plans_system
-                    .after_ignore_deferred(crate::ai::move_action_system)
                     .before_ignore_deferred(crate::nanobot::defender_engagement_system),
             )
             .add_systems(

@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH,
-    ai::AiPlugin,
     ai_battle::AiBattleLayout,
     claim::ClaimAction,
     claim::ClaimGrid,
@@ -84,7 +83,6 @@ pub(crate) fn sandbox_with_upkeep(wither_ticks: u32, upkeep_per_minute: f32) -> 
             CombatPlugin,
             RegionalAllocationPlugin,
             PopulationDemandPlugin,
-            AiPlugin,
         ))
         .add_systems(Startup, spawn_sandbox);
     configure_structure_lifecycle(&mut app);
