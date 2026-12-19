@@ -1,5 +1,5 @@
 //! The long comparison with rendering: a Standard match drawn offscreen, with other frame
-//! pacing, cosmetic entities and screenshot requests, must play the same in every run.
+//! pacing, cosmetic entities and screenshot requests, must play as the simulation alone does.
 
 #[path = "../common/same_match.rs"]
 mod harness;
@@ -17,9 +17,10 @@ fn rendered(draw_every: u32, screenshot_every: u32) -> Render {
 /// `flock /tmp/opencode/nano-swarm-gpu.lock cargo test --test playtest same_match -- --ignored --nocapture`.
 #[test]
 #[ignore = "draws offscreen, so it needs a GPU adapter and takes about 40 minutes for 25 minutes; run with `cargo test --test playtest same_match -- --ignored --nocapture` (SAME_MATCH_MINUTES shortens it)"]
-fn long_a_standard_match_agrees_between_rendered_runs() {
+fn long_a_standard_match_agrees_between_the_simulation_alone_and_rendered_runs() {
     let failures = report_agreement(
         &[
+            Mode::reference(),
             Mode::new(
                 "rendered, 1 tick a frame, a frame drawn in 30",
                 Pacing::Ticks(1),
@@ -39,28 +40,7 @@ fn long_a_standard_match_agrees_between_rendered_runs() {
                 rendered(20, 90),
             ),
         ],
-        120,
-    );
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The simulation alone against the same match drawn. They differ from tick 757 (see the
-/// maintenance log: "A rendered match differs from the simulation alone"), so this stays
-/// ignored until that is found.
-#[test]
-#[ignore = "known to fail at tick 757 in `structures`; needs a GPU adapter; see docs/agents/maintenance.md"]
-fn long_a_standard_match_agrees_between_the_simulation_alone_and_rendered_runs() {
-    let failures = report_agreement(
-        &[
-            Mode::reference(),
-            Mode::new(
-                "rendered, 1 tick a frame, a frame drawn in 30",
-                Pacing::Ticks(1),
-                Churn::None,
-                rendered(30, 0),
-            ),
-        ],
-        120,
+        30,
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

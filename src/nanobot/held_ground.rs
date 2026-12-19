@@ -577,6 +577,7 @@ impl Plugin for HeldGroundPlugin {
                     .chain()
                     .after(super::NanobotSimulationSet::Movement)
                     .after(super::structure_lifecycle::StructureGroundSet)
+                    .before(super::RegionalAllocationSet::Project)
                     .before(super::NanobotSimulationSet::Combat),
             )
             // Maintenance sees which Filaments this tick's claim edits cut off.
@@ -584,6 +585,7 @@ impl Plugin for HeldGroundPlugin {
                 FixedUpdate,
                 refresh_withering_system
                     .after(super::structure_lifecycle::StructureGroundSet)
+                    .before(super::held_ground_buff::held_ground_buff_system)
                     .before(super::NanobotSimulationSet::Maintenance),
             )
             // Plans exist before planned-structure work reads them.

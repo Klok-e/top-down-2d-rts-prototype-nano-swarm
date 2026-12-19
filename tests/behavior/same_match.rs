@@ -190,7 +190,7 @@ fn long_a_standard_match_agrees_in_every_simulation_only_mode() {
                 Render::Off,
             ),
         ],
-        120,
+        30,
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -211,7 +211,7 @@ fn long_a_standard_match_agrees_with_cosmetic_components_on_simulation_entities(
                 Render::Off,
             ),
         ],
-        120,
+        30,
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

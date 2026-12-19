@@ -206,6 +206,8 @@ mod claims_on_hostile_ground;
 mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
+#[path = "behavior/schedule_order.rs"]
+mod schedule_order;
 #[path = "behavior/stronghold_buttons.rs"]
 mod stronghold_buttons;
 #[path = "behavior/strongholds.rs"]

@@ -440,10 +440,7 @@ pub(crate) fn reconcile_maintenance_tuning(world: &mut World, old: &Tuning, new:
 /// the movement system has already pruned arrived bots, and
 /// the maintenance work system runs before the degradation
 /// system so a fresh "I just maintained this" stamp is not
-/// also a "degrade one health" tick. The chain also runs
-/// after the build work system so the build layer gets first
-/// pick on workers and maintenance only catches the ones
-/// build did not need.
+/// also a "degrade one health" tick.
 pub struct MaintenancePlugin;
 
 impl Plugin for MaintenancePlugin {
@@ -458,9 +455,16 @@ impl Plugin for MaintenancePlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    worker_maintenance_arrive_system,
-                    worker_maintenance_work_system,
-                    structure_degradation_system,
+                    worker_maintenance_arrive_system
+                        .after_ignore_deferred(super::gather::worker_gather_arrive_system)
+                        .before_ignore_deferred(super::gather::worker_gather_extract_system),
+                    worker_maintenance_work_system
+                        .after_ignore_deferred(super::gather::worker_gather_extract_system)
+                        .before_ignore_deferred(super::gather::worker_gather_reroute_system),
+                    // A structure completed in this tick ages in it.
+                    structure_degradation_system.after_ignore_deferred(
+                        super::structure_lifecycle::StructureLifecycleSet::Commit,
+                    ),
                 )
                     .chain()
                     .in_set(crate::nanobot::NanobotSimulationSet::Maintenance)
