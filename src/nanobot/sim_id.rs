@@ -41,6 +41,14 @@ pub struct SimIds {
 /// counter value. Only fixtures meet it.
 const UNIDENTIFIED: u64 = 1 << 63;
 
+/// What an entity without an identity is keyed by: above every counter value, then by the
+/// generation and index of the entity, so that the one spawned first comes first.
+fn unidentified_key(entity: Entity) -> u64 {
+    UNIDENTIFIED
+        | u64::from(entity.generation().to_bits() & 0x7FFF_FFFF) << 32
+        | u64::from(entity.index_u32())
+}
+
 impl SimIds {
     /// The key to order `entity` by: its identity, or its entity bits above every
     /// identity when it has none.
@@ -49,7 +57,7 @@ impl SimIds {
             .get(entity.index_u32() as usize)
             .copied()
             .flatten()
-            .unwrap_or(entity.to_bits() | UNIDENTIFIED)
+            .unwrap_or_else(|| unidentified_key(entity))
     }
 }
 
@@ -90,10 +98,20 @@ fn release_sim_id(mut world: DeferredWorld, context: HookContext) {
 
 /// The key to order an entity by: its identity when its query read one.
 pub(crate) fn sim_key(entity: Entity, identity: Option<&SimId>) -> u64 {
-    identity.map_or_else(|| entity.to_bits() | UNIDENTIFIED, |identity| identity.0)
+    identity.map_or_else(|| unidentified_key(entity), |identity| identity.0)
 }
 
 pub struct SimIdPlugin;
+
+impl SimIdPlugin {
+    /// Add the plugin unless the app has it: every plugin whose systems order by
+    /// identity calls this, so a partly built app has the table too.
+    pub fn ensure(app: &mut App) {
+        if !app.is_plugin_added::<Self>() {
+            app.add_plugins(Self);
+        }
+    }
+}
 
 impl Plugin for SimIdPlugin {
     fn build(&self, app: &mut App) {

@@ -624,9 +624,7 @@ pub struct CombatPlugin;
 
 impl Plugin for CombatPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<SimIdPlugin>() {
-            app.add_plugins(SimIdPlugin);
-        }
+        SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .add_message::<ResolvedCombatFact>()
             .add_systems(

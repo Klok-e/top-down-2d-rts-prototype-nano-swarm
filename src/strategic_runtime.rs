@@ -164,6 +164,7 @@ pub(crate) struct StrategicControllerSet;
 
 impl Plugin for StrategicControllerPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<ControllerTelemetry>()
             .add_systems(

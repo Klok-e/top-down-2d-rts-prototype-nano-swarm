@@ -299,7 +299,7 @@ fn route_cost_breaks_equal_terminal_demand_ties() {
 }
 
 #[test]
-fn entity_id_breaks_fully_equal_terminal_ties() {
+fn simulation_identity_breaks_fully_equal_terminal_ties() {
     let mut app = common::sim_app_with_gather_haul();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-200.0, 0.0), 100, 100);
@@ -311,11 +311,9 @@ fn entity_id_breaks_fully_equal_terminal_ties() {
 
     wait_for_assignment(&mut app, hauler);
 
-    let stable_min = if first.to_bits() < second.to_bits() {
-        first
-    } else {
-        second
-    };
+    // The terminal spawned first has the lower simulation identity.
+    let stable_min = first;
+    let _ = second;
     assert_eq!(
         app.world()
             .entity(hauler)

@@ -654,13 +654,16 @@ fn explained(
     divergence
 }
 
+/// A mode played: its checksums, what a tick cost and the route requests it made.
+pub struct Played {
+    pub mode: Mode,
+    pub trace: Vec<SimChecksum>,
+    pub milliseconds_per_tick: f64,
+    pub requests: Vec<[u64; 6]>,
+}
+
 /// The traces of `modes`, each played from the same match.
-pub fn traces(
-    spec: &MatchSpec,
-    modes: &[Mode],
-    until: u64,
-    every: u64,
-) -> Vec<(Mode, Vec<SimChecksum>, f64, Vec<[u64; 6]>)> {
+pub fn traces(spec: &MatchSpec, modes: &[Mode], until: u64, every: u64) -> Vec<Played> {
     modes
         .iter()
         .map(|mode| {
@@ -669,7 +672,12 @@ pub fn traces(
             let trace = run.trace(until, every);
             let requests = top_down_2d_rts_prototype_nano_swarm::navigation::take_request_log();
             top_down_2d_rts_prototype_nano_swarm::navigation::record_requests(false);
-            (mode.clone(), trace, run.milliseconds_per_tick(), requests)
+            Played {
+                mode: mode.clone(),
+                trace,
+                milliseconds_per_tick: run.milliseconds_per_tick(),
+                requests,
+            }
         })
         .collect()
 }
@@ -860,7 +868,12 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         .unwrap_or(every);
     let spec = push_match();
     let played = traces(&spec, modes, until, every);
-    let (reference, baseline, reference_cost, reference_requests) = &played[0];
+    let Played {
+        mode: reference,
+        trace: baseline,
+        milliseconds_per_tick: reference_cost,
+        requests: reference_requests,
+    } = &played[0];
     println!(
         "{:<58} {:>10}  {:>8}  result",
         "mode", "last tick", "ms/tick"
@@ -872,7 +885,13 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         reference_cost
     );
     let mut failures = Vec::new();
-    for (mode, trace, cost, requests) in &played[1..] {
+    for Played {
+        mode,
+        trace,
+        milliseconds_per_tick: cost,
+        requests,
+    } in &played[1..]
+    {
         let divergence = first_divergence(baseline, trace)
             .map(|divergence| explained(&spec, &reference.clone(), mode, every, divergence));
         let result = divergence

@@ -168,9 +168,7 @@ pub struct RegionalAllocationPlugin;
 
 impl Plugin for RegionalAllocationPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<crate::nanobot::SimIdPlugin>() {
-            app.add_plugins(crate::nanobot::SimIdPlugin);
-        }
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<ActionableProjection>()
             .init_resource::<super::TerritorySnapshot>()

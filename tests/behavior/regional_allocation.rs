@@ -354,6 +354,7 @@ fn progress_renews_a_lease_and_no_progress_expires_it() {
 #[test]
 fn unsupported_opportunity_revokes_lease_in_the_same_app_update() {
     let mut app = App::new();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()
@@ -439,6 +440,8 @@ fn a_blocked_worker_loses_its_lease_while_actual_construction_renews_it() {
 #[test]
 fn movement_toward_the_work_site_renews_the_lease() {
     let mut app = common::sim_app_with_movement();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()
         .insert_resource({
@@ -556,6 +559,7 @@ fn losing_a_deposit_clears_an_empty_gather_job_and_preserves_collected_minerals(
 
 fn run_construction_lease(working: bool, blocked: bool) -> (App, Entity, Entity) {
     let mut app = App::new();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()

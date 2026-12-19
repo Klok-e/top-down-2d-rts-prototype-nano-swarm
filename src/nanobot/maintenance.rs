@@ -448,6 +448,7 @@ pub struct MaintenancePlugin;
 
 impl Plugin for MaintenancePlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .add_observer(initialize_stockpile_condition)
             .add_observer(initialize_facility_condition)

@@ -1,0 +1,44 @@
+---
+status: accepted
+---
+
+# A match is a function of its orders
+
+Decided for the replay of #166 (T34). A recorded match is played again by the game from its scenario, seed, tuning and orders, so the same orders at the same fixed ticks must give the same match. They did not: three runs of one scripted Standard match gave 39, 37 and 35 Held Cells at minute 5, and two runs of one mode of one short scene differed at tick 40.
+
+## Decision
+
+1. **Ties go by simulation identity.** Every Nanobot, structure, Planned Structure, Resource Deposit, Rock Formation and Swarm carries a `SimId`, a counter the simulation assigns when its own systems spawn it. Every tie the simulation breaks, every sort whose order decides something, every seed (the roaming waypoint of a Defender, for one) and the order of every loop whose visits change what the next one sees (asking navigation for a route, taking from a Stockpile, spending from the ledger, placing a structure beside the last) goes by it, through `SimIds::key`, `SimIds::ordered` or `sim_key`. Never by an `Entity` value (entity indices are recycled, so their order depends on whatever else the app spawned: the HUD, sprites, effects, a screenshot), never by the iteration order of a `HashMap` or `HashSet` (the standard ones are seeded per run), and never by the position of an entity in a query (archetype order changes when presentation adds a component). A Local or resource keyed by `Entity` may be looked up, not iterated for a decision.
+2. **Presentation does not write simulation state, and adds components to simulation entities only at spawn.** It adds components and children to simulation entities (sprites, `Visibility`, markers) when they spawn, in an observer, so every run sees the same archetype history up to the order of whatever the observer adds; later, between ticks, it changes no archetype of a simulation entity. The playtest `presentation_leaves_the_archetype_of_every_simulation_entity_alone` watches this on frames too short to hold a fixed tick. Where code still visits entities in query order, the cosmetic-component mode of the short comparison finds it.
+3. **Orders apply between fixed ticks.** An order takes effect at a tick boundary, so the tick number names the moment it applies.
+4. **The fixed schedule stays on one thread**, as `run_fixed_schedules_on_one_thread` has it: a multithreaded executor would start unordered systems in an order that depends on timing.
+
+## The harness
+
+`tests/common/same_match.rs` plays one match in several modes and compares `state.checksum` every few ticks, reporting the first tick and category that differ, with the Nanobot fields or the route requests that differ, and the first route request (tick, purpose, start, goal) the two runs made differently. A mode varies how the ticks fall into frames (one to four a frame, and frames of a fifth of a tick to nearly four), cosmetic entities that are spawned and despawned between frames, cosmetic components added to and removed from Nanobots and structures, whether the app is the simulation alone or the full game drawn offscreen, and screenshot requests. The short comparison (`tests/behavior/same_match.rs`) runs in the suite; the long ones play 25 minutes of Standard with the 58 orders of `push_orders` and are ignored tests ([testing](../agents/testing.md#the-same-match-twice)).
+
+## What the checksum covers and does not
+
+`state.checksum` (computed on request only) hashes, by category: Nanobots (identity, type, swarm, position, velocity, health, Commitment, cargo, movement order, assignments and their targets, response, rout, Stronghold, Wave and party membership, markers), structures, Planned Structures, Filaments, Held Cells, claims with class and age, Stockpile and facility contents, Resource Deposits, Strongholds, Attacks and Skirmish Parties, Defender Targets, upkeep accounts and the ledger, the Match Outcome, and the navigation scheduler (its counters and live route requests). Floats go in as their bits, no `Entity` value goes in, and entities are visited by identity. It does not cover presentation, route caches' contents, allocation fairness ledgers, the controllers' private state or statistics: a difference there that matters shows soon after in a covered category.
+
+## Modes proven to agree
+
+Proven over the 58-order Standard match of 25 simulated minutes (90,000 ticks), checked every 30 ticks:
+
+| Mode | Result |
+|---|---|
+| reference: the simulation alone, one tick a frame | the reference |
+| the reference again | agrees at every mark |
+| simulation only, four ticks a frame, cosmetic entities coming and going | agrees at every mark |
+| simulation only, irregular frames of a fifth of a tick to nearly four, cosmetic entities | agrees at every mark |
+| rendered offscreen, one tick a frame, a frame drawn in 30 | the reference of the rendered runs |
+| rendered, irregular frames, cosmetic entities, a frame drawn in 7 | agrees with it at every mark |
+| rendered, two ticks a frame, cosmetic entities, a screenshot every 90 frames | agrees with it at every mark |
+
+The two groups do not agree with each other: the simulation alone and a drawn match first differ at tick 757 in `structures` (a Stockpile's condition lands one tick apart), so replays are exact between runs of one kind of app. The short comparison (two armies in contact, 1,500 ticks, a mark every tick when run with `SAME_MATCH_MARK_EVERY=1`) also agrees with cosmetic components added to and removed from Nanobots and structures between frames. The same long run with that mode, which moves entities between archetypes and so changes the order queries visit them in, does not yet agree: the loops it still reveals are listed in the maintenance log.
+
+## Consequences
+
+- A replay is tied to the code revision and the tuning it was made with: a changed rule is a different function.
+- New simulation code follows the rule. The short test and the long runs are the guard; when one fails, its message names the tick and category.
+- The checksum is computed on request only, never every tick. A 25-minute match of the reference mode took 3.30 ms a tick before the sorts and 3.2 to 3.4 ms after (three runs); the cost per tick was measured once only.

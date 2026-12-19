@@ -425,7 +425,9 @@ fn called_defenders_answering_a_threat_stay_called_and_walk_back_to_the_strongho
         .map(|index| {
             common::spawn_defender_at(
                 &mut scene.app,
-                common::cell_world_center(ROW[3]) + Vec2::new(index as f32 * 12.0 - 60.0, 120.0),
+                // The first spawned, which the call takes first, stand nearest the Threat.
+                common::cell_world_center(ROW[3])
+                    + Vec2::new((9 - index) as f32 * 12.0 - 60.0, 120.0),
             )
         })
         .collect::<Vec<_>>();
@@ -442,6 +444,15 @@ fn called_defenders_answering_a_threat_stay_called_and_walk_back_to_the_strongho
     // called ones among them, and stay called while they are away.
     let opponent = common::spawn_opponent_swarm_with_nanobots(&mut scene.app, Vec2::ZERO, &[]);
     let enemy = *scene.app.world().get::<SwarmId>(opponent).unwrap();
+    // One called Defender stands beside the Threat, so it is among those that answer
+    // whichever order the others are in.
+    let nearest = called[0];
+    scene
+        .app
+        .world_mut()
+        .get_mut::<Transform>(nearest)
+        .unwrap()
+        .translation = (common::cell_world_center(ROW[2]) + Vec2::new(40.0, 0.0)).extend(0.0);
     let hostile = common::spawn_stationary_defender_at(
         &mut scene.app,
         common::cell_world_center(ROW[2]),

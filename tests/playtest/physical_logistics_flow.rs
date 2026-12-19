@@ -1194,7 +1194,11 @@ fn an_untimed_dispatch_defers_timing_a_second_refill_in_the_same_pass() {
         .entity_mut(fixture.slow_hauler)
         .remove::<(HaulerAssignment, LogisticsReservation, Cargo)>();
     let mut haulers = [fixture.slow_hauler, fixture.fast_hauler];
-    haulers.sort_by_key(|hauler| hauler.to_bits());
+    haulers.sort_by_key(|hauler| {
+        world
+            .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::SimId>(*hauler)
+            .map(|id| id.value())
+    });
     let [first, second] = haulers;
     world
         .entity_mut(first)

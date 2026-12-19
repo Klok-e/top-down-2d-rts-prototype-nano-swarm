@@ -1080,6 +1080,7 @@ pub struct PlannedStructurePlugin;
 
 impl Plugin for PlannedStructurePlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .init_resource::<crate::nanobot::construction_access::CancelledSites>()
             .add_observer(crate::resources::forget_held_minerals::<PlannedStructure>)
