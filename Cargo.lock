@@ -5523,6 +5523,7 @@ dependencies = [
  "libc",
  "libtest-mimic",
  "log",
+ "naga",
  "rand 0.10.1",
  "ron",
  "serde",

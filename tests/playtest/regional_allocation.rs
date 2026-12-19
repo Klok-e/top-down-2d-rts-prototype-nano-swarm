@@ -4,12 +4,13 @@
 
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActionableProjection, Cargo, Commitment, GatherAssignment, GatherQuotas, HaulPlugin,
         LogisticsReservation, MaintenanceAssignment, NanobotType, OpportunityTarget, OwnerSwarm,
-        PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
-        RegionalLease, SpareGathering, Structure, SwarmId, SwarmMember, gather_worker_slots,
+        PlannedKind, PlannedStructure, PopulationDemand, PopulationDemandPlugin,
+        ProductionFacility, ProductionPlugin, RegionalLease, SpareGathering, Structure, SwarmId,
+        SwarmMember,
     },
     resources::{ResourceDeposit, Stockpile},
     tuning::Tuning,
@@ -19,8 +20,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 #[test]
@@ -57,9 +58,9 @@ fn exhausted_gather_zone_persists_without_invalid_worker_retries() {
     );
     assert!(
         world
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(gather_cell)
-            .is_some_and(|cell| cell.has(IntentKind::Gather)),
+            .is_some_and(|cell| cell.is_claimed()),
         "Gather intent persists after local depletion"
     );
     assert!(
@@ -89,14 +90,18 @@ fn exhausted_gather_zone_persists_without_invalid_worker_retries() {
 #[test]
 fn lone_idle_worker_gathers_while_distant_construction_is_claimed() {
     let mut app = common::sim_app_with_gather_planned();
-    app.insert_resource(IntentGrid::new(32, 32));
+    app.insert_resource(ClaimGrid::new(32, 32));
 
     // A Worker in another allocation region claims long-running construction.
     let plan_cell = IVec2::new(9, 1);
-    let plan = common::spawn_planned_charger_at_cell(&mut app, plan_cell);
-    app.world_mut()
-        .entity_mut(plan)
-        .insert(PlannedStructure::new(PlannedKind::Charger, plan_cell).with_work_budget(100_000));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut app,
+        plan_cell,
+        PlannedKind::ProductionFacility,
+    );
+    app.world_mut().entity_mut(plan).insert(
+        PlannedStructure::new(PlannedKind::ProductionFacility, plan_cell).with_work_budget(100_000),
+    );
     let builder = common::spawn_worker_at(
         &mut app,
         common::cell_world_center(plan_cell) - Vec2::X * 68.0,
@@ -189,6 +194,9 @@ impl SpareGatherFixture {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.logistics.material_work_ticks = 12;
         tuning.logistics.hauler_carry_capacity = tuning.logistics.worker_carry_capacity;
+        // These cases are about gathering, not about where a facility pays.
+        tuning.construction.production_facility_cost = 60;
+        tuning.production.facility_margin = f32::MAX;
         let owner = common::spawn_swarm_at(&mut app, center - Vec2::Y * 200.0);
         app.world_mut().entity_mut(owner).insert(swarm);
         let deposit = common::spawn_deposit(
@@ -210,11 +218,11 @@ impl SpareGatherFixture {
         let sink = common::spawn_sink_stockpile(&mut app, center - Vec2::Y * 200.0, 1000, 1100);
         app.world_mut().entity_mut(sink).insert(OwnerSwarm(owner));
         common::spawn_facility_with_hopper(&mut app, owner, center - Vec2::Y * 360.0, 0);
-        assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Gather,
-            swarm
-        ));
+        assert!(
+            app.world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(cell, swarm)
+        );
         let required = common::spawn_worker_at(&mut app, center - Vec2::X * 170.0);
         let spare_worker = common::spawn_worker_at(&mut app, center + spare_offset);
         for worker in [required, spare_worker] {
@@ -243,7 +251,7 @@ impl SpareGatherFixture {
     }
 
     fn divide_navigation(&mut self) -> Entity {
-        self.app.insert_resource(IntentGrid::new(2, 2));
+        self.app.insert_resource(ClaimGrid::new(2, 2));
         paint_gather(&mut self.app, IVec2::new(-1, 0));
         let wall = common::spawn_stockpile(&mut self.app, Vec2::ZERO, 0, 0);
         self.app
@@ -482,7 +490,11 @@ fn unreachable_construction_does_not_block_spare_gathering() {
     );
     mine.divide_navigation();
     mine.advance(30);
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::ZERO);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::ZERO,
+        PlannedKind::ProductionFacility,
+    );
     mine.app
         .world_mut()
         .entity_mut(plan)
@@ -525,7 +537,11 @@ fn an_empty_spare_gatherer_yields_to_reachable_construction() {
     );
     assert_eq!(mine.spare_cargo(), 0);
 
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::new(1, 0));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::new(1, 0),
+        PlannedKind::ProductionFacility,
+    );
     mine.advance(12);
     assert_eq!(
         mine.app
@@ -559,7 +575,11 @@ fn an_empty_spare_gatherer_takes_maintenance_when_construction_is_unreachable() 
     );
     assert_eq!(mine.spare_cargo(), 0);
 
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::ZERO);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::ZERO,
+        PlannedKind::ProductionFacility,
+    );
     let structure = common::spawn_structure_at(&mut mine.app, Vec2::new(-390.0, 256.0));
     mine.app
         .world_mut()
@@ -609,19 +629,14 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .get_mut::<ResourceDeposit>(mine.deposit)
         .unwrap()
         .radius = radius;
-    let workers = [
-        mine.spare_worker,
-        common::spawn_worker_at(&mut mine.app, mine.center + Vec2::X * 190.0),
-    ];
+    // A ring of two positions fills with one required Worker and one spare.
     mine.app
         .world_mut()
-        .entity_mut(workers[1])
-        .insert(Commitment::Working);
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 2;
+    let workers = [mine.required, mine.spare_worker];
     mine.start_spare_worker();
-    mine.app
-        .world_mut()
-        .entity_mut(workers[1])
-        .insert(Commitment::Idle);
     mine.advance(12);
     {
         let world = mine.app.world();
@@ -630,30 +645,33 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
             .economy(SwarmId::PLAYER)
             .unwrap();
         assert_eq!(economy.gather_quota, 1);
-        assert_eq!(economy.gathering_workers, gather_worker_slots(radius));
+        assert_eq!(economy.gathering_workers, 2);
+        assert!(world.get::<SpareGathering>(mine.required).is_none());
+        assert!(world.get::<SpareGathering>(mine.spare_worker).is_some());
+        assert!(
+            world
+                .get::<Cargo>(mine.spare_worker)
+                .is_none_or(|cargo| cargo.amount == 0)
+        );
         for worker in workers {
-            assert!(world.get::<SpareGathering>(worker).is_some());
             assert_eq!(
                 world
                     .get::<GatherAssignment>(worker)
                     .map(|gather| gather.deposit),
                 Some(mine.deposit)
             );
-            assert!(
-                world
-                    .get::<Cargo>(worker)
-                    .is_none_or(|cargo| cargo.amount == 0)
-            );
         }
     }
 
-    // Higher charge upkeep brings the required staffing up to the ring limit.
-    mine.app
-        .world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .minerals_per_full_charge = 40_000.0;
-    common::spawn_defender_at(&mut mine.app, mine.center - Vec2::Y * 250.0);
+    // Faster funded production raises Spending Capacity to the ring limit.
+    {
+        let world = mine.app.world_mut();
+        world.resource_mut::<Tuning>().production.ticks_per_bot = 60;
+        let mut facilities = world.query::<&mut ProductionFacility>();
+        for mut facility in facilities.iter_mut(world) {
+            facility.current_target = Some(NanobotType::Worker);
+        }
+    }
     mine.advance(6);
 
     let world = mine.app.world();
@@ -661,7 +679,7 @@ fn a_rising_quota_reclaims_empty_spare_positions_on_a_full_ring() {
         .resource::<GatherQuotas>()
         .economy(SwarmId::PLAYER)
         .unwrap();
-    assert_eq!(economy.gather_quota, gather_worker_slots(radius));
+    assert_eq!(economy.gather_quota, 2);
     for worker in workers {
         assert!(
             world.get::<SpareGathering>(worker).is_none(),
@@ -682,7 +700,11 @@ fn a_loaded_spare_gatherer_delivers_before_taking_required_work() {
     mine.start_spare_worker();
     mine.advance(64);
     assert!(mine.spare_cargo() > 0, "{}", mine.worker_states());
-    let plan = common::spawn_planned_charger_at_cell(&mut mine.app, IVec2::new(1, 0));
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut mine.app,
+        IVec2::new(1, 0),
+        PlannedKind::ProductionFacility,
+    );
     mine.advance(12);
     assert!(mine.spare_cargo() > 0, "{}", mine.worker_states());
     assert!(

@@ -1,11 +1,16 @@
 //! Regional work allocation and production ECS adapter.
 
 pub mod allocator;
+pub mod attack_odds;
+pub mod attacks;
 pub mod defender_response;
 mod defender_staging;
+pub mod garrisons;
 pub mod lease;
 pub mod projection;
 pub mod runtime;
+pub mod skirmish;
+pub mod strongholds;
 pub mod territory;
 
 use bevy::prelude::{Entity, IVec2, Resource, World};
@@ -14,14 +19,28 @@ use crate::nanobot::{PlannedKind, SwarmId};
 use crate::resources::ResourceKind;
 
 pub use allocator::*;
+pub use attack_odds::{
+    ATTACK_ODDS_MARGIN, AttackOdds, HostileDefender, Verdict, hostile_defenders,
+    hostile_defenders_near,
+};
+pub use attacks::{Attack, AttackCounts, AttackRefusal, AttackStage, Attacks, WaveMember};
 pub use defender_response::*;
 pub use defender_staging::DefenderStagingAssignments;
+pub use garrisons::{
+    BorderCell, DefenderPosture, DefenderPostureItem, DefenderRoles, DefenderStanding,
+    GarrisonPost, border_cells, garrisoned_cells,
+};
 pub use lease::*;
 pub use projection::{ActionableProjection, project_actionable_opportunities_system};
 pub use runtime::*;
+pub use skirmish::{SkirmishMember, SkirmishParties, party_size};
+pub use strongholds::{
+    SHARE_BUDGET, SHARES, STANDING_MARGIN, Stronghold, StrongholdMember, StrongholdRefusal,
+    Strongholds, is_standing_in, sets_out_from, share_of,
+};
 pub use territory::*;
 
-/// Intent cells per deterministic allocation region axis.
+/// Claim cells per deterministic allocation region axis.
 pub const ALLOCATION_REGION_CELLS: i32 = 8;
 
 fn reset_resource<T: Resource + Default>(world: &mut World) {
@@ -33,8 +52,11 @@ fn reset_resource<T: Resource + Default>(world: &mut World) {
 pub(super) fn reset_session(world: &mut World) {
     reset_resource::<ActionableProjection>(world);
     reset_resource::<TerritorySnapshot>(world);
-    reset_resource::<defender_staging::DefenderStagingLayouts>(world);
     reset_resource::<DefenderStagingAssignments>(world);
+    reset_resource::<garrisons::GarrisonReview>(world);
+    reset_resource::<attacks::Attacks>(world);
+    reset_resource::<skirmish::SkirmishParties>(world);
+    reset_resource::<strongholds::Strongholds>(world);
     reset_resource::<AllocationClock>(world);
     reset_resource::<runtime::AllocationTickDue>(world);
     reset_resource::<RegionalAllocationWake>(world);

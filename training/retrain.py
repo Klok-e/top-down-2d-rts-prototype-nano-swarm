@@ -19,7 +19,6 @@ from selfplay import add_settings_arguments, settings_from
 from worker import ROOT, Pool
 
 TRAINING = Path(__file__).parent
-RELEASED = ROOT / "assets/policy/brush_policy.onnx"
 
 
 def run(*command):
@@ -38,7 +37,7 @@ def main():
     parser.add_argument("run", type=Path, help="run directory, continued when it exists")
     parser.add_argument("--hours", type=float, default=12)
     parser.add_argument("--max-updates", type=int, default=1_000_000)
-    parser.add_argument("--released", type=Path, default=RELEASED)
+    parser.add_argument("--released", type=Path, required=True, help="the released ONNX policy to train on from; the game ships none")
     parser.add_argument("--balance", type=Path, default=ROOT / "config/balance.ron")
     parser.add_argument("--matches", type=int, default=100, help="evaluation matches per layout and opponent")
     add_settings_arguments(parser)
@@ -64,7 +63,7 @@ def main():
     }
     release(candidate, directory / "candidate.onnx", outcomes)
     print(json.dumps(outcomes, indent=1))
-    print(f"Candidate: {directory / 'candidate.onnx'}. Copy it and its manifest to {RELEASED.parent} to release it.")
+    print(f"Candidate: {directory / 'candidate.onnx'}, with its manifest beside it. Play it with `--policy`.")
 
 
 if __name__ == "__main__":

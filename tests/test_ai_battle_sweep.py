@@ -72,19 +72,17 @@ class SweepTests(unittest.TestCase):
                 else:
                     self.assertNotIn("--policy", arguments)
 
-    def test_summaries_take_power_construction_totals_from_the_last_sample(self):
+    def test_summaries_take_construction_totals_from_the_last_sample(self):
         stats = {
             "summary": {"status": "completed", "termination_reason": "swarm_elimination",
                         "outcome": "swarm_0_wins"},
             "samples": [
-                {"swarms": [{"swarm": 0, "power_stations_built": 0, "power_lines_built": 0}]},
+                {"swarms": [{"swarm": 0, "filaments_built": 0}]},
                 {"swarms": [
-                    {"swarm": 0, "elimination_seconds": None, "chargers_built": 2,
-                     "power_stations_built": 3, "power_lines_built": 14, "charger_pulses": 42,
-                     "construction_minerals_spent": 31},
-                    {"swarm": 1, "elimination_seconds": 60, "chargers_built": 1,
-                     "power_stations_built": 1, "power_lines_built": 5, "charger_pulses": 7,
-                     "construction_minerals_spent": 12},
+                    {"swarm": 0, "elimination_seconds": None,
+                     "filaments_built": 14, "construction_minerals_spent": 31},
+                    {"swarm": 1, "elimination_seconds": 60,
+                     "filaments_built": 5, "construction_minerals_spent": 12},
                 ]},
             ],
         }
@@ -93,10 +91,9 @@ class SweepTests(unittest.TestCase):
             sweep.write_summaries([sweep.outcome_columns(stats)], output)
             with (output / "summary.csv").open() as file:
                 row = next(csv.DictReader(file))
-            for swarm, stations, lines in ((0, "3", "14"), (1, "1", "5")):
-                self.assertEqual(row[f"swarm_{swarm}_power_stations_built"], stations)
-                self.assertEqual(row[f"swarm_{swarm}_power_lines_built"], lines)
-            self.assertIn("| 2 | 3 | 14 | 42 | 31 | 60 | 1 | 1 | 5 | 7 | 12 |",
+            for swarm, lines in ((0, "14"), (1, "5")):
+                self.assertEqual(row[f"swarm_{swarm}_filaments_built"], lines)
+            self.assertIn("| 14 | 31 | 60 | 5 | 12 |",
                           (output / "summary.md").read_text())
 
 

@@ -134,7 +134,7 @@ fn assert_serves_final_statistics_until_shutdown(arguments: &[&str]) {
         assert_eq!(swarm["fixed_tick"], MAX_TICKS);
         assert!(swarm["controller_reviews"].as_u64().unwrap() > 0);
         assert!(
-            swarm["controller_intent_edits"].as_u64().unwrap() > 0,
+            swarm["controller_claim_edits"].as_u64().unwrap() > 0,
             "Standard controller {} issued no intent edits by tick {MAX_TICKS}",
             swarm["swarm"]
         );

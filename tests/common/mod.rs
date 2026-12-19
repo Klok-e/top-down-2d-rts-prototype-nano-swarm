@@ -1,23 +1,19 @@
-//! Shared test helpers for the deterministic simulation test seams
-//! introduced by issue #17.
+//! Shared test helpers for the deterministic simulation test seams.
 //!
 //! Every behavior/playtest integration file in this crate starts from a tiny
-//! Bevy `App` assembled from the same handful of resources and systems. Before
-//! this module landed that setup was duplicated across eleven files, and the
-//! per-file `build_app` functions drifted apart in subtle ways (different grid
-//! sizes, missing `ResourceLedger`, different `Tuning`).
+//! Bevy `App` assembled from the same handful of resources and systems, so
+//! that their grid sizes, ledgers and tuning agree.
 //!
-//! The helpers here are the canonical seams for future behaviour
-//! tests:
+//! The helpers here are the canonical seams for behaviour tests:
 //!
 //! - [`sim_app`] and the `sim_app_with_*` builders start the same
 //!   minimal Bevy `App`: `bevy::time::TimePlugin`, a default
-//!   `Tuning`, an `IntentGrid`, a `SoftWorkSlots` resource, a
+//!   `Tuning`, a `ClaimGrid`, a
 //!   `ResourceLedger`, the four shared movement systems chained in
 //!   the order the rest of the plugin graph expects, plus any
 //!   simulation plugin the test needs.
 //! - [`cell_world_center`] turns an `IVec2` cell coordinate into
-//!   the world position the auto-creation systems actually use, so
+//!   the world position the gameplay systems actually use, so
 //!   tests pin placement the same way the systems do.
 //! - The `spawn_*` helpers produce the entities each behaviour test
 //!   cares about. They always use the project's default
@@ -42,19 +38,17 @@ use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 
 use bevy::{math::Vec2, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        ActionableProjection, Cargo, Charge, ChargePlugin, Charger, CombatPlugin, Commitment,
-        DefenderEngagements, GatherPlugin, HaulPlugin, Health, LogisticsReservation,
-        MaintenancePlugin, Nanobot, NanobotBundle, NanobotSimulationSet, NanobotType,
-        NanobotVisual, OpponentSwarm, OwnerSwarm, PlannedStructure, PlannedStructurePlugin,
-        PopulationDemandPlugin, PowerLine, PowerStation, ProductionFacility, ProductionPlugin,
-        RegionalAllocationPlugin, ReturningToStockpile, SoftWorkSlots, Structure, StructureKind,
+        ActionableProjection, Cargo, CombatPlugin, Commitment, DefenderEngagements, Filament,
+        GatherPlugin, HaulPlugin, Health, LogisticsReservation, MaintenancePlugin, Nanobot,
+        NanobotBundle, NanobotSimulationSet, NanobotType, NanobotVisual, OpponentSwarm, OwnerSwarm,
+        PlannedStructure, PlannedStructurePlugin, PopulationDemandPlugin, ProductionFacility,
+        ProductionPlugin, RegionalAllocationPlugin, ReturningToStockpile, Structure, StructureKind,
         Swarm, SwarmEliminationPlugin, SwarmId, SwarmMember, VelocityComponent,
         bot_debug_circle_system, defender_engagement_system, defender_retreat_system,
-        idle_spread_system, initialize_nanobot_type_components, move_velocity_system,
-        project_actionable_opportunities_system, separation_system, velocity_system,
-        work_standing_system,
+        move_velocity_system, project_actionable_opportunities_system, separation_system,
+        velocity_system, work_standing_system,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     structure_overlay::StructureOverlayPlugin,
@@ -62,7 +56,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
     tactical_overlay::TacticalOverlayPlugin,
 };
 
-/// Default `IntentGrid` size for behaviour tests. The starter
+/// The Standard map's link cells, which its layout chooses: each swarm's
+/// starting Filaments run through one from the home cell to the home
+/// deposit's cell.
+pub const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
+pub const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
+
+/// Default `ClaimGrid` size for behaviour tests. The starter
 /// map is 8 cells per side, which covers a 4096x4096 world
 /// region -- enough for every test in the suite without forcing
 /// the test to spell out its own grid size. Tests that need a
@@ -89,9 +89,8 @@ pub fn spawn_rock_rectangle(app: &mut App, position: Vec2, half: Vec2) -> Entity
 /// Register deterministic fixed-tick movement and frame-driven debug drawing.
 /// Simulation plugins order their work after `move_velocity_system`.
 fn register_movement_systems(app: &mut App) {
-    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::CombatIdentityPlugin);
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(app);
     app.init_resource::<DefenderEngagements>();
-    app.add_observer(initialize_nanobot_type_components);
     app.configure_sets(
         FixedUpdate,
         (
@@ -109,7 +108,6 @@ fn register_movement_systems(app: &mut App) {
             defender_retreat_system,
             move_velocity_system,
             separation_system,
-            idle_spread_system,
             velocity_system,
             work_standing_system,
         )
@@ -121,7 +119,7 @@ fn register_movement_systems(app: &mut App) {
 
 /// Build the smallest Bevy `App` that can host the simulation
 /// plugins: a time resource, the shipped `Tuning`, an
-/// `IntentGrid`, and the two swarm-wide resources the autonomy
+/// `ClaimGrid`, and the two swarm-wide resources the autonomy
 /// scoring and resource economy code read. No movement systems,
 /// no plugins -- use this for tests that drive the pure scoring
 /// helpers directly.
@@ -132,9 +130,8 @@ pub fn minimal_app() -> App {
         bevy::time::TimePlugin,
         top_down_2d_rts_prototype_nano_swarm::navigation_runtime::NavigationPlugin,
     ));
-    app.insert_resource(IntentGrid::new(DEFAULT_GRID_WIDTH, DEFAULT_GRID_HEIGHT));
+    app.insert_resource(ClaimGrid::new(DEFAULT_GRID_WIDTH, DEFAULT_GRID_HEIGHT));
     app.init_resource::<Tuning>();
-    app.init_resource::<SoftWorkSlots>();
     app.init_resource::<ResourceLedger>();
     app.insert_resource(StructureSprites::from_single_handle(Handle::default()));
     app.insert_resource(top_down_2d_rts_prototype_nano_swarm::fixed_simulation_time());
@@ -154,7 +151,7 @@ pub fn minimal_app() -> App {
 /// regional allocator changing the authored ECS state.
 pub fn minimal_app_with_actionable_projection() -> App {
     let mut app = minimal_app();
-    app.insert_resource(IntentGrid::new(32, 32))
+    app.insert_resource(ClaimGrid::new(32, 32))
         .init_resource::<ActionableProjection>()
         .add_systems(Update, project_actionable_opportunities_system);
     app
@@ -165,6 +162,16 @@ pub fn minimal_app_with_actionable_projection() -> App {
 /// [`minimal_app`] sets up plus the four shared movement systems.
 /// No simulation plugin is registered; tests opt in via the
 /// `sim_app_with_*` builders below.
+/// Ask for no Defenders unless a test sets a target: the shipped starting
+/// target adds Defender demand to a test whose subject is another economy
+/// (call it before the swarm appears).
+pub fn without_defender_demand(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 0;
+}
+
 pub fn sim_app_with_movement() -> App {
     let mut app = minimal_app();
     register_movement_systems(&mut app);
@@ -193,9 +200,9 @@ pub fn sim_app_with_combat() -> App {
 }
 
 /// `sim_app` + the gather systems. The gather plugin is the
-/// foundation for the Build, Haul, and Charge plugins because they
-/// all chain after `move_velocity_system` and consume deposits and
-/// stockpiles the gather plugin can populate.
+/// foundation for the Haul plugin because they both chain after
+/// `move_velocity_system` and consume deposits and stockpiles the
+/// gather plugin can populate.
 pub fn sim_app_with_gather() -> App {
     let mut app = sim_app();
     app.add_plugins(GatherPlugin);
@@ -203,30 +210,22 @@ pub fn sim_app_with_gather() -> App {
 }
 
 /// `sim_app` + gather + haul. Use for any test that needs a hauler
-/// to move resources between a deposit and a stockpile (or
-/// charger).
+/// to move resources between a deposit and a stockpile.
 pub fn sim_app_with_gather_haul() -> App {
     let mut app = sim_app_with_gather();
     app.add_plugins(HaulPlugin);
     app
 }
 
-/// `sim_app` + gather. After issue #29 the legacy `BuildPlugin`
-/// is no longer registered, so this helper is just an alias for
-/// [`sim_app_with_gather`]. It stays as a named entry point so
-/// the maintenance test fixtures keep a stable "this app includes
-/// the gather chain" seam as the test list evolves.
+/// `sim_app` + gather: the game registers no `BuildPlugin`, so this is
+/// [`sim_app_with_gather`] under the name the maintenance test fixtures use
+/// for "this app includes the gather chain".
 pub fn sim_app_with_build() -> App {
     sim_app_with_gather()
 }
 
-/// `sim_app` + gather + planned structure. The issue #29
-/// regression tests use this builder to verify that Build paint
-/// routes through `PlannedStructurePlugin` without any legacy
-/// `BuildSite` auto-spawn path running. The helper intentionally
-/// does NOT include the legacy `BuildPlugin`; the regression
-/// suite asserts the planned-structure path is the only one
-/// that produces a structure.
+/// `sim_app` + gather + planned structure. Used to verify that structures
+/// come from `PlannedStructurePlugin` alone.
 pub fn sim_app_with_build_planned() -> App {
     let mut app = sim_app_with_gather();
     app.add_plugins(PlannedStructurePlugin);
@@ -269,12 +268,9 @@ pub fn sim_app_with_maintenance() -> App {
     app
 }
 
-/// `sim_app` + gather + haul + charge: Defenders drain, operational Chargers
-/// charge them within their radius, and Haulers stock Chargers.
-pub fn sim_app_with_charge() -> App {
-    let mut app = sim_app_with_gather_haul();
-    app.add_plugins(ChargePlugin);
-    app
+/// `sim_app` + gather + haul.
+pub fn sim_app_with_logistics() -> App {
+    sim_app_with_gather_haul()
 }
 
 /// `sim_app` + production. The production plugin is independent of
@@ -301,14 +297,11 @@ pub fn sim_app_with_production_planned() -> App {
     app
 }
 
-/// `sim_app` + charge + planned structure: uncovered Defenders plan a Charger,
-/// a Worker builds it, and the completed Charger charges Defenders within its
-/// radius.
-pub fn sim_app_with_charge_planned() -> App {
+/// `sim_app` + gather + haul + planned structure.
+pub fn sim_app_with_logistics_planned() -> App {
     let mut app = sim_app();
     app.add_plugins(GatherPlugin);
     app.add_plugins(HaulPlugin);
-    app.add_plugins(ChargePlugin);
     app.add_plugins(PlannedStructurePlugin);
     app
 }
@@ -316,7 +309,11 @@ pub fn sim_app_with_charge_planned() -> App {
 /// Minimal simulation with real Nanobot cleanup and end-of-tick match outcomes.
 pub fn sim_app_with_elimination() -> App {
     let mut app = minimal_app();
-    app.add_plugins(SwarmEliminationPlugin).add_systems(
+    app.add_plugins((
+        SwarmEliminationPlugin,
+        top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin,
+    ))
+    .add_systems(
         FixedLast,
         top_down_2d_rts_prototype_nano_swarm::nanobot::nanobot_death_cleanup_system,
     );
@@ -347,9 +344,8 @@ pub fn sim_app_with_tactical() -> App {
 /// World position of the centre of `cell` in the project's
 /// coordinate system. Thin wrapper around the canonical
 /// `ai::get_world_from_zone` so tests share the same formula
-/// as the auto-creation systems; pinning "the BuildSite lives
-/// at the cell's world center" stays in lock-step with
-/// gameplay code.
+/// as the gameplay systems, so what tests place at a cell's centre
+/// stays in lock-step with gameplay code.
 pub fn cell_world_center(cell: IVec2) -> Vec2 {
     top_down_2d_rts_prototype_nano_swarm::ai::get_world_from_zone(cell)
 }
@@ -470,7 +466,6 @@ pub fn spawn_swarm_with_nanobots(
                         nanobot: Nanobot {},
                         nanobot_type: *kind,
                         velocity: VelocityComponent::default(),
-                        ai_state: Default::default(),
                         health: Health::default(),
                         swarm_member: SwarmMember::new(SwarmId::PLAYER),
                     },
@@ -484,10 +479,9 @@ pub fn spawn_swarm_with_nanobots(
 }
 
 /// Spawn a Worker nanobot at `world_pos` with an idle commitment,
-/// zero velocity, and a fresh `Health` component. Matches the
-/// gather and build worker fixtures in the existing tests;
-/// future tests that need additional components (Charge, etc.)
-/// should call this helper and then `entity_mut(...).insert(...)`.
+/// zero velocity, and a fresh `Health` component. A test that needs
+/// additional components calls this helper and then
+/// `entity_mut(...).insert(...)`.
 ///
 /// The worker is tagged as a member of the player swarm so the
 /// per-swarm intent filter passes for any player-painted cell.
@@ -525,10 +519,7 @@ pub fn prepare_mineral_dropoff(
     ));
 }
 
-/// Spawn a Defender nanobot at `world_pos` with full [`Health`]
-/// and full [`Charge`]. The charge test fixtures start the
-/// defender at full charge; tests that need a partially drained
-/// defender mutate the component after the spawn.
+/// Spawn a Defender nanobot at `world_pos` with full [`Health`].
 pub fn spawn_defender_at(app: &mut App, world_pos: Vec2) -> Entity {
     app.world_mut()
         .spawn((
@@ -537,7 +528,6 @@ pub fn spawn_defender_at(app: &mut App, world_pos: Vec2) -> Entity {
             Commitment::Idle,
             VelocityComponent::default(),
             Health::default(),
-            Charge::default(),
             SwarmMember::new(SwarmId::PLAYER),
             Transform::from_translation(world_pos.extend(0.0)),
         ))
@@ -553,13 +543,12 @@ pub fn spawn_stationary_defender_at(app: &mut App, position: Vec2, swarm: SwarmI
     defender
 }
 
-/// Spawn a full-Charge player Defender physically inside `cell`.
+/// Spawn a player Defender physically inside `cell`.
 pub fn spawn_defender_in_cell(app: &mut App, cell: IVec2) -> Entity {
     spawn_defender_at(app, cell_world_center(cell))
 }
 
-/// Spawn `count` Defenders of `swarm` around `center`, within a Charger radius
-/// of each other.
+/// Spawn `count` Defenders of `swarm` around `center`.
 pub fn spawn_defender_group(
     app: &mut App,
     swarm: SwarmId,
@@ -576,17 +565,6 @@ pub fn spawn_defender_group(
             defender
         })
         .collect()
-}
-
-/// Spawn enough player Defenders around `center` to justify a Charger plan
-/// when no Charger radius covers them.
-pub fn spawn_uncovered_defenders(app: &mut App, center: Vec2) -> Vec<Entity> {
-    let count = app
-        .world()
-        .resource::<Tuning>()
-        .charge
-        .charger_min_uncovered_defenders as usize;
-    spawn_defender_group(app, SwarmId::PLAYER, center, count)
 }
 
 /// Spawn a Hauler nanobot at `world_pos` with an idle commitment,
@@ -663,15 +641,6 @@ pub fn spawn_owned_source(
     source
 }
 
-pub fn spawn_charger_supply(app: &mut App, owner: Entity, position: Vec2) {
-    let swarm = *app.world().get::<SwarmId>(owner).unwrap();
-    spawn_owned_source(app, owner, position, 8, 8);
-    let hauler = spawn_hauler_at(app, position + 100.0 * Vec2::Y);
-    app.world_mut()
-        .entity_mut(hauler)
-        .insert(SwarmMember(swarm));
-}
-
 /// Spawn a [`Stockpile`] stamped [`StockpileRole::Sink`] at
 /// `world_pos` -- the build-zone buffer a hauler fills in leg 2 and
 /// drains in leg 3. Mirrors [`spawn_stockpile`] for the data shape;
@@ -689,86 +658,6 @@ pub fn spawn_sink_stockpile(app: &mut App, world_pos: Vec2, amount: u32, capacit
             Transform::from_translation(world_pos.extend(0.0)),
         ))
         .id()
-}
-
-/// Scenario-relevant state for a completed [`Charger`]. Supply and stale
-/// condition have no defaults so tests that rely on either keep them visible.
-pub struct ChargerFixture {
-    pub cell: IVec2,
-    pub ticks_since_maintained: u32,
-}
-
-/// Spawn a completed Charger from explicit condition state.
-/// Ownership and Build paint remain separate because both are scenario
-/// decisions rather than intrinsic Charger construction.
-pub fn spawn_charger(app: &mut App, fixture: ChargerFixture) -> Entity {
-    let charger = Charger::new(fixture.cell);
-    let mut condition = Structure::new(StructureKind::Basic);
-    condition.ticks_since_maintained = fixture.ticks_since_maintained;
-    app.world_mut()
-        .spawn((
-            charger,
-            condition,
-            Transform::from_translation(cell_world_center(fixture.cell).extend(0.0)),
-        ))
-        .id()
-}
-
-/// Scenario-relevant ownership and paint around a completed Charger projected
-/// as Maintenance work. Every validity input remains visible at the call site.
-pub struct ProjectedChargerFixture {
-    pub cell: IVec2,
-    pub ticks_since_maintained: u32,
-    pub owner: SwarmId,
-    pub build_paint_owner: SwarmId,
-}
-
-/// Spawn the owning Swarm, authored Build paint, and completed Charger needed
-/// for an actionable-projection scenario.
-pub fn spawn_projected_charger(app: &mut App, fixture: ProjectedChargerFixture) -> Entity {
-    let owner = app.world_mut().spawn((Swarm {}, fixture.owner)).id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        fixture.cell,
-        IntentKind::Build,
-        fixture.build_paint_owner,
-    );
-    let charger = spawn_charger(
-        app,
-        ChargerFixture {
-            cell: fixture.cell,
-            ticks_since_maintained: fixture.ticks_since_maintained,
-        },
-    );
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(owner));
-    charger
-}
-
-/// Spawn a completed, operational [`Charger`] in `cell`. Without
-/// [`PowerPlugin`] it is powered. The charger lives at the cell's world centre, so
-/// tests that assert "the charger is in the cell" can compare the
-/// transform without doing the cell-to-world math themselves.
-pub fn spawn_operational_charger_at(app: &mut App, cell: IVec2) -> Entity {
-    spawn_charger(
-        app,
-        ChargerFixture {
-            cell,
-            ticks_since_maintained: 0,
-        },
-    )
-}
-
-/// Spawn a Charger owned by `swarm` on its owner's Build paint.
-pub fn spawn_supplied_charger(app: &mut App, swarm: Entity, owner: SwarmId, cell: IVec2) -> Entity {
-    let charger = spawn_operational_charger_at(app, cell);
-    app.world_mut()
-        .entity_mut(charger)
-        .insert(OwnerSwarm(swarm));
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, owner);
-    charger
 }
 
 /// Spawn an idle player-owned [`ProductionFacility`] at `world_pos`.
@@ -861,7 +750,7 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         structure_sprites::{StructureVisual, StructureVisualState},
     };
     let center = cell_world_center(cell);
-    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::PowerLine {
+    if kind == top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Filament {
         return app
             .world_mut()
             .spawn((
@@ -879,7 +768,7 @@ pub fn spawn_planned_structure_of_kind_at_cell(
         .spawn((
             PlannedStructure::new(kind, cell),
             sprite,
-            Transform::from_translation(center.extend(0.0)),
+            kind.footprint_transform(center.extend(0.0)),
             StructureVisual::planned(kind),
         ))
         .id()
@@ -916,22 +805,6 @@ pub fn spawn_planned_production_facility_at_cell(app: &mut App, cell: IVec2) -> 
             StructureVisual::planned(PlannedKind::ProductionFacility),
         ))
         .id()
-}
-
-/// Spawn a fresh [`PlannedStructure`] of
-/// [`top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Charger`]
-/// in `cell`. Use this when a test needs to drive the
-/// build/claim flow for a planned Charger without the
-/// auto-creation system (issue #28). The planned visual is
-/// included so tests that pin the visual flip can compare
-/// colors against the same starting state the
-/// charger-auto-creation system produces.
-pub fn spawn_planned_charger_at_cell(app: &mut App, cell: IVec2) -> Entity {
-    spawn_planned_structure_of_kind_at_cell(
-        app,
-        cell,
-        top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind::Charger,
-    )
 }
 
 /// Spawn an [`OpponentSwarm`] at `world_pos` with `counts` of each nanobot type.
@@ -1043,8 +916,11 @@ pub fn press_button(app: &mut App, button: Entity) {
     app.update();
 }
 
-/// Spawn an empty completed Production Facility, the structure that keeps `owner` in the match.
-pub fn spawn_home_facility(app: &mut App, owner: Entity) -> Entity {
+/// Give `owner` a home: an empty completed Production Facility and a cell held
+/// by a Filament, which keeps it in the match. Each swarm's cell is its own.
+pub fn spawn_home(app: &mut App, owner: Entity) -> Entity {
+    let id = *app.world().get::<SwarmId>(owner).expect("a swarm id");
+    hold_cell(app, owner, IVec2::new(id.0 as i32 * 4, 0));
     spawn_empty_completed_structure(
         app,
         owner,
@@ -1052,14 +928,15 @@ pub fn spawn_home_facility(app: &mut App, owner: Entity) -> Entity {
     )
 }
 
-/// Despawn the completed structures of the swarms that `doomed` selects, eliminating them.
-pub fn destroy_structures(app: &mut App, doomed: impl Fn(SwarmId) -> bool) {
+/// Despawn the Filaments and completed structures of the swarms that `doomed`
+/// selects, eliminating them.
+pub fn destroy_homes(app: &mut App, doomed: impl Fn(SwarmId) -> bool) {
     let world = app.world_mut();
     let owned: Vec<(Entity, Entity)> = world
         .query_filtered::<(Entity, &OwnerSwarm), Or<(
             With<ProductionFacility>,
             With<Stockpile>,
-            With<Charger>,
+            With<Filament>,
         )>>()
         .iter(world)
         .map(|(entity, owner)| (entity, owner.0))
@@ -1085,14 +962,8 @@ pub fn spawn_empty_completed_structure(
         PlannedKind::ProductionFacility => {
             entity.insert(ProductionFacility::new());
         }
-        PlannedKind::Charger => {
-            entity.insert(Charger::new(IVec2::ZERO));
-        }
-        PlannedKind::PowerStation => {
-            entity.insert(PowerStation::with_tuning(&Tuning::default()));
-        }
-        PlannedKind::PowerLine => {
-            entity.insert(PowerLine);
+        PlannedKind::Filament => {
+            entity.insert(Filament);
         }
         PlannedKind::SourceStockpile | PlannedKind::SinkStockpile => {
             entity.insert((
@@ -1113,34 +984,159 @@ pub fn spawn_empty_completed_structure(
     entity.id()
 }
 
-/// Spawn a completed, standing Power Station owned by `owner` on the
-/// navigation cell holding `position`, with `amount` minerals.
-pub fn spawn_power_station(app: &mut App, owner: Entity, position: Vec2, amount: u32) -> Entity {
+/// Spawn a completed, standing Filament owned by `owner` on the navigation
+/// cell holding `position`.
+pub fn spawn_filament(app: &mut App, owner: Entity, position: Vec2) -> Entity {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
-    let station = PowerStation {
-        amount,
-        ..PowerStation::with_tuning(app.world().resource::<Tuning>())
-    };
     app.world_mut()
         .spawn((
-            station,
+            Filament,
             OwnerSwarm(owner),
-            Structure::new(StructureKind::Basic),
-            PlannedKind::PowerStation.footprint_transform(position.extend(0.0)),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(position.extend(0.0)),
         ))
         .id()
 }
 
-/// Spawn a completed, standing Power Line owned by `owner` on the navigation
-/// cell holding `position`.
-pub fn spawn_power_line(app: &mut App, owner: Entity, position: Vec2) -> Entity {
+/// `sim_app` + held ground and Filament planning.
+pub fn sim_app_with_held_ground() -> App {
+    let mut app = sim_app();
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin);
+    app
+}
+
+/// The Filaments that [`hold_cells`] spawned, by the Claim Grid cell each
+/// stands in.
+pub struct HeldCellsFixture {
+    pub owner: Entity,
+    pub filaments: std::collections::HashMap<IVec2, Vec<Entity>>,
+}
+
+impl HeldCellsFixture {
+    /// Remove the Filaments standing in `cell`, so it is no longer held and
+    /// the cells beyond it are cut off.
+    pub fn release(&mut self, app: &mut App, cell: IVec2) {
+        for filament in self.filaments.remove(&cell).unwrap_or_default() {
+            app.world_mut().despawn(filament);
+        }
+    }
+
+    /// Lay Filaments from the centre of held `from` to the centre of `to`,
+    /// which shares an edge with it, so the owner holds `to` as well.
+    pub fn extend(&mut self, app: &mut App, from: IVec2, to: IVec2) {
+        assert_eq!((to - from).abs().element_sum(), 1, "cells share an edge");
+        self.lay(app, nav_centre(from), nav_centre(to));
+    }
+
+    fn lay(&mut self, app: &mut App, from: IVec2, to: IVec2) {
+        use top_down_2d_rts_prototype_nano_swarm::nanobot::{nav_cell_center, world_to_cell};
+        let step = (to - from).signum();
+        let mut nav = from;
+        while nav != to {
+            nav += step;
+            let position = nav_cell_center(nav);
+            let filament = spawn_filament(app, self.owner, position);
+            self.filaments
+                .entry(world_to_cell(position))
+                .or_default()
+                .push(filament);
+        }
+    }
+}
+
+/// The navigation cell at the centre of Claim Grid `cell`.
+fn nav_centre(cell: IVec2) -> IVec2 {
+    use top_down_2d_rts_prototype_nano_swarm::navigation::CELL_WIDTH;
+    (cell_world_center(cell) / CELL_WIDTH).floor().as_ivec2()
+}
+
+/// Lay Filaments along straight lines between the centres of edge-sharing
+/// cells. Does not paint claims. Each cell must share an edge with an earlier
+/// one.
+pub fn hold_cells(app: &mut App, owner: Entity, cells: &[IVec2]) -> HeldCellsFixture {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::nav_cell_center;
+    let first_nav = nav_centre(cells[0]) - IVec2::new(0, 3);
+    let first = spawn_filament(app, owner, nav_cell_center(first_nav));
+    let mut fixture = HeldCellsFixture {
+        owner,
+        filaments: std::collections::HashMap::from([(cells[0], vec![first])]),
+    };
+    fixture.lay(app, first_nav, nav_centre(cells[0]));
+    for (index, &cell) in cells.iter().enumerate().skip(1) {
+        let parent = cells[..index]
+            .iter()
+            .copied()
+            .find(|parent| (cell - *parent).abs().element_sum() == 1)
+            .expect("each held cell shares an edge with an earlier one");
+        fixture.extend(app, parent, cell);
+    }
+    fixture
+}
+
+/// Replace every planned Filament with a completed one of `owner`'s.
+pub fn build_planned_filaments(app: &mut App, owner: Entity) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedKind;
-    app.world_mut()
-        .spawn((
-            PowerLine,
-            OwnerSwarm(owner),
-            Structure::new(StructureKind::PowerLine),
-            PlannedKind::PowerLine.footprint_transform(position.extend(0.0)),
-        ))
-        .id()
+    let world = app.world_mut();
+    let plans = world
+        .query::<(Entity, &PlannedStructure, &Transform)>()
+        .iter(world)
+        .filter(|(_, plan, _)| plan.kind == PlannedKind::Filament)
+        .map(|(entity, _, transform)| (entity, transform.translation.truncate()))
+        .collect::<Vec<_>>();
+    for (plan, position) in plans {
+        app.world_mut().despawn(plan);
+        spawn_filament(app, owner, position);
+    }
+}
+
+/// Make every cell `swarm` does not claim refused to its Automatic Claims, as
+/// if its controller had released it, so that the swarm claims nothing by
+/// itself. A test that needs a still swarm for another reason sets this up
+/// itself: the game has no switch. Claiming a refused cell again lifts it.
+pub fn refuse_automatic_claims(app: &mut App, swarm: SwarmId) {
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    let unclaimed = grid
+        .iter_cells()
+        .filter(|(_, cell)| !cell.is_claimed_by(swarm))
+        .map(|(point, _)| point)
+        .collect::<Vec<_>>();
+    for point in unclaimed {
+        grid.claim(point, swarm);
+        grid.release(point, swarm);
+    }
+}
+
+/// Paint `swarm`'s Defend claim on each of `cells`.
+pub fn claim_cells(app: &mut App, swarm: SwarmId, cells: impl IntoIterator<Item = IVec2>) {
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    for cell in cells {
+        grid.claim(cell, swarm);
+    }
+}
+
+/// Hold `cell` with one Filament near its south-west corner.
+pub fn hold_cell(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        ZONE_BLOCK_SIZE, nanobot::nav_cell_center, navigation::CELL_WIDTH,
+    };
+    let corner = (cell.as_vec2() * ZONE_BLOCK_SIZE / CELL_WIDTH)
+        .ceil()
+        .as_ivec2();
+    spawn_filament(app, owner, nav_cell_center(corner + IVec2::ONE))
+}
+
+/// Record the orders given to `app` from now on.
+pub fn record_orders(app: &mut App) {
+    top_down_2d_rts_prototype_nano_swarm::replay::start_recording(app.world_mut());
+}
+
+/// The orders logged since [`record_orders`].
+pub fn logged_orders(app: &App) -> Vec<top_down_2d_rts_prototype_nano_swarm::replay::MatchOrder> {
+    app.world()
+        .resource::<top_down_2d_rts_prototype_nano_swarm::replay::MatchRecorder>()
+        .replay()
+        .orders
+        .iter()
+        .map(|order| order.order.clone())
+        .collect()
 }

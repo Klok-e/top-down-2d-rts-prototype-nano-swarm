@@ -1,7 +1,7 @@
 //! Unsafe completion releases capacity before demand chooses a replacement site.
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility, ProductionPressure,
         StructureClearing, SwarmId,
@@ -20,12 +20,14 @@ fn cancelled_facility_restarts_pressure_then_plans_one_alternative() {
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(-1024., -1024.));
     for cell in [IVec2::ZERO, IVec2::X] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
     }
+    // The claim asks for Defenders.
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::Y, SwarmId::PLAYER);
     let site = Transform::from_xyz(252., 252., 0.).with_scale(Vec3::new(1.125, 1.125, 1.));
     let plan = app
         .world_mut()

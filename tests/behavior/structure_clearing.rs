@@ -145,7 +145,7 @@ fn changed_access_cancels_clearing_and_releases_footprint_during_visual_fade() {
             .is_none()
     );
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid,
+        claim::ClaimGrid,
         navigation::{Navigation, RouteGoal, RoutePriority, RouteStatus},
         physical_world::PhysicalWorld,
     };
@@ -167,7 +167,7 @@ fn changed_access_cancels_clearing_and_releases_footprint_during_visual_fade() {
         RoutePriority::Routine,
     );
     for _ in 0..100 {
-        navigation.advance(app.world().resource::<IntentGrid>(), 32_768);
+        navigation.advance(app.world().resource::<ClaimGrid>(), 32_768);
         if !matches!(navigation.poll(request), RouteStatus::Pending) {
             break;
         }
@@ -324,7 +324,7 @@ fn routes_detour_around_a_validated_clearing_footprint() {
     let mut app = common::sim_app_with_movement();
     let transform = Transform::from_xyz(360., 324., 0.).with_scale(Vec3::new(1.125, 2.25, 1.));
     app.world_mut().spawn((
-        PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO),
+        PlannedStructure::new(PlannedKind::SinkStockpile, IVec2::ZERO),
         StructureClearing::validated(Vec2::new(200., 324.), 0),
         transform,
     ));

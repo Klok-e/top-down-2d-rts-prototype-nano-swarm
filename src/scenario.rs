@@ -3,40 +3,40 @@
 //! Rotationally symmetric rock terrain shelters two economies and separates
 //! a direct central approach from longer mineral-bearing flanks.
 
+use std::collections::HashSet;
+
 use bevy::{math::vec3, prelude::*};
 
 use crate::{
     GAMEPLAY_SPRITE_Z,
-    ai::{AiStateComponent, get_world_from_zone},
+    ai::get_world_from_zone,
     ai_battle::{AiBattleConfig, AiBattleLayout},
     building::{Minerals, ProcessingFacility},
-    intent::{IntentGrid, IntentKind},
+    claim::{ClaimAction, ClaimGrid},
     nanobot::{
-        Commitment, Health, Nanobot, NanobotBundle, NanobotType, OpponentSwarm, OwnerSwarm,
-        PlannedKind, ProductionFacility, StrategicController, Swarm, SwarmBundle, SwarmId,
-        SwarmMember, VelocityComponent,
+        Commitment, Filament, Health, Nanobot, NanobotBundle, NanobotType, OpponentSwarm,
+        OwnerSwarm, PlannedKind, ProductionFacility, StrategicController, Structure, StructureKind,
+        Swarm, SwarmBundle, SwarmId, SwarmMember, VelocityComponent, footprint_cells,
+        nav_cell_center, starting_filaments,
     },
-    reachability::{
-        IntentWriteAction, ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_intent,
-    },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger},
-    strategic_runtime::{ControllerTelemetry, DefaultController},
-    structure_sprites::{POWER_STATION_TEXTURE, PRODUCTION_FACILITY_TEXTURE, StructureVisual},
+    navigation::Obstacle,
+    reachability::{ReachabilitySetupError, SwarmReachabilityMap, apply_reachable_claim},
+    resources::{ResourceDeposit, ResourceKind},
+    strategic_runtime::{ControllerKind, ControllerTelemetry, DefaultController, OutsideOpponent},
+    structure_sprites::{PRODUCTION_FACILITY_TEXTURE, StructureVisual},
 };
 
 mod layout;
 mod map;
 pub use layout::LayoutSetup;
-pub use map::default_rock_geometry;
 pub(crate) use map::{clamp_to_map, map_bounds, map_floor_mesh, rock_surface_mesh};
+pub use map::{default_rock_geometry, playable_area};
 
 pub const PLAYER_CELL: IVec2 = IVec2::new(0, 0);
-pub const PLAYER_BUILD_FLANK_CELL: IVec2 = IVec2::new(0, 1);
-pub const PLAYER_DEFEND_CELL: IVec2 = IVec2::new(1, 1);
+pub const PLAYER_FLANK_CELL: IVec2 = IVec2::new(0, 1);
 pub const PLAYER_DEPOSIT_CELL: IVec2 = IVec2::new(-1, -1);
 pub const OPPONENT_CELL: IVec2 = IVec2::new(24, 24);
-pub const OPPONENT_BUILD_FLANK_CELL: IVec2 = IVec2::new(24, 23);
-pub const OPPONENT_DEFEND_CELL: IVec2 = IVec2::new(23, 23);
+pub const OPPONENT_FLANK_CELL: IVec2 = IVec2::new(24, 23);
 pub const OPPONENT_DEPOSIT_CELL: IVec2 = IVec2::new(25, 25);
 pub const NEUTRAL_DEPOSIT_CELLS: [IVec2; 4] = [
     IVec2::new(0, 7),
@@ -64,132 +64,122 @@ pub fn cell_origin(cell: IVec2) -> Vec2 {
     get_world_from_zone(cell)
 }
 
-pub fn paint_default_player_intent(
-    grid: &mut IntentGrid,
-    reachability: &SwarmReachabilityMap,
-) -> Result<(), ReachabilitySetupError> {
-    paint_initial_intents(
-        grid,
-        reachability,
-        SwarmId::PLAYER,
-        &[
-            (PLAYER_DEPOSIT_CELL, IntentKind::Gather),
-            (PLAYER_CELL, IntentKind::Build),
-            (PLAYER_BUILD_FLANK_CELL, IntentKind::Build),
-            (PLAYER_DEFEND_CELL, IntentKind::Defend),
-        ],
-    )
-}
-
-/// Paint the default opponent's independent Gather, Build, and Defend orders.
-pub fn paint_default_opponent_intent(
-    grid: &mut IntentGrid,
+fn claim_starting_cells(
+    grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
     owner: SwarmId,
+    cells: &[IVec2],
 ) -> Result<(), ReachabilitySetupError> {
-    paint_initial_intents(
-        grid,
-        reachability,
-        owner,
-        &[
-            (OPPONENT_DEPOSIT_CELL, IntentKind::Gather),
-            (OPPONENT_CELL, IntentKind::Build),
-            (OPPONENT_BUILD_FLANK_CELL, IntentKind::Build),
-            (OPPONENT_DEFEND_CELL, IntentKind::Defend),
-        ],
-    )
-}
-
-fn paint_initial_intents(
-    grid: &mut IntentGrid,
-    reachability: &SwarmReachabilityMap,
-    owner: SwarmId,
-    intents: &[(IVec2, IntentKind)],
-) -> Result<(), ReachabilitySetupError> {
-    validate_initial_intents(grid, reachability, owner, intents)?;
-    for &(cell, kind) in intents {
-        paint_initial_intent(grid, reachability, owner, cell, kind)?;
+    validate_starting_claims(grid, reachability, owner, cells)?;
+    for &cell in cells {
+        claim_starting_cell(grid, reachability, owner, cell)?;
     }
     Ok(())
 }
 
-fn validate_initial_intents(
-    grid: &IntentGrid,
+fn validate_starting_claims(
+    grid: &ClaimGrid,
     reachability: &SwarmReachabilityMap,
     owner: SwarmId,
-    intents: &[(IVec2, IntentKind)],
+    cells: &[IVec2],
 ) -> Result<(), ReachabilitySetupError> {
-    for &(cell, _) in intents {
+    for &cell in cells {
         if !reachability.contains(owner, cell, grid) {
-            return Err(ReachabilitySetupError::UnreachableInitialIntent { owner, cell });
+            return Err(ReachabilitySetupError::UnreachableStartingClaim { owner, cell });
         }
     }
     Ok(())
 }
 
-fn paint_initial_intent(
-    grid: &mut IntentGrid,
+fn claim_starting_cell(
+    grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
     owner: SwarmId,
     cell: IVec2,
-    kind: IntentKind,
 ) -> Result<(), ReachabilitySetupError> {
-    apply_reachable_intent(
-        grid,
-        reachability,
-        owner,
-        cell,
-        kind,
-        IntentWriteAction::Paint,
-    )
-    .map(|_| ())
-    .map_err(|_| ReachabilitySetupError::UnreachableInitialIntent { owner, cell })
+    apply_reachable_claim(grid, reachability, owner, cell, ClaimAction::Claim)
+        .map(|_| ())
+        .map_err(|_| ReachabilitySetupError::UnreachableStartingClaim { owner, cell })
 }
 
-fn paint_economy(
-    grid: &mut IntentGrid,
-    reachability: &SwarmReachabilityMap,
-    owner: SwarmId,
+/// A swarm's authored start: its cells, its home structures, and the
+/// Filaments that run from home to its home deposit's cell.
+struct HomeStart {
     home: IVec2,
     deposit: IVec2,
-    direction: i32,
-) -> Result<(), ReachabilitySetupError> {
-    let intents = economy_initial_intents(home, deposit, direction);
-    paint_initial_intents(grid, reachability, owner, &intents)
+    /// The cell beside home on the side away from the enemy.
+    flank: IVec2,
+    /// The cell sharing an edge with both the home cell and the home
+    /// deposit's cell that needs fewer starting Filaments.
+    link: IVec2,
+    facility: Transform,
+    /// Navigation cells of the starting Filaments.
+    filaments: Vec<IVec2>,
 }
 
-fn economy_initial_intents(
-    home: IVec2,
-    deposit: IVec2,
-    direction: i32,
-) -> [(IVec2, IntentKind); 4] {
-    [
-        (deposit, IntentKind::Gather),
-        (home, IntentKind::Build),
-        (home + IVec2::Y * direction, IntentKind::Build),
-        (home + IVec2::ONE * direction, IntentKind::Defend),
-    ]
+impl HomeStart {
+    /// The start of the swarm at `home` whose flank lies `direction` rows
+    /// away, around `rocks`.
+    fn new(home: IVec2, deposit: IVec2, direction: i32, rocks: &[Obstacle]) -> Self {
+        let facility_offset = if direction > 0 {
+            SEED_FACILITY_OFFSET
+        } else {
+            OPPONENT_FACILITY_OFFSET
+        };
+        let facility = PlannedKind::ProductionFacility
+            .footprint_transform((cell_origin(home) + facility_offset).extend(GAMEPLAY_SPRITE_Z));
+        let facility_cells = footprint_cells(&facility).collect::<Vec<_>>();
+        let occupied = facility_cells.iter().copied().collect::<HashSet<_>>();
+        let terrain = rocks
+            .iter()
+            .copied()
+            .chain([Obstacle::deposit(
+                cell_origin(deposit),
+                STARTING_WORK_RADIUS,
+            )])
+            .collect::<Vec<_>>();
+        let (link, filaments) = [IVec2::new(deposit.x, home.y), IVec2::new(home.x, deposit.y)]
+            .into_iter()
+            .filter_map(|link| {
+                let filaments = starting_filaments(
+                    &occupied,
+                    &terrain,
+                    &facility_cells,
+                    [home, link, deposit],
+                )?;
+                Some((link, filaments))
+            })
+            .min_by_key(|(link, filaments)| (filaments.len(), link.y, link.x))
+            .expect("starting Filaments run from home to the home deposit's cell");
+        Self {
+            home,
+            deposit,
+            flank: home + IVec2::Y * direction,
+            link,
+            facility,
+            filaments,
+        }
+    }
+
+    /// The cells the swarm starts with claimed, in claim order.
+    fn claims(&self) -> [IVec2; 4] {
+        let mut cells = [self.home, self.link, self.deposit, self.flank];
+        cells.sort_by_key(|cell| (cell.y, cell.x));
+        cells
+    }
 }
 
 fn spawn_player_scenario(
     commands: &mut Commands<'_, '_>,
     textures: &HomeTextures,
-    grid: &mut IntentGrid,
+    grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
-    setup: LayoutSetup,
+    (setup, start): (LayoutSetup, &HomeStart),
     tuning: &crate::tuning::Tuning,
 ) -> Result<(), ReachabilitySetupError> {
-    paint_economy(
-        grid,
-        reachability,
-        SwarmId::PLAYER,
-        setup.home,
-        setup.home_deposit,
-        1,
-    )?;
+    claim_starting_cells(grid, reachability, SwarmId::PLAYER, &start.claims())?;
 
     let player_pos = cell_origin(setup.home);
-    let facility_pos = player_pos + SEED_FACILITY_OFFSET;
     let deposit_pos = cell_origin(setup.home_deposit);
 
     let swarm = commands
@@ -228,7 +218,7 @@ fn spawn_player_scenario(
     for cell in setup.neutral_deposits {
         spawn_deposit(commands, None, cell_origin(cell));
     }
-    spawn_home_power(commands, swarm, facility_pos, -1.0, textures, tuning);
+    spawn_home_structures(commands, swarm, start, textures, tuning);
     Ok(())
 }
 
@@ -240,19 +230,16 @@ pub fn spawn_sandbox_resources(commands: &mut Commands<'_, '_>) {
 fn spawn_opponent_scenario(
     commands: &mut Commands<'_, '_>,
     textures: &HomeTextures,
-    grid: &mut IntentGrid,
+    grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
     opponent_swarm_id: SwarmId,
-    setup: LayoutSetup,
+    start: &HomeStart,
     tuning: &crate::tuning::Tuning,
 ) -> Result<(), ReachabilitySetupError> {
-    let home = LayoutSetup::opposite(setup.home);
-    let deposit = LayoutSetup::opposite(setup.home_deposit);
-    paint_economy(grid, reachability, opponent_swarm_id, home, deposit, -1)?;
+    claim_starting_cells(grid, reachability, opponent_swarm_id, &start.claims())?;
 
-    let opponent_pos = cell_origin(home);
-    let facility_pos = opponent_pos + OPPONENT_FACILITY_OFFSET;
-    let deposit_pos = cell_origin(deposit);
+    let opponent_pos = cell_origin(start.home);
+    let deposit_pos = cell_origin(start.deposit);
 
     let opponent = commands
         .spawn((
@@ -284,7 +271,7 @@ fn spawn_opponent_scenario(
     );
 
     spawn_deposit(commands, Some(opponent), deposit_pos);
-    spawn_home_power(commands, opponent, facility_pos, 1.0, textures, tuning);
+    spawn_home_structures(commands, opponent, start, textures, tuning);
     Ok(())
 }
 
@@ -317,7 +304,6 @@ fn spawn_seed_nanobots(
                     nanobot: Nanobot {},
                     nanobot_type: *kind,
                     velocity: VelocityComponent::default(),
-                    ai_state: AiStateComponent::new(),
                     health: Health::with_tuning(tuning),
                     swarm_member: SwarmMember::new(swarm_id),
                 },
@@ -349,59 +335,34 @@ fn spawn_deposit(commands: &mut Commands<'_, '_>, owner: Option<Entity>, world_p
 
 struct HomeTextures {
     facility: Handle<Image>,
-    power_station: Handle<Image>,
 }
 
-/// Spawn the home Production Facility and a full Power Station edge-adjacent
-/// to its footprint on the side `vertical` points to.
-fn spawn_home_power(
+/// Spawn the home Production Facility and the starting Filaments. Starting
+/// structures are free.
+fn spawn_home_structures(
     commands: &mut Commands<'_, '_>,
     owner: Entity,
-    facility_pos: Vec2,
-    vertical: f32,
+    start: &HomeStart,
     textures: &HomeTextures,
     tuning: &crate::tuning::Tuning,
 ) {
-    let facility =
-        spawn_production_facility(commands, owner, facility_pos, &textures.facility, tuning);
-    let station_offset = PlannedKind::ProductionFacility.footprint_half_extent()
-        + PlannedKind::PowerStation.footprint_half_extent();
-    let station = PlannedKind::PowerStation.footprint_transform(
-        (facility.translation.truncate() + Vec2::Y * vertical * station_offset)
-            .extend(GAMEPLAY_SPRITE_Z),
-    );
-    let buffer = crate::nanobot::PowerStation::full(tuning);
-    commands.spawn((
-        buffer,
-        OwnerSwarm(owner),
-        StructureVisual::completed(PlannedKind::PowerStation)
-            .components(textures.power_station.clone(), station),
-    ));
-    commands.queue(move |world: &mut World| {
-        let swarm = *world.get::<SwarmId>(owner).expect("home station owner");
-        if let Some(mut ledger) = world.get_resource_mut::<ResourceLedger>() {
-            ledger.add_for(swarm, buffer.kind, buffer.amount);
-        }
-    });
-}
-
-fn spawn_production_facility(
-    commands: &mut Commands<'_, '_>,
-    owner: Entity,
-    world_pos: Vec2,
-    texture: &Handle<Image>,
-    tuning: &crate::tuning::Tuning,
-) -> Transform {
-    let transform =
-        PlannedKind::ProductionFacility.footprint_transform(world_pos.extend(GAMEPLAY_SPRITE_Z));
     commands.spawn((
         ProductionFacility::with_tuning(tuning),
         ProcessingFacility {},
         OwnerSwarm(owner),
         StructureVisual::completed(PlannedKind::ProductionFacility)
-            .components(texture.clone(), transform),
+            .components(textures.facility.clone(), start.facility),
     ));
-    transform
+    for &cell in &start.filaments {
+        commands.spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::with_tuning(StructureKind::Filament, tuning),
+            PlannedKind::Filament
+                .footprint_transform(nav_cell_center(cell).extend(GAMEPLAY_SPRITE_Z)),
+            Visibility::default(),
+        ));
+    }
 }
 
 /// Authored setup and session policy stay together in the scenario definition.
@@ -463,15 +424,19 @@ impl Plugin for ScenarioPlugin {
 
 fn configure_session(
     selection: Res<crate::scenario_selection::ScenarioSelection>,
+    playback: Option<Res<crate::replay::ReplayPlayback>>,
     mut rules: ResMut<crate::session::SessionRules>,
 ) {
-    *rules = session_rules(selection.current);
+    *rules = session_rules(selection.current, playback.is_some());
 }
 
+/// The rules of a session of `scenario`. Nobody plays a swarm in a replay.
 pub(crate) fn session_rules(
     scenario: crate::scenario_selection::Scenario,
+    replay: bool,
 ) -> crate::session::SessionRules {
-    scenario.definition().rules
+    let rules = scenario.definition().rules;
+    if replay { rules.watched() } else { rules }
 }
 
 pub(crate) fn scenario_layout(
@@ -491,7 +456,7 @@ pub fn spawn_selected_scenario(
     scenario: crate::scenario_selection::Scenario,
     commands: &mut Commands<'_, '_>,
     assets: Option<&AssetServer>,
-    grid: &mut IntentGrid,
+    grid: &mut ClaimGrid,
     mut ids: ResMut<crate::nanobot::OpponentSwarmIdAlloc>,
     layout: AiBattleLayout,
     tuning: &crate::tuning::Tuning,
@@ -499,6 +464,17 @@ pub fn spawn_selected_scenario(
     let setup = scenario_layout(scenario, layout);
     let opponent = scenario.definition().opponent.then(|| ids.next());
     let terrain = default_rock_geometry();
+    let rocks = terrain
+        .iter()
+        .map(|(rock, transform)| rock.obstacle(transform))
+        .collect::<Vec<_>>();
+    let player_start = HomeStart::new(setup.home, setup.home_deposit, 1, &rocks);
+    let opponent_start = HomeStart::new(
+        LayoutSetup::opposite(setup.home),
+        LayoutSetup::opposite(setup.home_deposit),
+        -1,
+        &rocks,
+    );
     let mut homes = vec![(SwarmId::PLAYER, cell_origin(setup.home))];
     if let Some(opponent) = opponent {
         homes.push((opponent, cell_origin(LayoutSetup::opposite(setup.home))));
@@ -510,15 +486,9 @@ pub fn spawn_selected_scenario(
             .map(|(rock, transform)| rock.obstacle(transform)),
         homes,
     )?;
-    let player_intents = economy_initial_intents(setup.home, setup.home_deposit, 1);
-    validate_initial_intents(grid, &reachability, SwarmId::PLAYER, &player_intents)?;
+    validate_starting_claims(grid, &reachability, SwarmId::PLAYER, &player_start.claims())?;
     if let Some(opponent) = opponent {
-        let opponent_intents = economy_initial_intents(
-            LayoutSetup::opposite(setup.home),
-            LayoutSetup::opposite(setup.home_deposit),
-            -1,
-        );
-        validate_initial_intents(grid, &reachability, opponent, &opponent_intents)?;
+        validate_starting_claims(grid, &reachability, opponent, &opponent_start.claims())?;
     }
     if let Some(opponent) = opponent {
         assert_eq!(
@@ -532,11 +502,15 @@ pub fn spawn_selected_scenario(
         facility: assets
             .map(|assets| assets.load(PRODUCTION_FACILITY_TEXTURE))
             .unwrap_or_default(),
-        power_station: assets
-            .map(|assets| assets.load(POWER_STATION_TEXTURE))
-            .unwrap_or_default(),
     };
-    spawn_player_scenario(commands, &textures, grid, &reachability, setup, tuning)?;
+    spawn_player_scenario(
+        commands,
+        &textures,
+        grid,
+        &reachability,
+        (setup, &player_start),
+        tuning,
+    )?;
     if scenario.definition().opponent {
         spawn_opponent_scenario(
             commands,
@@ -544,7 +518,7 @@ pub fn spawn_selected_scenario(
             grid,
             &reachability,
             opponent.expect("opponent scenario allocated an opponent swarm"),
-            setup,
+            &opponent_start,
             tuning,
         )?;
     } else {
@@ -559,6 +533,7 @@ pub(crate) fn configure_controllers(
     mut commands: Commands,
     selection: Res<crate::scenario_selection::ScenarioSelection>,
     default: Option<Res<DefaultController>>,
+    outside: Option<Res<OutsideOpponent>>,
     seed: Res<crate::session::SimulationSeed>,
     generation: Option<Res<crate::session_lifecycle::SessionGeneration>>,
     tuning: Res<crate::tuning::Tuning>,
@@ -566,9 +541,15 @@ pub(crate) fn configure_controllers(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
 ) {
     let automatic_player = selection.current.definition().automatic_player;
+    let outside_opponent =
+        outside.is_some() && selection.current == crate::scenario_selection::Scenario::Standard;
     for (entity, &id, opponent) in &swarms {
         if opponent || automatic_player {
-            let kind = default.as_ref().map(|default| default.0.clone());
+            let kind = if opponent && outside_opponent {
+                Some(ControllerKind::Outside)
+            } else {
+                default.as_ref().map(|default| default.0.clone())
+            };
             let seed = seed
                 .0
                 .wrapping_add(generation.as_ref().map_or(0, |g| g.0) << 8);
@@ -588,8 +569,14 @@ mod tests {
     use super::*;
     use crate::navigation::Obstacle;
 
+    /// The Standard map's link cells, which its layout chooses: each swarm's
+    /// starting Filaments run through one from the home cell to the home
+    /// deposit's cell.
+    const PLAYER_LINK_CELL: IVec2 = IVec2::new(0, -1);
+    const OPPONENT_LINK_CELL: IVec2 = IVec2::new(24, 25);
+
     fn default_reachability(
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         homes: impl IntoIterator<Item = (SwarmId, IVec2)>,
     ) -> SwarmReachabilityMap {
         SwarmReachabilityMap::new(
@@ -605,8 +592,8 @@ mod tests {
     }
 
     #[test]
-    fn invalid_initial_intent_leaves_the_grid_unchanged() {
-        let mut grid = IntentGrid::new(8, 8);
+    fn an_unreachable_starting_claim_leaves_the_grid_unchanged() {
+        let mut grid = ClaimGrid::new(8, 8);
         let reachability = SwarmReachabilityMap::new(
             &grid,
             [Obstacle::Rectangle {
@@ -617,19 +604,16 @@ mod tests {
         )
         .unwrap();
 
-        let result = paint_initial_intents(
+        let result = claim_starting_cells(
             &mut grid,
             &reachability,
             SwarmId::PLAYER,
-            &[
-                (IVec2::new(-1, 0), IntentKind::Gather),
-                (IVec2::new(1, 0), IntentKind::Build),
-            ],
+            &[IVec2::new(-1, 0), IVec2::new(1, 0)],
         );
 
         assert_eq!(
             result,
-            Err(ReachabilitySetupError::UnreachableInitialIntent {
+            Err(ReachabilitySetupError::UnreachableStartingClaim {
                 owner: SwarmId::PLAYER,
                 cell: IVec2::new(1, 0),
             })
@@ -637,136 +621,154 @@ mod tests {
         assert!(grid.iter_active_cells().next().is_none());
     }
 
-    #[test]
-    fn default_player_intent_prepaints_gather_build_and_defend() {
-        let mut grid = IntentGrid::new(64, 64);
-        let reachability = default_reachability(&grid, [(SwarmId::PLAYER, PLAYER_CELL)]);
-        paint_default_player_intent(&mut grid, &reachability).unwrap();
+    fn rocks() -> Vec<Obstacle> {
+        default_rock_geometry()
+            .iter()
+            .map(|(rock, transform)| rock.obstacle(transform))
+            .collect()
+    }
 
-        let deposit_cell = grid.cell(PLAYER_DEPOSIT_CELL).unwrap();
-        assert!(deposit_cell.has(IntentKind::Gather));
-        assert!(!deposit_cell.has(IntentKind::Corridor));
+    fn player_start() -> HomeStart {
+        HomeStart::new(PLAYER_CELL, PLAYER_DEPOSIT_CELL, 1, &rocks())
+    }
 
-        let facility_cell = grid.cell(PLAYER_CELL).unwrap();
-        assert!(facility_cell.has(IntentKind::Build));
-        assert!(!facility_cell.has(IntentKind::Corridor));
+    fn opponent_start() -> HomeStart {
+        HomeStart::new(OPPONENT_CELL, OPPONENT_DEPOSIT_CELL, -1, &rocks())
+    }
 
-        assert!(
-            grid.cell(PLAYER_BUILD_FLANK_CELL)
-                .unwrap()
-                .has(IntentKind::Build)
-        );
-        assert!(
-            !grid
-                .cell(PLAYER_BUILD_FLANK_CELL)
-                .unwrap()
-                .has(IntentKind::Defend)
-        );
-        assert!(
-            !grid.cell(IVec2::new(1, 0)).unwrap().has(IntentKind::Defend),
-            "removed player Defender flank cell must stay unpainted"
-        );
-
-        // Defend is prepainted on its own cell, distinct from
-        // the facility's Build cell (see PLAYER_DEFEND_CELL).
-        let defend_cell = grid.cell(PLAYER_DEFEND_CELL).unwrap();
-        assert!(defend_cell.has(IntentKind::Defend));
-        assert!(!defend_cell.has(IntentKind::Corridor));
+    fn claimed_start(owner: SwarmId, start: &HomeStart) -> ClaimGrid {
+        let mut grid = ClaimGrid::new(64, 64);
+        let reachability = default_reachability(&grid, [(owner, start.home)]);
+        claim_starting_cells(&mut grid, &reachability, owner, &start.claims()).unwrap();
+        grid
     }
 
     #[test]
-    fn default_player_intent_is_owned_by_player_swarm() {
-        // The default player intent is the visible end of the
-        // per-swarm ownership contract: an opponent worker
-        // wandering into range must not see this cell as a
-        // free gather cell. The owner stamp on the
-        // prepainted cell is what enforces that.
-        let mut grid = IntentGrid::new(64, 64);
-        let reachability = default_reachability(&grid, [(SwarmId::PLAYER, PLAYER_CELL)]);
-        paint_default_player_intent(&mut grid, &reachability).unwrap();
+    fn the_link_cell_is_the_corner_neighbour_that_needs_fewer_starting_filaments() {
+        let player = player_start();
+        assert_eq!(player.link, PLAYER_LINK_CELL);
+        let opponent = opponent_start();
+        assert_eq!(opponent.link, OPPONENT_LINK_CELL);
+        for start in [player, opponent] {
+            let alternative = start.home + start.deposit - start.link;
+            let facility = footprint_cells(&start.facility).collect::<Vec<_>>();
+            let occupied = facility.iter().copied().collect::<HashSet<_>>();
+            let terrain = rocks()
+                .into_iter()
+                .chain([Obstacle::deposit(
+                    cell_origin(start.deposit),
+                    STARTING_WORK_RADIUS,
+                )])
+                .collect::<Vec<_>>();
+            let other = starting_filaments(
+                &occupied,
+                &terrain,
+                &facility,
+                [start.home, alternative, start.deposit],
+            );
+            assert!(other.is_none_or(|other| other.len() > start.filaments.len()));
+        }
+    }
 
-        let cell = grid.cell(PLAYER_DEPOSIT_CELL).unwrap();
-        assert_eq!(
-            cell.owners(IntentKind::Gather).collect::<Vec<_>>(),
-            vec![SwarmId::PLAYER],
-            "default player gather cell must be owned by SwarmId::PLAYER"
-        );
-        assert!(cell.has_owned(IntentKind::Gather, SwarmId::PLAYER));
-        assert!(
-            !cell.has_owned(IntentKind::Gather, SwarmId(1)),
-            "opponent workers must NOT see the default player gather cell"
-        );
+    #[test]
+    fn starting_filaments_run_from_home_through_the_link_into_the_deposit_cell() {
+        for start in [player_start(), opponent_start()] {
+            let cells = start
+                .filaments
+                .iter()
+                .map(|&cell| crate::nanobot::world_to_cell(nav_cell_center(cell)))
+                .collect::<HashSet<_>>();
+            assert_eq!(
+                cells,
+                HashSet::from([start.home, start.link, start.deposit]),
+                "{:?}",
+                start.filaments
+            );
+            let facility = footprint_cells(&start.facility).collect::<Vec<_>>();
+            let first = start.filaments[0];
+            assert!(
+                facility
+                    .iter()
+                    .any(|cell| (*cell - first).abs().element_sum() == 1),
+                "the first Filament shares an edge with the starting facility"
+            );
+            assert!(
+                start
+                    .filaments
+                    .windows(2)
+                    .filter(|pair| (pair[0] - pair[1]).abs().element_sum() != 1)
+                    .count()
+                    <= 1,
+                "two Grow paths, each four-connected"
+            );
+        }
+    }
 
-        let facility_cell = grid.cell(PLAYER_CELL).unwrap();
+    #[test]
+    fn the_player_starts_claiming_home_link_deposit_and_flank() {
+        let start = player_start();
+        let grid = claimed_start(SwarmId::PLAYER, &start);
+        let has = |cell| {
+            grid.cell(cell)
+                .is_some_and(|claim| claim.is_claimed_by(SwarmId::PLAYER))
+        };
+        for cell in [
+            PLAYER_CELL,
+            PLAYER_LINK_CELL,
+            PLAYER_DEPOSIT_CELL,
+            PLAYER_FLANK_CELL,
+        ] {
+            assert!(has(cell), "{cell} is claimed");
+        }
+        assert!(!has(IVec2::ONE), "the cell diagonal to home is not claimed");
         assert_eq!(
-            facility_cell.owners(IntentKind::Build).collect::<Vec<_>>(),
-            vec![SwarmId::PLAYER]
+            grid.iter_active_cells().count(),
+            4,
+            "nothing else is claimed"
         );
-        assert!(facility_cell.has_owned(IntentKind::Build, SwarmId::PLAYER));
         assert!(
-            !facility_cell.has_owned(IntentKind::Build, SwarmId(1)),
-            "opponent workers must NOT see default player Build intent"
-        );
-
-        let defend_cell = grid.cell(PLAYER_DEFEND_CELL).unwrap();
-        assert_eq!(
-            defend_cell.owners(IntentKind::Defend).collect::<Vec<_>>(),
-            vec![SwarmId::PLAYER]
-        );
-        assert!(defend_cell.has_owned(IntentKind::Defend, SwarmId::PLAYER));
-        assert!(
-            !defend_cell.has_owned(IntentKind::Defend, SwarmId(1)),
-            "opponent workers must NOT see default player Defend intent"
+            !grid.cell(PLAYER_CELL).unwrap().is_claimed_by(SwarmId(1)),
+            "a claim belongs to its swarm alone"
         );
     }
 
     #[test]
-    fn default_opponent_intent_prepaints_gather_build_and_defend() {
-        let mut grid = IntentGrid::new(64, 64);
-        let opponent_id = SwarmId(7);
-        let reachability = default_reachability(&grid, [(opponent_id, OPPONENT_CELL)]);
-        paint_default_opponent_intent(&mut grid, &reachability, opponent_id).unwrap();
+    fn the_starting_claims_are_ordered_by_row_then_column() {
+        for (owner, start) in [
+            (SwarmId::PLAYER, player_start()),
+            (SwarmId(7), opponent_start()),
+        ] {
+            let grid = claimed_start(owner, &start);
+            let mut cells = [start.home, start.link, start.deposit, start.flank];
+            cells.sort_by_key(|cell| grid.claim_order(owner, *cell));
+            let by_position = {
+                let mut sorted = cells;
+                sorted.sort_by_key(|cell| (cell.y, cell.x));
+                sorted
+            };
+            assert_eq!(cells, by_position);
+        }
+    }
 
-        let gather_cell = grid.cell(OPPONENT_DEPOSIT_CELL).unwrap();
-        assert!(gather_cell.has(IntentKind::Gather));
-        assert_eq!(
-            gather_cell.owners(IntentKind::Gather).collect::<Vec<_>>(),
-            vec![opponent_id]
-        );
-
-        let facility_cell = grid.cell(OPPONENT_CELL).unwrap();
-        assert!(facility_cell.has(IntentKind::Build));
-        assert_eq!(
-            facility_cell.owners(IntentKind::Build).collect::<Vec<_>>(),
-            vec![opponent_id]
-        );
-
-        let defend_cell = grid.cell(OPPONENT_DEFEND_CELL).unwrap();
-        assert!(defend_cell.has(IntentKind::Defend));
-        assert_eq!(
-            defend_cell.owners(IntentKind::Defend).collect::<Vec<_>>(),
-            vec![opponent_id]
-        );
-        assert_eq!(
-            grid.cell(OPPONENT_BUILD_FLANK_CELL)
-                .unwrap()
-                .owners(IntentKind::Build)
-                .collect::<Vec<_>>(),
-            vec![opponent_id]
-        );
-        assert!(
-            !grid
-                .cell(OPPONENT_BUILD_FLANK_CELL)
-                .unwrap()
-                .has(IntentKind::Defend)
-        );
-        assert!(
-            !grid
-                .cell(IVec2::new(2, -1))
-                .unwrap()
-                .has(IntentKind::Defend),
-            "removed opponent Defender flank cell must stay unpainted"
-        );
+    #[test]
+    fn the_opponent_starts_claiming_its_mirrored_cells() {
+        let opponent = SwarmId(7);
+        let start = opponent_start();
+        let grid = claimed_start(opponent, &start);
+        let owners = |cell| {
+            grid.cell(cell)
+                .map(|claim| claim.owners().collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        for cell in [
+            OPPONENT_CELL,
+            OPPONENT_LINK_CELL,
+            OPPONENT_DEPOSIT_CELL,
+            OPPONENT_FLANK_CELL,
+        ] {
+            assert_eq!(owners(cell), vec![opponent]);
+        }
+        assert!(owners(IVec2::splat(23)).is_empty());
     }
 
     #[test]

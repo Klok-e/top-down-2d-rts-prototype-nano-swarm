@@ -1,14 +1,12 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        ActionableOpportunity, ActionableProjection, AllocationRegion, Health, OpportunityCategory,
+        ActionableOpportunity, ActionableProjection, AllocationRegion, OpportunityCategory,
         OpportunityTarget, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
-        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId, SwarmMember,
-        charger_coverage_system, project_actionable_opportunities_system,
+        SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId,
     },
     resources::{ResourceDeposit, ResourceKind, SinkUpkeep, Stockpile, StockpileRole},
-    tuning::Tuning,
 };
 
 #[path = "../common/mod.rs"]
@@ -17,11 +15,9 @@ mod common;
 #[test]
 fn gather_paint_projects_only_live_overlapping_deposit_work() {
     let mut app = common::minimal_app_with_actionable_projection();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -62,9 +58,9 @@ fn unclaimed_planned_structure_projects_remaining_build_work() {
 fn stale_structure_projects_maintenance_without_defend_work() {
     let mut app = common::minimal_app_with_actionable_projection();
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
-        grid.paint(IVec2::ZERO, IntentKind::Defend, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(IVec2::ZERO, SwarmId::PLAYER);
+        grid.claim(IVec2::ZERO, SwarmId::PLAYER);
     }
     let mut structure = Structure::new(StructureKind::Basic);
     structure.ticks_since_maintained =
@@ -153,156 +149,6 @@ fn sink_that_stops_paying_its_upkeep_loses_maintenance_work() {
     );
 }
 
-/// Projection with Charger coverage, which records the Defenders within each radius.
-fn charger_maintenance_app() -> App {
-    let mut app = common::minimal_app_with_actionable_projection();
-    app.add_systems(
-        Update,
-        charger_coverage_system.before(project_actionable_opportunities_system),
-    );
-    app
-}
-
-fn spawn_stale_projected_charger(app: &mut App) -> Entity {
-    common::spawn_projected_charger(
-        app,
-        common::ProjectedChargerFixture {
-            cell: IVec2::ZERO,
-            ticks_since_maintained: Tuning::default().maintenance.needs_threshold,
-            owner: SwarmId::PLAYER,
-            build_paint_owner: SwarmId::PLAYER,
-        },
-    )
-}
-
-fn spawn_defender_near(app: &mut App, charger: Entity, offset: Vec2, swarm: SwarmId) -> Entity {
-    let center = app
-        .world()
-        .get::<Transform>(charger)
-        .unwrap()
-        .translation
-        .truncate();
-    let defender = common::spawn_defender_at(app, center + offset);
-    app.world_mut()
-        .entity_mut(defender)
-        .insert(SwarmMember::new(swarm));
-    defender
-}
-
-fn projects_charger_maintenance(app: &App, charger: Entity) -> bool {
-    app.world()
-        .resource::<ActionableProjection>()
-        .opportunities(AllocationRegion::for_cell(IVec2::ZERO))
-        .iter()
-        .any(|opportunity| {
-            opportunity.category == OpportunityCategory::Maintenance
-                && opportunity.target == OpportunityTarget::Maintenance { structure: charger }
-        })
-}
-
-#[test]
-fn unattended_valid_charger_does_not_project_maintenance() {
-    let mut app = charger_maintenance_app();
-    let charger = spawn_stale_projected_charger(&mut app);
-
-    app.update();
-
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "unattended Charger capacity must be allowed to degrade",
-    );
-}
-
-#[test]
-fn friendly_defender_within_the_radius_projects_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    for offset in [
-        Vec2::ZERO,
-        Vec2::X * (radius - 1.0),
-        Vec2::NEG_Y * (radius - 1.0),
-        Vec2::splat((radius - 1.0) / 2f32.sqrt()),
-    ] {
-        let mut app = charger_maintenance_app();
-        let charger = spawn_stale_projected_charger(&mut app);
-        spawn_defender_near(&mut app, charger, offset, SwarmId::PLAYER);
-
-        app.update();
-
-        assert!(
-            projects_charger_maintenance(&app, charger),
-            "friendly Defender at {offset:?} must keep the Charger maintained",
-        );
-    }
-}
-
-#[test]
-fn a_defender_leaving_the_radius_removes_cached_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    let mut app = charger_maintenance_app();
-    let charger = spawn_stale_projected_charger(&mut app);
-    let defender = spawn_defender_near(&mut app, charger, Vec2::X * radius / 2.0, SwarmId::PLAYER);
-    app.update();
-    assert!(
-        projects_charger_maintenance(&app, charger),
-        "a Defender within the radius requests Charger Maintenance",
-    );
-
-    app.world_mut()
-        .get_mut::<Transform>(defender)
-        .unwrap()
-        .translation
-        .x += radius;
-    app.update();
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "a Defender that walked out of the radius stops requesting Maintenance",
-    );
-
-    app.world_mut()
-        .get_mut::<Transform>(defender)
-        .unwrap()
-        .translation
-        .x -= radius;
-    app.update();
-    assert!(projects_charger_maintenance(&app, charger));
-    app.world_mut().despawn(defender);
-    app.update();
-    assert!(
-        !projects_charger_maintenance(&app, charger),
-        "despawned Defender must stop requesting cached Charger Maintenance",
-    );
-}
-
-#[test]
-fn distant_foreign_or_dead_defender_does_not_project_charger_maintenance() {
-    let radius = Tuning::default().charge.charging_radius;
-    let cases = [
-        ("beyond the radius", SwarmId::PLAYER, radius + 1.0, true),
-        ("foreign Defender", SwarmId(11), 10.0, true),
-        ("dead Defender", SwarmId::PLAYER, 10.0, false),
-    ];
-
-    for (label, swarm, distance, alive) in cases {
-        let mut app = charger_maintenance_app();
-        let charger = spawn_stale_projected_charger(&mut app);
-        let defender = spawn_defender_near(&mut app, charger, Vec2::X * distance, swarm);
-        if !alive {
-            app.world_mut()
-                .entity_mut(defender)
-                .get_mut::<Health>()
-                .expect("Defender has Health")
-                .current = 0;
-        }
-
-        app.update();
-
-        assert!(
-            !projects_charger_maintenance(&app, charger),
-            "{label} must not maintain the Charger"
-        );
-    }
-}
-
 #[test]
 fn haul_opportunity_is_indexed_by_source_region() {
     let mut app = common::minimal_app_with_actionable_projection();
@@ -363,8 +209,6 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
         .world_mut()
         .spawn((ProductionFacility::new(), OwnerSwarm(swarm)))
         .id();
-    let station =
-        common::spawn_power_station(&mut app, swarm, common::cell_world_center(IVec2::ZERO), 0);
     for endpoint in [source, stocked_sink, empty_sink, unpaid_sink] {
         app.world_mut()
             .entity_mut(endpoint)
@@ -386,11 +230,8 @@ fn haul_projection_fills_paying_sinks_and_feeds_terminals_from_any_stockpile() {
     let mut expected = vec![
         (source, empty_sink),
         (source, facility),
-        (source, station),
         (stocked_sink, facility),
-        (stocked_sink, station),
         (unpaid_sink, facility),
-        (unpaid_sink, station),
     ];
     let mut actual = haul_pairs;
     expected.sort();
@@ -494,9 +335,9 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     let first = IVec2::ZERO;
     let second = IVec2::new(9, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(first, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(second, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(first, SwarmId::PLAYER);
+        grid.claim(second, SwarmId::PLAYER);
     }
     for cell in [first, second] {
         app.world_mut().spawn((
@@ -514,8 +355,8 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     app.update();
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(first, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(first, SwarmId::PLAYER);
     app.update();
 
     let projection = app.world().resource::<ActionableProjection>();
@@ -527,7 +368,7 @@ fn projection_replaces_only_regions_dirtied_by_intent_changes() {
     let untouched = projection.opportunities(AllocationRegion::for_cell(second));
     assert_eq!(untouched.len(), 1);
     assert_eq!(
-        app.world().resource::<IntentGrid>().render_dirty_count(),
+        app.world().resource::<ClaimGrid>().render_dirty_count(),
         2,
         "projection consumption must not drain render changes"
     );
@@ -547,9 +388,9 @@ fn deposit_projects_once_across_overlapping_allocation_regions() {
     let left = IVec2::new(7, 0);
     let right = IVec2::new(8, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(left, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(right, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(left, SwarmId::PLAYER);
+        grid.claim(right, SwarmId::PLAYER);
     }
     let deposit = app
         .world_mut()
@@ -570,8 +411,8 @@ fn deposit_projects_once_across_overlapping_allocation_regions() {
     assert_eq!(opportunities[0].cell, left);
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(left, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(left, SwarmId::PLAYER);
     app.update();
     let opportunities = gather_opportunities(app.world().resource::<ActionableProjection>());
     assert_eq!(opportunities.len(), 1);
@@ -594,9 +435,9 @@ fn unowned_deposit_projects_once_for_each_distinct_painted_owner() {
     let left = IVec2::ZERO;
     let right = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(left, IntentKind::Gather, first_owner));
-        assert!(grid.paint(right, IntentKind::Gather, second_owner));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(left, first_owner));
+        assert!(grid.claim(right, second_owner));
     }
     app.world_mut().spawn((
         ResourceDeposit {
@@ -633,9 +474,9 @@ fn erasing_one_gather_owner_reprojects_only_that_owners_opportunity() {
     let mut app = common::minimal_app_with_actionable_projection();
     let cell = IVec2::ZERO;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Gather, SwarmId(7));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(cell, SwarmId::PLAYER);
+        grid.claim(cell, SwarmId(7));
     }
     let deposit = app
         .world_mut()
@@ -656,8 +497,8 @@ fn erasing_one_gather_owner_reprojects_only_that_owners_opportunity() {
     );
 
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .release(cell, SwarmId::PLAYER);
     app.update();
 
     let opportunities = gather_opportunities(app.world().resource::<ActionableProjection>());
@@ -680,10 +521,10 @@ fn deposit_owner_changes_and_removal_reproject_gather_opportunity() {
     let shared = IVec2::ZERO;
     let first_owned = IVec2::X;
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(shared, IntentKind::Gather, SwarmId::PLAYER));
-        assert!(grid.paint(shared, IntentKind::Gather, second_id));
-        assert!(grid.paint(first_owned, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(shared, SwarmId::PLAYER));
+        assert!(grid.claim(shared, second_id));
+        assert!(grid.claim(first_owned, SwarmId::PLAYER));
     }
     let deposit = app
         .world_mut()

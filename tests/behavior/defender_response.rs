@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         DefenderResponse, OwnerSwarm, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
         world_to_cell,
@@ -12,18 +12,21 @@ use top_down_2d_rts_prototype_nano_swarm::{
 #[path = "../common/mod.rs"]
 mod common;
 
+/// An app in which the player holds `cells`, after held ground is published.
+fn held_app(cells: &[IVec2]) -> App {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    common::hold_cells(&mut app, player, cells);
+    app.update();
+    app
+}
+
 #[test]
 fn worker_and_structure_threats_each_accept_one_response() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
 
     let center = common::cell_world_center(threatened_cell);
     let hostile_nanobot = common::spawn_worker_at(&mut app, center + Vec2::new(-70.0, 0.0));
@@ -87,14 +90,10 @@ fn worker_and_structure_threats_each_accept_one_response() {
 
 #[test]
 fn hostile_defender_accepts_only_its_two_best_responders() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let cell = IVec2::new(2, 2);
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Gather, SwarmId::PLAYER);
+    let mut app = held_app(&[cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let center = common::cell_world_center(cell);
     let hostile = common::spawn_defender_at(&mut app, center);
     app.world_mut()
@@ -117,16 +116,10 @@ fn hostile_defender_accepts_only_its_two_best_responders() {
 
 #[test]
 fn response_coverage_pages_beyond_the_per_defender_candidate_bound() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let center = common::cell_world_center(threatened_cell);
     let threats = (0..129)
         .map(|index| {
@@ -161,17 +154,15 @@ fn response_coverage_pages_beyond_the_per_defender_candidate_bound() {
 
 #[test]
 fn responder_crosses_neutral_and_hostile_gaps_without_releasing_its_claim() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let start_cell = IVec2::ZERO;
     let threatened_cell = IVec2::new(3, 0);
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(start_cell, IntentKind::Corridor, SwarmId::PLAYER);
-        grid.paint(IVec2::new(2, 0), IntentKind::Build, opponent);
-        grid.paint(threatened_cell, IntentKind::Gather, SwarmId::PLAYER);
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        grid.claim(start_cell, SwarmId::PLAYER);
+        grid.claim(IVec2::new(2, 0), opponent);
     }
     let defender = common::spawn_defender_at(&mut app, common::cell_world_center(start_cell));
     let target = common::spawn_worker_at(&mut app, common::cell_world_center(threatened_cell));
@@ -211,22 +202,16 @@ fn responder_crosses_neutral_and_hostile_gaps_without_releasing_its_claim() {
             .get::<DefenderResponse>()
             .map(|response| response.target),
         Some(target),
-        "crossing unowned space must not invalidate a target that remains on a Swarm Tile",
+        "crossing unheld space must not invalidate a target that remains in a Held Cell",
     );
 }
 
 #[test]
 fn higher_danger_preempts_while_same_tier_response_stays_stable() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let threatened_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        threatened_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[threatened_cell]);
+    let opponent = SwarmId(9);
+    let opponent_entity = app.world_mut().spawn((Swarm {}, opponent)).id();
     let center = common::cell_world_center(threatened_cell);
     let structure = app
         .world_mut()
@@ -292,16 +277,10 @@ fn higher_danger_preempts_while_same_tier_response_stays_stable() {
 
 #[test]
 fn existing_claim_crosses_diagonal_halo_but_halo_does_not_create_work() {
-    let mut app = common::sim_app();
-    let opponent = SwarmId(9);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
     let territory_cell = IVec2::new(2, 2);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        territory_cell,
-        IntentKind::Corridor,
-        SwarmId::PLAYER,
-    );
+    let mut app = held_app(&[territory_cell]);
+    let opponent = SwarmId(9);
+    app.world_mut().spawn((Swarm {}, opponent));
     let target = common::spawn_worker_at(&mut app, common::cell_world_center(territory_cell));
     app.world_mut()
         .entity_mut(target)
@@ -364,4 +343,199 @@ fn existing_claim_crosses_diagonal_halo_but_halo_does_not_create_work() {
             .is_none(),
         "a hostile that starts in the halo must not originate response work",
     );
+}
+
+mod reach {
+    use top_down_2d_rts_prototype_nano_swarm::{
+        nanobot::{GarrisonPost, StrongholdMember, TerritorySnapshot},
+        tuning::Tuning,
+    };
+
+    use super::*;
+
+    const THREAT: IVec2 = IVec2::new(2, 2);
+
+    /// The player holds a row of twelve cells; an enemy Defender stands in
+    /// the third.
+    fn row_with_a_hostile_defender() -> (App, Entity) {
+        let row = (0..12).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        let hostile = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(hostile)
+            .insert(SwarmMember::new(opponent));
+        (app, hostile)
+    }
+
+    /// A Defender standing in the Threat's cell, posted to `post`.
+    fn posted_to(app: &mut App, post: IVec2) -> Entity {
+        let defender = common::spawn_defender_at(app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(defender)
+            .insert(GarrisonPost { cell: post });
+        defender
+    }
+
+    fn answers(app: &App, defender: Entity) -> bool {
+        app.world().get::<DefenderResponse>(defender).is_some()
+    }
+
+    #[test]
+    fn a_threat_is_answered_by_defenders_posted_within_three_cells_and_by_none_further_away() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        let near = [IVec2::new(5, 2), IVec2::new(2, 2)].map(|post| posted_to(&mut app, post));
+        let far = [IVec2::new(6, 2), IVec2::new(11, 2)].map(|post| posted_to(&mut app, post));
+        app.update();
+        assert!(near.iter().all(|&defender| answers(&app, defender)));
+        assert!(
+            far.iter().all(|&defender| !answers(&app, defender)),
+            "posted beyond three cells they keep their posts, though they stand beside it"
+        );
+    }
+
+    #[test]
+    fn with_the_reach_at_a_large_value_every_defender_may_answer() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        app.world_mut()
+            .resource_mut::<Tuning>()
+            .combat
+            .threat_response_reach_cells = 1_000;
+        // Four Defenders for two places: the nearest two answer, wherever
+        // they are posted.
+        let defenders = [11, 8, 6, 5].map(|column| posted_to(&mut app, IVec2::new(column, 2)));
+        app.update();
+        let answering = defenders
+            .iter()
+            .filter(|&&defender| answers(&app, defender))
+            .count();
+        assert_eq!(answering, 2);
+    }
+
+    #[test]
+    fn a_called_defender_in_a_stronghold_within_reach_answers_and_one_called_further_away_does_not()
+    {
+        let (mut app, _) = row_with_a_hostile_defender();
+        for cell in [IVec2::new(4, 2), IVec2::new(9, 2)] {
+            app.world_mut().resource_scope(
+                |world, mut strongholds: Mut<top_down_2d_rts_prototype_nano_swarm::nanobot::Strongholds>| {
+                    strongholds
+                        .set(
+                            world.resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>(),
+                            SwarmId::PLAYER,
+                            cell,
+                            10,
+                        )
+                        .unwrap();
+                },
+            );
+        }
+        let in_reach = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut()
+            .entity_mut(in_reach)
+            .insert(StrongholdMember {
+                cell: IVec2::new(4, 2),
+            });
+        let beyond = common::spawn_defender_at(&mut app, common::cell_world_center(THREAT));
+        app.world_mut().entity_mut(beyond).insert(StrongholdMember {
+            cell: IVec2::new(9, 2),
+        });
+        app.update();
+        assert!(answers(&app, in_reach));
+        assert!(!answers(&app, beyond));
+    }
+
+    fn hostile_worker_at(app: &mut App, cell: IVec2, owner: SwarmId) -> Entity {
+        let worker = common::spawn_worker_at(app, common::cell_world_center(cell));
+        app.world_mut()
+            .entity_mut(worker)
+            .insert(SwarmMember::new(owner));
+        worker
+    }
+
+    #[test]
+    fn a_lesser_threat_in_reach_is_answered_beside_a_greater_one_nobody_can_reach() {
+        let row = (0..12).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        // A hostile Defender, the most dangerous Threat, stands nine cells from
+        // the post; a hostile Worker stands beside it.
+        let unreachable =
+            common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(11, 2)));
+        app.world_mut()
+            .entity_mut(unreachable)
+            .insert(SwarmMember::new(opponent));
+        let worker = hostile_worker_at(&mut app, THREAT, opponent);
+        let defender = posted_to(&mut app, THREAT);
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(worker),
+            "the Worker beside the post is answered"
+        );
+    }
+
+    #[test]
+    fn more_threats_than_the_candidate_bound_out_of_reach_do_not_hide_one_in_reach() {
+        let row = (0..16).map(|x| IVec2::new(x, 2)).collect::<Vec<_>>();
+        let mut app = held_app(&row);
+        let opponent = SwarmId(9);
+        app.world_mut().spawn((Swarm {}, opponent));
+        // The Defender stands in the first allocation region and is posted in
+        // the second. 130 Workers stand beside it, twelve cells from its post.
+        for _ in 0..130 {
+            hostile_worker_at(&mut app, IVec2::new(1, 2), opponent);
+        }
+        let in_reach = hostile_worker_at(&mut app, IVec2::new(14, 2), opponent);
+        let defender =
+            common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(1, 2)));
+        app.world_mut().entity_mut(defender).insert(GarrisonPost {
+            cell: IVec2::new(13, 2),
+        });
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(in_reach)
+        );
+    }
+
+    #[test]
+    fn a_threat_nobody_in_reach_can_answer_still_counts_toward_defender_demand() {
+        let (mut app, _) = row_with_a_hostile_defender();
+        let far = posted_to(&mut app, IVec2::new(11, 2));
+        app.update();
+        assert!(!answers(&app, far));
+        assert_eq!(
+            app.world()
+                .resource::<TerritorySnapshot>()
+                .threat_count(SwarmId::PLAYER),
+            1
+        );
+    }
+
+    #[test]
+    fn a_responder_whose_threat_moves_out_of_reach_finishes_its_response() {
+        let (mut app, hostile) = row_with_a_hostile_defender();
+        let defender = posted_to(&mut app, IVec2::new(2, 2));
+        app.update();
+        assert!(answers(&app, defender));
+        app.world_mut()
+            .get_mut::<Transform>(hostile)
+            .unwrap()
+            .translation = common::cell_world_center(IVec2::new(9, 2)).extend(0.0);
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<DefenderResponse>(defender)
+                .map(|response| response.target),
+            Some(hostile),
+            "it goes on answering the Threat that left its reach"
+        );
+    }
 }

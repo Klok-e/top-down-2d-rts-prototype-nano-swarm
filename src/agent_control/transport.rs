@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(response["ok"], true);
         assert!(response["frame"].is_u64());
         assert!(response["fixed_tick"].is_u64());
-        assert_eq!(response["result"]["protocol_version"], 5);
+        assert_eq!(response["result"]["protocol_version"], 16);
 
         drop(app);
         remove_test_directory(&directory);

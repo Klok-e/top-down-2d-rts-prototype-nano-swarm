@@ -1,26 +1,31 @@
+mod acts_on;
 mod route_following;
 mod work_navigation;
 pub use work_navigation::*;
 pub mod allocation;
+mod automatic_claims;
 mod autonomy;
 mod build;
 mod cargo;
-mod charge;
-mod charger_planning;
+mod claims;
 mod combat;
-mod combat_identity;
 mod combat_presentation;
 mod components;
 pub mod construction_access;
 mod consts;
 mod debug;
+mod defender_target;
 mod elimination;
 mod engagement;
-mod expansion_supply;
+mod expansion;
+mod filament;
+mod filament_planning;
 mod gather;
 mod gather_quota;
 mod haul;
 mod haul_quota;
+mod held_ground;
+mod held_ground_buff;
 mod interaction;
 mod logistics_leg;
 mod maintenance;
@@ -30,10 +35,9 @@ mod opponent;
 mod placement;
 mod planned;
 mod population;
-mod power;
-mod power_planning;
 mod production;
 mod retreat;
+mod sim_id;
 mod sink_payoff;
 mod spread;
 mod sprites;
@@ -41,24 +45,32 @@ mod work_access;
 
 pub use crate::strategic_runtime::{StrategicController, StrategicControllerPlugin};
 pub use allocation::*;
+pub use automatic_claims::{AutomaticClaims, choose_claims};
 pub use autonomy::*;
 pub use build::*;
 pub use cargo::*;
-pub use charge::*;
-pub use charger_planning::charger_auto_creation_system;
+pub use claims::{
+    BlockedClaim, BlockedReason, GrowingCells, PendingClaims, claimed_cells, pending_cells,
+};
 pub use combat::*;
-pub(crate) use combat_identity::combat_key;
-pub use combat_identity::{CombatIdentity, CombatIdentityPlugin};
 pub use combat_presentation::*;
 pub use components::*;
 pub use consts::*;
 pub use debug::*;
+pub use defender_target::*;
 pub use elimination::*;
 pub use engagement::*;
+pub(crate) use expansion::ExpansionHistory;
+pub use filament::*;
+pub(crate) use filament_planning::starting_filaments;
+pub use filament_planning::{filament_planning_system, growth_point};
 pub use gather::*;
 pub use gather_quota::*;
 pub use haul::*;
 pub use haul_quota::*;
+pub(crate) use held_ground::publish_held_ground;
+pub use held_ground::{HeldCell, HeldGround, HeldGroundPlugin, HeldGroundRules, HeldGroundSet};
+pub use held_ground_buff::*;
 pub use interaction::*;
 pub use maintenance::*;
 pub use motion_presentation::PresentedNanobot;
@@ -68,22 +80,20 @@ pub use opponent::*;
 pub use placement::*;
 pub use planned::*;
 pub use population::*;
-pub use power::*;
-pub use power_planning::power_auto_creation_system;
 pub use production::*;
 pub use retreat::*;
+pub(crate) use sim_id::sim_key;
+pub use sim_id::{SimId, SimIdPlugin, SimIds};
 pub use sink_payoff::{SinkPayoff, sink_break_even_margin};
 pub use spread::*;
 pub use sprites::*;
 
 use bevy::prelude::*;
 
-use crate::ai::AiStateComponent;
-
 pub use self::components::{Health, Nanobot, SwarmId, SwarmMember, VelocityComponent};
 
 /// Bundle for a freshly spawned nanobot, defaulting to a Worker with zero
-/// velocity and a fresh AI state. Spawners override fields to specialise it.
+/// velocity. Spawners override fields to specialise it.
 ///
 /// `swarm_member` defaults to [`SwarmId::PLAYER`]. Opponent spawners and
 /// production set it to the owning swarm so each bot acts on its own intent.
@@ -92,7 +102,6 @@ pub struct NanobotBundle {
     pub nanobot: Nanobot,
     pub nanobot_type: NanobotType,
     pub velocity: VelocityComponent,
-    pub ai_state: AiStateComponent,
     pub health: Health,
     pub swarm_member: SwarmMember,
 }
@@ -103,30 +112,9 @@ impl Default for NanobotBundle {
             nanobot: Nanobot {},
             nanobot_type: NanobotType::Worker,
             velocity: VelocityComponent::default(),
-            ai_state: AiStateComponent::new(),
             health: Health::default(),
             swarm_member: SwarmMember::new(SwarmId::PLAYER),
         }
-    }
-}
-
-/// Attach type-specific lifecycle state whenever a nanobot type is introduced.
-/// This is the single authority used by scenario, opponent, production, and tests.
-pub fn initialize_nanobot_type_components(
-    added: On<Add, NanobotType>,
-    mut commands: Commands,
-    types: Query<&NanobotType>,
-    tuning: Res<crate::tuning::Tuning>,
-) {
-    let Ok(kind) = types.get(added.entity) else {
-        return;
-    };
-    if *kind == NanobotType::Defender {
-        commands
-            .entity(added.entity)
-            .insert(Charge::with_tuning(&tuning));
-    } else {
-        commands.entity(added.entity).remove::<Charge>();
     }
 }
 
@@ -164,11 +152,8 @@ impl Plugin for NanobotPlugin {
         if !app.is_plugin_added::<crate::navigation_runtime::NavigationPlugin>() {
             app.add_plugins(crate::navigation_runtime::NavigationPlugin);
         }
-        if !app.is_plugin_added::<CombatIdentityPlugin>() {
-            app.add_plugins(CombatIdentityPlugin);
-        }
+        SimIdPlugin::ensure(app);
         app.init_resource::<DefenderEngagements>()
-            .add_observer(initialize_nanobot_type_components)
             .configure_sets(
                 FixedUpdate,
                 (
@@ -186,7 +171,6 @@ impl Plugin for NanobotPlugin {
                     defender_retreat_system,
                     move_velocity_system,
                     separation_system,
-                    idle_spread_system,
                     velocity_system,
                     work_standing_system,
                 )
@@ -229,24 +213,30 @@ fn reset_resource<T: Resource + Default>(world: &mut World) {
 
 /// Clear simulation state retained outside session-owned entities.
 pub(crate) fn reset_session(world: &mut World) {
-    reset_resource::<combat_identity::NextCombatIdentity>(world);
+    reset_resource::<SimIds>(world);
     reset_resource::<DefenderEngagements>(world);
-    reset_resource::<SoftWorkSlots>(world);
     reset_resource::<OpponentSwarmIdAlloc>(world);
     reset_resource::<PopulationDemand>(world);
     reset_resource::<GatherQuotas>(world);
     reset_resource::<HaulQuotas>(world);
+    reset_resource::<DefenderUpkeep>(world);
     reset_resource::<ProductionPressure>(world);
-    reset_resource::<PowerNetworks>(world);
-    reset_resource::<PowerShortfalls>(world);
-    reset_resource::<expansion_supply::ExpansionHistory>(world);
+    reset_resource::<HeldGround>(world);
+    reset_resource::<GrowingCells>(world);
+    reset_resource::<PendingClaims>(world);
+    reset_resource::<AutomaticClaims>(world);
+    reset_resource::<DefenderTargets>(world);
+    reset_resource::<expansion::ExpansionHistory>(world);
     reset_resource::<FacilityClaimTimes>(world);
     reset_resource::<construction_access::CancelledSites>(world);
     allocation::reset_session(world);
     reset_resource::<SwarmEliminationState>(world);
+    reset_resource::<SwarmsThatHadWorkers>(world);
     reset_resource::<MatchOutcome>(world);
     combat_presentation::reset_session(world);
 }
 
 pub mod structure_lifecycle;
 pub use structure_lifecycle::*;
+mod upkeep;
+pub use upkeep::*;

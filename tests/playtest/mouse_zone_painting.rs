@@ -10,19 +10,18 @@ use bevy::{
 };
 use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
+    claim::{ClaimClass, ClaimGrid},
     fly_camera::{CameraZoom2d, FlyCamera2d, camera_2d_movement_system},
-    intent::{
-        BrushSelection, IntentGrid, IntentKind, brush_key_for_kind, brush_selection_keyboard_system,
-    },
     materials::{BackgroundMaterial, update_paint_grid},
     nanobot::{MatchOutcome, SwarmId, world_to_cell},
     navigation::{Navigation, Obstacle, RouteOutcome},
     reachability::SwarmReachabilityMap,
+    replay::MatchOrder,
     session::SessionRules,
     ui::{UiHandling, check_ui_interaction},
     zones::{
         BrushFeedback, BrushHover, ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData,
-        mirror_intent_to_zone_material_system, zone_brush_system,
+        mirror_claims_to_zone_material_system, zone_brush_system,
     },
 };
 
@@ -35,14 +34,13 @@ fn build_app() -> App {
     // No `DefaultPlugins`: the headless schedule has no render world
     // and no window, and the swarm simulation plugins pull in
     // resources the brush does not read.
-    let grid = IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32);
+    let grid = ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32);
     let reachability = SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
         .expect("the empty paint-playtest map has a reachable player home");
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)
         .add_plugins(top_down_2d_rts_prototype_nano_swarm::scenario::ScenarioPlugin)
         .insert_resource(UiHandling::default())
-        .init_resource::<BrushSelection>()
         .init_resource::<BrushFeedback>()
         .insert_resource(grid)
         .insert_resource(reachability)
@@ -50,19 +48,16 @@ fn build_app() -> App {
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<Assets<ZoneMaterial>>()
         .init_resource::<Assets<ShaderStorageBuffer>>()
-        .add_systems(
-            Update,
-            (brush_selection_keyboard_system, check_ui_interaction).chain(),
-        )
+        .add_systems(Update, check_ui_interaction)
         .add_systems(
             PostUpdate,
-            (zone_brush_system, mirror_intent_to_zone_material_system).chain(),
+            (zone_brush_system, mirror_claims_to_zone_material_system).chain(),
         );
     app
 }
 
 fn install_dividing_rock_wall(app: &mut App) {
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let reachability = SwarmReachabilityMap::new(
         grid,
         [Obstacle::Rectangle {
@@ -173,32 +168,25 @@ fn zone_cell(app: &App, material_entity: Entity, cell: IVec2) -> ZonePointData {
         .expect("the cell must be on the overlay")
 }
 
-/// The overlay of one cell where the player sees only their own `kinds`.
-fn own_orders(kinds: &[IntentKind]) -> ZonePointData {
+/// The overlay of a cell where the player sees only their own claim.
+fn own_claim() -> ZonePointData {
     ZonePointData {
-        first: kinds.iter().fold(0, |mask, kind| mask | kind.bit()),
-        second: 0,
+        first: true,
+        second: false,
     }
 }
 
 #[test]
-fn scripted_mouse_paint_writes_visible_zone_overlay_at_cursor() {
+fn scripted_left_click_claims_the_cell_at_the_cursor_and_shows_it() {
     // Frame 0: set up world, camera, window, cursor, zone material.
     // The cursor sits at the world origin (the screen centre for the
     // 1280x720 viewport with the camera at the origin); the brush
-    // maps that to the (0, 0) cell of the intent grid.
+    // maps that to the (0, 0) cell of the claim grid.
     let mut app = build_app();
     let window = spawn_window(&mut app);
     set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
     spawn_camera(&mut app, Vec2::ZERO);
     let material_entity = spawn_zone_material(&mut app);
-
-    // The default brush is Gather; rely on the resource contract.
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Gather,
-        "default brush must be Gather"
-    );
 
     // Same frame the player holds left mouse the chain fires in
     // production order: capture -> brush -> mirror.
@@ -207,29 +195,20 @@ fn scripted_mouse_paint_writes_visible_zone_overlay_at_cursor() {
 
     let cursor_cell = IVec2::new(0, 0);
     {
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         let cell = grid
             .cell(cursor_cell)
-            .expect("cursor cell must be inside the intent grid");
+            .expect("cursor cell must be inside the claim grid");
         assert!(
-            cell.has(IntentKind::Gather),
-            "Gather must be active at the cursor cell after the player paints"
+            cell.is_claimed_by(SwarmId::PLAYER),
+            "the cursor cell must be claimed after the player's click"
         );
-        for kind in IntentKind::ALL {
-            if kind == IntentKind::Gather {
-                continue;
-            }
-            assert!(
-                !cell.has(kind),
-                "no other intent layer must be active after a Gather paint"
-            );
-        }
     }
 
     assert_eq!(
         zone_cell(&app, material_entity, cursor_cell),
-        own_orders(&[IntentKind::Gather]),
-        "ZoneMaterial must mirror only the painted Gather layer"
+        own_claim(),
+        "ZoneMaterial must mirror the claim"
     );
 }
 
@@ -249,7 +228,7 @@ fn scripted_mouse_paint_off_world_does_not_touch_zone_overlay() {
     press_mouse(&mut app, MouseButton::Left);
     app.update();
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     assert_eq!(grid.render_dirty_count(), 0);
 
     assert_eq!(
@@ -261,7 +240,7 @@ fn scripted_mouse_paint_off_world_does_not_touch_zone_overlay() {
 #[test]
 fn scripted_mouse_paint_accepts_partial_ground_and_skips_isolated_cells() {
     let mut app = build_app();
-    app.insert_resource(IntentGrid::new(8, 8));
+    app.insert_resource(ClaimGrid::new(8, 8));
     install_dividing_rock_wall(&mut app);
     let target = IVec2::new(1, 0);
     let window = spawn_window(&mut app);
@@ -272,7 +251,7 @@ fn scripted_mouse_paint_accepts_partial_ground_and_skips_isolated_cells() {
         !app.world().resource::<SwarmReachabilityMap>().contains(
             SwarmId::PLAYER,
             target,
-            app.world().resource::<IntentGrid>()
+            app.world().resource::<ClaimGrid>()
         ),
         "the test wall must isolate the target before the brush runs"
     );
@@ -297,13 +276,13 @@ fn scripted_mouse_paint_accepts_partial_ground_and_skips_isolated_cells() {
     );
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(target)
             .expect("target remains inside the test map")
             .is_empty(),
         "the brush must not create intent behind an impassable rock wall"
     );
-    assert_eq!(app.world().resource::<IntentGrid>().revision(), 0);
+    assert_eq!(app.world().resource::<ClaimGrid>().revision(), 0);
 
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
@@ -323,13 +302,12 @@ fn scripted_mouse_paint_accepts_partial_ground_and_skips_isolated_cells() {
     press_mouse(&mut app, MouseButton::Left);
     app.update();
 
-    let selected = app.world().resource::<BrushSelection>().kind;
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::ZERO)
             .unwrap()
-            .has_owned(selected, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
 }
 
@@ -377,7 +355,7 @@ fn scripted_mouse_paint_accepts_ground_through_narrow_rock_openings() {
     ];
     let painted = cases.map(|(home, obstacles)| {
         let mut app = build_app();
-        let grid = IntentGrid::new(8, 8);
+        let grid = ClaimGrid::new(8, 8);
         let navigation = Navigation::new(&grid, obstacles.clone());
         let reachability = SwarmReachabilityMap::new(&grid, obstacles, [(SwarmId::PLAYER, home)])
             .expect("the home is clear outside the rock formations");
@@ -389,11 +367,11 @@ fn scripted_mouse_paint_accepts_ground_through_narrow_rock_openings() {
         press_mouse(&mut app, MouseButton::Left);
         app.update();
 
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         let painted = grid
             .cell(IVec2::ZERO)
             .unwrap()
-            .has_owned(IntentKind::Gather, SwarmId::PLAYER);
+            .is_claimed_by(SwarmId::PLAYER);
         let witness = app
             .world()
             .resource::<SwarmReachabilityMap>()
@@ -422,11 +400,9 @@ fn rock_rectangle(min: Vec2, max: Vec2) -> Obstacle {
 }
 
 #[test]
-fn scripted_layer_switch_then_paint_writes_second_layer_at_same_cell() {
-    // Switch the active brush via the keyboard (the seam the
-    // player uses) and paint a different layer on top of the
-    // first. The mirror must keep both bits set in the same cell;
-    // this is the overlap contract.
+fn scripted_right_click_releases_the_claim_and_clears_the_overlay_at_the_cursor() {
+    // The right button releases. The same frame's mirror pass must clear the
+    // cell; otherwise a phantom pixel would survive the release.
     let mut app = build_app();
     let window = spawn_window(&mut app);
     set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
@@ -437,60 +413,18 @@ fn scripted_layer_switch_then_paint_writes_second_layer_at_same_cell() {
     app.update();
     clear_mouse(&mut app);
 
-    press_key(
-        &mut app,
-        brush_key_for_kind(IntentKind::Defend).expect("Defend must have a key binding"),
-    );
-    assert_eq!(
-        app.world().resource::<BrushSelection>().kind,
-        IntentKind::Defend,
-        "pressing 3 must switch the active layer to Defend"
-    );
-
-    press_mouse(&mut app, MouseButton::Left);
-    app.update();
-    clear_mouse(&mut app);
-
-    let grid = app.world().resource::<IntentGrid>();
-    let cell = grid
-        .cell(IVec2::new(0, 0))
-        .expect("cursor cell must be inside the intent grid");
-    assert!(cell.has(IntentKind::Gather));
-    assert!(cell.has(IntentKind::Defend));
-
-    assert_eq!(
-        zone_cell(&app, material_entity, IVec2::new(0, 0)),
-        own_orders(&[IntentKind::Gather, IntentKind::Defend])
-    );
-}
-
-#[test]
-fn scripted_right_mouse_erase_clears_visible_bit_at_cursor() {
-    // Right mouse erases the active layer. The same frame's mirror
-    // pass must clear the bit; otherwise a phantom pixel would
-    // survive the erase.
-    let mut app = build_app();
-    let window = spawn_window(&mut app);
-    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
-    spawn_camera(&mut app, Vec2::ZERO);
-    let material_entity = spawn_zone_material(&mut app);
-
-    press_mouse(&mut app, MouseButton::Left);
-    app.update();
-    clear_mouse(&mut app);
-
-    // One right-click frame clears binary Gather paint immediately.
+    // One right-click frame releases the claim immediately.
     press_mouse(&mut app, MouseButton::Right);
     app.update();
     clear_mouse(&mut app);
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let cell = grid
         .cell(IVec2::new(0, 0))
-        .expect("cursor cell must be inside the intent grid");
+        .expect("cursor cell must be inside the claim grid");
     assert!(
-        !cell.has(IntentKind::Gather),
-        "Gather must be removed from the cell after a one-frame right-click"
+        !cell.is_claimed(),
+        "the claim must be released after a one-frame right-click"
     );
 
     assert_eq!(
@@ -499,8 +433,40 @@ fn scripted_right_mouse_erase_clears_visible_bit_at_cursor() {
     );
 }
 
+/// The brush edits the cell under it again every frame, and a claim the swarm
+/// made by itself becomes the player's without changing who claims the cell: a
+/// replay needs that order, once.
 #[test]
-fn fast_mouse_strokes_paint_and_erase_every_crossed_cell() {
+fn a_held_button_logs_one_order_a_cell_and_one_on_a_cell_the_swarm_already_claims_by_itself() {
+    let mut app = build_app();
+    let window = spawn_window(&mut app);
+    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+    spawn_camera(&mut app, Vec2::ZERO);
+    let cell = IVec2::ZERO;
+    app.world_mut().resource_mut::<ClaimGrid>().claim_as(
+        cell,
+        SwarmId::PLAYER,
+        ClaimClass::Automatic,
+    );
+    common::record_orders(&mut app);
+
+    for button in [MouseButton::Left, MouseButton::Right] {
+        press_mouse(&mut app, button);
+        for _ in 0..3 {
+            app.update();
+        }
+        clear_mouse(&mut app);
+        app.update();
+    }
+
+    assert_eq!(
+        common::logged_orders(&app),
+        [MatchOrder::Claim(cell), MatchOrder::Release(cell)]
+    );
+}
+
+#[test]
+fn fast_mouse_strokes_claim_in_order_and_release_every_crossed_cell() {
     let mut app = build_app();
     let window = spawn_window(&mut app);
     spawn_camera(&mut app, Vec2::new(0.0, 256.0));
@@ -519,14 +485,23 @@ fn fast_mouse_strokes_paint_and_erase_every_crossed_cell() {
         set_cursor(&mut app, window, Vec2::new(right, 360.0));
         app.update();
 
-        let grid = app.world().resource::<IntentGrid>();
+        let grid = app.world().resource::<ClaimGrid>();
         for x in -2..=1 {
             assert_eq!(
                 grid.cell(IVec2::new(x, 0))
                     .unwrap()
-                    .has_owned(IntentKind::Gather, SwarmId::PLAYER),
+                    .is_claimed_by(SwarmId::PLAYER),
                 painted,
                 "stroke must visit cell ({x}, 0)"
+            );
+        }
+        if painted {
+            let order = (-2..=1)
+                .map(|x| grid.claim_order(SwarmId::PLAYER, IVec2::new(x, 0)).unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                order.windows(2).all(|pair| pair[0] < pair[1]),
+                "a drag claims the crossed cells in the order it crosses them: {order:?}"
             );
         }
         clear_mouse(&mut app);
@@ -553,11 +528,9 @@ fn home_does_not_erase_the_cells_between_camera_views() {
         CameraZoom2d::default(),
     ));
     for x in 0..=4 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Gather,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(x, 0), SwarmId::PLAYER);
     }
     press_mouse(&mut app, MouseButton::Right);
     app.update();
@@ -566,12 +539,12 @@ fn home_does_not_erase_the_cells_between_camera_views() {
         .clear_just_pressed(MouseButton::Right);
     press_key(&mut app, KeyCode::Home);
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     for x in 0..=4 {
         assert_eq!(
             grid.cell(IVec2::new(x, 0))
                 .unwrap()
-                .has_owned(IntentKind::Gather, SwarmId::PLAYER),
+                .is_claimed_by(SwarmId::PLAYER),
             x != 0 && x != 4,
             "Home should preserve intermediate paint at ({x}, 0)"
         );
@@ -590,8 +563,8 @@ fn scripted_player_erase_preserves_enemy_paint_at_cursor() {
 
     assert!(
         app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cell, IntentKind::Gather, enemy)
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, enemy)
     );
     app.update();
 
@@ -599,10 +572,10 @@ fn scripted_player_erase_preserves_enemy_paint_at_cursor() {
     app.update();
     clear_mouse(&mut app);
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let painted_cell = grid.cell(cell).expect("cursor cell must be in bounds");
     assert_eq!(
-        painted_cell.owners(IntentKind::Gather).collect::<Vec<_>>(),
+        painted_cell.owners().collect::<Vec<_>>(),
         vec![enemy],
         "player erase must preserve enemy-owned Gather paint"
     );
@@ -614,7 +587,7 @@ fn scripted_player_erase_preserves_enemy_paint_at_cursor() {
 }
 
 #[test]
-fn scripted_player_paints_and_erases_independent_overlap_for_every_kind() {
+fn scripted_player_claims_and_releases_independently_of_an_enemys_claim() {
     let mut app = build_app();
     let window = spawn_window(&mut app);
     set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
@@ -622,68 +595,60 @@ fn scripted_player_paints_and_erases_independent_overlap_for_every_kind() {
     let material_entity = spawn_zone_material(&mut app);
     let enemy = SwarmId(11);
     let cursor_cell = IVec2::ZERO;
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(cursor_cell, enemy);
 
-    for kind in IntentKind::ALL {
-        app.world_mut()
-            .resource_mut::<IntentGrid>()
-            .paint(cursor_cell, kind, enemy);
-        press_key(
-            &mut app,
-            brush_key_for_kind(kind).expect("each intent has a brush key"),
-        );
-        press_mouse(&mut app, MouseButton::Left);
-        app.update();
-        clear_mouse(&mut app);
+    press_mouse(&mut app, MouseButton::Left);
+    app.update();
+    clear_mouse(&mut app);
+    let claims = app
+        .world()
+        .resource::<ClaimGrid>()
+        .cell(cursor_cell)
+        .unwrap();
+    assert!(
+        claims.is_claimed_by(SwarmId::PLAYER),
+        "the player's claim is added over the enemy's"
+    );
+    assert!(claims.is_claimed_by(enemy), "the enemy's claim remains");
+    assert_eq!(
+        zone_cell(&app, material_entity, cursor_cell),
+        own_claim(),
+        "the overlay shows only the player's claim"
+    );
 
-        let painted = app
-            .world()
-            .resource::<IntentGrid>()
-            .cell(cursor_cell)
-            .unwrap();
-        assert!(
-            painted.has_owned(kind, SwarmId::PLAYER),
-            "player {kind:?} must be added over enemy paint"
-        );
-        assert!(painted.has_owned(kind, enemy), "enemy {kind:?} must remain");
-        assert_eq!(
-            zone_cell(&app, material_entity, cursor_cell),
-            own_orders(&[kind]),
-            "overlay must show only the player's {kind:?}"
-        );
-
-        press_mouse(&mut app, MouseButton::Right);
-        app.update();
-        clear_mouse(&mut app);
-
-        let painted = app
-            .world()
-            .resource::<IntentGrid>()
-            .cell(cursor_cell)
-            .unwrap();
-        assert!(
-            !painted.has_owned(kind, SwarmId::PLAYER),
-            "erase must remove player {kind:?}"
-        );
-        assert!(
-            painted.has_owned(kind, enemy),
-            "erase must preserve enemy {kind:?}"
-        );
-        assert_eq!(
-            zone_cell(&app, material_entity, cursor_cell),
-            ZonePointData::default(),
-            "overlay must hide the remaining enemy {kind:?}"
-        );
-    }
+    press_mouse(&mut app, MouseButton::Right);
+    app.update();
+    clear_mouse(&mut app);
+    let claims = app
+        .world()
+        .resource::<ClaimGrid>()
+        .cell(cursor_cell)
+        .unwrap();
+    assert!(
+        !claims.is_claimed_by(SwarmId::PLAYER),
+        "the release removes the player's claim"
+    );
+    assert!(
+        claims.is_claimed_by(enemy),
+        "the release leaves the enemy's claim"
+    );
+    assert_eq!(
+        zone_cell(&app, material_entity, cursor_cell),
+        ZonePointData::default(),
+        "the overlay hides the remaining enemy claim"
+    );
 }
 
 #[test]
-fn overlay_follows_a_viewer_change_without_new_paint() {
+fn overlay_follows_a_viewer_change_without_new_claims() {
     let mut app = build_app();
     let material_entity = spawn_zone_material(&mut app);
     let cell = IVec2::ZERO;
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Defend, SwarmId(11));
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId(11));
     app.update();
     assert_eq!(
         zone_cell(&app, material_entity, cell),
@@ -695,10 +660,10 @@ fn overlay_follows_a_viewer_change_without_new_paint() {
     assert_eq!(
         zone_cell(&app, material_entity, cell),
         ZonePointData {
-            first: 0,
-            second: IntentKind::Defend.bit(),
+            first: false,
+            second: true,
         },
-        "a spectator sees enemy paint that was hidden from the player"
+        "a spectator sees an enemy claim that was hidden from the player"
     );
 
     app.world_mut().resource_mut::<SessionRules>().player_swarm = Some(SwarmId::PLAYER);
@@ -723,7 +688,7 @@ fn scripted_world_paint_is_blocked_after_match_outcome() {
 
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::ZERO)
             .unwrap()
             .is_empty(),
@@ -747,18 +712,15 @@ fn scripted_paint_at_world_corner_lands_in_corner_cell() {
     press_mouse(&mut app, MouseButton::Left);
     app.update();
 
-    assert_eq!(
-        zone_cell(&app, material_entity, corner_cell),
-        own_orders(&[IntentKind::Gather])
-    );
+    assert_eq!(zone_cell(&app, material_entity, corner_cell), own_claim());
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let cell = grid
         .cell(corner_cell)
-        .expect("corner cell must be inside the intent grid");
+        .expect("corner cell must be inside the claim grid");
     assert!(
-        cell.has(IntentKind::Gather),
-        "world-corner paint must activate Gather in the corner cell"
+        cell.is_claimed(),
+        "a world-corner click must claim the corner cell"
     );
 }
 
@@ -860,35 +822,31 @@ fn ai_battle_spectator_cannot_paint_or_erase() {
     app.update();
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::ZERO)
             .unwrap()
             .is_empty()
     );
     clear_mouse(&mut app);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     press_mouse(&mut app, MouseButton::Right);
     app.update();
     assert!(
         app.world()
-            .resource::<IntentGrid>()
+            .resource::<ClaimGrid>()
             .cell(IVec2::ZERO)
             .unwrap()
-            .has_owned(IntentKind::Gather, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
 }
 
 #[test]
-fn ai_battle_agent_map_actions_are_rejected_without_modifying_intent() {
+fn ai_battle_agent_claim_edits_are_rejected_without_modifying_claims() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        agent_control::{
-            AgentCommand, AgentControlCorePlugin, AgentRequest, ProtocolIntent, ProtocolMapAction,
-            RequestId,
-        },
+        agent_control::{AgentCommand, AgentControlCorePlugin, AgentRequest, RequestId},
+        claim::ClaimAction,
         scenario_selection::{Scenario, ScenarioSelection},
     };
     let mut app = common::minimal_app();
@@ -897,20 +855,18 @@ fn ai_battle_agent_map_actions_are_rejected_without_modifying_intent() {
     app.insert_resource(selection);
     let (control, plugin) = AgentControlCorePlugin::channel(4);
     app.add_plugins(plugin);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
-    for action in [ProtocolMapAction::Paint, ProtocolMapAction::Erase] {
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
+    for action in [ClaimAction::Claim, ClaimAction::Release] {
         let reply = control
             .submit(AgentRequest {
                 id: RequestId::Number(1),
-                command: AgentCommand::MapApply {
+                command: AgentCommand::ClaimEdit {
                     action,
-                    intent: ProtocolIntent::Gather,
                     x: 0,
                     y: 0,
+                    swarm: 0,
                 },
             })
             .unwrap();
@@ -920,10 +876,65 @@ fn ai_battle_agent_map_actions_are_rejected_without_modifying_intent() {
         assert_eq!(response.error.unwrap().code, "spectator_only");
         assert!(
             app.world()
-                .resource::<IntentGrid>()
+                .resource::<ClaimGrid>()
                 .cell(IVec2::ZERO)
                 .unwrap()
-                .has_owned(IntentKind::Gather, SwarmId::PLAYER)
+                .is_claimed_by(SwarmId::PLAYER)
         );
     }
+}
+
+#[test]
+fn scripted_mouse_paint_refuses_a_cell_another_swarm_holds_and_says_so() {
+    let mut app = common::sim_app_with_held_ground();
+    let grid = ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32);
+    let reachability = SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
+        .expect("the empty paint-playtest map has a reachable player home");
+    app.insert_resource(grid)
+        .insert_resource(reachability)
+        .insert_resource(UiHandling::default())
+        .insert_resource(MatchOutcome::InProgress)
+        .insert_resource(SessionRules::default())
+        .init_resource::<BrushFeedback>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_systems(Update, check_ui_interaction)
+        .add_systems(PostUpdate, zone_brush_system);
+    let target = IVec2::new(1, 0);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(
+        app.world()
+            .resource::<top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGround>()
+            .holder(target),
+        Some(SwarmId(1))
+    );
+    let window = spawn_window(&mut app);
+    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+    spawn_camera(&mut app, cell_world_center(target));
+
+    app.update();
+    assert_eq!(
+        app.world().resource::<BrushFeedback>().hover,
+        Some(BrushHover {
+            cell: target,
+            accepts_action: false,
+        }),
+        "hover marks the cell as one the paint refuses"
+    );
+    press_mouse(&mut app, MouseButton::Left);
+    app.update();
+    let feedback = app.world().resource::<BrushFeedback>();
+    assert!(feedback.held_by_another && !feedback.unreachable);
+    assert!(
+        !app.world()
+            .resource::<ClaimGrid>()
+            .cell(target)
+            .unwrap()
+            .is_claimed_by(SwarmId::PLAYER),
+        "no claim is painted on hostile ground"
+    );
 }

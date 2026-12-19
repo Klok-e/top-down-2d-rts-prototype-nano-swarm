@@ -1,0 +1,787 @@
+// Held ground as a growth. Data layout: src/growth/field.rs.
+#import bevy_sprite::mesh2d_vertex_output::VertexOutput
+
+struct GrowthParams {
+    cell_rect: vec4<i32>,
+    nav_rect: vec4<i32>,
+    // Simulation seconds in x, the capture and wither durations in z and w.
+    clock: vec4<f32>,
+    player: vec4<f32>,
+    other: vec4<f32>,
+    // Opacity of threads, wash, live wires and withering wires.
+    brightness: vec4<f32>,
+    // Strength of the capture change in x and of the withering change in y.
+    change: vec4<f32>,
+    // The playable map: centre in xy, half side in z, corner radius in w.
+    playable: vec4<f32>,
+    // Dying ground: the warning edge's opacity in x, the pulse's opacity in y
+    // and its period in seconds, when the withering starts, in z.
+    dying: vec4<f32>,
+}
+
+@group(2) @binding(0) var<storage, read> cells: array<u32>;
+@group(2) @binding(1) var<storage, read> nav: array<u32>;
+@group(2) @binding(2) var<storage, read> near: array<u32>;
+@group(2) @binding(3) var<uniform> params: GrowthParams;
+
+const CELL: f32 = 512.0;
+const NAV: f32 = 72.0;
+const LINK_E: u32 = 4u;
+const LINK_N: u32 = 8u;
+const LINKS: u32 = 60u;
+const LIVE: u32 = 64u;
+const CUT_OFF: u32 = 4u;
+const INTERIOR: u32 = 8u;
+const MAX_SEGMENTS: u32 = 12u;
+// Width of a Filament's trunk, in world units.
+const TRUNK_WIDTH: f32 = 10.0;
+
+// Reach of a fully grown cell from its Filaments, in world units.
+const FULL_REACH: f32 = 440.0;
+// Width of the band in which the threads of two trunks interleave.
+const MEET_BAND: f32 = 170.0;
+
+// ---------------------------------------------------------------- lookups
+
+// Coverage of world point `p` by the playable map, a rounded square: one
+// inside, zero outside, with an edge a pixel `px` wide.
+fn playable_cover(p: vec2<f32>, px: f32) -> f32 {
+    let q = abs(p - params.playable.xy) - vec2<f32>(params.playable.z - params.playable.w);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - params.playable.w;
+    return 1.0 - smoothstep(-px * 0.5, px * 0.5, distance);
+}
+
+
+fn cell_index(c: vec2<i32>) -> i32 {
+    let l = c - params.cell_rect.xy;
+    if any(l < vec2<i32>(0)) || any(l >= params.cell_rect.zw) {
+        return -1;
+    }
+    return l.y * params.cell_rect.z + l.x;
+}
+
+fn holder_at(c: vec2<i32>) -> u32 {
+    let i = cell_index(c);
+    if i < 0 {
+        return 0u;
+    }
+    return cells[u32(i) * 2u] & 3u;
+}
+
+// How deep `p` lies inside interior ground: zero outside it and at its edge,
+// rising to one over `INTERIOR_RAMP` world units inward.
+const INTERIOR_RAMP: f32 = 200.0;
+
+fn interior_depth(p: vec2<f32>) -> f32 {
+    let c = vec2<i32>(floor(p / CELL));
+    let i = cell_index(c);
+    if i < 0 || (cells[u32(i) * 2u] & INTERIOR) == 0u {
+        return 0.0;
+    }
+    let local = p - vec2<f32>(c) * CELL;
+    var d = INTERIOR_RAMP;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let n = cell_index(c + vec2<i32>(dx, dy));
+            if (dx == 0 && dy == 0) || (n >= 0 && (cells[u32(n) * 2u] & INTERIOR) != 0u) {
+                continue;
+            }
+            // Distance from `local` to the neighbour's cell.
+            let lo = vec2<f32>(f32(dx), f32(dy)) * CELL;
+            let gap = max(max(lo - local, local - (lo + vec2<f32>(CELL))), vec2<f32>(0.0));
+            d = min(d, length(gap));
+        }
+    }
+    return smoothstep(0.0, INTERIOR_RAMP, d);
+}
+
+fn nav_index(n: vec2<i32>) -> i32 {
+    let l = n - params.nav_rect.xy;
+    if any(l < vec2<i32>(0)) || any(l >= params.nav_rect.zw) {
+        return -1;
+    }
+    return l.y * params.nav_rect.z + l.x;
+}
+
+fn nav_at(n: vec2<i32>) -> u32 {
+    let i = nav_index(n);
+    if i < 0 {
+        return 0u;
+    }
+    return nav[u32(i)];
+}
+
+fn depth_of(v: u32) -> f32 {
+    return f32((v >> 8u) & 0xffffu);
+}
+
+fn colour_of(slot: u32) -> vec3<f32> {
+    return select(params.other.rgb, params.player.rgb, slot == 1u);
+}
+
+// ---------------------------------------------------------------- noise
+
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn hash_i(p: vec2<i32>) -> f32 {
+    return f32(pcg(u32(p.x) * 1597334677u ^ pcg(u32(p.y) + 0x9e3779b9u))) / 4294967295.0;
+}
+
+fn hash3(a: f32, b: f32, c: f32) -> f32 {
+    return hash_i(vec2<i32>(i32(a) * 7919 + i32(c) * 104729, i32(b) * 31 + i32(c)));
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash_i(i);
+    let b = hash_i(i + vec2<i32>(1, 0));
+    let c = hash_i(i + vec2<i32>(0, 1));
+    let d = hash_i(i + vec2<i32>(1, 1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm2(p: vec2<f32>) -> f32 {
+    return (vnoise(p) * 0.66 + vnoise(p * 2.03 + vec2<f32>(17.1, 9.7)) * 0.34);
+}
+
+fn line_cover(dist: f32, width: f32, px: f32) -> f32 {
+    let w = max(width, px);
+    return (1.0 - smoothstep(w * 0.5 - px * 0.5, w * 0.5 + px * 0.5, dist)) * min(width / px, 1.0);
+}
+
+// ---------------------------------------------------------------- trunks
+
+struct Segment {
+    d: f32,
+    // Path length along the trunk at the nearest point.
+    s: f32,
+    // Offset along the trunk beyond the segment's end.
+    ext: f32,
+    side: f32,
+    live: f32,
+    pt: vec2<f32>,
+    dir: vec2<f32>,
+}
+
+struct Trunks {
+    // The holder's segments, for the threads.
+    own: array<Segment, MAX_SEGMENTS>,
+    count: u32,
+    // The nearest trunk of any owner, by the larger of its axis offsets.
+    trunk_d: f32,
+    trunk_slot: u32,
+    trunk_live: f32,
+}
+
+fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, da: f32, db: f32, live: f32) -> Segment {
+    let ba = b - a;
+    let pa = p - a;
+    let t = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+    let q = pa - ba * t;
+    let dir = normalize(ba + vec2<f32>(1e-5, 0.0)) * select(-1.0, 1.0, db >= da);
+    return Segment(
+        length(q),
+        mix(da, db, t) * NAV,
+        dot(q, dir),
+        select(-1.0, 1.0, dir.x * q.y - dir.y * q.x >= 0.0),
+        live,
+        a + ba * t,
+        dir,
+    );
+}
+
+// Half the length of the stub a Filament with no neighbour shows.
+const STUB: f32 = 12.0;
+
+fn gather(p: vec2<f32>, holder: u32) -> Trunks {
+    var out: Trunks;
+    out.count = 0u;
+    out.trunk_d = 1e5;
+    out.trunk_slot = 0u;
+    out.trunk_live = 0.0;
+    let home = vec2<i32>(floor(p / NAV));
+    let index = nav_index(home);
+    if index < 0 {
+        return out;
+    }
+    for (var slot = 0u; slot < 8u; slot++) {
+        let byte = (near[u32(index) * 2u + slot / 4u] >> (8u * (slot % 4u))) & 255u;
+        if byte == 0u {
+            break;
+        }
+        let n = home + vec2<i32>(i32(byte & 15u) - 8, i32(byte >> 4u) - 8);
+        let v = nav_at(n);
+        let owner = v & 3u;
+        let a = (vec2<f32>(n) + 0.5) * NAV;
+        let da = depth_of(v);
+        let live_a = f32((v & LIVE) != 0u);
+        for (var k = 0u; k < 3u; k++) {
+            var start = a;
+            var b = a;
+            var db = da;
+            var live = live_a;
+            if k < 2u {
+                let ahead = select(vec2<i32>(0, 1), vec2<i32>(1, 0), k == 0u);
+                if (v & select(LINK_N, LINK_E, k == 0u)) == 0u {
+                    continue;
+                }
+                let w = nav_at(n + ahead);
+                b = a + vec2<f32>(ahead) * NAV;
+                db = depth_of(w);
+                live = live_a * f32((w & LIVE) != 0u);
+            } else {
+                if (v & LINKS) != 0u {
+                    continue;
+                }
+                start = a - vec2<f32>(STUB, 0.0);
+                b = a + vec2<f32>(STUB, 0.0);
+            }
+            let trunk = segment(p, start, b, da, db, live);
+            // Measured square, as every trunk runs along an axis: its ends
+            // and corners are square.
+            let off = abs(p - trunk.pt);
+            let square_d = max(off.x, off.y);
+            if square_d < out.trunk_d {
+                out.trunk_d = square_d;
+                out.trunk_slot = owner;
+                out.trunk_live = live;
+            }
+            if owner == holder && out.count < MAX_SEGMENTS {
+                out.own[out.count] = trunk;
+                out.count++;
+            }
+        }
+    }
+    return out;
+}
+
+// Whether two nearest segments belong to different stretches of trunk, so
+// that their threads must interleave rather than continue one another.
+fn distinct(a: Segment, b: Segment) -> bool {
+    let parallel = abs(dot(a.dir, b.dir)) > 0.9;
+    if !parallel {
+        return true;
+    }
+    let gap = b.pt - a.pt;
+    let gl = length(gap);
+    return gl > 1.0 && abs(dot(gap / gl, a.dir)) < 0.9;
+}
+
+// ---------------------------------------------------------------- threads
+
+// Threads are hyphae in a (u, v) frame beside a trunk: `v` is the distance
+// from the trunk and `u` runs along it. A root hypha leaves the trunk at its
+// own angle and wanders; each hypha forks into thinner side branches that
+// leave it at an angle, taper and stop. How many hyphae exist varies from
+// clump to bare patchiness.
+const ROOT_SPACING: f32 = 64.0;
+const LEVELS: u32 = 3u;
+
+struct Hypha {
+    u0: f32,
+    v0: f32,
+    slope: f32,
+    len: f32,
+    width: f32,
+    seed: f32,
+    level: u32,
+}
+
+fn hypha_u(h: Hypha, v: f32) -> f32 {
+    let t = max(v - h.v0, 0.0);
+    let n = vnoise(vec2<f32>(v / 80.0 + h.seed * 13.7, h.seed * 7.1)) - 0.5;
+    // A branch leaves along its parent and bends away over its first stretch.
+    let bend = select(t, t * t / (t + 30.0), h.level > 0u);
+    return h.u0 + h.slope * bend + n * 34.0 * smoothstep(0.0, 60.0, t);
+}
+
+// How crowded the hyphae are around (u, v): clumps and bare patches.
+fn density(u: f32, v: f32, seed: f32) -> f32 {
+    let n = vnoise(vec2<f32>(u / 210.0 + seed * 3.0, v / 170.0 + seed));
+    return smoothstep(0.22, 0.72, n);
+}
+
+fn branch(h: Hypha, k: u32) -> Hypha {
+    let seed = fract(h.seed * 7.31 + f32(k) * 0.379 + 0.123) * 1000.0;
+    let at = h.len * (0.2 + 0.55 * hash3(seed, 1.0, 3.0));
+    let v0 = h.v0 + at;
+    let side = select(-1.0, 1.0, k == 0u);
+    let turn = side * (0.45 + 0.65 * hash3(seed, 2.0, 5.0));
+    return Hypha(
+        hypha_u(h, v0),
+        v0,
+        clamp(h.slope + turn, -1.6, 1.6),
+        h.len * (0.4 + 0.45 * hash3(seed, 4.0, 7.0)),
+        h.width * 0.68,
+        seed,
+        h.level + 1u,
+    );
+}
+
+fn exists(h: Hypha) -> bool {
+    return hash3(h.seed, 9.0, 11.0) < mix(0.2, 0.97, density(h.u0, h.v0, fract(h.seed * 0.01)));
+}
+
+struct Threads {
+    cover: f32,
+    // Threads too fine for the zoom, as a mean density.
+    fine: f32,
+}
+
+// The threads on one `side` of a trunk at frame position (u, v). `meet` is
+// how much nearer this trunk is than another whose threads meet these;
+// `edge` how far the point lies inside held ground; `s` the path length
+// along the trunk where the threads leave it.
+// How far along the trunk's frame `x` lies, in world units: `u` measures
+// path length up to the end at `fan.x` and an angle beyond it, where a unit
+// of it spans `fan.y` world units; `fan.z` is the side of the end, or zero
+// beside the trunk.
+fn frame_world(x: f32, fan: vec3<f32>) -> f32 {
+    let beyond = (x - fan.x) * fan.z > 0.0;
+    return select(x, fan.x + (x - fan.x) * fan.y, beyond);
+}
+
+fn threads(u: f32, v: f32, fan: vec3<f32>, side: f32, meet: f32, edge: f32, px: f32) -> Threads {
+    var out = Threads(0.0, 0.0);
+    let seed = side * 0.5 + 1.5;
+    var stack: array<Hypha, 12>;
+    let i0 = floor(u / ROOT_SPACING);
+    // Once even the coarsest hyphae have faded out, none would show.
+    let shown = smoothstep(4.0, 10.0, ROOT_SPACING / px) > 0.0;
+    for (var j = -3; j <= 3; j++) {
+        if !shown {
+            break;
+        }
+        let i = i0 + f32(j);
+        let h0 = hash3(i, 1.0, seed * 17.0);
+        let root = Hypha(
+            (i + 0.8 * (hash3(i, 2.0, seed * 17.0) - 0.5)) * ROOT_SPACING,
+            h0 * 12.0,
+            (hash3(i, 3.0, seed * 17.0) - 0.5) * 1.3,
+            170.0 + 230.0 * hash3(i, 4.0, seed * 17.0),
+            2.6,
+            i * 1.618 + seed * 97.0,
+            0u,
+        );
+        if !exists(root) {
+            continue;
+        }
+        var top = 1;
+        stack[0] = root;
+        while top > 0 {
+            top -= 1;
+            let h = stack[top];
+            if v < h.v0 {
+                continue;
+            }
+            let spacing = ROOT_SPACING / exp2(f32(h.level));
+            let fade = smoothstep(4.0, 10.0, spacing / px);
+            let t = v - h.v0;
+            let reach = h.len * (1.0 + 1.2 * f32(LEVELS - h.level));
+            let c = hypha_u(h, min(v, h.v0 + h.len));
+            if abs(u - c) > reach + 30.0 {
+                continue;
+            }
+            if fade > 0.0 && t <= h.len {
+                let cw = frame_world(c, fan);
+                var d = abs(frame_world(u, fan) - cw);
+                if d < 24.0 {
+                    let slope = (frame_world(hypha_u(h, v + 2.0), fan) - cw) / 2.0;
+                    d = d / sqrt(1.0 + slope * slope);
+                }
+                let age = t / h.len;
+                // Thick where it leaves, hair-fine at its tip.
+                let w = h.width * pow(1.0 - age, 1.3) + 0.35;
+                // Each hypha ends at its own distance from the meeting line and
+                // from the edge of held ground, so neither shows as a crease.
+                let r = hash3(h.seed, 5.0, 13.0);
+                let cut = (r - 0.5) * MEET_BAND;
+                let ends = smoothstep(cut, cut + 14.0, meet)
+                    * smoothstep(0.0, 16.0, edge + (hash3(h.seed, 6.0, 17.0) - 0.3) * 70.0);
+                let tip = 1.0 - smoothstep(0.85, 1.0, age);
+                // Brightest where it leaves the trunk, dim toward its tip.
+                let strength = mix(1.0, 0.3, age) * (1.0 - 0.15 * f32(h.level));
+                let cover = line_cover(d, w, px) * fade * tip * ends * strength;
+                out.cover = max(out.cover, cover);
+            }
+            if h.level < LEVELS {
+                for (var k = 0u; k < 2u; k++) {
+                    let child = branch(h, k);
+                    if v >= child.v0 && top < 12 && exists(child) {
+                        stack[top] = child;
+                        top += 1;
+                    }
+                }
+            }
+        }
+    }
+    out.cover *= mix(0.45, 1.0, exp(-v / 260.0));
+    // Mean coverage of the hyphae that have faded out at this zoom.
+    let coarse = smoothstep(4.0, 10.0, ROOT_SPACING / px);
+    let finest = smoothstep(4.0, 10.0, ROOT_SPACING / exp2(f32(LEVELS)) / px);
+    out.fine = (1.0 - 0.5 * (coarse + finest)) * 0.2 * density(u, v, seed * 0.01) * exp(-v / 300.0)
+        * smoothstep(-20.0, 30.0, meet + MEET_BAND * 0.5);
+    return out;
+}
+
+// Where a trunk ends, its threads fan out from the end as rays: the frame
+// position of a point in the region beyond the end of `seg`.
+const FAN_RADIUS: f32 = 140.0;
+
+fn frame_u(seg: Segment) -> f32 {
+    let along = abs(seg.ext);
+    let lateral = sqrt(max(seg.d * seg.d - along * along, 0.0));
+    // Zero beside the segment, where `along` is zero.
+    let angle = atan2(along, max(lateral, 1e-3));
+    return seg.s + sign(seg.ext) * angle * FAN_RADIUS;
+}
+
+// Lateral distance from the line of `seg` beyond its end, growing without
+// a step to a large value beside it.
+fn fan_lateral(seg: Segment) -> f32 {
+    let along = abs(seg.ext);
+    let lateral = sqrt(max(seg.d * seg.d - along * along, 0.0));
+    return lateral + (1.0 - smoothstep(0.0, 30.0, along)) * (MEET_BAND + 30.0);
+}
+
+fn segment_threads(seg: Segment, meet: f32, edge: f32, px: f32) -> Threads {
+    let u = frame_u(seg);
+    let lateral = fan_lateral(seg);
+    // Beside the segment `ext` is zero up to rounding: no fan there.
+    let fan = vec3<f32>(
+        seg.s,
+        clamp(seg.d / FAN_RADIUS, 0.05, 1.0),
+        select(0.0, sign(seg.ext), abs(seg.ext) > 0.01),
+    );
+    if lateral >= MEET_BAND * 0.5 + 14.0 {
+        return threads(u, seg.d, fan, seg.side, meet, edge, px);
+    }
+    // Straight ahead of a trunk's end the two sides' fans meet; interleave them.
+    var th = threads(u, seg.d, fan, seg.side, min(meet, lateral * 2.0), edge, px);
+    let other = threads(u, seg.d, fan, -seg.side, min(meet, -lateral * 2.0), edge, px);
+    th.cover = max(th.cover, other.cover);
+    th.fine = max(th.fine, other.fine);
+    return th;
+}
+
+// Short hairs out of a trunk at frame position of `seg`, one in each band
+// of `HAIR_SPACING` along it, and their mean cover where they are too fine.
+const HAIR_SPACING: f32 = 7.0;
+
+fn felt_at(seg: Segment, px: f32) -> f32 {
+    let u = frame_u(seg);
+    let v = seg.d;
+    let side = seg.side * 3.0 + 5.0;
+    let visible = smoothstep(1.5, 4.0, HAIR_SPACING / px);
+    var hair = 0.0;
+    if visible > 0.0 {
+        let band = floor(u / HAIR_SPACING);
+        for (var j = -1; j <= 1; j++) {
+            let k = band + f32(j);
+            let len = 16.0 + 46.0 * hash3(k, side, 21.0);
+            let along = v - 3.0 * hash3(k, side, 22.0);
+            if along <= 0.0 || along >= len {
+                continue;
+            }
+            let slant = (hash3(k, side, 23.0) - 0.5) * 0.9;
+            let centre = (k + 0.5 + (hash3(k, side, 24.0) - 0.5) * 0.6) * HAIR_SPACING + slant * along;
+            let age = along / len;
+            hair = max(hair, line_cover(abs(u - centre), 1.2 * (1.0 - age) + 0.3, px) * (1.0 - age));
+        }
+    }
+    return mix(0.1, hair * 0.45, visible);
+}
+
+// ---------------------------------------------------------------- compose
+
+struct Paint {
+    col: vec3<f32>,
+    a: f32,
+}
+
+fn over(dst: Paint, col: vec3<f32>, a: f32) -> Paint {
+    let aa = clamp(a, 0.0, 1.0);
+    return Paint(col * aa + dst.col * (1.0 - aa), aa + dst.a * (1.0 - aa));
+}
+
+// ---------------------------------------------------------------- dying
+
+// The warning colour of ground being lost: neither swarm's hue.
+const DYING_EDGE: vec3<f32> = vec3<f32>(1.0, 0.62, 0.12);
+const DYING_WASH: vec3<f32> = vec3<f32>(0.55, 0.55, 0.57);
+
+// A cut-off cell, drawn on the straight Claim Grid so the warning edge lies
+// on the cells' sides: a pale wash that pulses, faster as the withering runs
+// out, and an edge in the warning colour around the dying group.
+fn dying_ground(p: vec2<f32>, px: f32, now: f32) -> Paint {
+    var paint = Paint(vec3<f32>(0.0), 0.0);
+    if params.dying.x + params.dying.y <= 0.0 {
+        return paint;
+    }
+    let c = vec2<i32>(floor(p / CELL));
+    let i = cell_index(c);
+    if i < 0 {
+        return paint;
+    }
+    let word = cells[u32(i) * 2u];
+    let holder = word & 3u;
+    if holder == 0u || (word & CUT_OFF) == 0u {
+        return paint;
+    }
+    let wither = max(params.clock.w, 1e-3);
+    let age = max(now - bitcast<f32>(cells[u32(i) * 2u + 1u]), 0.0);
+    // The pulse's frequency rises fourfold over the withering: its phase is
+    // the integral of that frequency, so it quickens without jumps.
+    let period = max(params.dying.z, 0.05);
+    let phase = (age + 1.5 * age * age / wither) / period;
+    let pulse = 0.5 + 0.5 * sin(phase * 6.2831853);
+    let urgency = clamp(age / wither, 0.0, 1.0);
+    paint = over(paint, DYING_WASH, params.dying.y * pulse * (0.5 + 0.5 * urgency));
+
+    let local = p - vec2<f32>(c) * CELL;
+    var edge = 1e4;
+    var dists = array<f32, 4>(local.x, CELL - local.x, local.y, CELL - local.y);
+    var steps = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+    for (var k = 0; k < 4; k++) {
+        let n = cell_index(c + steps[k]);
+        var same = false;
+        if n >= 0 {
+            let other = cells[u32(n) * 2u];
+            same = (other & 3u) == holder && (other & CUT_OFF) != 0u;
+        }
+        if !same {
+            edge = min(edge, dists[k]);
+        }
+    }
+    let band = max(14.0, 2.5 * px);
+    let line = 1.0 - smoothstep(band - px, band, edge);
+    paint = over(paint, DYING_EDGE, line * params.dying.x * (0.65 + 0.35 * pulse));
+    return paint;
+}
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let p = in.world_position.xy;
+    let px = max(length(fwidth(p)) * 0.70710678, 0.01);
+    let now = params.clock.x;
+    let playable = playable_cover(p, px);
+    if playable <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    // Detail finer than about two pixels fades out, so the far view is steady.
+    let fine_detail = smoothstep(1.5, 4.0, 23.0 / px);
+    // Detail drawn close up: full close up, about half at middle zoom, none
+    // far out.
+    let close = clamp((16.0 / px - 1.0) / 3.0, 0.0, 1.0);
+
+    // Held ground, looked up through a warp so that cell edges are not straight.
+    let warp = (vec2<f32>(fbm2(p / 330.0), fbm2(p / 330.0 + vec2<f32>(31.7, 11.3))) - 0.5) * 90.0;
+    let q = p + warp;
+    let c = vec2<i32>(floor(q / CELL));
+    let ci = cell_index(c);
+    var word = 0u;
+    var since = 0.0;
+    if ci >= 0 {
+        word = cells[u32(ci) * 2u];
+        since = bitcast<f32>(cells[u32(ci) * 2u + 1u]);
+    }
+    let holder = word & 3u;
+    let trunks = gather(p, holder);
+    if holder == 0u && trunks.trunk_d > 40.0 {
+        let dying = dying_ground(p, px, now);
+        if dying.a <= 0.0005 {
+            return vec4<f32>(0.0);
+        }
+        return vec4<f32>(dying.col / dying.a, dying.a * playable);
+    }
+
+    var out = Paint(vec3<f32>(0.0), 0.0);
+    let thread_brightness = params.brightness.x;
+    let wash_brightness = params.brightness.y;
+
+    if holder != 0u {
+        let cut_off = (word & CUT_OFF) != 0u;
+        let start = f32((word >> 8u) & 255u) / 255.0;
+        let age = max(now - since, 0.0);
+        var cover = min(start + age / max(params.clock.z, 1e-3), 1.0);
+        if cut_off {
+            cover = max(start - age / max(params.clock.w, 1e-3), 0.0);
+        }
+        let growing = f32(!cut_off && cover < 1.0);
+        // How far a cut-off cell has drawn back: it always reaches the end as
+        // its time runs down. The withering strength scales only how grey
+        // and faded it looks on the way.
+        let wither = select(0.0, 1.0 - cover, cut_off);
+        let faded = wither * params.change.y;
+
+        // Distance inside held ground, and to another swarm's ground.
+        let local = q - vec2<f32>(c) * CELL;
+        var e_out = 1e4;
+        var e_enemy = 1e4;
+        var dists = array<f32, 4>(local.x, CELL - local.x, local.y, CELL - local.y);
+        var steps = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+        for (var k = 0; k < 4; k++) {
+            let n = holder_at(c + steps[k]);
+            if n == 0u {
+                e_out = min(e_out, dists[k]);
+            } else if n != holder {
+                e_enemy = min(e_enemy, dists[k]);
+            }
+        }
+        for (var k = 0; k < 4; k++) {
+            let o = vec2<i32>(select(-1, 1, (k & 1) == 1), select(-1, 1, k >= 2));
+            let corner = vec2<f32>(select(0.0, CELL, o.x > 0), select(0.0, CELL, o.y > 0));
+            let n = holder_at(c + o);
+            if n == 0u {
+                e_out = min(e_out, length(local - corner));
+            } else if n != holder {
+                e_enemy = min(e_enemy, length(local - corner));
+            }
+        }
+        var frill = 0.0;
+        if fine_detail > 0.0 {
+            frill = ((vnoise(p / 23.0) - 0.5) * 30.0 + (vnoise(p / 8.0) - 0.5) * 10.0) * fine_detail;
+        }
+        let edge = e_out + frill;
+
+        // The nearest stretch of the holder's trunk, and the nearest distinct
+        // one whose threads meet these.
+        var first = 0u;
+        var d1 = 1e5;
+        for (var k = 0u; k < trunks.count; k++) {
+            let s = trunks.own[k];
+            if s.d < d1 - 0.05 || (abs(s.d - d1) < 0.05 && abs(s.ext) < abs(trunks.own[first].ext)) {
+                d1 = s.d;
+                first = k;
+            }
+        }
+        var second = first;
+        var d2 = 1e5;
+        for (var k = 0u; k < trunks.count; k++) {
+            let s = trunks.own[k];
+            if k != first && s.d < d2 && distinct(trunks.own[first], s) {
+                d2 = s.d;
+                second = k;
+            }
+        }
+        let has_trunk = trunks.count > 0u;
+
+        // How far the growth reaches from its trunks: it fills in while the
+        // cell is newly held and draws back while it is cut off.
+        var reach = FULL_REACH;
+        if growing > 0.0 {
+            reach = FULL_REACH * (1.0 - (1.0 - cover) * (1.0 - cover));
+        }
+        if cut_off {
+            reach = FULL_REACH - (FULL_REACH - 24.0) * wither;
+        }
+        let meniscus = (vnoise(p / 70.0) - 0.5) * 50.0;
+        let front = select(-1e4, reach - d1 + meniscus, has_trunk);
+        // Ground that fills in or draws back ends softly, with no line.
+        // The softness eases back to a pixel as the change completes.
+        let soft = max(px, 40.0 * min(4.0 * (1.0 - cover), 1.0));
+        let inside = smoothstep(-soft, soft, front) * smoothstep(-px, px, edge)
+            * smoothstep(6.0 - px, 6.0 + px, e_enemy);
+
+        var base = colour_of(holder);
+        let grey = vec3<f32>(dot(base, vec3<f32>(0.3, 0.55, 0.15))) * 0.75 + vec3<f32>(0.08);
+        base = mix(base, grey, smoothstep(0.0, 0.2, faded) * (0.55 + 0.45 * faded));
+        let decay = (1.0 - 0.6 * faded) * (1.0 - params.change.w * interior_depth(p));
+
+        if inside > 0.0 {
+            // Threads, filling in behind the front while the cell spreads.
+            var th = Threads(0.0, 0.0);
+            if has_trunk {
+                let behind = mix(1.0, smoothstep(30.0, 110.0, front), growing);
+                th = segment_threads(trunks.own[first], d2 - d1, edge, px);
+                if d2 - d1 < MEET_BAND * 0.5 + 16.0 {
+                    let other = segment_threads(trunks.own[second], d1 - d2, edge, px);
+                    th.cover = max(th.cover, other.cover);
+                    th.fine = max(th.fine, other.fine);
+                }
+                th.cover *= behind;
+                th.fine *= behind;
+            }
+            // Dying threads break apart.
+            if cut_off {
+                th.cover *= smoothstep(wither * 0.95 - 0.1, wither * 0.95 + 0.05, vnoise(p / 11.0));
+            }
+
+            // Depth: the ground darkens under the growth, and a wash in the
+            // swarm's colour lies under the threads, strongest beside the
+            // trunks and patchy where the threads clump.
+            let near_trunk = exp(-d1 / 170.0);
+            // Close up, the wash ends in bays and tongues inside the cell
+            // while the thread tips run on to its edge.
+            var meander = 0.0;
+            if close > 0.0 {
+                meander = (vnoise(p / 120.0) * 0.7 + vnoise(p / 45.0 + vec2<f32>(7.0, 3.0)) * 0.3)
+                    * 70.0 * close;
+            }
+            let inner = smoothstep(-10.0, 90.0, edge - meander);
+            out = over(out, vec3<f32>(0.0), min(2.0 * wash_brightness, 0.3) * inner * inside);
+            let patchiness = 0.6 + 0.8 * vnoise(p / 190.0);
+            // Close up the threads and felt carry the shape: the wash thins,
+            // most of it kept beside the trunks.
+            let wash = mix(0.25 + 0.75 * near_trunk, 0.08 + 0.7 * exp(-d1 / 110.0), close)
+                * wash_brightness;
+            let body = wash * patchiness * inner
+                + th.fine * thread_brightness * mix(1.0, 0.45 * inner, close);
+            out = over(out, base * 0.75, body * decay * inside);
+            // Felt: short hairs standing out from the trunk, dense beside it;
+            // where they are finer than the pixels, their mean density.
+            if has_trunk && d1 < 80.0 && close > 0.0 {
+                // Beside the trunk only: it stops where the trunk ends.
+                let felt = felt_at(trunks.own[first], px) * exp(-d1 / 40.0)
+                    * (1.0 - smoothstep(0.0, 20.0, abs(trunks.own[first].ext)))
+                    * (1.0 - smoothstep(50.0, 80.0, d1)) * smoothstep(0.0, 0.3, close)
+                    * mix(1.0, smoothstep(30.0, 110.0, front), growing);
+                out = over(out, base * 0.9, felt * thread_brightness * decay * inside);
+            }
+            out = over(out, base * 0.95, th.cover * thread_brightness * decay * inside);
+
+            // The front of a cell that fills in: a soft band, no brighter
+            // than the capture change allows.
+            let band = exp(-max(front, 0.0) / 55.0) * growing * params.change.x;
+            out = over(out, base, band * inside);
+        }
+
+        // Where two swarms meet: a dark seam with a thin edge in the colour of
+        // the ground, as bright as a live wire.
+        if e_enemy < 40.0 {
+            let seam = 1.0 - smoothstep(6.0 - px, 6.0 + px, e_enemy);
+            out = over(out, vec3<f32>(0.01, 0.012, 0.016), seam * 0.6);
+            let edge_line = line_cover(abs(e_enemy - 8.0), 2.2, px) * smoothstep(-px, px, front);
+            out = over(out, base, edge_line * decay * params.brightness.z);
+        }
+    }
+
+    // Wires: straight along the Filaments and 10 units wide, in the swarm's
+    // colour while live and pale while withering. Thinner than a pixel, a wire
+    // fades rather than widens.
+    if trunks.trunk_slot != 0u {
+        var tcol = colour_of(trunks.trunk_slot);
+        let live = trunks.trunk_live;
+        tcol = mix(vec3<f32>(dot(tcol, vec3<f32>(0.3, 0.55, 0.15))) * 0.7 + vec3<f32>(0.1), tcol, live);
+        let opacity = mix(params.brightness.w, params.brightness.z, live)
+            * (1.0 - params.change.z * interior_depth(p));
+        let halo = line_cover(trunks.trunk_d, TRUNK_WIDTH + 4.0, px);
+        out = over(out, vec3<f32>(0.0), halo * 0.3 * opacity);
+        let trunk = line_cover(trunks.trunk_d, TRUNK_WIDTH, px);
+        out = over(out, tcol, trunk * opacity);
+    }
+
+    let dying = dying_ground(p, px, now);
+    out = over(out, dying.col / max(dying.a, 1e-4), dying.a);
+
+    if out.a <= 0.0005 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(out.col / out.a, out.a * playable);
+}

@@ -16,13 +16,15 @@ use image::GenericImageView;
 
 use top_down_2d_rts_prototype_nano_swarm::{
     Presentation, build_app_with_presentation,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Nanobot, NanobotVisual, OwnerSwarm, PowerStation, ProductionFacility, Structure, SwarmId,
-        footprint_intent_cells,
+        Filament, Nanobot, NanobotVisual, OwnerSwarm, PlannedKind, ProductionFacility, Structure,
+        StructureKind, SwarmId, footprint_claim_cells, nav_cell_center,
     },
     navigation::Obstacle,
+    offscreen_frames::OffscreenFrames,
     resources::StockpileRole,
+    tuning::Tuning,
     zones::{ZoneMaterial, ZoneMaterialHandleComponent, ZonePointData},
 };
 
@@ -35,10 +37,11 @@ const HEIGHT: u32 = 720;
 const MAX_CALLBACK_FRAMES: u32 = 10_000;
 const MAX_READBACK_UPDATES: u32 = 600;
 const MAX_PLUGIN_READY_TICKS: u32 = 10_000;
-const STARTUP_RENDER_UPDATES: u32 = 10;
+const STARTUP_UPDATES: u32 = 10;
 
-/// Remove gameplay nanobot roots and every unrelated Sprite while leaving
-/// presentation children to be removed through their root relationship.
+/// Remove gameplay nanobot roots, every unrelated Sprite, Filaments and plans
+/// while leaving presentation children to be removed through their root
+/// relationship.
 pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
     let nanobots = world
         .query_filtered::<Entity, With<Nanobot>>()
@@ -49,6 +52,8 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
             With<Sprite>,
             With<top_down_2d_rts_prototype_nano_swarm::resources::ResourceDeposit>,
             With<top_down_2d_rts_prototype_nano_swarm::terrain::RockFormation>,
+            With<top_down_2d_rts_prototype_nano_swarm::nanobot::Filament>,
+            With<top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedStructure>,
         )>,
         Without<NanobotVisual>,
     )>();
@@ -61,27 +66,76 @@ pub fn clear_nanobots_and_sprite_entities(world: &mut World) {
     }
 }
 
-/// Erase authored intent through the grid so the simulation and render mirror both see the reset.
-pub fn clear_intent(world: &mut World) {
-    let mut grid = world.resource_mut::<IntentGrid>();
-    let layers: Vec<_> = grid
-        .iter_active_cells()
-        .flat_map(|(cell, intent)| {
-            IntentKind::ALL
-                .into_iter()
-                .flat_map(move |kind| intent.owners(kind).map(move |swarm| (cell, kind, swarm)))
+/// Give the swarm `owner` the ground a match gives it: a Filament stands on
+/// navigation cell `start`, and Filaments run from it through the navigation
+/// cells that lead to each of `waypoints` in turn, along columns first. Every
+/// cell a Filament stands in gets the swarm's claim, which a Filament needs to
+/// operate. Held ground is published by the next fixed tick. Call it after
+/// clearing the scene's structures and claims.
+/// Refuse the cells beside `swarm`'s claims to its Automatic Claims, as if its
+/// controller had released them, so that a scene whose Workers are there for
+/// another purpose does not see them build new wire.
+pub fn refuse_automatic_claims_beside_claims(world: &mut World, swarm: SwarmId) {
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    let beside = grid
+        .claimed_by(swarm)
+        .flat_map(|cell| {
+            [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y].map(move |step| cell + step)
         })
-        .collect();
-    for (cell, kind, swarm) in layers {
-        grid.erase(cell, kind, swarm);
+        .filter(|&cell| !grid.is_claimed_by(cell, swarm))
+        .collect::<Vec<_>>();
+    for cell in beside {
+        grid.claim(cell, swarm);
+        grid.release(cell, swarm);
     }
 }
 
-pub fn assert_rendered_zone(world: &mut World, cell: IVec2, expected: ZonePointData) {
-    assert_eq!(rendered_zone(world, cell), expected, "overlay at {cell}");
+pub fn hold_ground(world: &mut World, owner: Entity, start: IVec2, waypoints: &[IVec2]) {
+    let swarm = *world.get::<SwarmId>(owner).expect("a swarm entity");
+    let tuning = world.resource::<Tuning>().clone();
+    let mut at = start;
+    let mut path = vec![start];
+    for &waypoint in waypoints {
+        while at != waypoint {
+            if at.x != waypoint.x {
+                at.x += (waypoint.x - at.x).signum();
+            } else {
+                at.y += (waypoint.y - at.y).signum();
+            }
+            path.push(at);
+        }
+    }
+    for cell in path {
+        let transform =
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(1.0));
+        let center = transform.translation.truncate();
+        world.resource_mut::<ClaimGrid>().claim(
+            top_down_2d_rts_prototype_nano_swarm::nanobot::world_to_cell(center),
+            swarm,
+        );
+        world.spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::with_tuning(StructureKind::Filament, &tuning),
+            transform,
+            Visibility::default(),
+        ));
+    }
 }
 
-/// What the camera's intent overlay shows at `cell`.
+/// Release the authored claims through the grid so the simulation and render mirror both see the reset.
+pub fn clear_claims(world: &mut World) {
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    let claims: Vec<_> = grid
+        .iter_active_cells()
+        .flat_map(|(cell, claims)| claims.owners().map(move |swarm| (cell, swarm)))
+        .collect();
+    for (cell, swarm) in claims {
+        grid.release(cell, swarm);
+    }
+}
+
+/// What the camera's claim overlay shows at `cell`.
 pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
     let handle = world
         .query::<&ZoneMaterialHandleComponent>()
@@ -93,7 +147,7 @@ pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
         .resource::<Assets<ZoneMaterial>>()
         .get(&handle)
         .expect("camera zone material");
-    let grid = world.resource::<IntentGrid>();
+    let grid = world.resource::<ClaimGrid>();
     assert_eq!(
         (grid.width(), grid.height()),
         (material.width as i32, material.height as i32)
@@ -103,7 +157,7 @@ pub fn rendered_zone(world: &mut World, cell: IVec2) -> ZonePointData {
         .expect("the cell must be on the overlay")
 }
 
-/// Paint every intent cell overlapped by the actual footprint of an owned logistics structure.
+/// Claim every cell overlapped by the actual footprint of an owned logistics structure.
 pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let owner = world
         .get::<OwnerSwarm>(entity)
@@ -111,31 +165,57 @@ pub fn paint_logistics_footprint(world: &mut World, entity: Entity) {
     let swarm = *world
         .get::<SwarmId>(owner.0)
         .expect("fixture owner's swarm ID");
-    let intent = if world.get::<ProductionFacility>(entity).is_some()
-        || world.get::<PowerStation>(entity).is_some()
-    {
-        IntentKind::Build
-    } else {
-        assert_eq!(
-            world.get::<StockpileRole>(entity),
-            Some(&StockpileRole::Source)
+    if world.get::<ProductionFacility>(entity).is_none() {
+        assert!(
+            matches!(
+                world.get::<StockpileRole>(entity),
+                Some(StockpileRole::Source | StockpileRole::Sink)
+            ),
+            "a logistics fixture is a facility or a Stockpile"
         );
-        IntentKind::Gather
-    };
+    }
     let transform = world
         .get::<Transform>(entity)
         .expect("logistics fixture transform");
     let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
         unreachable!();
     };
-    let mut grid = world.resource_mut::<IntentGrid>();
-    for cell in footprint_intent_cells(center, half) {
-        grid.paint(cell, intent, swarm);
-        assert!(
-            grid.cell(cell)
-                .is_some_and(|placement| placement.has_owned(intent, swarm))
-        );
+    let mut grid = world.resource_mut::<ClaimGrid>();
+    for cell in footprint_claim_cells(center, half) {
+        grid.claim(cell, swarm);
+        assert!(grid.is_claimed_by(cell, swarm));
     }
+}
+
+/// Hold every cell under the footprints of `entities`, which their swarm
+/// claims, with one wire from cell to cell, so that the structures are not
+/// suspended and no group of wire needs joining. The wire runs between the
+/// cells' south-west corners, in row-major order.
+pub fn hold_logistics_footprints(world: &mut World, owner: Entity, entities: &[Entity]) {
+    let mut cells = Vec::new();
+    for &entity in entities {
+        let transform = world
+            .get::<Transform>(entity)
+            .expect("logistics fixture transform");
+        let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
+            unreachable!();
+        };
+        cells.extend(footprint_claim_cells(center, half));
+    }
+    cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
+    cells.dedup();
+    let corner = |cell: IVec2| {
+        (cell.as_vec2() * top_down_2d_rts_prototype_nano_swarm::ZONE_BLOCK_SIZE
+            / top_down_2d_rts_prototype_nano_swarm::navigation::CELL_WIDTH)
+            .ceil()
+            .as_ivec2()
+            + IVec2::ONE
+    };
+    let waypoints = cells[1..]
+        .iter()
+        .map(|&cell| corner(cell))
+        .collect::<Vec<_>>();
+    hold_ground(world, owner, corner(cells[0]), &waypoints);
 }
 
 /// Check after a simulation update has reconciled the fixture's paint.
@@ -309,8 +389,8 @@ fn run_scenario_with_limits(
     let exporter = image_export_adapter::OffscreenImageExporter::install(&mut app);
     let mut session = ScreenshotSession::new(app, exporter);
     finish_plugins(&mut session.app)?;
-    for _ in 0..STARTUP_RENDER_UPDATES {
-        update_app(&mut session.app)?;
+    for _ in 0..STARTUP_UPDATES {
+        session.update()?;
     }
 
     session
@@ -364,6 +444,17 @@ impl ScreenshotSession {
         }
     }
 
+    /// Runs one full app update, drawn only while a capture reads the frame.
+    fn update(&mut self) -> Result<(), String> {
+        if self.exporter.is_capturing() {
+            self.app
+                .world_mut()
+                .resource_mut::<OffscreenFrames>()
+                .request();
+        }
+        update_app(&mut self.app)
+    }
+
     fn cleanup(&mut self) -> Result<(), String> {
         let result = self.exporter.cleanup(self.app.world_mut());
         self.cleaned_up = result.is_ok();
@@ -389,7 +480,7 @@ fn prime_readback_path(session: &mut ScreenshotSession) -> Result<(), String> {
         .begin(session.app.world_mut(), artifact.path().to_path_buf())?;
 
     for _ in 0..MAX_READBACK_UPDATES {
-        update_app(&mut session.app)?;
+        session.update()?;
         match session.exporter.poll(session.app.world_mut())? {
             image_export_adapter::CaptureStatus::Pending => {}
             image_export_adapter::CaptureStatus::Complete(_) => return artifact.remove(),
@@ -460,7 +551,7 @@ fn drive_screenshot_test(
             }
         }
 
-        update_app(&mut session.app)?;
+        session.update()?;
 
         let mut driver = session
             .app
@@ -785,6 +876,10 @@ mod image_export_adapter {
                 destination,
             });
             Ok(())
+        }
+
+        pub(super) fn is_capturing(&self) -> bool {
+            self.active.is_some()
         }
 
         pub(super) fn poll(&mut self, world: &mut World) -> Result<CaptureStatus, String> {

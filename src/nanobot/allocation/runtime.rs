@@ -19,7 +19,8 @@ use super::{
     ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
     AllocationRegion, CandidateBounds, CategoryEligibility, CategoryValues, CategoryWeights,
     OpportunityCategory, OpportunityTarget, RegionalLease, RegionalPullBudget,
-    choose_bounded_candidate_from_ordered_regions_with_claims, outward_pull_budgets, pressure_map,
+    choose_bounded_candidate_from_ordered_regions_with_claims, choose_bounded_candidate_in_order,
+    outward_pull_budgets, pressure_map,
 };
 use crate::{
     nanobot::{
@@ -30,16 +31,57 @@ use crate::{
         RemainingTravel, RestartCycles, ReturningToStockpile, SpareGathering, SupportCondition,
         SwarmId, SwarmMember, WorkerLoad,
         gather::PlannedSites,
-        gather_worker_slots,
         haul::restart::{DeliveryEstimate, InboundDelivery, InboundHauler, RestartForecast},
         logistics_leg::{
-            DestinationRole, NEAREST_TERMINAL_SOURCE_SLACK, PickupBuffer, refilling_sliver,
+            DestinationRole, PickupBuffer, refilling_sliver, within_nearest_pickup_slack,
         },
-        power::PowerStation,
+        work_access::WorkReachability,
     },
     navigation::{ConnectivityStatus, Navigation, PhysicalRouteStatus, RouteGoal},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
 };
+
+/// A Nanobot that is on a task: allocation hands work only to the others, and
+/// a Worker without a lease that is not on a task is idle.
+pub(crate) type BusyNanobot = Or<(
+    With<DirectMovementComponent>,
+    With<GatherAssignment>,
+    With<ExtractProgress>,
+    With<WorkerLoad>,
+    With<ReturningToStockpile>,
+    With<PlannedStructureClaim>,
+    With<PlannedStructureProgress>,
+    With<MaintenanceAssignment>,
+    With<MaintenanceProgress>,
+    With<HaulerAssignment>,
+    With<HaulerLoading>,
+    With<HaulerLoad>,
+)>;
+
+/// Whether a Worker is idle for allocation without a job: it is not
+/// committed, holds no lease and is not on a task (`busy`).
+pub(crate) fn is_unassigned(
+    commitment: &Commitment,
+    lease: Option<&RegionalLease>,
+    busy: bool,
+) -> bool {
+    *commitment == Commitment::Idle && lease.is_none() && !busy
+}
+
+/// Whether a Worker is on an optional gather trip any other job preempts:
+/// uncommitted, leased for Gather, with the trip's assignment and
+/// reservation (`trip`) and nothing in its hands.
+pub(crate) fn is_spare_gatherer(
+    commitment: &Commitment,
+    lease: Option<&RegionalLease>,
+    trip: bool,
+    cargo: Option<&Cargo>,
+) -> bool {
+    *commitment == Commitment::Idle
+        && lease.is_some_and(|lease| lease.category == OpportunityCategory::Gather)
+        && trip
+        && cargo.is_none_or(|cargo| cargo.amount == 0)
+}
 
 /// Maximum projection buckets examined for one nanobot acquisition.
 pub const RUNTIME_MAX_CANDIDATE_REGIONS: usize = 16;
@@ -126,14 +168,15 @@ pub struct RegionalAllocationPlugin;
 
 impl Plugin for RegionalAllocationPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<crate::nanobot::CombatIdentityPlugin>() {
-            app.add_plugins(crate::nanobot::CombatIdentityPlugin);
-        }
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<crate::tuning::Tuning>()
             .init_resource::<ActionableProjection>()
             .init_resource::<super::TerritorySnapshot>()
-            .init_resource::<super::defender_staging::DefenderStagingLayouts>()
             .init_resource::<super::DefenderStagingAssignments>()
+            .init_resource::<super::garrisons::GarrisonReview>()
+            .init_resource::<super::attacks::Attacks>()
+            .init_resource::<super::skirmish::SkirmishParties>()
+            .init_resource::<super::strongholds::Strongholds>()
             .init_resource::<AllocationClock>()
             .init_resource::<AllocationTickDue>()
             .init_resource::<RegionalAllocationWake>()
@@ -173,6 +216,14 @@ impl Plugin for RegionalAllocationPlugin {
             .add_systems(
                 FixedUpdate,
                 (
+                    super::strongholds::strongholds_system,
+                    ApplyDeferred,
+                    super::garrisons::review_garrison_posts_system,
+                    ApplyDeferred,
+                    super::attacks::attack_system,
+                    ApplyDeferred,
+                    super::skirmish::skirmish_system,
+                    ApplyDeferred,
                     super::reconcile_defender_responses_system,
                     ApplyDeferred,
                     super::defender_staging::reconcile_defender_staging_system,
@@ -205,6 +256,8 @@ pub(crate) fn allocation_tick_due(due: Res<AllocationTickDue>) -> bool {
 #[derive(Clone, Copy)]
 struct BotSnapshot {
     entity: Entity,
+    /// Its simulation identity, which orders it among bots.
+    key: u64,
     position: Vec2,
     cell: IVec2,
     region: AllocationRegion,
@@ -215,14 +268,14 @@ struct BotSnapshot {
 #[allow(clippy::type_complexity)]
 #[derive(SystemParam)]
 pub struct AllocationInputs<'w, 's> {
-    grid: Res<'w, crate::intent::IntentGrid>,
+    grid: Res<'w, crate::claim::ClaimGrid>,
     facilities: Query<'w, 's, (&'static ProductionFacility, &'static Transform)>,
-    stations: Query<'w, 's, (&'static PowerStation, &'static Transform)>,
     ages: ResMut<'w, TerminalDemandAges>,
     restart_refills: RestartRefills<'w, 's>,
     travelling: TravellingWorkers<'w, 's>,
     gather_quotas: Option<Res<'w, GatherQuotas>>,
     gathering: GatheringInputs<'w, 's>,
+    ids: Res<'w, crate::nanobot::SimIds>,
 }
 
 type ClaimCounts = BTreeMap<(u8, u64, u64, u64, Option<SwarmId>), usize>;
@@ -240,10 +293,12 @@ struct RestartRefills<'w, 's> {
             &'static RestartCycles,
         ),
     >,
+    ids: Res<'w, crate::nanobot::SimIds>,
     inbound: Query<
         'w,
         's,
         (
+            Entity,
             &'static HaulerAssignment,
             &'static LogisticsReservation,
             &'static Transform,
@@ -282,14 +337,20 @@ impl RestartRefills<'_, '_> {
             .iter()
             .filter_map(|(entity, facility, _, cycles)| {
                 let starts = self.starts_due(entity, cycles)?;
-                Some((entity, RestartForecast::new(facility, starts, tuning)))
+                let kind = facility.next_target?;
+                Some((entity, RestartForecast::new(facility, kind, starts, tuning)))
             })
             .collect();
         if forecasts.is_empty() {
             return forecasts;
         }
 
+        // Each inbound Hauler's delivery asks navigation for routes and is filed in turn,
+        // so they go in the order of their identity.
+        let mut inbound = self.inbound.iter().collect::<Vec<_>>();
+        inbound.sort_unstable_by_key(|(entity, ..)| self.ids.key(*entity));
         for (
+            _,
             assignment,
             reservation,
             transform,
@@ -298,7 +359,7 @@ impl RestartRefills<'_, '_> {
             work,
             movement,
             remaining_travel,
-        ) in &self.inbound
+        ) in inbound
         {
             let Some(forecast) = forecasts.get_mut(&reservation.destination) else {
                 continue;
@@ -375,11 +436,13 @@ const HANDOFF_MIN_SAVING: f32 = 4.0 * crate::navigation::CELL_WIDTH;
 /// Hand Maintenance and Planned Build work from a Worker still travelling to
 /// it to a much nearer idle Worker. Each job holds one Worker, so without this
 /// the first idle Worker anywhere keeps it while Workers beside it gather on.
+/// Planned Build work is not handed to a Worker whose swarm has upkeep waiting.
 #[allow(clippy::too_many_arguments)]
 fn hand_off_travelling_worker_jobs(
     commands: &mut Commands,
     candidates: &mut Vec<BotSnapshot>,
     travelling: &TravellingWorkers,
+    upkeep_waiting: &std::collections::BTreeSet<SwarmId>,
     structures: &Query<&Transform>,
     planned: &mut PlannedSites,
     navigation: &Navigation,
@@ -402,6 +465,11 @@ fn hand_off_travelling_worker_jobs(
             else {
                 continue;
             };
+            if lease.category == OpportunityCategory::PlannedBuild
+                && upkeep_waiting.contains(&bot.swarm)
+            {
+                continue;
+            }
             let Ok(target) = structures.get(structure) else {
                 continue;
             };
@@ -492,27 +560,12 @@ pub fn regional_allocation_acquisition_system(
     >,
     active_leases: Query<&RegionalLease>,
     reservations: Query<&LogisticsReservation>,
-    busy: Query<
-        (),
-        Or<(
-            With<DirectMovementComponent>,
-            With<GatherAssignment>,
-            With<ExtractProgress>,
-            With<WorkerLoad>,
-            With<ReturningToStockpile>,
-            With<PlannedStructureClaim>,
-            With<PlannedStructureProgress>,
-            With<MaintenanceAssignment>,
-            With<MaintenanceProgress>,
-            With<HaulerAssignment>,
-            With<HaulerLoading>,
-            With<HaulerLoad>,
-        )>,
-    >,
+    busy: Query<(), BusyNanobot>,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     mut planned: PlannedSites,
     structures: Query<&Transform>,
     stockpiles: Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
+    upkeep: Option<Res<crate::nanobot::DefenderUpkeep>>,
     mut terminal: AllocationInputs,
 ) {
     let restart_refill_inputs = &terminal.restart_refills;
@@ -532,7 +585,6 @@ pub fn regional_allocation_acquisition_system(
     }
 
     let facilities = &terminal.facilities;
-    let stations = &terminal.stations;
 
     let mut claim_counts = BTreeMap::new();
     for lease in &active_leases {
@@ -542,6 +594,10 @@ pub fn regional_allocation_acquisition_system(
     }
     let mut reserved_source = BTreeMap::<Entity, u32>::new();
     let mut reserved_destination = BTreeMap::<Entity, u32>::new();
+    // The minerals upkeep will take next are not for a Hauler to carry away.
+    for (stockpile, held) in upkeep.iter().flat_map(|upkeep| upkeep.reserves()) {
+        *reserved_source.entry(stockpile).or_default() += held;
+    }
     for reservation in &reservations {
         *reserved_source.entry(reservation.source).or_default() += reservation.source_remaining;
         *reserved_destination
@@ -559,7 +615,6 @@ pub fn regional_allocation_acquisition_system(
             let Some(terminal_transform) = facilities
                 .get(sink)
                 .map(|(_, transform)| transform)
-                .or_else(|_| stations.get(sink).map(|(_, transform)| transform))
                 .or_else(|_| planned.get(sink).map(|(_, _, transform, _)| transform))
                 .ok()
             else {
@@ -609,9 +664,13 @@ pub fn regional_allocation_acquisition_system(
         .collect::<BTreeMap<_, _>>();
 
     let mut spare_workers = Vec::new();
+    let mut swarm_workers = BTreeMap::<SwarmId, u32>::new();
     let mut candidates = bots
         .iter()
         .filter_map(|(entity, transform, kind, commitment, swarm, lease, _)| {
+            if *kind == NanobotType::Worker {
+                *swarm_workers.entry(swarm.0).or_default() += 1;
+            }
             if *commitment != Commitment::Idle {
                 return None;
             }
@@ -619,6 +678,7 @@ pub fn regional_allocation_acquisition_system(
             let cell = crate::nanobot::world_to_cell(position);
             let bot = BotSnapshot {
                 entity,
+                key: terminal.ids.key(entity),
                 position,
                 cell,
                 region: AllocationRegion::for_cell(cell),
@@ -626,56 +686,21 @@ pub fn regional_allocation_acquisition_system(
                 kind: *kind,
             };
             if let Some(lease) = lease
-                && lease.category == OpportunityCategory::Gather
-                && let Ok((_, _, _, Some(_), cargo, Some(reservation), true)) =
+                && let Ok((_, _, _, assignment, cargo, Some(reservation), spare)) =
                     terminal.gathering.active.get(entity)
-                && cargo.is_none_or(|cargo| cargo.amount == 0)
+                && is_spare_gatherer(
+                    commitment,
+                    Some(lease),
+                    assignment.is_some() && spare,
+                    cargo,
+                )
             {
                 spare_workers.push((bot, lease, reservation));
             }
-            (lease.is_none() && !busy.contains(entity)).then_some(bot)
+            is_unassigned(commitment, lease, busy.contains(entity)).then_some(bot)
         })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|bot| bot.entity.to_bits());
-    hand_off_travelling_worker_jobs(
-        &mut commands,
-        &mut candidates,
-        &terminal.travelling,
-        &structures,
-        &mut planned,
-        &navigation,
-        clock.tick(),
-        tuning.autonomy.lease_no_progress_ttl_ticks,
-    );
-
-    let mut unused_workers = candidates
-        .iter()
-        .copied()
-        .filter(|bot| bot.kind == NanobotType::Worker)
-        .collect::<Vec<_>>();
-    spare_workers.sort_by_key(|(bot, ..)| bot.entity.to_bits());
-
-    let work_by_kind = NanobotType::ALL.map(|kind| {
-        projection
-            .iter_regions()
-            .filter_map(|(region, opportunities)| {
-                let eligible = opportunities
-                    .iter()
-                    .copied()
-                    .filter(|work| kind_allows(kind, work.category))
-                    .collect::<Vec<_>>();
-                (!eligible.is_empty()).then_some((region, eligible))
-            })
-            .collect::<Vec<_>>()
-    });
-    let all_candidates = || {
-        candidates
-            .iter()
-            .chain(spare_workers.iter().map(|(bot, ..)| bot))
-    };
-    let candidate_swarms = all_candidates()
-        .map(|bot| bot.swarm)
-        .collect::<std::collections::BTreeSet<_>>();
+    candidates.sort_by_key(|bot| bot.key);
     let mut spare_counts = BTreeMap::<SwarmId, u32>::new();
     let mut ring_claims = BTreeMap::<Entity, usize>::new();
     let mut required_trips = Vec::new();
@@ -715,6 +740,74 @@ pub fn regional_allocation_acquisition_system(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    let upkeep_waiting = swarms_keeping_workers_on_upkeep(
+        candidates
+            .iter()
+            .chain(spare_workers.iter().map(|(bot, ..)| bot))
+            .filter(|bot| bot.kind == NanobotType::Worker)
+            .map(|bot| bot.swarm)
+            .collect(),
+        &projection,
+        |structure| {
+            planned_workers
+                .get(&structure.to_bits())
+                .is_some_and(|worker| {
+                    worker.is_none_or(|worker| {
+                        terminal.travelling.contains(Entity::from_bits(worker))
+                    })
+                })
+        },
+        &claim_counts,
+        &terminal.gathering,
+        |swarm| {
+            gather_holds_workers(
+                terminal.gather_quotas.as_deref(),
+                swarm,
+                spare_counts.get(&swarm).copied().unwrap_or_default(),
+                swarm_workers.get(&swarm).copied().unwrap_or_default(),
+            )
+        },
+    );
+    hand_off_travelling_worker_jobs(
+        &mut commands,
+        &mut candidates,
+        &terminal.travelling,
+        &upkeep_waiting,
+        &structures,
+        &mut planned,
+        &navigation,
+        clock.tick(),
+        tuning.autonomy.lease_no_progress_ttl_ticks,
+    );
+
+    let mut unused_workers = candidates
+        .iter()
+        .copied()
+        .filter(|bot| bot.kind == NanobotType::Worker)
+        .collect::<Vec<_>>();
+    spare_workers.sort_by_key(|(bot, ..)| bot.key);
+
+    let work_by_kind = NanobotType::ALL.map(|kind| {
+        projection
+            .iter_regions()
+            .filter_map(|(region, opportunities)| {
+                let eligible = opportunities
+                    .iter()
+                    .copied()
+                    .filter(|work| kind_allows(kind, work.category))
+                    .collect::<Vec<_>>();
+                (!eligible.is_empty()).then_some((region, eligible))
+            })
+            .collect::<Vec<_>>()
+    });
+    let all_candidates = || {
+        candidates
+            .iter()
+            .chain(spare_workers.iter().map(|(bot, ..)| bot))
+    };
+    let candidate_swarms = all_candidates()
+        .map(|bot| bot.swarm)
+        .collect::<std::collections::BTreeSet<_>>();
     let mut work_by_swarm_kind = BTreeMap::new();
     for swarm in candidate_swarms.iter().copied() {
         for (kind, regional_work) in work_by_kind.iter().enumerate() {
@@ -726,6 +819,10 @@ pub fn regional_allocation_acquisition_system(
                         .copied()
                         .filter(|work| work.owner.is_none_or(|owner| owner == swarm))
                         .filter(|work| !gather_closed(&gather_open, swarm, *work))
+                        .filter(|work| {
+                            work.category != OpportunityCategory::PlannedBuild
+                                || !upkeep_waiting.contains(&swarm)
+                        })
                         .collect::<Vec<_>>();
                     (!compatible.is_empty()).then_some((*region, compatible))
                 })
@@ -775,7 +872,7 @@ pub fn regional_allocation_acquisition_system(
                     .map(|work| {
                         let claims = claims_for(&claim_counts, *work);
                         let available_work =
-                            if gather_ring_full(*work, &ring_claims, false, &deposits) {
+                            if gather_ring_full(*work, &ring_claims, false, &deposits, &tuning) {
                                 0
                             } else {
                                 gather_quota_work(
@@ -883,7 +980,6 @@ pub fn regional_allocation_acquisition_system(
                 rejected.map(|rejected| rejected.region),
                 &stockpiles,
                 facilities,
-                stations,
                 &planned,
                 &navigation,
                 &reserved_source,
@@ -892,6 +988,7 @@ pub fn regional_allocation_acquisition_system(
                 &nearest_terminal_source,
                 refills,
                 &mut observed_restart_route_waits,
+                &terminal.ids,
             ) else {
                 continue;
             };
@@ -920,7 +1017,7 @@ pub fn regional_allocation_acquisition_system(
             selection.work
         } else {
             let mut gather_approaches = BTreeMap::new();
-            let Some(decision) = choose_bounded_candidate_from_ordered_regions_with_claims(
+            let Some(decision) = choose_bounded_candidate_in_order(
                 allocation_candidate(bot),
                 pull,
                 ordered.iter().copied(),
@@ -935,7 +1032,7 @@ pub fn regional_allocation_acquisition_system(
                     let claims =
                         claims_for(&claim_counts, work).saturating_sub(usize::from(own_claim));
                     if claims >= opportunity_capacity(work, &tuning)
-                        || gather_ring_full(work, &ring_claims, own_claim, &deposits)
+                        || gather_ring_full(work, &ring_claims, own_claim, &deposits, &tuning)
                     {
                         return None;
                     }
@@ -957,6 +1054,7 @@ pub fn regional_allocation_acquisition_system(
                                 cell,
                                 &deposits,
                                 &terminal.grid,
+                                terminal.gathering.access.held(),
                                 &navigation,
                                 rejected.map(|rejected| rejected.region),
                             )?;
@@ -980,6 +1078,34 @@ pub fn regional_allocation_acquisition_system(
                         OpportunityTarget::Haul { .. } => None,
                     }?;
                     reachable(region).then_some(claims)
+                },
+                // The order a swarm clicked is the order of work: of the
+                // Filaments a Worker can work on, those that join wire to the
+                // live network come first, then those of the cell claimed
+                // earliest, the nearest of them first.
+                |work| match work.target {
+                    OpportunityTarget::PlannedBuild {
+                        kind: crate::nanobot::PlannedKind::Filament,
+                        structure,
+                    } => Some((
+                        if planned
+                            .get(structure)
+                            .is_ok_and(|(_, plan, ..)| plan.is_rejoin())
+                        {
+                            0
+                        } else {
+                            terminal
+                                .grid
+                                .claim_order(bot.swarm, work.cell)
+                                .map_or(u64::MAX, |order| order.saturating_add(1))
+                        },
+                        structures.get(structure).map_or(u32::MAX, |transform| {
+                            bot.position
+                                .distance_squared(transform.translation.truncate())
+                                as u32
+                        }),
+                    )),
+                    _ => None,
                 },
             ) else {
                 continue;
@@ -1035,7 +1161,7 @@ pub fn regional_allocation_acquisition_system(
             decision.opportunity
         };
         if let OpportunityTarget::Haul { sink, .. } = work.target
-            && (facilities.contains(sink) || stations.contains(sink) || planned.contains(sink))
+            && (facilities.contains(sink) || planned.contains(sink))
         {
             terminal.ages.waiting.insert(sink, 0);
             terminal.ages.restart_route_waits.remove(&sink);
@@ -1108,7 +1234,7 @@ pub fn regional_allocation_acquisition_system(
     );
 }
 
-/// Base urgency of a startable production cycle or urgent Power Station refill.
+/// Base urgency of a startable production cycle.
 const STARTABLE_PRODUCTION_URGENCY: u8 = 3;
 
 /// Let background route estimates settle for a few allocation passes before
@@ -1162,7 +1288,6 @@ fn choose_terminal_logistics_work(
     rejected: Option<InteractionRegion>,
     stockpiles: &Query<(&Stockpile, &Transform, Option<&StockpileRole>)>,
     facilities: &Query<(&ProductionFacility, &Transform)>,
-    stations: &Query<(&PowerStation, &Transform)>,
     planned: &PlannedSites,
     navigation: &Navigation,
     reserved_source: &BTreeMap<Entity, u32>,
@@ -1171,6 +1296,7 @@ fn choose_terminal_logistics_work(
     nearest_terminal_source: &BTreeMap<Entity, f32>,
     restart_refills: &BTreeMap<Entity, RestartForecast>,
     observed_restart_route_waits: &mut BTreeMap<Entity, Option<u32>>,
+    ids: &crate::nanobot::SimIds,
 ) -> Option<SelectedHaul> {
     if pull.categories.get(OpportunityCategory::Haul) == 0 {
         return None;
@@ -1204,17 +1330,9 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::ProductionFacility,
                         buffered: facility.input_amount,
                         capacity: facility.claimable_capacity(tuning),
-                        serves_demand: facility.serves_demand(),
-                    },
-                    transform,
-                )
-            } else if let Ok((station, transform)) = stations.get(sink) {
-                (
-                    PickupBuffer {
-                        role: DestinationRole::PowerStation,
-                        buffered: station.amount,
-                        capacity: station.capacity,
-                        serves_demand: true,
+                        cycle_cost: facility
+                            .next_target
+                            .map(|kind| tuning.production.cycle_cost(kind)),
                     },
                     transform,
                 )
@@ -1224,7 +1342,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::PlannedStructure,
                         buffered: plan.minerals(),
                         capacity: plan.mineral_cost(),
-                        serves_demand: true,
+                        cycle_cost: None,
                     },
                     transform,
                 )
@@ -1234,7 +1352,7 @@ fn choose_terminal_logistics_work(
                         role: DestinationRole::Stockpile(StockpileRole::Sink),
                         buffered: stockpile.amount,
                         capacity: stockpile.capacity,
-                        serves_demand: true,
+                        cycle_cost: None,
                     },
                     transform,
                 )
@@ -1250,7 +1368,7 @@ fn choose_terminal_logistics_work(
                     .translation
                     .truncate()
                     .distance(sink_transform.translation.truncate());
-                if delivery > nearest + NEAREST_TERMINAL_SOURCE_SLACK {
+                if !within_nearest_pickup_slack(delivery, *nearest) {
                     continue;
                 }
             }
@@ -1260,7 +1378,6 @@ fn choose_terminal_logistics_work(
                 source_claims,
                 reserved_destination.get(&sink).copied().unwrap_or_default(),
                 tuning.logistics.hauler_carry_capacity,
-                tuning.production.cost_per_bot,
             );
             if quote.drop == 0 {
                 continue;
@@ -1347,8 +1464,8 @@ fn choose_terminal_logistics_work(
                 strict,
                 weighted_cost: estimated_cost / quote.drop as f32 + urgency_cost,
                 estimated_cost,
-                terminal: sink.to_bits(),
-                source: source.to_bits(),
+                terminal: ids.key(sink),
+                source: ids.key(source),
             };
             let funding_rank = |funding: Option<u64>| (funding.is_none(), funding);
             if terminals
@@ -1430,7 +1547,7 @@ fn allocation_candidate(bot: BotSnapshot) -> AllocationCandidate {
         NanobotType::Hauler => CategoryEligibility::only(OpportunityCategory::Haul),
     };
     AllocationCandidate {
-        entity_bits: bot.entity.to_bits(),
+        key: bot.key,
         region: bot.region,
         cell: bot.cell,
         owner: Some(bot.swarm),
@@ -1445,6 +1562,73 @@ fn gather_closed(
     work: ActionableOpportunity,
 ) -> bool {
     work.category == OpportunityCategory::Gather && gather_open.get(&swarm) == Some(&0)
+}
+
+/// Upkeep before growth: the swarms among `worker_swarms`, those with an idle
+/// Worker, that have a plan to hand out, one without a Worker or with one
+/// still on its way, and upkeep a Worker could take instead. Their idle Workers stay off Planned Structures this
+/// pass. One walk of the projection serves every swarm, and Maintenance
+/// reachability is queried only for swarms that have such a plan.
+fn swarms_keeping_workers_on_upkeep(
+    worker_swarms: std::collections::BTreeSet<SwarmId>,
+    projection: &ActionableProjection,
+    can_hand_out: impl Fn(Entity) -> bool,
+    claim_counts: &ClaimCounts,
+    gathering: &GatheringInputs,
+    gather_holds: impl Fn(SwarmId) -> bool,
+) -> std::collections::BTreeSet<SwarmId> {
+    if worker_swarms.is_empty() {
+        return worker_swarms;
+    }
+    let mut open_plans = std::collections::BTreeSet::new();
+    let mut unattended = Vec::new();
+    for work in projection
+        .iter_regions()
+        .flat_map(|(_, opportunities)| opportunities)
+    {
+        match work.target {
+            OpportunityTarget::PlannedBuild { structure, .. } if can_hand_out(structure) => {
+                open_plans.insert(work.owner);
+            }
+            OpportunityTarget::Maintenance { .. } if claims_for(claim_counts, *work) == 0 => {
+                unattended.push(*work);
+            }
+            _ => {}
+        }
+    }
+    let compatible = |owner: Option<SwarmId>, swarm| owner.is_none_or(|owner| owner == swarm);
+    worker_swarms
+        .into_iter()
+        .filter(|&swarm| {
+            open_plans.iter().any(|owner| compatible(*owner, swarm))
+                && (gather_holds(swarm)
+                    || unattended.iter().any(|work| {
+                        compatible(work.owner, swarm)
+                            && gathering.access.opportunity(swarm, work.target)
+                                != WorkReachability::Unreachable
+                    }))
+        })
+        .collect()
+}
+
+/// Upkeep before growth: gathering holds `swarm`'s Workers back from Planned
+/// Structures while fewer of them gather than the smaller of its Gather Quota
+/// and all its Workers but one, and a free Work Position beside a Source
+/// Stockpile with room could take another. Spare gatherers do not count:
+/// they leave for any other job. With a plan to work on, one Worker builds.
+fn gather_holds_workers(
+    quotas: Option<&GatherQuotas>,
+    swarm: SwarmId,
+    spare_gatherers: u32,
+    workers: u32,
+) -> bool {
+    quotas
+        .and_then(|quotas| quotas.economy(swarm))
+        .is_some_and(|economy| {
+            let gatherers = economy.gathering_workers.saturating_sub(spare_gatherers);
+            gatherers < economy.gather_quota.min(workers.saturating_sub(1))
+                && economy.income_headroom > 0.0
+        })
 }
 
 /// Gather pressure limited to the loads the open quota slots can carry. Raw
@@ -1465,13 +1649,13 @@ fn gather_quota_work(
     }
 }
 
-/// A deposit takes no more gatherers than fit around its work ring; a missing
-/// deposit has no room at all.
+/// A deposit offers a fixed number of Work Positions.
 fn gather_ring_full(
     work: ActionableOpportunity,
     ring_claims: &BTreeMap<Entity, usize>,
     reclaim: bool,
     deposits: &Query<(&ResourceDeposit, &Transform)>,
+    tuning: &crate::tuning::Tuning,
 ) -> bool {
     let OpportunityTarget::Gather { deposit, .. } = work.target else {
         return false;
@@ -1481,10 +1665,7 @@ fn gather_ring_full(
         .copied()
         .unwrap_or_default()
         .saturating_sub(usize::from(reclaim));
-    deposits
-        .get(deposit)
-        .ok()
-        .is_none_or(|(state, _)| claims >= gather_worker_slots(state.radius) as usize)
+    !deposits.contains(deposit) || claims >= tuning.logistics.deposit_work_positions as usize
 }
 
 /// Work one claimant takes on, or `None` when a single claimant takes it all.
@@ -1503,7 +1684,8 @@ fn opportunity_capacity(work: ActionableOpportunity, tuning: &crate::tuning::Tun
 }
 
 /// Work still open to another claimant. Fully claimed opportunities exert no
-/// pull, so they cannot reserve an idle bot's only category slot.
+/// pull, so they cannot reserve an idle bot's only category slot. Work a
+/// single claimant takes asks for that one Worker however long it lasts.
 fn unclaimed_work(
     work: ActionableOpportunity,
     claims: usize,
@@ -1513,7 +1695,7 @@ fn unclaimed_work(
         return 0;
     }
     let Some(unit) = claim_unit(work.category, tuning) else {
-        return work.available_work;
+        return work.available_work.min(1);
     };
     let claimed = u32::try_from(claims)
         .unwrap_or(u32::MAX)
@@ -1535,7 +1717,7 @@ fn assign_worker_work(
                 return false;
             };
             commands.entity(bot.entity).insert((
-                GatherAssignment::from_paint(approach.cell, deposit),
+                GatherAssignment::in_held_cell(approach.cell, deposit),
                 approach.region.movement_from(bot.position),
             ));
         }
@@ -1604,7 +1786,7 @@ pub fn reconcile_autonomy_tuning(
     if old.autonomy == new.autonomy
         && old.construction == new.construction
         && old.logistics == new.logistics
-        && old.charge == new.charge
+        && old.held_ground == new.held_ground
         && old.production == new.production
         && old.maintenance == new.maintenance
     {
@@ -1623,7 +1805,7 @@ pub fn reconcile_autonomy_tuning(
         }
     }
     let active_cells: Vec<_> = world
-        .get_resource::<crate::intent::IntentGrid>()
+        .get_resource::<crate::claim::ClaimGrid>()
         .map(|grid| grid.iter_active_cells().map(|(cell, _)| cell).collect())
         .unwrap_or_default();
     if let Some(mut projection) = world.get_resource_mut::<ActionableProjection>() {
@@ -1691,6 +1873,22 @@ mod tests {
         assert_eq!(unclaimed_work(gather, 3, &tuning), 0);
         assert_eq!(unclaimed_work(maintenance, 0, &tuning), 1);
         assert_eq!(unclaimed_work(maintenance, 1, &tuning), 0);
+
+        let plan = ActionableOpportunity {
+            category: OpportunityCategory::PlannedBuild,
+            target: OpportunityTarget::PlannedBuild {
+                structure: Entity::PLACEHOLDER,
+                kind: crate::nanobot::PlannedKind::Filament,
+            },
+            available_work: 120,
+            ..gather
+        };
+        assert_eq!(
+            unclaimed_work(plan, 0, &tuning),
+            1,
+            "a plan asks for the one Worker it can use, not its work ticks"
+        );
+        assert_eq!(unclaimed_work(plan, 1, &tuning), 0);
 
         tuning.logistics.hauler_carry_capacity = 10;
         let haul = ActionableOpportunity {

@@ -1,7 +1,7 @@
 //! Demand-driven production facilities.
 //!
 //! Production facilities consume delivered resources and fill typed workload
-//! shortages, then spend Spare Production on Defenders. Expansion requires
+//! shortages. Expansion requires
 //! every facility to keep producing and room at the Gather-painted deposits
 //! for one more facility's Workers. Swarms without an operational facility can
 //! plan a replacement.
@@ -13,8 +13,7 @@
 //! ```text
 //!   Idle (no current_target)
 //!      -> pick the greatest relative Worker or Hauler shortage, then the
-//!         Defender shortage, or a spare Defender once every shortage is
-//!         covered
+//!         Defender shortage
 //!      -> try consume material from the facility hopper
 //!      -> on success: Working (current_target set, progress=0)
 //!      -> on failure: remain Idle
@@ -29,11 +28,6 @@
 //! its input hopper at the start of a production cycle. Haulers physically fill
 //! that hopper through the final logistics leg, and production consumes the
 //! committed material up front.
-//!
-//! Shared cost/time: all three early types (Worker, Hauler,
-//! Defender) cost the same number of minerals and take the same
-//! number of ticks to produce. Differentiated costs are a
-//! follow-up issue per the PRD.
 
 use crate::navigation::{AccessStatus, Obstacle};
 use crate::tuning::Tuning;
@@ -41,19 +35,17 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::ai::AiStateComponent;
 use crate::battle_statistics::{BattleCounters, BattleEvent, MineralStarvationObservation};
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::autonomy::{Commitment, NanobotType};
 use crate::nanobot::components::{Health, Nanobot, Swarm, SwarmId, SwarmMember, VelocityComponent};
 use crate::nanobot::maintenance::SupportCondition;
 use crate::nanobot::planned::{PlannedKind, planned_visual_components};
-use crate::nanobot::power::PowerPayment;
-use crate::nanobot::{CombatIdentity, NanobotBundle, PlannedStructure, combat_key};
+use crate::nanobot::{NanobotBundle, PlannedStructure, SimId, sim_key};
 use crate::resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile};
 use crate::structure_sprites::StructureSprites;
 
-use super::expansion_supply::{ExpansionHistory, ExpansionSupply, observe_expansion_supply};
+use super::expansion::{ExpansionHistory, observe_expansion_supply};
 
 /// How long each swarm has needed a recovery facility.
 #[derive(Debug, Default, Resource)]
@@ -76,7 +68,7 @@ impl ProductionPressure {
 }
 
 /// Marker for a [`crate::nanobot::Swarm`] that is driven by
-/// prepainted intent. Opponent nanobots still run
+/// starting claims. Opponent nanobots still run
 /// through the same scoring, logistics, and production systems
 /// as the player swarm; the marker only lets callers query
 /// opponents separately.
@@ -89,14 +81,9 @@ pub struct OpponentSwarm {}
 #[derive(Debug, Component, Clone, Copy)]
 pub struct OwnerSwarm(pub Entity);
 
-/// Consecutive funded starts, including the cycle in progress. Each later
-/// start confirms that the previous output was released and its handoff funded.
-#[derive(Component, Default)]
-pub struct FundedProduction(u32);
-
 /// Starts still due, including the first cycle that needed a delivery
 /// when the current demand returned.
-#[derive(Component, Default)]
+#[derive(Debug, Component, Default)]
 pub struct RestartCycles {
     remaining: Option<u32>,
     needed: bool,
@@ -107,29 +94,21 @@ impl RestartCycles {
         self.remaining.filter(|_| self.needed)
     }
 
-    fn update(&mut self, tuning: &Tuning, facility: &ProductionFacility, missing: u32) {
-        let covered = facility.input_amount / tuning.production.cost_per_bot;
+    fn update(
+        &mut self,
+        facility: &ProductionFacility,
+        target: NanobotType,
+        cost: u32,
+        missing: u32,
+    ) {
+        let covered = facility.input_amount / cost;
         self.remaining = self
             .remaining
-            .or_else(|| (!facility.demand_waiting).then(|| covered + 1))
+            .filter(|_| facility.next_target == Some(target))
+            .or_else(|| (facility.next_target != Some(target)).then(|| covered + 1))
             .filter(|&starts| missing > 0 && starts > covered)
             .map(|starts| starts.min(covered + 1));
         self.needed = self.remaining.is_some_and(|starts| starts <= missing);
-    }
-}
-
-impl FundedProduction {
-    pub fn starts(&self) -> u32 {
-        self.0
-    }
-
-    /// Whether the facility has produced without a break for
-    /// `production.saturation_seconds`: that many cycles of starts, plus the
-    /// cycle in progress.
-    pub fn is_saturated(&self, tuning: &Tuning) -> bool {
-        let window = (tuning.production.saturation_seconds.max(0.0) * crate::SIMULATION_HZ as f32)
-            .ceil() as u32;
-        self.0 > window.div_ceil(tuning.production.ticks_per_bot.max(1))
     }
 }
 
@@ -138,7 +117,7 @@ impl FundedProduction {
 /// facility's own state is carried on this component so multiple facilities
 /// can run independently.
 #[derive(Debug, Component, Clone)]
-#[require(FundedProduction, RestartCycles)]
+#[require(RestartCycles)]
 pub struct ProductionFacility {
     /// Tick counter within the current production cycle. Reset
     /// to 0 when a new cycle starts; reaches
@@ -146,16 +125,9 @@ pub struct ProductionFacility {
     pub progress: u32,
     /// Simulation tick when output finished; retained until a free exterior exit exists.
     pub finished_at: Option<u64>,
-    /// Keeps completed but unpaid cycles in completion order across retries.
-    waiting_for_power_since: Option<u64>,
     /// Type currently being produced, or `None` if the facility
     /// is idle and waiting to pick its next target.
     pub current_target: Option<NanobotType>,
-    /// The facility spends Spare Production on Defenders: its cycle, if any,
-    /// fills no Population Demand. Kept between cycles while its Power
-    /// Network's stations stay at least half full, so the delivery window
-    /// stays open while the next spare cycle waits for its minerals.
-    pub spare_production: bool,
     /// Resource kind the input hopper accepts. Always
     /// [`ResourceKind::Minerals`] in the first implementation;
     /// kept as a field so the hauler sink matcher can pair it
@@ -174,13 +146,8 @@ pub struct ProductionFacility {
     /// queued space beyond it (see [`Self::claimable_capacity`]), but unload
     /// only into its real free space.
     pub input_capacity: u32,
-    /// The owner swarm still has unmet Population Demand, so the next funded
-    /// cycle starts as soon as the hopper holds its cost. Lets haulers claim queued space even while the facility idles.
-    pub demand_waiting: bool,
-    /// The facility's power network can run it. Kept by
-    /// [`production_facility_pick_target_system`]; true without power
-    /// simulation.
-    pub powered: bool,
+    /// The next type the swarm needs, including while the hopper cannot fund it.
+    pub next_target: Option<NanobotType>,
     /// Space beyond the hopper Haulers may claim while the facility is busy:
     /// what it consumes during one delivery's lead time, in whole Hauler
     /// loads. Kept by [`facility_delivery_window_system`]; 0 until first
@@ -205,34 +172,35 @@ impl ProductionFacility {
         Self {
             progress: 0,
             finished_at: None,
-            waiting_for_power_since: None,
             current_target: None,
-            spare_production: false,
             input_kind: ResourceKind::Minerals,
             input_amount: 0,
             input_capacity: tuning.production.input_capacity,
-            demand_waiting: false,
-            powered: true,
+            next_target: None,
             queued_space: 0,
             measured_lead_ticks: None,
         }
     }
 
     /// True while the facility is producing, before output can be released.
-    pub fn is_busy(&self, ticks_per_bot: u32) -> bool {
-        self.current_target.is_some() && self.progress < ticks_per_bot
+    pub fn is_busy(&self, tuning: &crate::tuning::ProductionTuning) -> bool {
+        self.current_target
+            .is_some_and(|kind| self.progress < tuning.cycle_ticks(kind))
     }
 
     /// Whether the facility produces, or waits to produce, for Population
-    /// Demand, rather than idling or spending Spare Production.
+    /// Demand.
     pub fn serves_demand(&self) -> bool {
-        self.demand_waiting || self.current_target.is_some() && !self.spare_production
+        self.production_type().is_some()
+    }
+
+    pub fn production_type(&self) -> Option<NanobotType> {
+        self.current_target.or(self.next_target)
     }
 
     /// Free capacity in the input hopper for hauler delivery.
-    /// Mirrors [`crate::resources::Stockpile::free_space`] and
-    /// [`crate::nanobot::Charger::free_space`] so the hauler
-    /// sink selection treats all three terminal/buffer kinds
+    /// Mirrors [`crate::resources::Stockpile::free_space`] so the
+    /// hauler sink selection treats both terminal/buffer kinds
     /// through the same shape.
     pub fn input_free_space(&self) -> u32 {
         self.input_capacity.saturating_sub(self.input_amount)
@@ -245,24 +213,13 @@ impl ProductionFacility {
     }
 
     /// Space beyond the hopper Haulers may claim ([`Self::queued_space`], at
-    /// least one production cycle) while the facility is powered and producing,
-    /// its swarm still wants nanobots, or it spends Spare Production:
+    /// least one production cycle) while the facility serves demand:
     /// Haulers holding that claim travel or wait while cycles drain the
     /// hopper, so the next load is already on its way when the hopper empties.
     pub fn delivery_window(&self, tuning: &Tuning) -> u32 {
-        if self.holds_delivery_window() {
-            self.queued_space.max(tuning.production.cost_per_bot)
-        } else {
-            0
-        }
-    }
-
-    /// An unpowered facility consumes nothing, so Haulers waiting on its
-    /// window would wait for room that never comes, while the Power Station
-    /// that could restart it waits for them.
-    fn holds_delivery_window(&self) -> bool {
-        self.powered
-            && (self.current_target.is_some() || self.demand_waiting || self.spare_production)
+        self.next_target.or(self.current_target).map_or(0, |kind| {
+            self.queued_space.max(tuning.production.cycle_cost(kind))
+        })
     }
 
     /// Unfilled part of [`Self::claimable_capacity`]. Unloading still moves
@@ -290,15 +247,15 @@ impl Default for ProductionFacility {
 /// production data so unit tests can pin the contract
 /// without a Bevy `App`. The structure-overlay module
 /// uses it through the `crate::nanobot` re-export.
-pub fn production_progress_percent(facility: &ProductionFacility, ticks_per_bot: u32) -> u32 {
-    if facility.current_target.is_none() {
+pub fn production_progress_percent(
+    facility: &ProductionFacility,
+    tuning: &crate::tuning::ProductionTuning,
+) -> u32 {
+    let Some(kind) = facility.current_target else {
         return 0;
-    }
-    if ticks_per_bot == 0 {
-        return 100;
-    }
-    let pct = (facility.progress as u64 * 100 / ticks_per_bot as u64) as u32;
-    pct.min(100)
+    };
+    let ticks = u64::from(tuning.cycle_ticks(kind).max(1));
+    (u64::from(facility.progress) * 100 / ticks).min(100) as u32
 }
 
 /// Count nanobots that belong to `swarm_id`'s swarm, keyed by
@@ -328,71 +285,112 @@ pub fn count_swarm_nanobots_by_type(
     counts
 }
 
-/// Plan a facility under Production Pressure: every operational facility has
-/// produced without a break for `production.saturation_seconds` and the free
-/// Work Positions at the swarm's Gather-painted deposits could supply one more,
-/// or no facility is operational while Population Demand goes unmet.
+/// Plan a Production Facility where it pays, at the free site on live ground
+/// nearest a Source Stockpile, in any of these cases:
+///
+/// - **Pay-off.** The Haulers a facility beside the Source would save for its
+///   flow, against the route to the nearest operational facility, cost
+///   `facility_margin` times the facility's Build Cost or more.
+/// - **Capacity.** Income has exceeded Spending Capacity over two measuring
+///   windows while Population Demand goes unmet.
+/// - **Recovery.** No facility is operational while Population Demand goes
+///   unmet.
+///
+/// Of several Sources the one with the larger saving is used, ties by lower
+/// row and then lower column. A swarm has at most one unfinished expansion.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn production_facility_auto_creation_system(
     mut commands: Commands,
     access: super::construction_access::ConstructionAccess,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     structure_sprites: Res<StructureSprites>,
     tuning: Res<Tuning>,
     population_demand: Res<crate::nanobot::PopulationDemand>,
     mut pressure: ResMut<ProductionPressure>,
-    mut supply: ExpansionSupply,
+    (history, gather, mut haul): (
+        Option<Res<ExpansionHistory>>,
+        Option<Res<crate::nanobot::GatherQuotas>>,
+        Option<ResMut<crate::nanobot::HaulQuotas>>,
+    ),
     nanobots: Query<(&NanobotType, &crate::nanobot::components::SwarmMember), With<Nanobot>>,
-    mut facilities: Query<(
-        &Transform,
-        &OwnerSwarm,
-        Option<&SupportCondition>,
-        &mut FundedProduction,
-    )>,
-    existing_targets: Query<
-        &Transform,
-        Or<(
-            With<PlannedStructure>,
-            With<ProductionFacility>,
-            With<Stockpile>,
-            With<crate::nanobot::Charger>,
-            With<crate::nanobot::PowerStation>,
-            With<crate::nanobot::PowerLine>,
+    (facilities, sources): (
+        Query<(
+            Entity,
+            &ProductionFacility,
+            &Transform,
+            &OwnerSwarm,
+            Option<&SupportCondition>,
         )>,
-    >,
-    planned_facilities: Query<(&PlannedStructure, &OwnerSwarm)>,
-    deposits: Query<(&ResourceDeposit, &Transform)>,
+        Query<(
+            Entity,
+            &Stockpile,
+            &Transform,
+            &OwnerSwarm,
+            Option<&crate::resources::StockpileRole>,
+            Option<&SupportCondition>,
+        )>,
+    ),
+    (existing_targets, planned_facilities, deposits): (
+        Query<
+            (
+                &Transform,
+                Has<crate::nanobot::Filament>,
+                Option<&PlannedStructure>,
+            ),
+            Or<(
+                With<PlannedStructure>,
+                With<ProductionFacility>,
+                With<Stockpile>,
+                With<crate::nanobot::Filament>,
+            )>,
+        >,
+        Query<(&PlannedStructure, &OwnerSwarm)>,
+        Query<(&ResourceDeposit, &Transform)>,
+    ),
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
+    held: crate::nanobot::HeldGroundRules,
+    navigation: Option<Res<crate::navigation::Navigation>>,
+    ids: Res<super::SimIds>,
 ) {
-    supply.begin_search();
+    use super::expansion::FlowSource;
+    use super::haul_quota::{RouteLength, route_status};
+
+    let navigation = navigation.as_deref();
     let mut placement = None;
     let kind = PlannedKind::ProductionFacility;
-    for (swarm_entity, swarm_id) in &swarms {
+    let mut ordered_swarms: Vec<_> = swarms.iter().collect();
+    ordered_swarms.sort_unstable_by_key(|(_, id)| **id);
+    for (swarm_entity, swarm_id) in ordered_swarms {
         let pending = planned_facilities
             .iter()
             .any(|(planned, owner)| planned.kind == kind && owner.0 == swarm_entity);
         let owned = |owner: &OwnerSwarm| owner.0 == swarm_entity;
-        // While a plan is pending, funded streaks stay cleared, so once it
-        // completes or is lost every facility earns a fresh one.
+        // While a plan is pending the capacity count stays clear, so once it
+        // completes or is lost the swarm assesses its capacity afresh.
         if pending {
             pressure.set_ticks(*swarm_id, 0);
-            for (_, owner, _, mut streak) in &mut facilities {
-                if owned(owner) && streak.0 > 0 {
-                    streak.0 = 0;
-                }
+            if let Some(haul) = haul.as_deref_mut() {
+                haul.restart_capacity_windows(*swarm_id);
             }
             continue;
         }
-        let mut operational = Vec::new();
-        let mut saturated = true;
-        for (transform, owner, condition, streak) in &facilities {
-            if owned(owner) && condition.is_none_or(SupportCondition::is_operational) {
-                operational.push(*transform);
-                saturated &= streak.is_saturated(&tuning);
-            }
-        }
+        // Routes are asked for in the order of the identity of the facilities and Sources.
+        let mut operational_keyed: Vec<_> = facilities
+            .iter()
+            .filter(|(_, _, _, owner, condition)| {
+                owned(owner) && condition.is_none_or(SupportCondition::is_operational)
+            })
+            .map(|(entity, facility, transform, ..)| {
+                (ids.key(entity), (*transform, facility.production_type()))
+            })
+            .collect();
+        operational_keyed.sort_unstable_by_key(|&(key, _)| key);
+        let operational: Vec<(Transform, Option<NanobotType>)> = operational_keyed
+            .into_iter()
+            .map(|(_, facility)| facility)
+            .collect();
 
-        let budget = if operational.is_empty() {
+        let recovery = if operational.is_empty() {
             let counts = count_swarm_nanobots_by_type(*swarm_id, &nanobots);
             if !population_demand.has_shortage(*swarm_id, &counts) {
                 pressure.set_ticks(*swarm_id, 0);
@@ -404,17 +402,92 @@ pub fn production_facility_auto_creation_system(
             if ticks < delay {
                 continue;
             }
-            None
+            true
         } else {
             pressure.set_ticks(*swarm_id, 0);
-            if !saturated {
+            false
+        };
+        // Income that outruns the facilities' spending asks for another one
+        // only while there are Nanobots left to produce.
+        let capacity = haul
+            .as_deref()
+            .and_then(|haul| haul.economy(*swarm_id))
+            .is_some_and(|economy| economy.windows_over_capacity >= 2)
+            && population_demand.has_shortage(
+                *swarm_id,
+                &count_swarm_nanobots_by_type(*swarm_id, &nanobots),
+            );
+
+        // A site or route still being resolved defers the whole choice to a
+        // later tick, so no Source is judged on a partial search.
+        let unresolved = std::cell::Cell::new(false);
+        // The Source Stockpiles with a flow a facility beside them could carry.
+        let expansion_rate = operational
+            .iter()
+            .filter_map(|(_, kind)| *kind)
+            .map(|kind| super::gather_quota::spending_capacity([kind], &tuning))
+            .fold(0.0, f32::max)
+            .max(super::gather_quota::spending_capacity(
+                [NanobotType::Worker],
+                &tuning,
+            ));
+        let mut flows: Vec<FlowSource> = Vec::new();
+        let mut ordered_sources: Vec<_> = sources.iter().collect();
+        ordered_sources.sort_unstable_by_key(|(entity, ..)| ids.key(*entity));
+        for (entity, stockpile, transform, owner, role, condition) in ordered_sources {
+            if !owned(owner)
+                || stockpile.kind != ResourceKind::Minerals
+                || role.is_some_and(|role| *role != crate::resources::StockpileRole::Source)
+                || condition.is_some_and(|condition| !condition.is_operational())
+            {
                 continue;
             }
-            let Some(budget) = supply.budget(swarm_entity, *swarm_id, &operational, &tuning) else {
+            let rate = (history
+                .as_deref()
+                .map_or(0.0, |history| history.drop_rate(*swarm_id, entity))
+                + gather
+                    .as_deref()
+                    .map_or(0.0, |gather| gather.income_headroom_at(entity)))
+            .min(expansion_rate);
+            if rate <= 0.0 {
                 continue;
-            };
-            Some(budget)
+            }
+            let mut route_to_facility = None::<f32>;
+            let mut cut_off = !operational.is_empty();
+            for (facility, _) in &operational {
+                match route_status(navigation, transform, facility) {
+                    RouteLength::Known(length) => {
+                        cut_off = false;
+                        route_to_facility =
+                            Some(route_to_facility.map_or(length, |it| it.min(length)));
+                    }
+                    RouteLength::Pending(_) => unresolved.set(true),
+                    RouteLength::Unreachable => {}
+                }
+            }
+            flows.push(FlowSource {
+                transform: *transform,
+                rate,
+                route_to_facility,
+                cut_off,
+            });
+        }
+        // Pay-off needs a flow whose saving could reach the margin even beside
+        // the Source; the other cases take any Source.
+        let candidates: Vec<FlowSource> = if recovery || capacity {
+            flows
+        } else {
+            flows
+                .into_iter()
+                .filter(|flow| {
+                    FlowSource::pays(flow.saved_haulers(0.0, &tuning.logistics), &tuning)
+                })
+                .collect()
         };
+        let fallback = candidates.is_empty() && (recovery || capacity);
+        if candidates.is_empty() && !fallback {
+            continue;
+        }
 
         let (access_layout, obstacles, build_cells_by_swarm) = placement.get_or_insert_with(|| {
             let mut obstacles: Vec<Obstacle> = deposits
@@ -423,43 +496,117 @@ pub fn production_facility_auto_creation_system(
                     Obstacle::deposit(transform.translation.truncate(), deposit.radius)
                 })
                 .collect();
-            obstacles.extend(existing_targets.iter().map(Obstacle::structure));
+            obstacles.extend(existing_targets.iter().map(|(transform, filament, plan)| {
+                super::placement::placement_obstacle(
+                    transform,
+                    filament || super::placement::plans_filament(plan),
+                )
+            }));
             let mut build_cells_by_swarm = HashMap::<SwarmId, Vec<IVec2>>::new();
-            for (cell, intent_cell) in grid.iter_active_cells() {
-                for owner in intent_cell.owners(IntentKind::Build) {
-                    build_cells_by_swarm.entry(owner).or_default().push(cell);
-                }
+            for (_, swarm) in &swarms {
+                build_cells_by_swarm.insert(*swarm, held.live_cells(&grid, *swarm));
             }
             (access.snapshot(), obstacles, build_cells_by_swarm)
         });
-        let Some((build_cell, placement_pos)) =
-            build_cells_by_swarm.get(swarm_id).and_then(|cells| {
-                crate::nanobot::placement::find_build_zone_placement_until(
-                    cells,
-                    obstacles,
-                    kind.footprint_half_extent(),
-                    27,
-                    |position| {
-                        match access.placement_status(
-                            access_layout,
-                            &grid,
-                            *swarm_id,
-                            kind,
-                            position,
-                        ) {
-                            AccessStatus::Accepted => {}
-                            AccessStatus::Rejected => return Some(false),
-                            AccessStatus::Pending => return None,
-                        }
-                        let Some(budget) = &budget else {
-                            return Some(true);
-                        };
-                        let footprint = kind.footprint_transform(position.extend(0.0));
-                        supply.supplies_site(budget, &footprint)
-                    },
-                )
-            })
-        else {
+        let Some(build_cells) = build_cells_by_swarm.get(swarm_id) else {
+            continue;
+        };
+        let site_near = |origin: Vec2| {
+            super::placement::find_nearest_build_zone_placement_until(
+                build_cells,
+                obstacles,
+                kind.footprint_half_extent(),
+                origin,
+                |position| match access.placement_status(
+                    access_layout,
+                    &grid,
+                    *swarm_id,
+                    kind,
+                    position,
+                ) {
+                    AccessStatus::Accepted => Some(true),
+                    AccessStatus::Rejected => Some(false),
+                    AccessStatus::Pending => {
+                        unresolved.set(true);
+                        None
+                    }
+                },
+            )
+        };
+
+        // The site beside each candidate Source and what it saves there; the
+        // larger saving wins, ties by the lower row and then lower column of
+        // the Source's cell.
+        let mut best: Option<(f32, (i32, i32), IVec2, Vec2)> = None;
+        if fallback {
+            // No Source carries a flow: beside the Source Stockpile on live
+            // ground holding the most minerals, ties by lower row and then
+            // lower column; with none, at the earliest-claimed live cell.
+            let live = |position: Vec2| {
+                held.is_live_ground(crate::nanobot::world_to_cell(position), *swarm_id)
+            };
+            let origin = sources
+                .iter()
+                .filter(|(_, stockpile, transform, owner, role, condition)| {
+                    owned(owner)
+                        && stockpile.kind == ResourceKind::Minerals
+                        && role.is_none_or(|role| *role == crate::resources::StockpileRole::Source)
+                        && condition.is_none_or(SupportCondition::is_operational)
+                        && live(transform.translation.truncate())
+                })
+                .min_by_key(|(_, stockpile, transform, ..)| {
+                    let cell = crate::nanobot::world_to_cell(transform.translation.truncate());
+                    (std::cmp::Reverse(stockpile.amount), cell.y, cell.x)
+                })
+                .map(|(_, _, transform, ..)| transform.translation.truncate())
+                .or_else(|| {
+                    build_cells
+                        .iter()
+                        .min_by_key(|&&cell| {
+                            (
+                                grid.claim_age(*swarm_id, cell).unwrap_or(u64::MAX),
+                                cell.y,
+                                cell.x,
+                            )
+                        })
+                        .map(|&cell| crate::ai::get_world_from_zone(cell))
+                });
+            if let Some((cell, position)) = origin.and_then(site_near) {
+                best = Some((0.0, (0, 0), cell, position));
+            }
+        }
+        for flow in &candidates {
+            let origin = flow.transform.translation.truncate();
+            let Some((cell, position)) = site_near(origin) else {
+                continue;
+            };
+            let site = kind.footprint_transform(position.extend(0.0));
+            let saved = match route_status(navigation, &flow.transform, &site) {
+                RouteLength::Known(route) => flow.saved_haulers(route, &tuning.logistics),
+                RouteLength::Pending(_) => {
+                    unresolved.set(true);
+                    0.0
+                }
+                RouteLength::Unreachable => 0.0,
+            };
+            if !(recovery || capacity || FlowSource::pays(saved, &tuning)) {
+                continue;
+            }
+            // Savings within a tenth of a Hauler tie, however the sites fall on
+            // the lattice.
+            let saved = (saved * 10.0).round() / 10.0;
+            let source_cell = crate::nanobot::world_to_cell(origin);
+            let key = (source_cell.y, source_cell.x);
+            if best.is_none_or(|(best_saved, best_key, ..)| {
+                saved > best_saved || (saved == best_saved && key < best_key)
+            }) {
+                best = Some((saved, key, cell, position));
+            }
+        }
+        if unresolved.get() {
+            continue;
+        }
+        let Some((_, _, build_cell, placement_pos)) = best else {
             continue;
         };
         let footprint = kind.footprint_transform(placement_pos.extend(0.0));
@@ -471,10 +618,8 @@ pub fn production_facility_auto_creation_system(
             planned_visual_components(kind, &structure_sprites, placement_pos),
         ));
         pressure.set_ticks(*swarm_id, 0);
-        for (_, owner, _, mut streak) in &mut facilities {
-            if owned(owner) && streak.0 > 0 {
-                streak.0 = 0;
-            }
+        if let Some(haul) = haul.as_deref_mut() {
+            haul.restart_capacity_windows(*swarm_id);
         }
     }
 }
@@ -482,9 +627,7 @@ pub fn production_facility_auto_creation_system(
 /// Pick the next production target for every funded idle facility. Production
 /// never scans stockpiles: the input hopper
 /// is the only buffer it consumes from, so the three-leg chain
-/// cannot be bypassed. Once every type's Population Demand is covered, a
-/// facility spends Spare Production on Defenders while every Power Station on
-/// its Power Network is at least half full.
+/// cannot be bypassed. Once Population Demand is covered, the facility idles.
 ///
 /// Counts are scoped to the explicit owner so opponent and player populations
 /// cannot leak into each other's shortage calculation.
@@ -505,16 +648,12 @@ pub fn production_facility_pick_target_system(
             &mut ProductionFacility,
             &OwnerSwarm,
             Option<&SupportCondition>,
-            &mut FundedProduction,
             &mut RestartCycles,
         )>,
     )>,
     mut ledger: ResMut<ResourceLedger>,
-    (mut counters, mut starvation, mut power): (
-        Option<ResMut<BattleCounters>>,
-        MineralStarvationObservation,
-        PowerPayment,
-    ),
+    (mut counters, mut starvation): (Option<ResMut<BattleCounters>>, MineralStarvationObservation),
+    ids: Res<super::SimIds>,
 ) {
     let mut available_by_swarm = HashMap::<SwarmId, HashMap<NanobotType, u32>>::new();
     for swarm_id in &swarms {
@@ -540,9 +679,13 @@ pub fn production_facility_pick_target_system(
             .or_default() += 1;
     }
 
-    for (entity, mut facility, owner, condition, mut streak, mut restart) in
-        &mut facility_queries.p1()
-    {
+    // Each start counts towards what the next facility sees as wanted.
+    let mut facilities = facility_queries.p1();
+    for entity in ids.ordered(facilities.iter().map(|row| row.0)) {
+        let Ok((_, mut facility, owner, condition, mut restart)) = facilities.get_mut(entity)
+        else {
+            continue;
+        };
         if condition.is_some_and(|condition| !condition.is_operational()) {
             continue;
         }
@@ -558,7 +701,9 @@ pub fn production_facility_pick_target_system(
             .entry(owner_id)
             .or_insert_with(|| count_swarm_nanobots_by_type(owner_id, &nanobots));
         let target = population_demand.production_target(owner_id, counts);
-        if !facility.demand_waiting || restart.remaining.is_some() {
+        if let Some(kind) = target
+            && (facility.next_target != target || restart.remaining.is_some())
+        {
             let missing = NanobotType::ALL
                 .into_iter()
                 .map(|kind| {
@@ -567,67 +712,34 @@ pub fn production_facility_pick_target_system(
                         .saturating_sub(counts.get(&kind).copied().unwrap_or_default())
                 })
                 .sum();
-            restart.update(&tuning, &facility, missing);
+            restart.update(&facility, kind, tuning.production.cycle_cost(kind), missing);
+        } else if target.is_none() && restart.remaining.is_some() {
+            *restart = RestartCycles::default();
         }
         // Write only on change so haul projection is not invalidated every tick.
-        let powered = power.is_powered(entity);
-        if facility.powered != powered {
-            facility.powered = powered;
-        }
-        if facility.demand_waiting != target.is_some() {
-            facility.demand_waiting = target.is_some();
+        if facility.next_target != target {
+            facility.next_target = target;
         }
         if facility.current_target.is_some() {
             continue;
         }
-        // Spare Production waits while the network's Power Stations need the
-        // minerals more.
-        let spare = target.is_none() && powered && power.stations_half_full(entity);
-        if facility.spare_production != spare {
-            facility.spare_production = spare;
-        }
-        let Some(kind) = target.or(spare.then_some(NanobotType::Defender)) else {
-            // An idle facility breaks its run of funded starts.
-            if streak.0 > 0 {
-                streak.0 = 0;
-            }
+        let Some(kind) = target else {
             continue;
         };
-        // An unpowered facility starts nothing; power planning reconnects it.
-        if !powered {
-            if streak.0 > 0 {
-                streak.0 = 0;
+        let cost = tuning.production.cycle_cost(kind);
+        if facility.input_amount < cost {
+            ledger.record_mineral_starved_facility_tick(owner_id);
+            if let Some(counters) = counters.as_deref_mut() {
+                counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
             }
-            power.short(entity);
+            starvation.mark_stall(entity, owner_id, &facility, cost);
             continue;
         }
-        if facility.input_amount < tuning.production.cost_per_bot {
-            if streak.0 > 0 {
-                streak.0 = 0;
-            }
-            // Spare Production is optional, so waiting for it starves nothing.
-            if !spare {
-                ledger.record_mineral_starved_facility_tick(owner_id);
-                if let Some(counters) = counters.as_deref_mut() {
-                    counters.record(owner_id, BattleEvent::MineralStarvedFacilityTick);
-                }
-                starvation.mark_stall(entity, owner_id, &facility, tuning.production.cost_per_bot);
-            }
-            continue;
-        }
-        facility.input_amount -= tuning.production.cost_per_bot;
-        ledger.consume_for(
-            owner_id,
-            facility.input_kind,
-            tuning.production.cost_per_bot,
-        );
+        facility.input_amount -= cost;
+        ledger.consume_for(owner_id, facility.input_kind, cost);
         if let Some(counters) = counters.as_deref_mut() {
-            counters.record(
-                owner_id,
-                BattleEvent::Consumed(tuning.production.cost_per_bot),
-            );
+            counters.record(owner_id, BattleEvent::Consumed(cost));
         }
-        streak.0 = streak.0.saturating_add(1);
         facility.current_target = Some(kind);
         facility.progress = 0;
         if let Some(starts) = &mut restart.remaining {
@@ -653,14 +765,12 @@ pub fn production_facility_work_system(
         &Transform,
         &OwnerSwarm,
         Option<&SupportCondition>,
-        Option<&CombatIdentity>,
-        &mut FundedProduction,
+        Option<&SimId>,
     )>,
     swarms: Query<&SwarmId, With<Swarm>>,
     nanobots: Query<&Transform, With<Nanobot>>,
     physical: crate::physical_world::PhysicalWorld,
     mut counters: Option<ResMut<BattleCounters>>,
-    (mut power, mut ledger): (PowerPayment, Option<ResMut<ResourceLedger>>),
 ) {
     use crate::navigation::{BODY_RADIUS, CELL_WIDTH, Obstacle};
     if let Some(generation) = generation.as_deref().map(|generation| generation.0)
@@ -673,65 +783,29 @@ pub fn production_facility_work_system(
     let mut occupied: Vec<_> = nanobots.iter().map(|t| t.translation.truncate()).collect();
     let geometry = physical.snapshot();
     let mut ready = Vec::new();
-    for (entity, mut facility, _, _, condition, identity, mut streak) in &mut facilities {
+    for (entity, mut facility, _, _, condition, identity) in &mut facilities {
         if condition.is_some_and(|c| !c.is_operational()) {
-            if streak.0 > 0 {
-                streak.0 = 0;
-            }
             continue;
         }
-        // Production runs only while powered.
-        if !power.is_powered(entity) {
-            if streak.0 > 0 {
-                streak.0 = 0;
-            }
-            if facility.current_target.is_some() {
-                power.short(entity);
-            }
+        let Some(kind) = facility.current_target else {
+            continue;
+        };
+        let ticks = tuning.production.cycle_ticks(kind);
+        facility.progress = facility.progress.saturating_add(1).min(ticks);
+        if facility.progress < ticks {
             continue;
         }
-        if facility.current_target.is_none() {
-            continue;
-        }
-        facility.progress = facility
-            .progress
-            .saturating_add(1)
-            .min(tuning.production.ticks_per_bot);
-        if facility.progress < tuning.production.ticks_per_bot {
-            continue;
-        }
-        let finished = facility
-            .finished_at
-            .unwrap_or_else(|| *facility.waiting_for_power_since.get_or_insert(*tick));
-        ready.push((finished, combat_key(entity, identity), entity));
+        let finished = *facility.finished_at.get_or_insert(*tick);
+        ready.push((finished, sim_key(entity, identity), entity));
     }
     ready.sort_unstable_by_key(|(finished, key, entity)| (*finished, *key, entity.to_bits()));
-    for (finished, _, entity) in ready {
-        let Ok((_, mut facility, transform, owner, _, _, mut streak)) = facilities.get_mut(entity)
-        else {
+    for (_, _, entity) in ready {
+        let Ok((_, mut facility, transform, owner, _, _)) = facilities.get_mut(entity) else {
             continue;
         };
         let Ok(swarm_id) = swarms.get(owner.0).copied() else {
             continue;
         };
-        if facility.finished_at.is_none() {
-            let Some(paid) = power.pay(entity, tuning.power.power_per_bot) else {
-                if streak.0 > 0 {
-                    streak.0 = 0;
-                }
-                continue;
-            };
-            facility.waiting_for_power_since = None;
-            facility.finished_at = Some(finished);
-            if paid > 0 {
-                if let Some(ledger) = ledger.as_deref_mut() {
-                    ledger.consume_for(swarm_id, ResourceKind::Minerals, paid);
-                }
-                if let Some(counters) = counters.as_deref_mut() {
-                    counters.record(swarm_id, BattleEvent::PowerSpentOnProduction(paid));
-                }
-            }
-        }
         let shape = Obstacle::structure(transform);
         let Obstacle::Rectangle { center, half } = shape else {
             unreachable!()
@@ -756,9 +830,6 @@ pub fn production_facility_work_system(
             }
         }
         let Some(position) = exit else {
-            if streak.0 > 0 {
-                streak.0 = 0;
-            }
             continue;
         };
         let target = facility
@@ -770,7 +841,6 @@ pub fn production_facility_work_system(
                 nanobot: Nanobot {},
                 nanobot_type: target,
                 velocity: VelocityComponent::default(),
-                ai_state: AiStateComponent::new(),
                 health: Health::with_tuning(&tuning),
                 swarm_member: SwarmMember::new(swarm_id),
             },
@@ -792,19 +862,18 @@ pub(crate) fn reconcile_production_tuning(world: &mut World, old: &Tuning, new: 
         if old.production.input_capacity != new.production.input_capacity {
             facility.input_capacity = new.production.input_capacity;
         }
-        if old.production.ticks_per_bot != new.production.ticks_per_bot {
-            facility.progress = if facility.finished_at.is_some()
-                || facility.waiting_for_power_since.is_some()
-                || facility.progress >= old.production.ticks_per_bot
+        let Some(kind) = facility.current_target else {
+            continue;
+        };
+        let old_ticks = old.production.cycle_ticks(kind);
+        let new_ticks = new.production.cycle_ticks(kind);
+        if old_ticks != new_ticks {
+            facility.progress = if facility.finished_at.is_some() || facility.progress >= old_ticks
             {
-                new.production.ticks_per_bot
+                new_ticks
             } else {
-                crate::tuning::rescale_ticks(
-                    facility.progress,
-                    old.production.ticks_per_bot,
-                    new.production.ticks_per_bot,
-                )
-                .min(new.production.ticks_per_bot.saturating_sub(1))
+                crate::tuning::rescale_ticks(facility.progress, old_ticks, new_ticks)
+                    .min(new_ticks.saturating_sub(1))
             };
         }
     }
@@ -831,6 +900,7 @@ pub struct ProductionPlugin;
 
 impl Plugin for ProductionPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .init_resource::<ProductionPressure>()
             .init_resource::<ExpansionHistory>()
@@ -849,7 +919,9 @@ impl Plugin for ProductionPlugin {
                 (
                     production_facility_pick_target_system
                         .before(crate::nanobot::RegionalAllocationSet::Acquire),
-                    production_facility_work_system,
+                    production_facility_work_system
+                        .after_ignore_deferred(facility_delivery_window_system)
+                        .before_ignore_deferred(crate::nanobot::RegionalAllocationSet::Acquire),
                     observe_expansion_supply
                         .after(super::gather::worker_gather_delivery_system)
                         .after(super::haul::hauler_delivery_system)
@@ -882,19 +954,20 @@ pub fn estimated_lead_ticks(
 /// Minerals a facility consumes during `lead_ticks`, rounded up to whole
 /// Hauler loads: it consumes one cycle's cost per production cycle while a
 /// delivery is under way (Little's law).
-pub fn window_for_lead(tuning: &Tuning, lead_ticks: f32) -> u32 {
+pub fn window_for_lead(tuning: &Tuning, kind: NanobotType, lead_ticks: f32) -> u32 {
     let carry = tuning.logistics.hauler_carry_capacity.max(1);
-    let per_tick =
-        tuning.production.cost_per_bot as f32 / tuning.production.ticks_per_bot.max(1) as f32;
+    let per_tick = tuning.production.cycle_cost(kind) as f32
+        / tuning.production.cycle_ticks(kind).max(1) as f32;
     let loads = (per_tick * lead_ticks.max(0.0) / carry as f32).ceil() as u32;
     loads.saturating_mul(carry)
 }
 
 /// Delivery window for an unmeasured facility whose nearest stocked pickup is
 /// `pickup_distance` away.
-pub fn delivery_window(tuning: &Tuning, pickup_distance: f32) -> u32 {
+pub fn delivery_window(tuning: &Tuning, kind: NanobotType, pickup_distance: f32) -> u32 {
     window_for_lead(
         tuning,
+        kind,
         estimated_lead_ticks(&tuning.logistics, pickup_distance),
     )
 }
@@ -904,6 +977,15 @@ pub fn delivery_window(tuning: &Tuning, pickup_distance: f32) -> u32 {
 #[derive(Debug, Default, Resource)]
 pub struct FacilityClaimTimes {
     claims: HashMap<Entity, ClaimTime>,
+}
+
+impl FacilityClaimTimes {
+    /// When `hauler`'s claim was first seen, and whether it has arrived since.
+    pub(crate) fn claim_of(&self, hauler: Entity) -> Option<(u64, bool)> {
+        self.claims
+            .get(&hauler)
+            .map(|claim| (claim.claimed_at, claim.arrived))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -937,12 +1019,17 @@ pub fn facility_lead_time_system(
         &Transform,
         Option<&SupportCondition>,
     )>,
+    ids: Res<super::SimIds>,
 ) {
     let now = clock.tick();
     let fixed_ticks_per_period =
         crate::nanobot::ALLOCATION_TICK_PERIOD.as_secs_f32() * crate::SIMULATION_HZ as f32;
     let mut live = std::collections::HashSet::new();
-    for (hauler, transform, reservation, cargo, moving) in &haulers {
+    // Two arrivals at one facility fold into its average one after the other.
+    for hauler in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((_, transform, reservation, cargo, moving)) = haulers.get(hauler) else {
+            continue;
+        };
         let Ok((mut facility, facility_transform, condition)) =
             facilities.get_mut(reservation.destination)
         else {
@@ -1011,11 +1098,12 @@ pub fn facility_delivery_window_system(
 ) {
     let mut claimed: Option<HashMap<Entity, u32>> = None;
     for (entity, mut facility, transform, owner, condition) in &mut facilities {
-        if condition.is_some_and(|condition| !condition.is_operational())
-            || !facility.holds_delivery_window()
-        {
+        if condition.is_some_and(|condition| !condition.is_operational()) {
             continue;
         }
+        let Some(kind) = facility.next_target.or(facility.current_target) else {
+            continue;
+        };
         let position = transform.translation.truncate();
         let nearest = pickups
             .iter()
@@ -1029,7 +1117,7 @@ pub fn facility_delivery_window_system(
         let derived = facility
             .measured_lead_ticks
             .or_else(|| nearest.map(|distance| estimated_lead_ticks(&tuning.logistics, distance)))
-            .map_or(0, |lead| window_for_lead(&tuning, lead));
+            .map_or(0, |lead| window_for_lead(&tuning, kind, lead));
         let window = if derived >= facility.queued_space {
             derived
         } else {
@@ -1061,7 +1149,7 @@ mod tests {
     #[test]
     fn production_facility_starts_idle() {
         let f = ProductionFacility::new();
-        assert!(!f.is_busy(Tuning::default().production.ticks_per_bot));
+        assert!(!f.is_busy(&Tuning::default().production));
         assert_eq!(f.progress, 0);
         assert_eq!(f.current_target, None);
     }
@@ -1072,9 +1160,9 @@ mod tests {
         let queued = tuning.production.cost_per_bot;
         let mut f = ProductionFacility::new();
         assert_eq!(f.claimable_capacity(&tuning), f.input_capacity);
-        f.demand_waiting = true;
+        f.next_target = Some(NanobotType::Worker);
         assert_eq!(f.claimable_capacity(&tuning), f.input_capacity + queued);
-        f.demand_waiting = false;
+        f.next_target = None;
         f.current_target = Some(NanobotType::Worker);
         assert_eq!(f.claimable_capacity(&tuning), f.input_capacity + queued);
     }
@@ -1093,11 +1181,11 @@ mod tests {
     fn delivery_window_covers_consumption_during_the_lead_time() {
         let tuning = balance_tuning();
         // 240 ticks loading + 240 ticks travel at 5/120 per tick = 20.
-        assert_eq!(delivery_window(&tuning, 600.0), 20);
+        assert_eq!(delivery_window(&tuning, NanobotType::Worker, 600.0), 20);
         // 240 + 600 ticks = 35 minerals, rounded up to four loads.
-        assert_eq!(delivery_window(&tuning, 1_500.0), 40);
+        assert_eq!(delivery_window(&tuning, NanobotType::Worker, 1_500.0), 40);
         // Loading alone takes 240 ticks: ten minerals, one load.
-        assert_eq!(delivery_window(&tuning, 0.0), 10);
+        assert_eq!(delivery_window(&tuning, NanobotType::Worker, 0.0), 10);
     }
 
     #[test]
@@ -1111,31 +1199,17 @@ mod tests {
     }
 
     #[test]
-    fn saturation_takes_the_tuned_seconds_of_back_to_back_cycles() {
-        let mut tuning = Tuning::default();
-        tuning.production.ticks_per_bot = 120;
-        tuning.production.saturation_seconds = 60.0;
-        // Thirty finished cycles fill the minute; the next start shows the
-        // last one's output was released and its successor funded.
-        assert!(!FundedProduction(30).is_saturated(&tuning));
-        assert!(FundedProduction(31).is_saturated(&tuning));
-        tuning.production.saturation_seconds = 6.0;
-        assert!(!FundedProduction(3).is_saturated(&tuning));
-        assert!(FundedProduction(4).is_saturated(&tuning));
-    }
-
-    #[test]
     fn production_facility_is_busy_with_target() {
         let mut f = ProductionFacility::new();
         f.current_target = Some(NanobotType::Worker);
-        assert!(f.is_busy(Tuning::default().production.ticks_per_bot));
+        assert!(f.is_busy(&Tuning::default().production));
     }
 
     #[test]
     fn production_progress_percent_reports_zero_when_idle() {
         let f = ProductionFacility::new();
         assert_eq!(
-            production_progress_percent(&f, Tuning::default().production.ticks_per_bot),
+            production_progress_percent(&f, &Tuning::default().production),
             0
         );
     }
@@ -1146,24 +1220,24 @@ mod tests {
         f.current_target = Some(NanobotType::Worker);
         f.progress = 0;
         assert_eq!(
-            production_progress_percent(&f, Tuning::default().production.ticks_per_bot),
+            production_progress_percent(&f, &Tuning::default().production),
             0
         );
         f.progress = Tuning::default().production.ticks_per_bot * 2 / 5;
         assert_eq!(
-            production_progress_percent(&f, Tuning::default().production.ticks_per_bot),
+            production_progress_percent(&f, &Tuning::default().production),
             40
         );
         f.progress = Tuning::default().production.ticks_per_bot;
         assert_eq!(
-            production_progress_percent(&f, Tuning::default().production.ticks_per_bot),
+            production_progress_percent(&f, &Tuning::default().production),
             100
         );
         // Defensive: progress over the budget must not
         // report >100%.
         f.progress = Tuning::default().production.ticks_per_bot + 5;
         assert_eq!(
-            production_progress_percent(&f, Tuning::default().production.ticks_per_bot),
+            production_progress_percent(&f, &Tuning::default().production),
             100
         );
     }

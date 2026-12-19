@@ -26,6 +26,8 @@ use std::path::Path;
 use libtest_mimic::{Arguments, Conclusion, Failed, Trial};
 
 mod background_terrain;
+mod blocked_claims;
+mod border_garrisons;
 mod brush_feedback;
 mod build_zone_placement;
 mod combat_presentation;
@@ -33,23 +35,30 @@ mod combat_scenes;
 mod construction_access;
 mod construction_lifecycle;
 mod default_map;
-mod defender_combat_readability;
 mod deposit_presentation;
 mod exterior_work;
 mod fill_indicators;
+mod growth;
+mod growth_at_once;
 mod harness;
+mod held_ground_buff;
+mod held_ground_look;
+mod held_ground_network;
 mod local_avoidance;
+mod long_match_look;
 mod match_banner;
 mod nanobot_presentation;
 mod navigation_geometry;
 mod opponent_gameplay_loop;
 mod physical_logistics;
-mod power_network;
 mod production_exits;
 mod regional_allocation;
 mod scenario_menu;
 mod smoke;
+mod stronghold_controls;
+mod t31_look;
 mod tuning_panel;
+mod watch_speed;
 mod zone_binary_overlay;
 
 use harness::{TestContext, TestFlow, regression, run_screenshot_test};
@@ -106,11 +115,16 @@ fn main() -> std::process::ExitCode {
             run(match_banner::hud_attack_and_wipeout)
         })
         .with_ignored_flag(true),
-        Trial::test("hud_spare_production", || {
-            run(match_banner::hud_spare_production)
+        Trial::test("hud_defender_production", || {
+            run(match_banner::hud_defender_production)
+        })
+        .with_ignored_flag(true),
+        Trial::test("hud_defender_target", || {
+            run(match_banner::hud_defender_target)
         })
         .with_ignored_flag(true),
         Trial::test("scenario_menu", || run(scenario_menu::scenario_menu)).with_ignored_flag(true),
+        Trial::test("replay_menu", || run(scenario_menu::replay_menu)).with_ignored_flag(true),
         Trial::test("tuning_panel", || {
             harness::run_screenshot_test_at_size(tuning_panel::tuning_panel, (800, 600))
                 .map(|_| ())
@@ -125,9 +139,9 @@ fn main() -> std::process::ExitCode {
         })
         .with_ignored_flag(true),
         Trial::test("default_map", || run(default_map::default_map)).with_ignored_flag(true),
-        Trial::test("power_network", || {
+        Trial::test("held_ground_network", || {
             harness::run_screenshot_test_for_scenario(
-                power_network::power_network,
+                held_ground_network::held_ground_network,
                 top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
             )
             .map(|_| ())
@@ -222,8 +236,24 @@ fn main() -> std::process::ExitCode {
             run(build_zone_placement::build_zone_placement)
         })
         .with_ignored_flag(true),
-        Trial::test("defender_combat_readability", || {
-            run(defender_combat_readability::defender_combat_readability)
+        Trial::test("stronghold_menu", || {
+            run(stronghold_controls::stronghold_menu)
+        })
+        .with_ignored_flag(true),
+        Trial::test("stronghold_attack", || {
+            run(stronghold_controls::stronghold_attack)
+        })
+        .with_ignored_flag(true),
+        Trial::test("stronghold_targeting", || {
+            run(stronghold_controls::stronghold_targeting)
+        })
+        .with_ignored_flag(true),
+        Trial::test("border_garrisons", || {
+            run(border_garrisons::border_garrisons)
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_buff", || {
+            run(held_ground_buff::held_ground_buff)
         })
         .with_ignored_flag(true),
         Trial::test("exterior_work", || run(exterior_work::exterior_work)).with_ignored_flag(true),
@@ -237,6 +267,73 @@ fn main() -> std::process::ExitCode {
         .with_ignored_flag(true),
         Trial::test("fill_indicators", || run(fill_indicators::fill_indicators))
             .with_ignored_flag(true),
+        Trial::test("growth", || {
+            run_with_validation(growth::growth, growth::compose_strip)
+        })
+        .with_ignored_flag(true),
+        Trial::test("watch_speed", || {
+            harness::run_screenshot_test_for_scenario(
+                watch_speed::watch_speed,
+                top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
+            )
+            .map(|_| ())
+            .map_err(Failed::from)
+        })
+        .with_ignored_flag(true),
+        Trial::test("blocked_claims", || run(blocked_claims::blocked_claims))
+            .with_ignored_flag(true),
+        Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
+            .with_ignored_flag(true),
+        Trial::test("long_match_ground", || {
+            run_with_validation(
+                long_match_look::long_match_ground,
+                long_match_look::validate_long_match_ground,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("claims_at_map_edge", || {
+            run_with_validation(
+                long_match_look::claims_at_map_edge,
+                long_match_look::validate_claims_at_map_edge,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("interior_dimming", || {
+            run_with_validation(
+                long_match_look::interior_dimming,
+                long_match_look::validate_interior_dimming,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("first_frame", || {
+            run_with_validation(
+                long_match_look::first_frame,
+                long_match_look::validate_first_frame,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("still_ground", || {
+            run_with_validation(
+                held_ground_look::still_ground,
+                held_ground_look::validate_still_ground,
+            )
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_quiet", || {
+            run(held_ground_look::look_quiet)
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_middle", || {
+            run(held_ground_look::look_middle)
+        })
+        .with_ignored_flag(true),
+        Trial::test("held_ground_look_strong", || {
+            run(held_ground_look::look_strong)
+        })
+        .with_ignored_flag(true),
+        Trial::test("dying_ground", || run(t31_look::dying_ground)).with_ignored_flag(true),
+        Trial::test("border_fight", || run(t31_look::border_fight)).with_ignored_flag(true),
+        Trial::test("planned_wire", || run(t31_look::planned_wire)).with_ignored_flag(true),
         Trial::test("smoke", || run(smoke::smoke)).with_ignored_flag(true),
         Trial::test("physical_logistics", || {
             run(physical_logistics::physical_logistics)

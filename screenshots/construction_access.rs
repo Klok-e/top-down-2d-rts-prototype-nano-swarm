@@ -1,19 +1,33 @@
-//! A planned Charger leaves the only friendly passage open.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
-use bevy::prelude::*;
+//! The game's Sink Stockpile planner leaves the only friendly passage open.
+//!
+//! A Production Facility asks for a Sink Stockpile. Deposits take the sites
+//! beside it out of the planner's lattice, so the nearest site it can choose
+//! stands in the wall's passage, where a structure would cut the facility off
+//! from the structure beyond the wall. The scene spawns no plan: the picture
+//! shows the site the planner chose.
+use crate::harness::{
+    TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities, hold_ground,
+};
+use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
-        NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, StrategicController,
-        Swarm, SwarmId,
+        NanobotBundle, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, ProductionFacility,
+        StrategicController, Structure, StructureKind, Swarm, SwarmId,
+        construction_access::ConstructionAccess,
     },
-    navigation::Obstacle,
-    resources::{ResourceKind, Stockpile, StockpileRole},
+    navigation::{AccessStatus, Obstacle},
+    resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
     tuning::Tuning,
     zones::ZoneMaterial,
 };
+
+const PASSAGE_END: Vec2 = Vec2::new(468.0, 252.0);
+const PASSAGE_CENTRE: Vec2 = Vec2::new(252.0, 252.0);
+const FACILITY: Vec2 = Vec2::new(108.0, 252.0);
+const DEPOSITS: [Vec2; 2] = [Vec2::new(108.0, 108.0), Vec2::new(108.0, 396.0)];
 
 #[derive(Resource)]
 struct AccessScene {
@@ -30,11 +44,9 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
         return TestFlow::Continue;
     }
     if !ctx.world.resource::<AccessScene>().painted {
-        ctx.world.resource_mut::<IntentGrid>().paint(
-            IVec2::ZERO,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        ctx.world
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::ZERO, SwarmId::PLAYER);
         ctx.world.resource_mut::<AccessScene>().painted = true;
     }
     let mut found = false;
@@ -43,35 +55,59 @@ pub fn construction_access(ctx: &mut TestContext) -> TestFlow {
         .query::<(&mut PlannedStructure, &Transform)>()
         .iter_mut(ctx.world)
     {
-        if plan.kind != PlannedKind::Charger {
+        if plan.kind != PlannedKind::SinkStockpile {
             continue;
         }
         found = true;
         assert!(
-            Obstacle::structure(transform)
-                .segment_clear(Vec2::new(108.0, 252.0), Vec2::new(396.0, 252.0)),
-            "Charger at {} must leave the narrow connection clear",
+            Obstacle::structure(transform).segment_clear(
+                PASSAGE_CENTRE - Vec2::X * 72.0,
+                PASSAGE_CENTRE + Vec2::X * 72.0
+            ),
+            "planned structure at {} must leave the wall's passage clear",
             transform.translation.truncate()
         );
         *plan = plan.with_work_remaining(100_000);
     }
-    if found {
-        if ctx.world.resource::<AccessScene>().captured {
-            return TestFlow::Exit;
-        }
-        ctx.world.resource_mut::<AccessScene>().captured = true;
-        return TestFlow::Screenshot("construction_access_safe_alternative".into());
+    if !found {
+        assert!(
+            ctx.frame < 150,
+            "construction access must select a safe alternate site: {:?}",
+            ctx.world
+                .query::<(&NanobotType, &Transform)>()
+                .iter(ctx.world)
+                .map(|(kind, transform)| (*kind, transform.translation))
+                .collect::<Vec<_>>()
+        );
+        return TestFlow::Continue;
     }
-    assert!(
-        ctx.frame < 150,
-        "Charger coverage demand must select a safe alternate site: {:?}",
-        ctx.world
-            .query::<(&NanobotType, &Transform)>()
-            .iter(ctx.world)
-            .map(|(kind, transform)| (*kind, transform.translation))
-            .collect::<Vec<_>>()
+    // The site the planner passed over is the one that would have cut the
+    // passage.
+    let centre_status = ctx
+        .world
+        .run_system_once(|access: ConstructionAccess, grid: Res<ClaimGrid>| {
+            access.placement_status(
+                &access.snapshot(),
+                &grid,
+                SwarmId::PLAYER,
+                PlannedKind::SinkStockpile,
+                PASSAGE_CENTRE,
+            )
+        })
+        .expect("construction access answers");
+    if centre_status == AccessStatus::Pending {
+        return TestFlow::Continue;
+    }
+    assert_eq!(
+        centre_status,
+        AccessStatus::Rejected,
+        "the passage centre must close the only friendly connection"
     );
-    TestFlow::Continue
+    if ctx.world.resource::<AccessScene>().captured {
+        return TestFlow::Exit;
+    }
+    ctx.world.resource_mut::<AccessScene>().captured = true;
+    TestFlow::Screenshot("construction_access_safe_alternative".into())
 }
 
 fn prepare(world: &mut World) {
@@ -91,14 +127,10 @@ fn prepare(world: &mut World) {
     {
         let _ = world.despawn(entity);
     }
-    clear_intent(world);
+    clear_claims(world);
     world
-        .resource_mut::<Tuning>()
-        .charge
-        .charger_min_uncovered_defenders = 1;
-    world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)
@@ -116,6 +148,8 @@ fn prepare(world: &mut World) {
     let enemy = world
         .spawn((Swarm {}, SwarmId(2), Transform::default()))
         .id();
+    // The Filaments hold the cell the facility stands in.
+    hold_ground(world, friendly, IVec2::new(0, 3), &[]);
     let wall = Color::srgb(0.65, 0.25, 0.18);
     for (center, half, owner, color) in [
         (
@@ -129,23 +163,11 @@ fn prepare(world: &mut World) {
         (Vec2::new(256.0, 548.0), Vec2::new(292.0, 36.0), enemy, wall),
         (Vec2::new(-36.0, 256.0), Vec2::new(36.0, 292.0), enemy, wall),
         (Vec2::new(548.0, 256.0), Vec2::new(36.0, 292.0), enemy, wall),
-        (
-            Vec2::new(36.0, 252.0),
-            Vec2::splat(36.0),
-            friendly,
-            Color::srgb(0.2, 0.6, 0.3),
-        ),
-        (
-            Vec2::new(468.0, 252.0),
-            Vec2::splat(36.0),
-            friendly,
-            Color::srgb(0.2, 0.6, 0.3),
-        ),
     ] {
         world.spawn((
             Stockpile {
                 kind: ResourceKind::Minerals,
-                amount: u32::from(center.x == 36.0) * 6,
+                amount: 0,
                 capacity: 20,
                 radius: 32.0,
             },
@@ -156,26 +178,50 @@ fn prepare(world: &mut World) {
                 .with_scale((half / 32.0).extend(1.0)),
         ));
     }
+    // A friendly structure on the facility's side of the wall and one beyond it:
+    // the passage between them must stay open.
     world.spawn((
-        NanobotBundle::default(),
-        Transform::from_xyz(108.0, 108.0, GAMEPLAY_SPRITE_Z),
+        Structure::with_tuning(StructureKind::Basic, &world.resource::<Tuning>().clone()),
+        OwnerSwarm(friendly),
+        Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),
+        Transform::from_translation(Vec2::new(18.0, 126.0).extend(GAMEPLAY_SPRITE_Z))
+            .with_scale(Vec3::splat(18.0 / 32.0)),
+    ));
+    let tuning = world.resource::<Tuning>().clone();
+    world.spawn((
+        Structure::with_tuning(StructureKind::Basic, &tuning),
+        OwnerSwarm(friendly),
+        Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),
+        Transform::from_translation(PASSAGE_END.extend(GAMEPLAY_SPRITE_Z))
+            .with_scale(Vec3::splat(36.0 / 32.0)),
+    ));
+    world.spawn((
+        ProductionFacility::new(),
+        OwnerSwarm(friendly),
+        Sprite::from_color(Color::srgb(0.2, 0.6, 0.3), Vec2::splat(64.0)),
+        Transform::from_translation(FACILITY.extend(GAMEPLAY_SPRITE_Z)),
+    ));
+    for position in DEPOSITS {
+        world.spawn((
+            ResourceDeposit {
+                kind: ResourceKind::Minerals,
+                amount: 100,
+                capacity: 100,
+                radius: 32.0,
+            },
+            Sprite::from_color(Color::srgb(0.9, 0.8, 0.2), Vec2::splat(64.0)),
+            Transform::from_translation(position.extend(GAMEPLAY_SPRITE_Z)),
+        ));
+    }
+    world.spawn((
+        NanobotBundle {
+            swarm_member: top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmMember::new(
+                SwarmId::PLAYER,
+            ),
+            ..Default::default()
+        },
+        Transform::from_xyz(36.0, 36.0, GAMEPLAY_SPRITE_Z),
         Sprite::from_color(Color::WHITE, Vec2::splat(48.0)),
-    ));
-    world.spawn((
-        NanobotBundle {
-            nanobot_type: NanobotType::Defender,
-            ..Default::default()
-        },
-        Transform::from_xyz(252.0, 252.0, GAMEPLAY_SPRITE_Z),
-        Sprite::from_color(Color::srgb(0.2, 0.7, 0.9), Vec2::splat(48.0)),
-    ));
-    world.spawn((
-        NanobotBundle {
-            nanobot_type: NanobotType::Hauler,
-            ..Default::default()
-        },
-        Transform::from_xyz(36.0, 180.0, GAMEPLAY_SPRITE_Z),
-        Sprite::from_color(Color::srgb(0.9, 0.7, 0.35), Vec2::splat(48.0)),
     ));
     world.insert_resource(AccessScene {
         painted: false,

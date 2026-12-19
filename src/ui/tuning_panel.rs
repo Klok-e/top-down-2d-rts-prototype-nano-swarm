@@ -13,7 +13,11 @@ use bevy::{
 
 use super::scenario_menu::{MenuInputSet, ScenarioMenu};
 use super::ui_setup::FontsResource;
-use crate::tuning::{Tuning, set_value};
+use crate::{
+    nanobot::SwarmId,
+    replay::{MatchOrder, MatchRecorder, OrderSource, ReplayPlayback},
+    tuning::{Tuning, set_value},
+};
 
 #[derive(Resource, Default)]
 pub struct TuningEditor {
@@ -109,6 +113,38 @@ pub fn edit_value(world: &mut World, key: &str, raw: &str) -> Result<u64, String
         }
     }
     result
+}
+
+/// Drop what is typed in the fields, which show the tuning again.
+pub(crate) fn forget_edits(world: &mut World) {
+    if let Some(mut editor) = world.get_resource_mut::<TuningEditor>() {
+        editor.raw.clear();
+        editor.errors.clear();
+        editor.focused = None;
+    }
+}
+
+/// [`edit_value`] from the panel, logged as an order of the match. The
+/// recorded match sets the tuning of a replay.
+fn edit_by_player(world: &mut World, key: &'static str, raw: &str) {
+    if world.contains_resource::<ReplayPlayback>() {
+        return;
+    }
+    let before = world.resource::<Tuning>().get(key);
+    if edit_value(world, key, raw).is_ok()
+        && world.resource::<Tuning>().get(key) != before
+        && let Ok(value) = raw.parse()
+        && let Some(mut recorder) = world.get_resource_mut::<MatchRecorder>()
+    {
+        recorder.record(
+            SwarmId::PLAYER,
+            OrderSource::Player,
+            MatchOrder::Tuning {
+                key: key.into(),
+                value,
+            },
+        );
+    }
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -455,7 +491,7 @@ fn tuning_input(
                         -1.0
                     };
             let raw = value.to_string();
-            let _ = edit_value(world, key, &raw);
+            edit_by_player(world, key, &raw);
             let mut editor = world.resource_mut::<TuningEditor>();
             editor.caret = raw.len();
             editor.select_all = true;
@@ -533,7 +569,7 @@ fn tuning_input(
             changed.then_some(raw)
         };
         if let Some(raw) = edited {
-            let _ = edit_value(world, key, &raw);
+            edit_by_player(world, key, &raw);
         }
     }
 }

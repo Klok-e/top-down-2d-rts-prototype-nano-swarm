@@ -1,4 +1,4 @@
-//! Owner-scoped Swarm Tile and Threat projection.
+//! Owner-scoped projection of Held Cells and the Threats in them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,10 +7,10 @@ use bevy::prelude::*;
 use super::AllocationRegion;
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
-        CombatIdentity, Health, Nanobot, NanobotType, OwnerSwarm, Structure, Swarm, SwarmId,
-        SwarmMember, combat_key, world_to_cell,
+        Attacks, Health, HeldGround, Nanobot, NanobotType, OwnerSwarm, SimId, Structure, Swarm,
+        SwarmId, SwarmMember, sim_key, world_to_cell,
     },
     reachability::SwarmReachabilityMap,
     spatial::FixedSpatialBuckets,
@@ -46,19 +46,19 @@ pub fn higher_tier_threat_preempts(current: ThreatKind, candidate: ThreatKind) -
     threat_danger_rank(candidate) < threat_danger_rank(current)
 }
 
-/// Whether an existing response target is on a Swarm Tile or in its one-cell
-/// Chebyshev Pursuit Halo.
-pub fn pursuit_claim_is_spatially_valid(target: IVec2, territory_tiles: &[IVec2]) -> bool {
-    territory_tiles
+/// Whether an existing response target is in a Held Cell or in the one-cell
+/// Chebyshev Pursuit Halo around one.
+pub fn pursuit_claim_is_spatially_valid(target: IVec2, held_cells: &[IVec2]) -> bool {
+    held_cells
         .iter()
-        .any(|tile| (target - *tile).abs().max_element() <= 1)
+        .any(|cell| (target - *cell).abs().max_element() <= 1)
 }
 
 /// Stable entity identity and current physical state for one territory Threat.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThreatSnapshot {
     pub entity: Entity,
-    pub(crate) combat_key: u64,
+    pub(crate) sim_key: u64,
     pub cell: IVec2,
     pub position: Vec2,
     pub kind: ThreatKind,
@@ -72,35 +72,29 @@ struct ThreatCandidate {
 
 #[derive(Debug, Default)]
 struct TerritoryRegion {
-    tiles: Vec<IVec2>,
+    held_cells: Vec<IVec2>,
     threats: Vec<ThreatSnapshot>,
 }
 
 #[derive(Debug, Default)]
 struct SwarmTerritory {
     regions: BTreeMap<AllocationRegion, TerritoryRegion>,
-    tile_count: u32,
     threat_count: u32,
 }
 
-/// Deterministic regional view of each swarm's current territory and Threats.
+/// Deterministic regional view of each swarm's Held Cells and the Threats in
+/// them, and of the Threats to each Wave: the hostile Nanobots and structures
+/// in the cell its Attack is at.
 #[derive(Debug, Default, Resource)]
 pub struct TerritorySnapshot {
     by_swarm: BTreeMap<SwarmId, SwarmTerritory>,
+    waves: BTreeMap<(SwarmId, (i32, i32)), Vec<ThreatSnapshot>>,
 }
 
 impl TerritorySnapshot {
     /// Swarms represented by the current projection, in stable identity order.
     pub fn swarms(&self) -> impl Iterator<Item = SwarmId> + '_ {
         self.by_swarm.keys().copied()
-    }
-
-    /// Number of unique Swarm Tiles claimed by `swarm`.
-    pub fn tile_count(&self, swarm: SwarmId) -> u32 {
-        self.by_swarm
-            .get(&swarm)
-            .map(|territory| territory.tile_count)
-            .unwrap_or_default()
     }
 
     /// Number of active Threats on `swarm`'s reachable ground.
@@ -111,7 +105,7 @@ impl TerritorySnapshot {
             .unwrap_or_default()
     }
 
-    /// Allocation regions containing at least one of `swarm`'s tiles.
+    /// Allocation regions containing at least one of `swarm`'s Held Cells.
     pub fn regions(&self, swarm: SwarmId) -> impl Iterator<Item = AllocationRegion> + '_ {
         self.by_swarm
             .get(&swarm)
@@ -119,15 +113,15 @@ impl TerritorySnapshot {
             .flat_map(|territory| territory.regions.keys().copied())
     }
 
-    /// Swarm Tiles in one allocation region, in deterministic row-major order.
-    pub fn tiles_in_region(&self, swarm: SwarmId, region: AllocationRegion) -> &[IVec2] {
+    /// `swarm`'s Held Cells in one allocation region, in row-major order.
+    pub fn held_cells_in_region(&self, swarm: SwarmId, region: AllocationRegion) -> &[IVec2] {
         self.by_swarm
             .get(&swarm)
             .and_then(|territory| territory.regions.get(&region))
-            .map_or(&[], |region| region.tiles.as_slice())
+            .map_or(&[], |region| region.held_cells.as_slice())
     }
 
-    /// Threats on `swarm`'s reachable ground in one allocation region, ordered by tile and
+    /// Threats on `swarm`'s reachable ground in one allocation region, ordered by cell and
     /// combat identity.
     pub fn threats_in_region(&self, swarm: SwarmId, region: AllocationRegion) -> &[ThreatSnapshot] {
         self.by_swarm
@@ -136,41 +130,51 @@ impl TerritorySnapshot {
             .map_or(&[], |region| region.threats.as_slice())
     }
 
-    /// Whether `cell` is one of `swarm`'s current Swarm Tiles.
-    pub fn is_swarm_tile(&self, swarm: SwarmId, cell: IVec2) -> bool {
-        self.tiles_in_region(swarm, AllocationRegion::for_cell(cell))
-            .contains(&cell)
+    /// The Threats to `swarm`'s Wave out at `target`, ordered by combat
+    /// identity: empty unless an Attack is out at that cell.
+    pub fn wave_threats(&self, swarm: SwarmId, target: IVec2) -> &[ThreatSnapshot] {
+        self.waves
+            .get(&(swarm, (target.y, target.x)))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The cells `swarm` has an Attack out at that have Threats recorded.
+    pub fn wave_targets(&self, swarm: SwarmId) -> impl Iterator<Item = IVec2> + '_ {
+        self.waves
+            .range((swarm, (i32::MIN, i32::MIN))..=(swarm, (i32::MAX, i32::MAX)))
+            .map(|(&(_, (y, x)), _)| IVec2::new(x, y))
+    }
+
+    /// Whether a Wave member's existing claim may continue pursuing a target
+    /// in `cell`: `cell` is in the cell its Attack is at, or in the one-cell
+    /// band around it.
+    pub fn wave_pursuit_is_valid(&self, swarm: SwarmId, attack: IVec2, cell: IVec2) -> bool {
+        self.waves.contains_key(&(swarm, (attack.y, attack.x)))
+            && pursuit_claim_is_spatially_valid(cell, &[attack])
     }
 
     /// Whether an existing claim may continue pursuing a target in `cell`.
     pub fn pursuit_claim_is_spatially_valid(&self, swarm: SwarmId, cell: IVec2) -> bool {
-        let Some(territory) = self.by_swarm.get(&swarm) else {
-            return false;
-        };
         (-1..=1).any(|dy| {
             (-1..=1).any(|dx| {
-                let nearby = cell + IVec2::new(dx, dy);
-                territory
-                    .regions
-                    .get(&AllocationRegion::for_cell(nearby))
-                    .is_some_and(|region| {
-                        pursuit_claim_is_spatially_valid(cell, region.tiles.as_slice())
-                    })
+                let region = AllocationRegion::for_cell(cell + IVec2::new(dx, dy));
+                pursuit_claim_is_spatially_valid(cell, self.held_cells_in_region(swarm, region))
             })
         })
     }
 }
 
-/// Defender capacity justified by peaceful territory reserve and active
-/// Threats. Peaceful reserve is half the unique Swarm Tile count, rounded up.
-pub(crate) fn defender_population_demand(tile_count: u32, threat_count: u32) -> u32 {
-    tile_count.div_ceil(2).max(threat_count)
-}
-
-/// Rebuild the owner-scoped regional territory snapshot from current intent.
+/// Rebuild the owner-scoped regional territory snapshot from held ground: a
+/// hostile Nanobot or structure in a swarm's Held Cell, cut off or not, is a
+/// Threat to it.
 #[allow(clippy::type_complexity)]
 pub fn project_territory_snapshot_system(
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
+    (ground, attacks, parties): (
+        Option<Res<HeldGround>>,
+        Option<Res<Attacks>>,
+        Option<Res<super::SkirmishParties>>,
+    ),
     reachability: Option<Res<SwarmReachabilityMap>>,
     swarms: Query<(Entity, &SwarmId), With<Swarm>>,
     nanobots: Query<
@@ -180,20 +184,15 @@ pub fn project_territory_snapshot_system(
             &SwarmMember,
             &NanobotType,
             Option<&Health>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         ),
         With<Nanobot>,
     >,
-    structures: Query<(
-        Entity,
-        &Transform,
-        &OwnerSwarm,
-        &Structure,
-        Option<&CombatIdentity>,
-    )>,
+    structures: Query<(Entity, &Transform, &OwnerSwarm, &Structure, Option<&SimId>)>,
     mut snapshot: ResMut<TerritorySnapshot>,
 ) {
     snapshot.by_swarm.clear();
+    snapshot.waves.clear();
     let mut live_swarms = swarms
         .iter()
         .map(|(_, swarm)| *swarm)
@@ -214,7 +213,7 @@ pub fn project_territory_snapshot_system(
                 swarm: member.0,
                 snapshot: ThreatSnapshot {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     cell: world_to_cell(position),
                     position,
                     kind: if *kind == NanobotType::Defender {
@@ -240,7 +239,7 @@ pub fn project_territory_snapshot_system(
                 swarm: *swarm,
                 snapshot: ThreatSnapshot {
                     entity,
-                    combat_key: combat_key(entity, identity),
+                    sim_key: sim_key(entity, identity),
                     cell: world_to_cell(position),
                     position,
                     kind: ThreatKind::Structure,
@@ -248,28 +247,27 @@ pub fn project_territory_snapshot_system(
             },
         );
     }
-    threats.sort_entries_by(|left, right| left.snapshot.combat_key.cmp(&right.snapshot.combat_key));
+    threats.sort_entries_by(|left, right| left.snapshot.sim_key.cmp(&right.snapshot.sim_key));
 
     for swarm in live_swarms {
-        let tiles = grid.swarm_tiles(swarm);
-        let tile_count = u32::try_from(tiles.len()).unwrap_or(u32::MAX);
-        let mut territory = SwarmTerritory {
-            tile_count,
-            ..default()
-        };
-        for tile in tiles {
+        let mut territory = SwarmTerritory::default();
+        for (cell, _) in ground
+            .as_deref()
+            .map(|ground| ground.held_cells(swarm))
+            .unwrap_or_default()
+        {
             territory
                 .regions
-                .entry(AllocationRegion::for_cell(tile))
+                .entry(AllocationRegion::for_cell(cell))
                 .or_default()
-                .tiles
-                .push(tile);
+                .held_cells
+                .push(cell);
         }
         for region in territory.regions.values_mut() {
-            for tile in &region.tiles {
+            for cell in &region.held_cells {
                 region.threats.extend(
                     threats
-                        .entries(*tile)
+                        .entries(*cell)
                         .iter()
                         .filter(|candidate| {
                             candidate.swarm != swarm
@@ -289,36 +287,41 @@ pub fn project_territory_snapshot_system(
                 .saturating_add(u32::try_from(region.threats.len()).unwrap_or(u32::MAX));
         }
         snapshot.by_swarm.insert(swarm, territory);
+
+        // The cells the swarm's Waves and Skirmish Parties are out in.
+        let attacked = attacks
+            .as_deref()
+            .into_iter()
+            .flat_map(|attacks| attacks.of(swarm))
+            .map(|(_, attack)| attack.target)
+            .chain(
+                parties
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|parties| parties.targets(swarm)),
+            );
+        for target in attacked {
+            let hostiles = threats
+                .entries(target)
+                .iter()
+                .filter(|candidate| candidate.swarm != swarm && candidate.snapshot.cell == target)
+                .map(|candidate| candidate.snapshot)
+                .collect::<Vec<_>>();
+            // Waves and parties of one swarm at one cell share its Threats.
+            snapshot
+                .waves
+                .insert((swarm, (target.y, target.x)), hostiles);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ThreatKind, defender_population_demand, higher_tier_threat_preempts,
-        pursuit_claim_is_spatially_valid, threat_danger_rank,
+        ThreatKind, higher_tier_threat_preempts, pursuit_claim_is_spatially_valid,
+        threat_danger_rank,
     };
     use bevy::prelude::IVec2;
-
-    #[test]
-    fn defender_population_demand_uses_reserve_until_threats_exceed_it() {
-        let examples = [
-            (0, 0, 0),
-            (1, 0, 1),
-            (2, 1, 1),
-            (3, 1, 2),
-            (4, 2, 2),
-            (4, 3, 3),
-        ];
-
-        for (tile_count, threat_count, expected) in examples {
-            assert_eq!(
-                defender_population_demand(tile_count, threat_count),
-                expected,
-                "tile_count={tile_count}, threat_count={threat_count}",
-            );
-        }
-    }
 
     #[test]
     fn threat_danger_rank_orders_hostile_defenders_before_nanobots_before_structures() {
@@ -349,8 +352,8 @@ mod tests {
     }
 
     #[test]
-    fn pursuit_claim_remains_valid_only_on_territory_or_its_one_cell_halo() {
-        let territory = [IVec2::new(3, 4), IVec2::new(-2, 7)];
+    fn pursuit_claim_remains_valid_only_in_held_cells_or_their_one_cell_halo() {
+        let held_cells = [IVec2::new(3, 4), IVec2::new(-2, 7)];
         for target in [
             IVec2::new(3, 4),
             IVec2::new(4, 4),
@@ -361,17 +364,17 @@ mod tests {
             IVec2::new(2, 3),
         ] {
             assert!(
-                pursuit_claim_is_spatially_valid(target, &territory),
+                pursuit_claim_is_spatially_valid(target, &held_cells),
                 "target {target:?} should remain within pursuit reach",
             );
         }
         assert!(!pursuit_claim_is_spatially_valid(
             IVec2::new(5, 4),
-            &territory,
+            &held_cells,
         ));
         assert!(!pursuit_claim_is_spatially_valid(
             IVec2::new(5, 6),
-            &territory,
+            &held_cells,
         ));
     }
 }

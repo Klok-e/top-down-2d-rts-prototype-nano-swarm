@@ -1,4 +1,4 @@
-//! Shared physical geometry and hierarchical routes, independent of intent paint.
+//! Shared physical geometry and hierarchical routes, independent of claims.
 
 use bevy::prelude::*;
 
@@ -6,7 +6,8 @@ mod routing;
 mod traffic;
 pub use routing::{
     AccessCheck, AccessStatus, ConnectivityStatus, Navigation, NavigationWork, RequestPurpose,
-    Route, RouteGoal, RouteOutcome, RoutePriority, RouteRequestId, RouteStatus,
+    Route, RouteGoal, RouteOutcome, RoutePriority, RouteRequestId, RouteStatus, record_requests,
+    take_request_log,
 };
 pub(crate) use routing::{DirectRoutePolicy, MovementPlan, PhysicalRouteStatus};
 pub(crate) use traffic::{RouteTraffic, TrafficSnapshot};
@@ -51,7 +52,7 @@ pub(crate) fn segment_clears_all(shapes: &[Obstacle], a: Vec2, b: Vec2) -> bool 
         .all(|shape| separated(low, high, shape.reach_box()) || shape.segment_clear(a, b))
 }
 
-/// Physical shapes retain their world geometry rather than occupying intent cells.
+/// Physical shapes retain their world geometry rather than occupying claim cells.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Obstacle {
     Rectangle { center: Vec2, half: Vec2 },
@@ -340,11 +341,11 @@ mod tests {
 #[cfg(test)]
 mod route_tests {
     use super::*;
-    use crate::{intent::IntentGrid, nanobot::SwarmId};
+    use crate::{claim::ClaimGrid, nanobot::SwarmId};
 
     #[test]
     fn shared_route_detours_around_a_wall_across_chunks() {
-        let grid = IntentGrid::new(6, 6);
+        let grid = ClaimGrid::new(6, 6);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {
@@ -366,7 +367,7 @@ mod route_tests {
     }
     #[test]
     fn swept_body_rejects_circle_tunnelling_and_rectangle_corner_cutting() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let circle = Navigation::new(&grid, vec![Obstacle::deposit(Vec2::ZERO, 10.0)]);
         assert!(!circle.segment_clear(Vec2::new(-60.0, 0.0), Vec2::new(60.0, 0.0)));
         assert!(circle.segment_clear(Vec2::new(-60.0, 44.0), Vec2::new(60.0, 44.0)));
@@ -377,7 +378,7 @@ mod route_tests {
 
     #[test]
     fn same_fine_cell_endpoints_cannot_hide_a_deposit() {
-        let grid = IntentGrid::new(2, 2);
+        let grid = ClaimGrid::new(2, 2);
         let navigation =
             Navigation::new(&grid, vec![Obstacle::deposit(Vec2::new(36.0, 36.0), 1.0)]);
         let start = Vec2::new(0.0, 36.0);
@@ -393,7 +394,7 @@ mod route_tests {
 
     #[test]
     fn sealed_wall_is_unreachable_but_one_cell_passage_connects_both_sides() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let start = Vec2::new(-180.0, 36.0);
         let end = Vec2::new(180.0, 36.0);
         let sealed = Navigation::new(
@@ -427,47 +428,9 @@ mod route_tests {
     }
 
     #[test]
-    fn only_haulers_follow_visible_corridor_for_lower_cost() {
-        use crate::intent::IntentKind;
-        let mut grid = IntentGrid::new(6, 6);
-        for x in -2..=1 {
-            grid.paint(IVec2::new(x, 1), IntentKind::Corridor, SwarmId::PLAYER);
-        }
-        let navigation = Navigation::new(&grid, vec![]);
-        let start = Vec2::new(-900.0, 400.0);
-        let end = Vec2::new(900.0, 400.0);
-        let RouteOutcome::Found(hauler) =
-            navigation.route(start, end, &grid, SwarmId::PLAYER, true)
-        else {
-            panic!("open map")
-        };
-        let RouteOutcome::Found(worker) =
-            navigation.route(start, end, &grid, SwarmId::PLAYER, false)
-        else {
-            panic!("open map")
-        };
-        let RouteOutcome::Found(enemy) = navigation.route(start, end, &grid, SwarmId(7), true)
-        else {
-            panic!("open map")
-        };
-        assert!(hauler.waypoints.iter().any(|p| p.y >= 512.0));
-        assert!(
-            hauler.cost < worker.cost * 0.8,
-            "hauler={},worker={}",
-            hauler.cost,
-            worker.cost
-        );
-        assert!((worker.cost - 1800.0).abs() < 0.001);
-        assert!(
-            (enemy.cost - 1800.0).abs() < 0.01,
-            "enemy cost={}",
-            enemy.cost
-        );
-    }
-    #[test]
     fn interaction_routes_to_a_reachable_face_when_nearest_face_is_blocked() {
         use crate::nanobot::InteractionRegion;
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let transform = Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::splat(1.125));
         let region = InteractionRegion::structure(&transform);
         let navigation = Navigation::new(
@@ -495,7 +458,7 @@ mod route_tests {
     }
     #[test]
     fn disconnected_regions_in_one_chunk_can_connect_through_neighbor_chunks() {
-        let grid = IntentGrid::new(4, 4);
+        let grid = ClaimGrid::new(4, 4);
         let navigation = Navigation::new(
             &grid,
             vec![Obstacle::Rectangle {

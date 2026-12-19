@@ -3,25 +3,26 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Charger, MatchOutcome, Nanobot, OpponentSwarm, OwnerSwarm, PowerStation,
-        ProductionFacility, Swarm, SwarmId, SwarmMember,
+        Filament, MatchOutcome, Nanobot, OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm,
+        SwarmId, SwarmMember,
     },
     resources::Stockpile,
-    scenario::{OPPONENT_BUILD_FLANK_CELL, OPPONENT_CELL, OPPONENT_DEFEND_CELL},
+    scenario::{OPPONENT_CELL, OPPONENT_FLANK_CELL},
     ui::match_banner::MatchBannerRoot,
 };
 
 use crate::harness::{TestContext, TestFlow};
 
+/// The cell diagonal to the opponent's home on the player's side.
+const OPPONENT_FRONT_CELL: IVec2 = IVec2::new(23, 23);
+
 pub fn opponent_gameplay_loop(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 0 {
-        ctx.world.resource_mut::<IntentGrid>().paint(
-            OPPONENT_DEFEND_CELL,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+        ctx.world
+            .resource_mut::<ClaimGrid>()
+            .claim(OPPONENT_FRONT_CELL, SwarmId::PLAYER);
     }
 
     if ctx.frame < 180 {
@@ -60,8 +61,7 @@ pub fn opponent_gameplay_loop(ctx: &mut TestContext) -> TestFlow {
             .query_filtered::<(Entity, &OwnerSwarm), Or<(
                 With<ProductionFacility>,
                 With<Stockpile>,
-                With<Charger>,
-                With<PowerStation>,
+                With<Filament>,
             )>>()
             .iter(ctx.world)
             .filter_map(|(entity, owner)| (owner.0 == opponent_entity).then_some(entity))
@@ -70,10 +70,10 @@ pub fn opponent_gameplay_loop(ctx: &mut TestContext) -> TestFlow {
             ctx.world.despawn(entity);
         }
         {
-            let mut grid = ctx.world.resource_mut::<IntentGrid>();
-            grid.paint(OPPONENT_CELL, IntentKind::Defend, opponent_id);
-            grid.erase(OPPONENT_CELL, IntentKind::Build, opponent_id);
-            grid.erase(OPPONENT_BUILD_FLANK_CELL, IntentKind::Build, opponent_id);
+            let mut grid = ctx.world.resource_mut::<ClaimGrid>();
+            grid.claim(OPPONENT_CELL, opponent_id);
+            grid.release(OPPONENT_CELL, opponent_id);
+            grid.release(OPPONENT_FLANK_CELL, opponent_id);
         }
         return TestFlow::Screenshot("opponent_gameplay_victory".to_string());
     }

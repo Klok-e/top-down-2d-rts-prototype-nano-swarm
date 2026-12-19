@@ -3,9 +3,9 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
-        Charger, PlannedStructure, PowerLine, ProductionFacility, Structure, StructureClearing,
+        Filament, PlannedStructure, ProductionFacility, Structure, StructureClearing,
         StructurePassage, structure_passage,
     },
     navigation::{Navigation, Obstacle},
@@ -17,8 +17,9 @@ use crate::{
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub struct PhysicalWorld<'w, 's> {
-    grid: Res<'w, IntentGrid>,
+    grid: Res<'w, ClaimGrid>,
     terrain: Option<Res<'w, TerrainIndex>>,
+    ids: Res<'w, crate::nanobot::SimIds>,
     objects: Query<
         'w,
         's,
@@ -35,11 +36,10 @@ pub struct PhysicalWorld<'w, 's> {
                 With<Structure>,
                 With<Stockpile>,
                 With<ProductionFacility>,
-                With<Charger>,
                 With<PlannedStructure>,
                 With<StructureClearing>,
             )>,
-            Without<PowerLine>,
+            Without<Filament>,
         ),
     >,
 }
@@ -47,7 +47,7 @@ pub struct PhysicalWorld<'w, 's> {
 impl PhysicalWorld<'_, '_> {
     pub fn snapshot(&self) -> PhysicalGeometry {
         let mut objects: Vec<_> = self.objects.iter().collect();
-        objects.sort_by_key(|(entity, ..)| entity.to_bits());
+        objects.sort_by_key(|(entity, ..)| self.ids.key(*entity));
         let mut solids = Vec::new();
         let mut entry_barriers = Vec::new();
         for (_, transform, deposit, plan, clearing) in objects {
@@ -116,17 +116,14 @@ impl PhysicalGeometry {
         self.in_bounds(start)
             && self.in_bounds(end)
             && self.rocks.segment_clear(start, end)
-            && self
-                .solids
-                .iter()
-                .all(|shape| shape.segment_clear(start, end))
+            && crate::navigation::segment_clears_all(&self.solids, start, end)
             && self
                 .entry_barriers
                 .iter()
                 .all(|shape| !shape.admits_body(start) || shape.segment_clear(start, end))
     }
 
-    pub(crate) fn refresh_navigation(self, navigation: &mut Navigation, grid: &IntentGrid) {
+    pub(crate) fn refresh_navigation(self, navigation: &mut Navigation, grid: &ClaimGrid) {
         let obstacles = self.rocks.all().chain(self.solids).collect();
         navigation.refresh_with_clearing(grid, obstacles, self.entry_barriers);
     }

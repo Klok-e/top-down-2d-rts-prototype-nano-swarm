@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         NanobotType, OwnerSwarm, PopulationDemand, ProductionFacility,
         SUPPORT_OPERATIONAL_HEALTH_THRESHOLD, Structure, StructureKind, SwarmId, SwarmMember,
@@ -16,11 +16,11 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 fn add_gather_work(app: &mut App, cell: IVec2) {
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
     common::spawn_deposit(
         app,
         common::DepositFixture {
@@ -78,17 +78,12 @@ fn a_worker_shortage_comes_before_a_larger_defender_shortage() {
     let mut app = common::sim_app_with_production();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     add_gather_work(&mut app, IVec2::ZERO);
-    // Twenty-four Defend cells ask for more Defenders than Workers, and none
+    // A target of twenty-four asks for more Defenders than Workers, and none
     // of either exists, so both shortages are whole.
-    for x in -4..4 {
-        for y in 1..4 {
-            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::new(x, y),
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            ));
-        }
-    }
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 24;
     let facility = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
 
     app.update();
@@ -123,11 +118,9 @@ fn funded_cycle_retains_its_type_and_produces_an_owned_nanobot() {
         Some(NanobotType::Worker),
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::ZERO, SwarmId::PLAYER);
     for _ in 0..Tuning::default().production.ticks_per_bot {
         app.update();
     }
@@ -217,14 +210,11 @@ fn damaged_facility_does_not_commit_until_operational() {
 #[test]
 fn funded_cycles_count_as_coverage_for_other_facilities() {
     let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 2;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    for x in 0..4 {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Corridor,
-            SwarmId::PLAYER,
-        );
-    }
     common::spawn_defender_at(&mut app, Vec2::ZERO);
     let producing = common::spawn_facility_at(&mut app, swarm, Vec2::ZERO);
     app.world_mut()
@@ -241,10 +231,40 @@ fn funded_cycles_count_as_coverage_for_other_facilities() {
         2,
     );
     let idle = app.world().get::<ProductionFacility>(idle).unwrap();
-    assert!(!idle.demand_waiting, "the funded cycle covers the demand");
-    assert!(
-        idle.spare_production && !idle.serves_demand(),
-        "so the other facility spends Spare Production"
+    assert_eq!(idle.next_target, None, "the funded cycle covers the demand");
+    assert_eq!(idle.current_target, None);
+    assert!(!idle.serves_demand());
+}
+
+/// A component added to a facility moves it behind the other in every query.
+#[test]
+fn the_facility_spawned_first_takes_the_last_wanted_type_whatever_the_query_order() {
+    #[derive(Component)]
+    struct Cosmetic;
+
+    let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 1;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let [first, second] = [0.0, 100.0].map(|x| {
+        let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(x, 0.0));
+        common::fill_facility_input(&mut app, facility);
+        facility
+    });
+    app.world_mut().entity_mut(first).insert(Cosmetic);
+    app.update();
+
+    let target = |facility| {
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target
+    };
+    assert_eq!(
+        [target(first), target(second)],
+        [Some(NanobotType::Defender), None]
     );
 }
 
@@ -282,6 +302,7 @@ fn empty_hopper_retries_after_delivery_without_block_state() {
 #[test]
 fn starved_facility_with_unmet_demand_offers_a_queued_cycle_to_haulers() {
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     add_gather_work(&mut app, IVec2::ZERO);
     let facility = app
@@ -303,19 +324,16 @@ fn starved_facility_with_unmet_demand_offers_a_queued_cycle_to_haulers() {
         "unmet demand lets haulers queue the cycle after the one being funded",
     );
 
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::ZERO, SwarmId::PLAYER);
     app.update();
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(state.spare_production);
     assert_eq!(
         state.claimable_space(&tuning),
-        state.input_capacity + tuning.production.cost_per_bot,
-        "covered demand keeps the queued cycle for Spare Production",
+        state.input_capacity,
+        "covered demand closes the delivery window",
     );
 }
 
@@ -332,6 +350,7 @@ fn delivery_window_follows_the_nearest_usable_stocked_pickup() {
     use top_down_2d_rts_prototype_nano_swarm::resources::Stockpile;
 
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let rival = app
         .world_mut()
@@ -364,7 +383,8 @@ fn delivery_window_follows_the_nearest_usable_stocked_pickup() {
             kind: StructureKind::Basic,
             health: SUPPORT_OPERATIONAL_HEALTH_THRESHOLD - 1,
             ticks_since_maintained: 0,
-            paint_suspended: false,
+            suspended: false,
+            withering: false,
         },
     ));
     let tuning = app.world().resource::<Tuning>().clone();
@@ -376,12 +396,15 @@ fn delivery_window_follows_the_nearest_usable_stocked_pickup() {
     };
 
     run_allocation_period(&mut app);
-    assert_eq!(window(&app), delivery_window(&tuning, 600.0));
+    assert_eq!(
+        window(&app),
+        delivery_window(&tuning, NanobotType::Worker, 600.0)
+    );
 
     app.world_mut().get_mut::<Stockpile>(near).unwrap().amount = 0;
     run_allocation_period(&mut app);
-    let far_window = delivery_window(&tuning, 3_000.0);
-    assert!(far_window > delivery_window(&tuning, 600.0));
+    let far_window = delivery_window(&tuning, NanobotType::Worker, 3_000.0);
+    assert!(far_window > delivery_window(&tuning, NanobotType::Worker, 600.0));
     assert_eq!(
         window(&app),
         far_window,
@@ -427,7 +450,7 @@ fn delivery_window_keeps_held_claims_until_they_finish() {
             .queued_space
     };
     run_allocation_period(&mut app);
-    let far_window = delivery_window(&tuning, 3_000.0);
+    let far_window = delivery_window(&tuning, NanobotType::Worker, 3_000.0);
     assert_eq!(window(&app), far_window);
 
     // A Hauler holds a claim sized for the far window when the near Sink
@@ -462,7 +485,7 @@ fn delivery_window_keeps_held_claims_until_they_finish() {
     run_allocation_period(&mut app);
     assert_eq!(
         window(&app),
-        delivery_window(&tuning, 600.0),
+        delivery_window(&tuning, NanobotType::Worker, 600.0),
         "once the claim finishes the window follows the near Sink again"
     );
 }
@@ -527,7 +550,7 @@ fn delivery_window_follows_measured_delivery_time_once_a_hauler_arrives() {
     assert_eq!(state(&app).0, None, "still on its way");
     assert_eq!(
         state(&app).1,
-        delivery_window(&tuning, 100.0),
+        delivery_window(&tuning, NanobotType::Worker, 100.0),
         "estimated from the nearest Sink until a delivery is measured"
     );
 
@@ -547,22 +570,21 @@ fn delivery_window_follows_measured_delivery_time_once_a_hauler_arrives() {
     // 61 calls of 7 fixed ticks each passed between claim and arrival.
     assert!((400.0..=450.0).contains(&lead), "about 427 ticks: {lead}");
     assert_ne!(
-        window_for_lead(&tuning, lead),
-        delivery_window(&tuning, 100.0)
+        window_for_lead(&tuning, NanobotType::Worker, lead),
+        delivery_window(&tuning, NanobotType::Worker, 100.0)
     );
-    assert_eq!(state(&app).1, window_for_lead(&tuning, lead));
+    assert_eq!(
+        state(&app).1,
+        window_for_lead(&tuning, NanobotType::Worker, lead)
+    );
 }
 
 /// A swarm whose Population Demand is covered, with a facility holding
 /// `hopper` minerals and no stock anywhere else.
 fn covered_demand(hopper: u32) -> (App, Entity) {
     let mut app = common::sim_app_with_production();
+    common::without_defender_demand(&mut app);
     app.init_resource::<BattleCounters>();
-    // Produced Defenders need no Charge, so they add no spending.
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .charge
-        .drain_per_tick = 0.0;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, hopper);
     (app, facility)
@@ -585,14 +607,13 @@ fn nanobots_of(app: &mut App, kind: NanobotType) -> usize {
 }
 
 #[test]
-fn covered_demand_spends_spare_production_on_defenders_without_banked_stock() {
+fn covered_demand_leaves_a_funded_facility_idle() {
     // Two cycles in the hopper and nothing banked anywhere.
     let (mut app, facility) = covered_demand(80);
 
     app.update();
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert!(state.spare_production);
+    assert_eq!(state.current_target, None);
     assert!(!state.serves_demand());
 
     let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
@@ -600,94 +621,59 @@ fn covered_demand_spends_spare_production_on_defenders_without_banked_stock() {
         app.update();
     }
 
-    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 2);
+    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 0);
     assert_eq!(nanobots_of(&mut app, NanobotType::Worker), 0);
     assert_eq!(nanobots_of(&mut app, NanobotType::Hauler), 0);
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.input_amount, 0);
-    assert!(
-        state.spare_production,
-        "it waits for its next cycle's minerals"
-    );
+    assert_eq!(state.input_amount, 80);
 }
 
 #[test]
-fn spending_capacity_counts_a_facility_whose_demand_is_covered() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::spending_capacity;
-
+fn covered_demand_contributes_nothing_to_spending_capacity() {
     let (mut app, _) = covered_demand(0);
     app.update();
 
-    let tuning = app.world().resource::<Tuning>().clone();
-    let full_rate = spending_capacity(1, 0.0, &tuning);
     let economy = economy(&app);
-    assert!(
-        (economy.spending_capacity - full_rate).abs() < 1e-4,
-        "{economy:?}"
-    );
-    assert_eq!(
-        economy.reserve_target,
-        (full_rate * tuning.production.reserve_seconds).round() as u32
-    );
+    assert_eq!(economy.spending_capacity, 0.0);
+    assert_eq!(economy.reserve_target, 0);
 }
 
 #[test]
-fn real_demand_lets_a_spare_cycle_finish_and_takes_the_next_one() {
+fn a_defender_costs_ten_and_takes_three_seconds() {
+    let (mut app, facility) = covered_demand(80);
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.production.cost_per_bot = 5;
+        tuning.production.ticks_per_bot = 120;
+    }
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(
+            top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
+            1,
+        );
+    app.update();
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert_eq!(state.current_target, Some(NanobotType::Defender));
+    assert_eq!(state.input_amount, 70);
+    for _ in 1..179 {
+        app.update();
+    }
+    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 0);
+    app.update();
+    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 1);
+}
+
+#[test]
+fn new_demand_restarts_a_stocked_idle_facility() {
     let (mut app, facility) = covered_demand(80);
     app.update();
-    assert!(
-        app.world()
-            .get::<ProductionFacility>(facility)
-            .unwrap()
-            .spare_production
-    );
+    let state = app.world().get::<ProductionFacility>(facility).unwrap();
+    assert_eq!(state.current_target, None);
 
     add_gather_work(&mut app, IVec2::new(-3, 0));
-    let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
-    for _ in 0..ticks_per_bot + 1 {
-        app.update();
-    }
+    app.update();
 
-    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 1);
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert!(state.current_target.is_some());
-    assert!(!state.spare_production);
-    assert!(
-        state.serves_demand(),
-        "the next cycle fills Population Demand"
-    );
-}
-
-#[test]
-fn spare_production_keeps_the_funded_streak() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::FundedProduction;
-
-    // Five cycles in the hopper and no demand to fill.
-    let (mut app, facility) = covered_demand(0);
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .input_capacity = 200;
-    {
-        let mut state = app
-            .world_mut()
-            .get_mut::<ProductionFacility>(facility)
-            .unwrap();
-        state.input_capacity = 200;
-        state.input_amount = 200;
-    }
-    let ticks_per_bot = app.world().resource::<Tuning>().production.ticks_per_bot;
-    for _ in 0..3 * ticks_per_bot + 50 {
-        app.update();
-    }
-
-    assert_eq!(nanobots_of(&mut app, NanobotType::Defender), 3);
-    assert_eq!(
-        app.world()
-            .get::<FundedProduction>(facility)
-            .unwrap()
-            .starts(),
-        4,
-        "four back-to-back starts"
-    );
+    assert_eq!(state.current_target, Some(NanobotType::Worker));
 }

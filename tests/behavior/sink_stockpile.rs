@@ -29,7 +29,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         HaulerAssignment, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
         PlannedStructureProgress, ProductionFacility, SwarmId, completed_visual_color,
@@ -53,8 +53,8 @@ fn build_app() -> App {
 }
 
 fn paint_build(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Build, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 #[test]
@@ -111,8 +111,8 @@ fn no_sink_stockpile_planned_without_build_paint() {
     let mut app = build_app();
     let cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(cell, SwarmId::PLAYER));
     }
 
     for _ in 0..5 {
@@ -349,8 +349,8 @@ fn source_stockpile_demand_ignores_sink_stockpile_in_same_cell() {
     let cell = IVec2::new(0, 0);
     let center = common::cell_world_center(cell);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(cell, SwarmId::PLAYER));
     }
     let _swarm = common::spawn_swarm_at(&mut app, center);
     let _worker = common::spawn_worker_at(&mut app, center + Vec2::new(-68.0, 0.0));
@@ -395,34 +395,6 @@ fn source_stockpile_demand_ignores_sink_stockpile_in_same_cell() {
 }
 
 #[test]
-fn charger_in_build_cell_does_not_plan_sink_stockpile() {
-    // ADR-0005 treats chargers asymmetrically from production
-    // facilities: a charger is a direct-delivery terminal, so even
-    // if it happens to sit in Build paint it must not create Sink
-    // Stockpile demand. This keeps Defend-zone logistics pressure
-    // local to haulers feeding the charger itself.
-    let mut app = build_app();
-    let cell = IVec2::new(0, 0);
-    paint_build(&mut app, cell);
-    let _charger = common::spawn_operational_charger_at(&mut app, cell);
-
-    for _ in 0..5 {
-        app.update();
-    }
-
-    let world = app.world_mut();
-    let planned_count = world
-        .query::<&PlannedStructure>()
-        .iter(world)
-        .filter(|p| p.kind == PlannedKind::SinkStockpile)
-        .count();
-    assert_eq!(
-        planned_count, 0,
-        "charger demand must not plan a Sink Stockpile; chargers are direct-delivery terminals"
-    );
-}
-
-#[test]
 fn no_sink_stockpile_planned_in_unpainted_cell_even_with_swarm() {
     // The "no plan without a Build Zone" half of the
     // contract, even with a swarm in the world: a swarm
@@ -459,12 +431,12 @@ fn opponent_build_cell_creates_opponent_owned_sink_stockpile() {
     // Build Zone ownership: a Build cell painted by the
     // opponent swarm must produce a Planned Sink Stockpile
     // owned by the opponent swarm, not the player swarm.
-    // The opponent-prepainted intent path mirrors what
+    // The opponent-starting claims path mirrors what
     // `spawn_opponent_swarm` already does for Gather
     // cells; the planned-structure auto-creation must
     // route the Sink Stockpile to the right owner.
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        PrepaintedIntent, SeedNanobots, Swarm, SwarmId, spawn_opponent_swarm,
+        SeedNanobots, StartingClaim, Swarm, SwarmId, spawn_opponent_swarm,
     };
     let mut app = build_app();
     let opponent_pos = Vec2::new(2_000.0, 0.0);
@@ -472,7 +444,7 @@ fn opponent_build_cell_creates_opponent_owned_sink_stockpile() {
     let opponent = spawn_opponent_swarm(
         app.world_mut(),
         opponent_pos,
-        &[PrepaintedIntent::new(cell, IntentKind::Build)],
+        &[StartingClaim::new(cell)],
         &[SeedNanobots::new(
             top_down_2d_rts_prototype_nano_swarm::nanobot::NanobotType::Worker,
             1,

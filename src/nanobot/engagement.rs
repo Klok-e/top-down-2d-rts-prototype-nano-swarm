@@ -1,11 +1,13 @@
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
 use super::{
-    Charge, ClearingEvacuation, CombatIdentity, DefenderRout, Health, Nanobot, NanobotType,
-    SwarmId, SwarmMember, WithinChargerRadius,
+    Attacks, ClearingEvacuation, DefenderResponse, DefenderRout, Health, HeldGround,
+    HeldGroundBuff, Nanobot, NanobotType, SimId, SkirmishMember, SwarmId, SwarmMember, WaveMember,
+    acts_on::{Actor, Hostile, acts_on},
     combat::combat_hash,
-    combat_key, defender_strength_multiplier,
+    defender_strength_multiplier,
     move_system::{BODY_DIAMETER, coincident_pair_direction},
+    sim_key, world_to_cell,
 };
 use crate::tuning::Tuning;
 
@@ -24,6 +26,21 @@ pub(super) struct EngagementDefender {
     pub(super) strength: f64,
     pub(super) routing: bool,
     evacuating: bool,
+    /// The Defender as an actor and as a hostile, for the rule of which
+    /// hostiles a Defender acts on; `None` without held ground, where every
+    /// hostile is acted on.
+    pub(super) actor: Option<Actor>,
+    pub(super) hostile: Option<Hostile>,
+}
+
+impl EngagementDefender {
+    /// Whether this Defender acts on `hostile`.
+    fn acts_on(&self, hostile: &EngagementDefender) -> bool {
+        match (self.actor, hostile.hostile) {
+            (Some(actor), Some(hostile)) => acts_on(actor, hostile),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +54,8 @@ struct Engagement {
 pub struct DefenderEngagements {
     contacts: EntityHashMap<Engagement>,
     defenders: Option<DefenderIndex>,
+    /// Each indexed Defender's place in the index.
+    places: EntityHashMap<usize>,
 }
 
 impl DefenderEngagements {
@@ -54,25 +73,67 @@ impl DefenderEngagements {
         self.contacts.remove(&entity);
     }
 
-    /// Whether a Defender outside `swarm` is within `radius` of `position`.
-    pub(super) fn hostile_near(&self, position: Vec2, swarm: SwarmId, radius: f32) -> bool {
-        self.defenders
-            .as_ref()
-            .is_some_and(|defenders| defenders.any_hostile(position, swarm, radius))
+    /// `defender` as the rule of which hostiles a Defender acts on sees it,
+    /// as of the latest engagement pass; `None` without held ground or for
+    /// a Defender not indexed.
+    pub(super) fn actor(&self, defender: Entity) -> Option<Actor> {
+        let index = self.defenders.as_ref()?;
+        let &place = self.places.get(&defender)?;
+        index.defenders()[place].actor
     }
 
-    /// Whether Defender strength within `radius` leaves `swarm` below `ratio` of
-    /// the hostile strength there. Routing friends add no strength.
-    pub(super) fn outnumbered(
-        &self,
-        position: Vec2,
-        swarm: SwarmId,
-        radius: f32,
-        ratio: f32,
-    ) -> bool {
-        self.defenders
-            .as_ref()
-            .is_some_and(|defenders| defenders.outnumbered(position, swarm, radius, ratio))
+    /// Whether a hostile Defender that `actor` would act on is within
+    /// `radius` of `position`; without held ground, any hostile Defender.
+    pub(super) fn hostile_near(&self, position: Vec2, actor: Actor, radius: f32) -> bool {
+        self.defenders.as_ref().is_some_and(|defenders| {
+            defenders.any_hostile_where(position, actor.swarm, radius, &|hostile| {
+                hostile
+                    .hostile
+                    .is_none_or(|hostile| acts_on(actor, hostile))
+            })
+        })
+    }
+
+    /// Whether a hostile Defender that `defender` acts on is within `radius`
+    /// of it.
+    pub(super) fn acted_on_near(&self, defender: Entity, radius: f32) -> bool {
+        let Some(index) = self.defenders.as_ref() else {
+            return false;
+        };
+        let Some(actor) = self
+            .places
+            .get(&defender)
+            .map(|&place| index.defenders()[place])
+        else {
+            return false;
+        };
+        index.any_hostile_where(actor.position, actor.swarm, radius, &|hostile| {
+            actor.acts_on(hostile)
+        })
+    }
+
+    /// Whether Defender strength within `radius` of `defender` leaves its swarm
+    /// below `ratio` of the strength of the hostiles it acts on there. Routing
+    /// friends add no strength.
+    pub(super) fn outnumbered(&self, defender: Entity, radius: f32, ratio: f32) -> bool {
+        let Some(index) = self.defenders.as_ref() else {
+            return false;
+        };
+        let Some(actor) = self
+            .places
+            .get(&defender)
+            .map(|&place| index.defenders()[place])
+        else {
+            return false;
+        };
+        // Without held ground, and out in a Wave, a Defender acts on every
+        // hostile Defender.
+        if actor.actor.is_none_or(|actor| actor.wave) {
+            return index.outnumbered(actor.position, actor.swarm, radius, ratio);
+        }
+        index.outnumbered_where(actor.position, actor.swarm, radius, ratio, &|hostile| {
+            actor.acts_on(hostile)
+        })
     }
 
     pub(super) fn velocity_with_separation(
@@ -143,20 +204,26 @@ pub fn defender_engagement_system(
             &NanobotType,
             &SwarmMember,
             &Health,
-            Option<&Charge>,
-            Has<WithinChargerRadius>,
+            Has<HeldGroundBuff>,
             Has<ClearingEvacuation>,
             Has<DefenderRout>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
+            (
+                Option<&WaveMember>,
+                Option<&DefenderResponse>,
+                Option<&SkirmishMember>,
+            ),
         ),
         With<Nanobot>,
     >,
+    (ground, attacks): (Option<Res<HeldGround>>, Option<Res<Attacks>>),
     mut engagements: ResMut<DefenderEngagements>,
     tuning: Res<Tuning>,
     time: Res<Time<Fixed>>,
 ) {
     engagements.contacts.clear();
     engagements.defenders = None;
+    engagements.places.clear();
     let mut defenders: Vec<_> = bots
         .iter()
         .filter(|(_, _, kind, _, health, ..)| **kind == NanobotType::Defender && health.current > 0)
@@ -167,23 +234,44 @@ pub fn defender_engagement_system(
                 _,
                 member,
                 health,
-                charge,
-                within_charger_radius,
+                buffed,
                 evacuating,
                 routing,
                 identity,
+                (wave, response, party),
             )| {
+                let position = transform.translation.truncate();
+                let cell = world_to_cell(position);
+                let (actor, hostile) = ground.as_deref().map_or((None, None), |ground| {
+                    let actor = Actor {
+                        swarm: member.0,
+                        wave: wave.is_some(),
+                        target: wave.and_then(|wave| {
+                            attacks
+                                .as_deref()
+                                .and_then(|attacks| attacks.target_of(member.0, wave.stronghold))
+                        }),
+                        party: party.map(|party| party.target),
+                        answering: response.map(|response| response.target),
+                    };
+                    let hostile = Hostile {
+                        entity,
+                        cell,
+                        holder: ground.holder(cell),
+                        structure: false,
+                        out_defender: wave.is_some() || party.is_some(),
+                    };
+                    (Some(actor), Some(hostile))
+                });
                 EngagementDefender {
+                    actor,
+                    hostile,
                     entity,
-                    key: combat_key(entity, identity),
+                    key: sim_key(entity, identity),
                     position: transform.translation.truncate(),
                     swarm: member.0,
                     strength: f64::from(health.current) / f64::from(health.max.max(1))
-                        * f64::from(defender_strength_multiplier(
-                            charge.is_some_and(Charge::is_charged),
-                            within_charger_radius,
-                            &tuning,
-                        )),
+                        * f64::from(defender_strength_multiplier(buffed, &tuning)),
                     evacuating,
                     routing,
                 }
@@ -207,14 +295,24 @@ pub fn defender_engagement_system(
     let bucket_size = range.max(FRIENDLY_DENSITY_RADIUS);
     defenders.sort_unstable_by_key(|defender| (defender.key, defender.entity));
     let index = DefenderIndex::new(defenders, bucket_size);
+    engagements.places = index
+        .defenders()
+        .iter()
+        .enumerate()
+        .map(|(place, defender)| (defender.entity, place))
+        .collect();
     for &defender in index
         .defenders()
         .iter()
         .filter(|defender| !defender.routing)
     {
-        let Some((distance_squared, hostile)) =
-            index.nearest_hostile(defender.position, defender.swarm, range, Some(1))
-        else {
+        let Some((distance_squared, hostile)) = index.nearest_hostile_where(
+            defender.position,
+            defender.swarm,
+            range,
+            Some(1),
+            &|hostile| defender.acts_on(hostile),
+        ) else {
             continue;
         };
         let distance = distance_squared.sqrt();

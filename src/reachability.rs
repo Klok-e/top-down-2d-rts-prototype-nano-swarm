@@ -1,4 +1,4 @@
-//! Scenario-stable ownership-aware intent bounds.
+//! Scenario-stable ownership-aware claim bounds.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -12,34 +12,29 @@ use bevy::{
 
 use crate::{
     ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
-    nanobot::{SwarmId, world_to_cell},
+    claim::{ClaimAction, ClaimClass, ClaimGrid},
+    nanobot::{HeldGround, SwarmId, world_to_cell},
     navigation::{Navigation, Obstacle},
 };
 
-/// The action performed by a gameplay intent writer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntentWriteAction {
-    Paint,
-    Erase,
-}
-
-/// A rejected gameplay-level intent write.
+/// A rejected claim edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum IntentWriteError {
-    #[error("intent cell is outside the map")]
+pub enum ClaimWriteError {
+    #[error("claim cell is outside the map")]
     OutOfBounds,
-    #[error("intent cell is outside the swarm-reachable map")]
+    #[error("rock: it cannot be claimed")]
     Unreachable,
+    #[error("claim cell is held by another swarm")]
+    HeldByAnother,
 }
 
-/// A scenario cannot establish an intent boundary for this swarm.
+/// A scenario cannot establish a claim boundary for this swarm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ReachabilitySetupError {
     #[error("Swarm {0:?} has an unreachable home")]
     UnreachableHome(SwarmId),
-    #[error("initial intent for Swarm {owner:?} at {cell} is outside the swarm-reachable map")]
-    UnreachableInitialIntent { owner: SwarmId, cell: IVec2 },
+    #[error("starting claim for Swarm {owner:?} at {cell} is outside the swarm-reachable map")]
+    UnreachableStartingClaim { owner: SwarmId, cell: IVec2 },
 }
 
 /// Immutable permanent-terrain connectivity plus memoized owner/cell membership.
@@ -71,7 +66,7 @@ struct ReachabilityInner {
 impl SwarmReachabilityMap {
     /// Build a scenario's permanent-terrain reachability boundary.
     pub fn new(
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         terrain: impl IntoIterator<Item = Obstacle>,
         homes: impl IntoIterator<Item = (SwarmId, Vec2)>,
     ) -> Result<Self, ReachabilitySetupError> {
@@ -93,7 +88,7 @@ impl SwarmReachabilityMap {
     }
 
     /// Whether the cell contains ground accessible from the swarm's scenario home.
-    pub fn contains(&self, owner: SwarmId, cell: IVec2, grid: &IntentGrid) -> bool {
+    pub fn contains(&self, owner: SwarmId, cell: IVec2, grid: &ClaimGrid) -> bool {
         self.contains_with_budget(owner, cell, grid, &mut || true)
             .expect("unlimited cell reachability query")
     }
@@ -102,7 +97,7 @@ impl SwarmReachabilityMap {
         &self,
         owner: SwarmId,
         cell: IVec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Result<bool, ()> {
         Ok(self
@@ -111,7 +106,7 @@ impl SwarmReachabilityMap {
     }
 
     /// A representative point in the cell, preferring its center when accessible.
-    pub fn reachable_point(&self, owner: SwarmId, cell: IVec2, grid: &IntentGrid) -> Option<Vec2> {
+    pub fn reachable_point(&self, owner: SwarmId, cell: IVec2, grid: &ClaimGrid) -> Option<Vec2> {
         self.reachable_point_with_budget(owner, cell, grid, &mut || true)
             .expect("unlimited cell reachability query")
     }
@@ -120,7 +115,7 @@ impl SwarmReachabilityMap {
         &self,
         owner: SwarmId,
         cell: IVec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         allow_work: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Vec2>, ()> {
         if !grid.in_bounds(cell) {
@@ -153,7 +148,7 @@ impl SwarmReachabilityMap {
     }
 
     /// Whether a specific point is accessible with normal body clearance.
-    pub fn position_is_reachable(&self, owner: SwarmId, position: Vec2, grid: &IntentGrid) -> bool {
+    pub fn position_is_reachable(&self, owner: SwarmId, position: Vec2, grid: &ClaimGrid) -> bool {
         let navigation = &self.inner.navigation;
         let cell = world_to_cell(position);
         if !grid.in_bounds(cell) || !navigation.point_clear(position) {
@@ -211,30 +206,87 @@ fn tile_upper_bound(cell: IVec2) -> Vec2 {
     Vec2::new(upper.x.next_down(), upper.y.next_down()) * ZONE_BLOCK_SIZE
 }
 
-/// Apply an owner-scoped gameplay intent edit through the scenario boundary.
+/// Apply an owner-scoped claim edit through the scenario boundary.
 ///
-/// Erases intentionally remain legal outside the reachable map so cleanup can remove
-/// malformed or legacy intent. Only painting can create a prohibited Intent Zone.
-pub fn apply_reachable_intent(
-    grid: &mut IntentGrid,
+/// Releases remain legal outside the reachable map so cleanup can remove a
+/// malformed claim. Only claiming can create a prohibited claim.
+pub fn apply_reachable_claim(
+    grid: &mut ClaimGrid,
     reachability: &SwarmReachabilityMap,
     owner: SwarmId,
     cell: IVec2,
-    kind: IntentKind,
-    action: IntentWriteAction,
-) -> Result<bool, IntentWriteError> {
+    action: ClaimAction,
+) -> Result<bool, ClaimWriteError> {
+    apply_claim(grid, reachability, None, owner, cell, action)
+}
+
+/// [`apply_reachable_claim`] for a claim the swarm makes by `class`.
+pub fn apply_reachable_claim_as(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    owner: SwarmId,
+    cell: IVec2,
+    class: ClaimClass,
+) -> Result<bool, ClaimWriteError> {
+    write_claim(
+        grid,
+        reachability,
+        None,
+        owner,
+        cell,
+        ClaimAction::Claim,
+        class,
+    )
+}
+
+/// [`apply_reachable_claim`] under the rule of play: a claim on a cell another
+/// swarm holds in `ground` is refused. The paint, agent control and the
+/// Strategic Controller write claims through it.
+pub fn apply_claim(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    ground: Option<&HeldGround>,
+    owner: SwarmId,
+    cell: IVec2,
+    action: ClaimAction,
+) -> Result<bool, ClaimWriteError> {
+    write_claim(
+        grid,
+        reachability,
+        ground,
+        owner,
+        cell,
+        action,
+        ClaimClass::Controller,
+    )
+}
+
+fn write_claim(
+    grid: &mut ClaimGrid,
+    reachability: &SwarmReachabilityMap,
+    ground: Option<&HeldGround>,
+    owner: SwarmId,
+    cell: IVec2,
+    action: ClaimAction,
+    class: ClaimClass,
+) -> Result<bool, ClaimWriteError> {
     let before = grid
         .cell(cell)
         .cloned()
-        .ok_or(IntentWriteError::OutOfBounds)?;
-    if action == IntentWriteAction::Paint && !reachability.contains(owner, cell, grid) {
-        return Err(IntentWriteError::Unreachable);
+        .ok_or(ClaimWriteError::OutOfBounds)?;
+    if action == ClaimAction::Claim && !reachability.contains(owner, cell, grid) {
+        return Err(ClaimWriteError::Unreachable);
+    }
+    if action == ClaimAction::Claim
+        && ground.is_some_and(|ground| ground.holder(cell).is_some_and(|holder| holder != owner))
+    {
+        return Err(ClaimWriteError::HeldByAnother);
     }
     match action {
-        IntentWriteAction::Paint => grid.paint(cell, kind, owner),
-        IntentWriteAction::Erase => grid.erase(cell, kind, owner),
+        ClaimAction::Claim => grid.claim_as(cell, owner, class),
+        ClaimAction::Release => grid.release(cell, owner),
     };
-    Ok(before != *grid.cell(cell).expect("validated intent cell"))
+    Ok(before != *grid.cell(cell).expect("validated claim cell"))
 }
 
 #[cfg(test)]
@@ -243,8 +295,8 @@ mod tests {
     use crate::navigation::Obstacle;
 
     #[test]
-    fn permanent_wall_separates_reachable_intent_cells() {
-        let grid = IntentGrid::new(8, 8);
+    fn permanent_wall_separates_reachable_claim_cells() {
+        let grid = ClaimGrid::new(8, 8);
         let map = SwarmReachabilityMap::new(
             &grid,
             [Obstacle::Rectangle {
@@ -261,7 +313,7 @@ mod tests {
 
     #[test]
     fn both_swarms_can_paint_a_split_tile_with_ground_on_their_side() {
-        let mut grid = IntentGrid::new(8, 8);
+        let mut grid = ClaimGrid::new(8, 8);
         let left = SwarmId::PLAYER;
         let right = SwarmId(1);
         let left_point = Vec2::new(96.0, 256.0);
@@ -286,25 +338,18 @@ mod tests {
             assert!(map.position_is_reachable(owner, accessible, &grid));
             assert!(!map.position_is_reachable(owner, isolated, &grid));
             assert_eq!(
-                apply_reachable_intent(
-                    &mut grid,
-                    &map,
-                    owner,
-                    tile,
-                    IntentKind::Defend,
-                    IntentWriteAction::Paint,
-                ),
+                apply_reachable_claim(&mut grid, &map, owner, tile, ClaimAction::Claim,),
                 Ok(true)
             );
         }
         let paint = grid.cell(tile).unwrap();
-        assert!(paint.has_owned(IntentKind::Defend, left));
-        assert!(paint.has_owned(IntentKind::Defend, right));
+        assert!(paint.is_claimed_by(left));
+        assert!(paint.is_claimed_by(right));
     }
 
     #[test]
     fn gameplay_paint_rejects_unreachable_cells_without_changing_the_grid() {
-        let mut grid = IntentGrid::new(8, 8);
+        let mut grid = ClaimGrid::new(8, 8);
         let map = SwarmReachabilityMap::new(
             &grid,
             [Obstacle::Rectangle {
@@ -316,15 +361,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            apply_reachable_intent(
+            apply_reachable_claim(
                 &mut grid,
                 &map,
                 SwarmId::PLAYER,
                 IVec2::new(1, 0),
-                IntentKind::Defend,
-                IntentWriteAction::Paint,
+                ClaimAction::Claim,
             ),
-            Err(IntentWriteError::Unreachable)
+            Err(ClaimWriteError::Unreachable)
         );
         assert!(grid.iter_active_cells().next().is_none());
     }

@@ -12,6 +12,49 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "nano_swarm_control.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import nano_swarm_control  # noqa: E402
+
+
+class ClaimCommandTests(unittest.TestCase):
+    def request(self, *argv):
+        args = nano_swarm_control.build_parser().parse_args(argv)
+        return nano_swarm_control.command_request(args)
+
+    def test_army_orders_name_their_swarm_and_cells(self):
+        self.assertEqual(
+            self.request("stronghold-set", "3", "4", "20", "--swarm", "1"),
+            ("stronghold.set", {"swarm": 1, "cell": [3, 4], "share": 20}),
+        )
+        self.assertEqual(
+            self.request("stronghold-clear", "3", "4", "--swarm", "1"),
+            ("stronghold.clear", {"swarm": 1, "cell": [3, 4]}),
+        )
+        self.assertEqual(
+            self.request("attack-order", "3", "4", "5", "4", "--swarm", "0"),
+            ("attack.order", {"swarm": 0, "from": [3, 4], "target": [5, 4]}),
+        )
+        self.assertEqual(
+            self.request("attack-odds", "3", "4", "5", "4", "--swarm", "0"),
+            ("attack.odds", {"swarm": 0, "from": [3, 4], "target": [5, 4]}),
+        )
+        self.assertEqual(
+            self.request("attack-cancel", "5", "4", "--swarm", "0"),
+            ("attack.cancel", {"swarm": 0, "target": [5, 4]}),
+        )
+
+    def test_claim_and_release_name_their_swarm(self):
+        self.assertEqual(self.request("claim", "2", "-3", "--swarm", "1"), ("claim", {"x": 2, "y": -3, "swarm": 1}))
+        self.assertEqual(self.request("release", "2", "-3", "--swarm", "0"), ("release", {"x": 2, "y": -3, "swarm": 0}))
+
+    def test_an_edit_without_a_swarm_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.request("claim", "2", "-3")
+
+    def test_the_layer_commands_are_gone(self):
+        for argv in (("select", "defend"), ("paint", "defend", "0", "0"), ("erase", "defend", "0", "0")):
+            with self.assertRaises(SystemExit):
+                self.request(*argv)
 
 
 class ControlClientTests(unittest.TestCase):
@@ -103,6 +146,11 @@ class ControlClientTests(unittest.TestCase):
         request = self.exchange("state", "--cell-limit", "1")
         self.assertEqual(request["method"], "state.get")
         self.assertNotIn("details", request["params"])
+
+    def test_checksum_asks_for_the_simulation_checksum_without_parameters(self):
+        request = self.exchange("checksum")
+        self.assertEqual(request["method"], "state.checksum")
+        self.assertNotIn("params", request)
 
     def test_perf_hitches_sends_an_optional_episode_cursor(self):
         request = self.exchange("perf-hitches")

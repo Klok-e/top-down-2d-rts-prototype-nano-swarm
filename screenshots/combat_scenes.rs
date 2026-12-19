@@ -125,7 +125,10 @@ pub fn skirmish(ctx: &mut TestContext) -> TestFlow {
     if ctx.frame == 0 {
         ctx.world
             .insert_resource(TimeUpdateStrategy::ManualDuration(MOTION_FRAME_DELTA));
-        ctx.world.resource_mut::<Tuning>().combat.rout_ratio = 0.0;
+        let mut tuning = ctx.world.resource_mut::<Tuning>();
+        tuning.combat.rout_ratio = 0.0;
+        // Posts would send the winners to their Garrisons before the ring.
+        tuning.combat.defender_target_start = 0;
     }
     capture_scene(ctx, Scene::Skirmish, &[(30, 1)], false)
 }
@@ -141,7 +144,7 @@ struct MotionCapture {
 
 pub fn rendered_motion(ctx: &mut TestContext) -> TestFlow {
     let world = &mut *ctx.world;
-    let center = Scene::Skirmish.center();
+    let center = Scene::Skirmish.fight_center();
     match ctx.frame {
         0 => {
             setup(world, Scene::Skirmish);
@@ -263,7 +266,7 @@ fn capture_scene(
         if elapsed_ticks < capture_tick {
             if world.resource::<Time<Virtual>>().is_paused() {
                 world.resource_mut::<Time<Virtual>>().unpause();
-                set_camera(world, scene.center(), TIMING_ZOOM);
+                set_camera(world, scene.fight_center(), TIMING_ZOOM);
             }
             if matches!(scene, Scene::Battle) && !reduced {
                 measure_updates(world, &mut state, ctx.frame, elapsed_ticks);
@@ -297,15 +300,15 @@ fn capture_scene(
             "{name} was requested {elapsed_ticks} ticks after contact"
         );
         if !state.capture_prepared {
-            set_camera(world, scene.center(), zoom);
+            set_camera(world, scene.fight_center(), zoom);
             state.capture_prepared = true;
             return TestFlow::Continue;
         }
-        let half_view = assert_both_sides_in_view(world, scene.center(), zoom, &name);
+        let half_view = assert_both_sides_in_view(world, scene.fight_center(), zoom, &name);
         assert_capture_setup(world, reduced);
         let bolts = world.resource::<ActiveCombatBolts>();
         let effects = world.resource::<ActiveCombatEffects>();
-        let in_view = |position: Vec2| (position - scene.center()).abs().cmplt(half_view).all();
+        let in_view = |position: Vec2| (position - scene.fight_center()).abs().cmplt(half_view).all();
         let heat = world.resource::<CombatHeat>();
         let visible_markers = heat.markers().iter().filter(|marker| in_view(marker.position)).count();
         let visible_casualties = effects.casualty_flashes().iter().filter(|flash| in_view(flash.position)).count();
@@ -355,7 +358,12 @@ fn capture_scene(
 
 fn has_visible_combat(world: &mut World, scene: Scene) -> bool {
     let half_view = viewport_half_size(world, 1);
-    let in_view = |position: Vec2| (position - scene.center()).abs().cmplt(half_view).all();
+    let in_view = |position: Vec2| {
+        (position - scene.fight_center())
+            .abs()
+            .cmplt(half_view)
+            .all()
+    };
     world
         .resource::<ActiveCombatBolts>()
         .iter()
@@ -368,7 +376,7 @@ fn has_visible_combat(world: &mut World, scene: Scene) -> bool {
 }
 
 fn capture_casualties(world: &mut World, state: &mut SceneCapture, elapsed_ticks: u64) -> TestFlow {
-    let center = Scene::Battle.center();
+    let center = Scene::Battle.fight_center();
     set_camera(world, center, 12);
     world.resource_mut::<Time<Virtual>>().unpause();
     assert!(
@@ -446,7 +454,7 @@ fn setup(world: &mut World, scene: Scene) {
         .resource::<Messages<ResolvedCombatFact>>()
         .get_cursor_current();
     world.insert_resource(SceneCapture { hits, ..default() });
-    set_camera(world, scene.center(), TIMING_ZOOM);
+    set_camera(world, scene.fight_center(), TIMING_ZOOM);
 }
 
 fn fixed_tick(world: &World) -> u64 {

@@ -3,7 +3,7 @@ use std::time::Duration;
 use bevy::{asset::AssetPlugin, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     MainCamera,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ActiveCombatBolts, ActiveCombatEffects, CombatBolt, CombatDeathPop, CombatParticleKind,
         DefenderAttackCooldown, DefenderResponse, Health, NanobotPresentationPlugin,
@@ -32,11 +32,9 @@ fn combat_presentation_app() -> (App, Entity) {
         .world_mut()
         .spawn((Swarm {}, OPPONENT, OpponentSwarm {}))
         .id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     (app, opponent)
 }
 
@@ -338,7 +336,7 @@ fn real_support_structure_flashes_at_bolt_arrival_and_recovers_in_place() {
     let structure = common::spawn_owned_completed_structure(
         &mut app,
         opponent,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
         structure_transform,
         None,
     );
@@ -509,7 +507,7 @@ fn only_degradation_collapse_reports_noncombat_structure_destruction() {
     let removed_during_cleanup = common::spawn_owned_completed_structure(
         &mut app,
         opponent,
-        PlannedKind::Charger,
+        PlannedKind::ProductionFacility,
         Transform::from_translation((position + Vec2::Y * 192.0).extend(0.0)),
         None,
     );

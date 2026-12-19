@@ -7,19 +7,27 @@ use bevy::{prelude::*, time::TimeUpdateStrategy};
 use combat_scenes::{Scene, Variant, headless_scene};
 use criterion::{Criterion, Throughput};
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
+    growth::GrowthStatePlugin,
     nanobot::{
-        CombatPlugin, Commitment, DefenderResponse, DirectMovementComponent, Health, Nanobot,
-        NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType, RegionalAllocationPlugin,
-        RegionalAllocationSet, ResolvedCombatFact, SwarmId, SwarmMember, idle_spread_system,
-        move_velocity_system, separation_system, world_to_cell,
+        CombatPlugin, Commitment, DefenderResponse, Filament, GarrisonPost, Health, HeldGround,
+        HeldGroundPlugin, Nanobot, NanobotBundle, NanobotPlugin, NanobotSimulationSet, NanobotType,
+        OwnerSwarm, PlannedKind, RegionalAllocationPlugin, RegionalAllocationSet,
+        ResolvedCombatFact, Structure, StructureKind, Swarm, SwarmId, SwarmMember,
+        move_velocity_system, nav_cell_center, separation_system,
     },
+    navigation::CELL_WIDTH,
     resources::ResourceLedger,
     scenario::default_rock_geometry,
+    structure_sprites::StructureSprites,
     tuning::Tuning,
 };
 
 const BOT_COUNT: usize = 5_000;
+/// Held Cells each swarm holds through its Filaments, as a square block.
+const HELD_CELLS_SIDE: i32 = 10;
+const OPPONENT: SwarmId = SwarmId(11);
 const WARMUP_FRAMES: usize = 60;
 const ACCEPTANCE_SAMPLE_FRAMES: usize = 600;
 const FRAME_P95_BUDGET: Duration = Duration::from_micros(16_700);
@@ -161,8 +169,7 @@ fn add_acceptance_timing(app: &mut App) {
             FixedUpdate,
             finish_separation_timing
                 .in_set(NanobotSimulationSet::Movement)
-                .after(separation_system)
-                .before(idle_spread_system),
+                .after(separation_system),
         );
 }
 
@@ -173,34 +180,35 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
             16_667,
         )))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(IntentGrid::new(1000, 1000))
+        .insert_resource(ClaimGrid::new(1000, 1000))
         .init_resource::<Tuning>()
         .init_resource::<ResourceLedger>()
+        .insert_resource(StructureSprites::from_single_handle(Handle::default()))
         .add_plugins(NanobotPlugin::default())
         .add_plugins(CombatPlugin)
-        .add_plugins(RegionalAllocationPlugin);
+        .add_plugins(RegionalAllocationPlugin)
+        .add_plugins((HeldGroundPlugin, GrowthStatePlugin));
 
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        match scenario {
-            AcceptanceScenario::ThreatResponse
-            | AcceptanceScenario::ThreatResponseOnRockMap
-            | AcceptanceScenario::ExhaustedGather => {
-                for y in -8..8 {
-                    for x in -8..8 {
-                        let kind = if scenario != AcceptanceScenario::ExhaustedGather {
-                            IntentKind::Defend
-                        } else {
-                            IntentKind::Gather
-                        };
-                        grid.paint(IVec2::new(x, y), kind, SwarmId::PLAYER);
-                    }
+    match scenario {
+        // The player's block holds every cell the Nanobots start in, so each
+        // hostile Defender is a Threat. The opponent holds no ground, or its
+        // Reserve would leave for it.
+        AcceptanceScenario::ThreatResponse
+        | AcceptanceScenario::ThreatResponseOnRockMap
+        | AcceptanceScenario::UnengagedStaging => {}
+        AcceptanceScenario::ExhaustedGather => {
+            let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+            for y in -8..8 {
+                for x in -8..8 {
+                    grid.claim(IVec2::new(x, y), SwarmId::PLAYER);
                 }
             }
-            AcceptanceScenario::UnengagedStaging => {
-                grid.paint(IVec2::new(-8, 0), IntentKind::Defend, SwarmId::PLAYER);
-            }
         }
+    }
+
+    lay_held_ground(&mut app, SwarmId::PLAYER, IVec2::ZERO);
+    if !holds_no_opponent_ground(scenario) {
+        lay_held_ground(&mut app, OPPONENT, IVec2::new(12, 12));
     }
 
     if scenario == AcceptanceScenario::ThreatResponseOnRockMap {
@@ -223,7 +231,7 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
                     && scenario != AcceptanceScenario::UnengagedStaging
                     && i % 2 == 1
                 {
-                    SwarmId(11)
+                    OPPONENT
                 } else {
                     SwarmId::PLAYER
                 },
@@ -237,6 +245,90 @@ fn app_with_bots(scenario: AcceptanceScenario) -> App {
     app
 }
 
+/// Claims and Filaments that hold a block of `HELD_CELLS_SIDE` squared cells
+/// from `corner`: one line along each row of cells, joined at alternate ends.
+fn lay_held_ground(app: &mut App, swarm: SwarmId, corner: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    let centre = |cell: IVec2| {
+        ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+            .floor()
+            .as_ivec2()
+    };
+    let mut path = Vec::new();
+    for row in 0..HELD_CELLS_SIDE {
+        let (from, to) = if row % 2 == 0 {
+            (0, HELD_CELLS_SIDE - 1)
+        } else {
+            (HELD_CELLS_SIDE - 1, 0)
+        };
+        let start = centre(corner + IVec2::new(from, row));
+        let end = centre(corner + IVec2::new(to, row));
+        if let Some(&last) = path.last() {
+            let last: IVec2 = last;
+            path.extend((last.y + 1..start.y).map(|y| IVec2::new(last.x, y)));
+        }
+        let step = (end.x - start.x).signum();
+        let mut x = start.x;
+        loop {
+            path.push(IVec2::new(x, start.y));
+            if x == end.x {
+                break;
+            }
+            x += step;
+        }
+    }
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    for dy in 0..HELD_CELLS_SIDE {
+        for dx in 0..HELD_CELLS_SIDE {
+            grid.claim(corner + IVec2::new(dx, dy), swarm);
+        }
+    }
+    for cell in path {
+        app.world_mut().spawn((
+            Filament,
+            OwnerSwarm(owner),
+            Structure::new(StructureKind::Filament),
+            PlannedKind::Filament.footprint_transform(nav_cell_center(cell).extend(0.0)),
+        ));
+    }
+}
+
+/// A lone Filament that holds `cell` for `swarm`, with the claim it needs.
+fn hold_one_cell(app: &mut App, swarm: SwarmId, cell: IVec2) {
+    let owner = app
+        .world_mut()
+        .spawn((Swarm {}, swarm, Transform::default()))
+        .id();
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, swarm);
+    app.world_mut().spawn((
+        Filament,
+        OwnerSwarm(owner),
+        Structure::new(StructureKind::Filament),
+        PlannedKind::Filament.footprint_transform(
+            nav_cell_center(
+                ((cell.as_vec2() + Vec2::splat(0.5)) * ZONE_BLOCK_SIZE / CELL_WIDTH)
+                    .floor()
+                    .as_ivec2(),
+            )
+            .extend(0.0),
+        ),
+    ));
+}
+
+fn holds_no_opponent_ground(scenario: AcceptanceScenario) -> bool {
+    matches!(
+        scenario,
+        AcceptanceScenario::ThreatResponse
+            | AcceptanceScenario::ThreatResponseOnRockMap
+            | AcceptanceScenario::UnengagedStaging
+    )
+}
+
 fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
     let population = app
         .world_mut()
@@ -244,6 +336,21 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
         .iter(app.world())
         .count();
     assert_eq!(population, BOT_COUNT, "benchmark warmup must preserve load");
+    let ground = app.world().resource::<HeldGround>();
+    let swarms = if holds_no_opponent_ground(scenario) {
+        &[SwarmId::PLAYER][..]
+    } else {
+        &[SwarmId::PLAYER, OPPONENT]
+    };
+    for &swarm in swarms {
+        let held = ground.held_cells(swarm);
+        assert!(
+            held.len() >= (HELD_CELLS_SIDE * HELD_CELLS_SIDE) as usize
+                && held.iter().all(|(_, cut_off)| !cut_off),
+            "each swarm holds its block of live ground: {swarm:?} {}",
+            held.len()
+        );
+    }
     if matches!(
         scenario,
         AcceptanceScenario::ThreatResponse | AcceptanceScenario::ThreatResponseOnRockMap
@@ -271,13 +378,6 @@ fn assert_warmed_load(app: &mut App, scenario: AcceptanceScenario) {
             claims.values().all(|&responders| responders <= capacity),
             "warmed responses must stay within each hostile Defender's capacity",
         );
-    } else if scenario == AcceptanceScenario::UnengagedStaging {
-        let responses = app
-            .world_mut()
-            .query::<&DefenderResponse>()
-            .iter(app.world())
-            .count();
-        assert_eq!(responses, 0, "same-swarm Defenders must remain unengaged");
     }
 }
 
@@ -292,8 +392,8 @@ fn warmed_app(scenario: AcceptanceScenario) -> App {
 
 fn warmed_sparse_stranded_app() -> App {
     let mut app = app_with_bots(AcceptanceScenario::ExhaustedGather);
-    let mut grid = IntentGrid::new(1000, 1000);
-    grid.paint(IVec2::new(400, 400), IntentKind::Gather, SwarmId::PLAYER);
+    let mut grid = ClaimGrid::new(1000, 1000);
+    grid.claim(IVec2::new(400, 400), SwarmId::PLAYER);
     app.insert_resource(grid);
     for _ in 0..WARMUP_FRAMES {
         app.update();
@@ -405,13 +505,57 @@ fn defender_acceptance_p95_proof(scenario: AcceptanceScenario, label: &str) {
     assert_within_budget("local separation", separation_p95, SEPARATION_P95_BUDGET);
 }
 
+/// The Garrison post of every player Defender, by entity.
+fn posts(app: &mut App) -> std::collections::BTreeMap<u64, IVec2> {
+    app.world_mut()
+        .query::<(Entity, &GarrisonPost)>()
+        .iter(app.world())
+        .map(|(entity, post)| (entity.to_bits(), post.cell))
+        .collect()
+}
+
+fn set_review_ticks(app: &mut App, ticks: u32) {
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .garrison_review_ticks = ticks;
+}
+
 fn unengaged_staging_edit_proof() {
     let mut app = app_with_bots(AcceptanceScenario::UnengagedStaging);
     add_acceptance_timing(&mut app);
+    // Held ground is published after the first review, so the warm-up reviews
+    // every tick to post the Defenders, and the posts then rest.
+    set_review_ticks(&mut app, 1);
     for _ in 0..WARMUP_FRAMES {
         app.update();
     }
+    set_review_ticks(&mut app, u32::MAX);
     assert_warmed_load(&mut app, AcceptanceScenario::UnengagedStaging);
+
+    // With no hostile ground in reach every Defender stands on a Border Cell
+    // of the block, evenly.
+    let border = (4 * (HELD_CELLS_SIDE - 1)) as usize;
+    let before = posts(&mut app);
+    assert_eq!(before.len(), BOT_COUNT, "every Defender holds a post");
+    let mut per_cell = std::collections::HashMap::<IVec2, usize>::new();
+    for cell in before.values() {
+        *per_cell.entry(*cell).or_default() += 1;
+    }
+    assert_eq!(per_cell.len(), border, "only Border Cells are posted");
+    assert!(
+        per_cell
+            .values()
+            .all(|&count| count.abs_diff(BOT_COUNT / border) <= 1),
+        "the posts are even before the edit: {per_cell:?}"
+    );
+
+    // The edit: the opponent takes the cell east of the block's corner, so
+    // that the cell beside it becomes a Front Cell and half of the 5,000
+    // Defenders are due there. The posts are reviewed at once.
+    let front = IVec2::new(HELD_CELLS_SIDE - 1, 0);
+    hold_one_cell(&mut app, OPPONENT, IVec2::new(HELD_CELLS_SIDE, 0));
+    set_review_ticks(&mut app, 1);
     {
         let mut timings = app.world_mut().resource_mut::<AcceptanceTimings>();
         timings.allocation.clear();
@@ -420,65 +564,51 @@ fn unengaged_staging_edit_proof() {
         timings.acquire.clear();
         timings.separation.clear();
     }
-
-    let target_cell = IVec2::new(8, 0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        target_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
-    let started = Instant::now();
-    app.update();
-    let frame = started.elapsed();
-    let allocation = app.world().resource::<AcceptanceTimings>().allocation[0];
-    let target_counts = app
-        .world_mut()
-        .query::<&DirectMovementComponent>()
-        .iter(app.world())
-        .fold([0_usize; 2], |mut counts, movement| {
-            match world_to_cell(movement.xy) {
-                IVec2 { x: -8, y: 0 } => counts[0] += 1,
-                cell if cell == target_cell => counts[1] += 1,
-                _ => {}
-            }
-            counts
-        });
+    let mut frame = Duration::ZERO;
+    for _ in 0..4 {
+        let started = Instant::now();
+        app.update();
+        frame = frame.max(started.elapsed());
+    }
+    let allocation = *app
+        .world()
+        .resource::<AcceptanceTimings>()
+        .allocation
+        .iter()
+        .max()
+        .expect("the frames were timed");
+    let after = posts(&mut app);
     assert_eq!(
-        target_counts,
-        [BOT_COUNT / 2, BOT_COUNT / 2],
-        "adding a second Defend cell must balance all 5,000 unengaged Defenders",
+        after.values().filter(|cell| **cell == front).count(),
+        BOT_COUNT / 2,
+        "half of the posted Defenders move to the new Front Cell"
     );
-    let mut assignments = app
-        .world_mut()
-        .query::<(Entity, &DirectMovementComponent)>()
-        .iter(app.world())
-        .map(|(entity, movement)| (entity.to_bits(), world_to_cell(movement.xy)))
-        .collect::<Vec<_>>();
-    assignments.sort_unstable_by_key(|(entity, _)| *entity);
+    let moved = before
+        .iter()
+        .filter(|(entity, cell)| after.get(entity) != Some(cell))
+        .count();
+    assert!(
+        moved <= BOT_COUNT / 2 + border,
+        "the review moves the fewest Defenders that restores the rules: {moved}"
+    );
     println!(
-        "acceptance_edit unengaged_staging_retarget bots={} frame={:.4}ms/{:.4}ms regional_allocation_project_invalidate_acquire={:.4}ms/{:.4}ms",
+        "acceptance_edit unengaged_staging_retarget bots={} moved={moved} frame={:.4}ms/{:.4}ms regional_allocation_project_invalidate_acquire={:.4}ms/{:.4}ms",
         BOT_COUNT,
         duration_ms(frame),
         duration_ms(FRAME_P95_BUDGET),
         duration_ms(allocation),
         duration_ms(ALLOCATION_P95_BUDGET),
     );
-    assert_within_budget("unengaged staging repaint frame", frame, FRAME_P95_BUDGET);
+    assert_within_budget("unengaged staging repost frame", frame, FRAME_P95_BUDGET);
     assert_within_budget(
-        "unengaged staging repaint allocation",
+        "unengaged staging repost allocation",
         allocation,
         ALLOCATION_P95_BUDGET,
     );
 
+    // A further review with nothing changed moves nobody.
     app.update();
-    let mut unchanged_assignments = app
-        .world_mut()
-        .query::<(Entity, &DirectMovementComponent)>()
-        .iter(app.world())
-        .map(|(entity, movement)| (entity.to_bits(), world_to_cell(movement.xy)))
-        .collect::<Vec<_>>();
-    unchanged_assignments.sort_unstable_by_key(|(entity, _)| *entity);
-    assert_eq!(unchanged_assignments, assignments);
+    assert_eq!(posts(&mut app), after);
 }
 
 fn bench_battle() {

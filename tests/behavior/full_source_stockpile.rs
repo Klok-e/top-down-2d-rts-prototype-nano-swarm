@@ -32,7 +32,7 @@ use bevy::{math::Vec2, prelude::*};
 use std::f32::consts::TAU;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         ExtractProgress, GatherAssignment, OwnerSwarm, PlannedKind, PlannedStructure,
         SOURCE_STOCKPILE_PLACEMENT_COUNT, SwarmId, WorkerLoad, source_stockpile_ring_radius,
@@ -72,8 +72,8 @@ fn travel_ticks(distance: f32) -> u32 {
 }
 
 fn paint_gather(app: &mut App, cell: IVec2) {
-    let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-    assert!(grid.paint(cell, IntentKind::Gather, SwarmId::PLAYER));
+    let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+    assert!(grid.claim(cell, SwarmId::PLAYER));
 }
 
 fn spawn_swarm_and_worker(app: &mut App, worker_pos: Vec2) -> (Entity, Entity) {

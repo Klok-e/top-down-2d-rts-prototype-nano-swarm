@@ -1,4 +1,4 @@
-//! Dirty-region projection from authoritative Intent/ECS state.
+//! Dirty-region projection from authoritative Claim Grid and ECS state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,9 +6,9 @@ use bevy::prelude::*;
 
 use super::{ActionableOpportunity, AllocationRegion, OpportunityCategory, OpportunityTarget};
 use crate::ZONE_BLOCK_SIZE;
-use crate::intent::{IntentGrid, IntentKind};
+use crate::claim::ClaimGrid;
 use crate::nanobot::{
-    Charger, OwnerSwarm, PlannedStructure, PowerStation, ProductionFacility, Structure,
+    HeldGroundRules, OwnerSwarm, PlannedStructure, ProductionFacility, Structure, StructureKind,
     SupportCondition, Swarm, SwarmId, cell_overlaps_circle,
     logistics_leg::{Destination, DestinationRole},
 };
@@ -78,7 +78,7 @@ struct SinkSnapshot {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn project_actionable_opportunities_system(
     tuning: Res<crate::tuning::Tuning>,
-    mut grid: ResMut<IntentGrid>,
+    mut grid: ResMut<ClaimGrid>,
     mut projection: ResMut<ActionableProjection>,
     deposits: Query<(
         Entity,
@@ -104,21 +104,10 @@ pub fn project_actionable_opportunities_system(
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
-    chargers: Query<(
-        Entity,
-        Ref<Charger>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
-    stations: Query<(
-        Entity,
-        Ref<PowerStation>,
-        Ref<Transform>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
     swarm_queries: (Query<&SwarmId>, Query<&SwarmId, With<Swarm>>),
     entities: Query<Entity>,
+    held: HeldGroundRules,
+    ids: Res<crate::nanobot::SimIds>,
 ) {
     let (swarms, facility_swarms) = swarm_queries;
     for cell in grid.drain_projection_dirty() {
@@ -195,8 +184,23 @@ pub fn project_actionable_opportunities_system(
             haul_sinks_changed |= planned.mineral_cost() > 0 && !planned.construction_started();
         }
     }
+    // Held ground decides which deposits are worked and which structures are
+    // maintained.
+    let held_changed = held.is_changed();
+    if held_changed {
+        for (_, deposit, transform, _) in &deposits {
+            invalidate_circle_regions(
+                &mut projection,
+                transform.translation.truncate(),
+                deposit.radius,
+            );
+        }
+    }
     for (_, structure, transform, ..) in &structures {
-        if structure.is_changed() || transform.is_changed() {
+        if structure.is_changed()
+            || transform.is_changed()
+            || held_changed && structure.kind != StructureKind::Filament
+        {
             projection.invalidate_cell(crate::nanobot::world_to_cell(
                 transform.translation.truncate(),
             ));
@@ -226,29 +230,6 @@ pub fn project_actionable_opportunities_system(
                 .as_ref()
                 .is_some_and(|condition| condition.is_changed())
     });
-    for (_, charger, owner, condition) in &chargers {
-        if charger.is_changed()
-            || owner.as_ref().is_some_and(|owner| owner.is_changed())
-            || condition
-                .as_ref()
-                .is_some_and(|condition| condition.is_changed())
-        {
-            projection.invalidate_cell(charger.cell);
-        }
-    }
-    for (_, station, transform, owner, condition) in &stations {
-        if station.is_changed()
-            || owner.as_ref().is_some_and(|owner| owner.is_changed())
-            || condition
-                .as_ref()
-                .is_some_and(|condition| condition.is_changed())
-        {
-            projection.invalidate_cell(crate::nanobot::world_to_cell(
-                transform.translation.truncate(),
-            ));
-            haul_sinks_changed = true;
-        }
-    }
     if haul_sinks_changed {
         for (_, stockpile, transform, ..) in &stockpiles {
             if stockpile.amount > 0 {
@@ -315,25 +296,6 @@ pub fn project_actionable_opportunities_system(
             }),
     );
     sinks.extend(
-        stations
-            .iter()
-            .filter_map(|(entity, station, _, owner, condition)| {
-                if condition.is_some_and(|condition| !condition.is_operational()) {
-                    return None;
-                }
-                Some(SinkSnapshot {
-                    entity,
-                    destination: Destination {
-                        kind: station.kind,
-                        free_space: station.free_space(),
-                        owner: resolve_owner(owner.as_deref(), &swarms)?,
-                        role: DestinationRole::PowerStation,
-                        accepts_fill: true,
-                    },
-                })
-            }),
-    );
-    sinks.extend(
         planned
             .iter()
             .filter(|(_, plan, _)| plan.minerals_needed() > 0)
@@ -354,13 +316,13 @@ pub fn project_actionable_opportunities_system(
     let dirty_regions = projection.take_dirty_regions();
     for region in dirty_regions {
         let mut opportunities = Vec::new();
-        project_intent_work(region, &grid, &deposits, &swarms, &mut opportunities);
+        project_gather_work(region, &grid, &held, &deposits, &swarms, &mut opportunities);
         project_maintenance_work(
             &tuning,
+            &held,
             region,
             &structures,
             &facilities,
-            &chargers,
             &stockpiles,
             &swarms,
             &facility_swarms,
@@ -368,15 +330,16 @@ pub fn project_actionable_opportunities_system(
         );
         project_planned_work(region, &planned, &swarms, &mut opportunities);
         project_haul_work(region, &stockpile_snapshots, &sinks, &mut opportunities);
-        opportunities.sort_by_key(opportunity_sort_key);
+        opportunities.sort_by_key(|opportunity| opportunity_sort_key(opportunity, &ids));
         projection.by_region.insert(region, opportunities);
     }
 }
 
 #[allow(clippy::type_complexity)]
-fn project_intent_work(
+fn project_gather_work(
     region: AllocationRegion,
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
+    held: &HeldGroundRules,
     deposits: &Query<(
         Entity,
         Ref<ResourceDeposit>,
@@ -394,26 +357,24 @@ fn project_intent_work(
             continue;
         }
 
+        // A swarm gathers a deposit only if it holds the cell the deposit
+        // stands in; the lowest overlapped cell it holds, cut off or not,
+        // anchors the work.
+        let center = transform.translation.truncate();
         let mut anchors = Vec::<(Option<SwarmId>, IVec2)>::new();
-        for (cell, intent) in grid.iter_active_cells().filter(|(cell, intent)| {
-            intent.has(IntentKind::Gather)
-                && cell_overlaps_circle(*cell, transform.translation.truncate(), deposit.radius)
-        }) {
-            for swarm in intent.owners(IntentKind::Gather) {
-                if deposit_owner.is_some_and(|owner| owner != swarm) {
+        let mut cells = crate::nanobot::deposit_candidate_cells(grid, center, deposit.radius)
+            .filter(|cell| cell_overlaps_circle(*cell, center, deposit.radius))
+            .collect::<Vec<_>>();
+        cells.sort_unstable_by_key(|cell| (cell.x, cell.y));
+        for cell in cells {
+            for swarm in held.holders(grid, cell) {
+                if deposit_owner.is_some_and(|owner| owner != swarm)
+                    || !held.holds_deposit(swarm, center)
+                    || anchors.iter().any(|(owner, _)| *owner == Some(swarm))
+                {
                     continue;
                 }
-                let effective_owner = Some(swarm);
-                if let Some((_, anchor)) = anchors
-                    .iter_mut()
-                    .find(|(owner, _)| *owner == effective_owner)
-                {
-                    if (cell.x, cell.y) < (anchor.x, anchor.y) {
-                        *anchor = cell;
-                    }
-                } else {
-                    anchors.push((effective_owner, cell));
-                }
+                anchors.push((Some(swarm), cell));
             }
         }
 
@@ -440,17 +401,12 @@ fn project_intent_work(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn project_maintenance_work(
     tuning: &crate::tuning::Tuning,
+    held: &HeldGroundRules,
     region: AllocationRegion,
     structures: &Query<(Entity, Ref<Structure>, Ref<Transform>, Option<&OwnerSwarm>)>,
     facilities: &Query<(
         Entity,
         Ref<ProductionFacility>,
-        Option<Ref<OwnerSwarm>>,
-        Option<Ref<SupportCondition>>,
-    )>,
-    chargers: &Query<(
-        Entity,
-        Ref<Charger>,
         Option<Ref<OwnerSwarm>>,
         Option<Ref<SupportCondition>>,
     )>,
@@ -478,16 +434,6 @@ fn project_maintenance_work(
         {
             continue;
         }
-        if let Ok((_, charger, charger_owner, condition)) = chargers.get(entity)
-            && !charger_requests_maintenance(
-                &charger,
-                charger_owner.as_deref(),
-                condition.as_deref(),
-                swarms,
-            )
-        {
-            continue;
-        }
         let cell = crate::nanobot::world_to_cell(transform.translation.truncate());
         if AllocationRegion::for_cell(cell) != region {
             continue;
@@ -506,6 +452,11 @@ fn project_maintenance_work(
             };
             owner
         };
+        if let Some(swarm) = owner
+            && !held.allows_maintenance(structure.kind, &transform, swarm)
+        {
+            continue;
+        }
         out.push(ActionableOpportunity {
             region,
             category: OpportunityCategory::Maintenance,
@@ -515,20 +466,6 @@ fn project_maintenance_work(
             available_work: 1,
         });
     }
-}
-
-/// A standing Charger on its owner's Build paint asks for Maintenance while a
-/// friendly Defender stands within its radius, powered or not: power planning
-/// reconnects it.
-fn charger_requests_maintenance(
-    charger: &Charger,
-    owner: Option<&OwnerSwarm>,
-    condition: Option<&SupportCondition>,
-    swarms: &Query<&SwarmId>,
-) -> bool {
-    owner.is_some_and(|owner| swarms.contains(owner.0))
-        && charger.defender_in_radius
-        && condition.is_some_and(SupportCondition::is_operational)
 }
 
 fn project_planned_work(
@@ -619,7 +556,10 @@ fn resolve_owner(owner: Option<&OwnerSwarm>, swarms: &Query<&SwarmId>) -> Option
     }
 }
 
-fn opportunity_sort_key(opportunity: &ActionableOpportunity) -> (u8, u8, u64, u64, i32, i32) {
+fn opportunity_sort_key(
+    opportunity: &ActionableOpportunity,
+    ids: &crate::nanobot::SimIds,
+) -> (u8, u8, u64, u64, i32, i32) {
     let category = match opportunity.category {
         OpportunityCategory::PlannedBuild => 0,
         OpportunityCategory::Maintenance => 1,
@@ -627,10 +567,10 @@ fn opportunity_sort_key(opportunity: &ActionableOpportunity) -> (u8, u8, u64, u6
         OpportunityCategory::Haul => 3,
     };
     let (target_kind, first, second) = match opportunity.target {
-        OpportunityTarget::Gather { deposit, .. } => (0, deposit.to_bits(), 0),
-        OpportunityTarget::PlannedBuild { structure, .. } => (1, structure.to_bits(), 0),
-        OpportunityTarget::Maintenance { structure } => (2, structure.to_bits(), 0),
-        OpportunityTarget::Haul { source, sink, .. } => (3, source.to_bits(), sink.to_bits()),
+        OpportunityTarget::Gather { deposit, .. } => (0, ids.key(deposit), 0),
+        OpportunityTarget::PlannedBuild { structure, .. } => (1, ids.key(structure), 0),
+        OpportunityTarget::Maintenance { structure } => (2, ids.key(structure), 0),
+        OpportunityTarget::Haul { source, sink, .. } => (3, ids.key(source), ids.key(sink)),
     };
     (
         category,

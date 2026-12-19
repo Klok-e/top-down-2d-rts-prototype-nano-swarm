@@ -55,7 +55,7 @@ def main():
                 command("wait", "--fixed-ticks", "120")
                 state = command("state")
                 assert state["result"]["scenario"]["current"] == "ai_battle", state
-                command("paint", "defend", "2", "0", success=False)
+                command("claim", "2", "0", "--swarm", "0", success=False)
                 command("camera", "6400", "6400", "20")
                 capture = command("screenshot", "--name", "ai-battle")
                 shutil.copy2(capture["result"]["path"], artifacts / "ai-battle.png")

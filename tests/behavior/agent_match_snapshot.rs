@@ -4,13 +4,13 @@ use top_down_2d_rts_prototype_nano_swarm::{
         parse_request_line,
     },
     nanobot::{
-        BuildAssignment, BuildProgress, BuildSite, Cargo, Charge, Charger, Commitment,
-        DefenderAttackCooldown, DefenderResponse, DirectMovementComponent, ExtractProgress,
-        GatherAssignment, HaulerAssignment, HaulerLoading, Health, LogisticsReservation,
-        MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot, NanobotType, OwnerSwarm,
-        PlannedKind, PlannedStructure, PlannedStructureClaim, PlannedStructureProgress,
-        ProductionFacility, ReturningToStockpile, Structure, StructureKind, Swarm,
-        SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent, WorkBlocked,
+        Cargo, Commitment, DefenderAttackCooldown, DefenderResponse, DirectMovementComponent,
+        ExtractProgress, GatherAssignment, HaulerAssignment, HaulerLoading, Health,
+        LogisticsReservation, MaintenanceAssignment, MaintenanceProgress, MatchOutcome, Nanobot,
+        NanobotType, OwnerSwarm, PlannedKind, PlannedStructure, PlannedStructureClaim,
+        PlannedStructureProgress, ProductionFacility, ReturningToStockpile, Structure,
+        StructureKind, Swarm, SwarmEliminationState, SwarmId, SwarmMember, VelocityComponent,
+        WorkBlocked,
     },
     resources::{ResourceDeposit, ResourceKind, Stockpile, StockpileRole},
 };
@@ -57,10 +57,6 @@ fn detailed_state_get_reports_a_nanobots_observable_execution_facts() {
                 current: 73,
                 max: 120,
             },
-            Charge {
-                current: 19.5,
-                max: 80.0,
-            },
             Commitment::Working,
         ))
         .id();
@@ -90,18 +86,13 @@ fn detailed_state_get_reports_a_nanobots_observable_execution_facts() {
         bot_state["health"],
         serde_json::json!({"current": 73, "max": 120})
     );
-    assert_eq!(
-        bot_state["charge"],
-        serde_json::json!({"current": 19.5, "max": 80.0})
-    );
     assert_eq!(bot_state["commitment"], "working");
     assert!(bot_state["movement"].is_null());
 }
 
 #[test]
-fn detailed_state_get_reports_defender_attack_and_charger_radius() {
+fn detailed_state_get_reports_defender_attack_cooldown() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::WithinChargerRadius;
 
     let mut app = App::new();
     let defender = app
@@ -110,11 +101,6 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
             Nanobot::default(),
             NanobotType::Defender,
             SwarmMember::new(SwarmId(4)),
-            Charge {
-                current: 14.0,
-                max: 100.0,
-            },
-            WithinChargerRadius,
             DefenderAttackCooldown::new(9),
         ))
         .id();
@@ -130,7 +116,6 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
         .unwrap();
 
     assert_eq!(defender_state["type"], "defender");
-    assert_eq!(defender_state["within_charger_radius"], true);
     assert_eq!(
         defender_state["defender_attack_cooldown"],
         serde_json::json!({"ticks_remaining": 9})
@@ -140,11 +125,11 @@ fn detailed_state_get_reports_defender_attack_and_charger_radius() {
 #[test]
 fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::{nanobot::PowerLine, tuning::Tuning};
+    use top_down_2d_rts_prototype_nano_swarm::{nanobot::Filament, tuning::Tuning};
 
     let mut app = App::new();
     let tuning = Tuning::default()
-        .with_value("power.power_line_health", 23.0)
+        .with_value("filament.filament_health", 23.0)
         .unwrap();
     app.insert_resource(tuning.clone());
     let dead_target = app.world_mut().spawn_empty().id();
@@ -166,15 +151,15 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         .spawn((Swarm::default(), SwarmId::PLAYER))
         .id();
     let opponent_swarm = app.world_mut().spawn((Swarm::default(), SwarmId(9))).id();
-    let charger = app
+    let plain = app
         .world_mut()
         .spawn((
-            Charger::new(IVec2::new(3, 4)),
             Structure {
                 kind: StructureKind::Basic,
                 health: 64,
                 ticks_since_maintained: 123,
-                paint_suspended: false,
+                suspended: false,
+                withering: false,
             },
             OwnerSwarm(player_swarm),
             Transform::from_xyz(30.0, 40.0, 0.0),
@@ -210,28 +195,16 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             Transform::from_xyz(-70.0, 80.0, 0.0),
         ))
         .id();
-    let build_site = app
-        .world_mut()
-        .spawn((
-            BuildSite {
-                cell: IVec2::new(-2, 5),
-                kind: StructureKind::Basic,
-                required_materials: 20,
-                consumed_materials: 7,
-            },
-            OwnerSwarm(player_swarm),
-            Transform::from_xyz(-20.0, 50.0, 0.0),
-        ))
-        .id();
-    let mut charger_plan = PlannedStructure::new(PlannedKind::Charger, IVec2::new(6, -3))
-        .with_work_budget(40)
-        .with_work_remaining(11)
-        .with_mineral_cost(10);
-    charger_plan.receive_minerals(10);
+    let mut facility_plan =
+        PlannedStructure::new(PlannedKind::ProductionFacility, IVec2::new(6, -3))
+            .with_work_budget(40)
+            .with_work_remaining(11)
+            .with_mineral_cost(10);
+    facility_plan.receive_minerals(10);
     let planned = app
         .world_mut()
         .spawn((
-            charger_plan,
+            facility_plan,
             OwnerSwarm(opponent_swarm),
             Transform::from_xyz(60.0, -30.0, 0.0),
         ))
@@ -239,8 +212,8 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     let line = app
         .world_mut()
         .spawn((
-            PowerLine,
-            Structure::with_tuning(StructureKind::PowerLine, &tuning),
+            Filament,
+            Structure::with_tuning(StructureKind::Filament, &tuning),
             OwnerSwarm(player_swarm),
             Transform::default(),
         ))
@@ -275,14 +248,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             GatherAssignment::new(IVec2::new(1, 2), deposit),
             ExtractProgress { collected: 4 },
             ReturningToStockpile { stockpile },
-            BuildAssignment {
-                cell: IVec2::new(2, 3),
-                target: build_site,
-            },
-            BuildProgress {
-                cell: IVec2::new(2, 3),
-                target: build_site,
-            },
             PlannedStructureClaim {
                 cell: IVec2::new(6, -3),
                 target: planned,
@@ -293,11 +258,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             },
             MaintenanceAssignment {
                 cell: IVec2::new(3, 4),
-                target: charger,
+                target: plain,
             },
             MaintenanceProgress {
                 cell: IVec2::new(3, 4),
-                target: charger,
+                target: plain,
                 ticks_worked: 8,
             },
             HaulerAssignment {
@@ -353,7 +318,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         worker_state["defender_response"]["target_id"],
         dead_target.to_bits()
     );
-    assert_eq!(worker_state["within_charger_radius"], false);
     assert_eq!(
         worker_state["gather_assignment"]["deposit_id"],
         deposit.to_bits()
@@ -362,10 +326,6 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
     assert_eq!(
         worker_state["returning_to_stockpile"]["stockpile_id"],
         stockpile.to_bits()
-    );
-    assert_eq!(
-        worker_state["build_progress"]["target_id"],
-        build_site.to_bits()
     );
     assert_eq!(
         worker_state["planned_structure_progress"]["target_id"],
@@ -386,23 +346,14 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
             .find(|item| item["id"] == id.to_bits())
             .unwrap()
     };
-    assert_eq!(by_id(charger)["owner"], 0);
-    assert_eq!(by_id(charger)["owner_entity_id"], player_swarm.to_bits());
+    assert_eq!(by_id(plain)["owner"], 0);
+    assert_eq!(by_id(plain)["owner_entity_id"], player_swarm.to_bits());
     assert_eq!(
-        by_id(charger)["health"],
+        by_id(plain)["health"],
         serde_json::json!({"current": 64, "max": 100})
     );
-    assert_eq!(by_id(charger)["maintenance_age_ticks"], 123);
-    assert_eq!(
-        by_id(charger)["charger"],
-        serde_json::json!({"cell": {"x": 3, "y": 4}, "defender_in_radius": false})
-    );
-    assert_eq!(by_id(charger)["kind"], "charger");
-    assert_eq!(
-        by_id(charger)["powered"],
-        true,
-        "without power simulation every member is powered"
-    );
+    assert_eq!(by_id(plain)["maintenance_age_ticks"], 123);
+    assert_eq!(by_id(plain)["kind"], "basic");
     assert_eq!(by_id(stockpile)["stockpile"]["role"], "sink");
     assert_eq!(by_id(stockpile)["stockpile"]["amount"], 23);
     assert_eq!(by_id(facility)["owner"], 9);
@@ -413,13 +364,10 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
         by_id(facility)["production_facility"]["current_target"],
         "hauler"
     );
-    assert_eq!(by_id(build_site)["build_site"]["consumed_materials"], 7);
-    assert_eq!(by_id(build_site)["build_site"]["required_materials"], 20);
     assert_eq!(by_id(planned)["planned_structure"]["completed_work"], 29);
     assert_eq!(by_id(planned)["planned_structure"]["total_work"], 40);
     assert_eq!(by_id(planned)["planned_structure"]["minerals"], 10);
     assert_eq!(by_id(planned)["planned_structure"]["mineral_cost"], 10);
-    assert!(by_id(planned)["powered"].is_null());
     assert_eq!(
         by_id(line)["health"],
         serde_json::json!({"current": 23, "max": 23})
@@ -444,11 +392,11 @@ fn detailed_state_get_reports_distinct_owners_and_overlapping_component_facts() 
 #[test]
 fn execution_details_are_opt_in_and_only_appear_on_page_zero() {
     use bevy::prelude::*;
-    use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
 
-    let mut grid = IntentGrid::new(5, 5);
-    grid.paint(IVec2::new(0, 0), IntentKind::Gather, SwarmId::PLAYER);
-    grid.paint(IVec2::new(1, 0), IntentKind::Gather, SwarmId::PLAYER);
+    let mut grid = ClaimGrid::new(5, 5);
+    grid.claim(IVec2::new(0, 0), SwarmId::PLAYER);
+    grid.claim(IVec2::new(1, 0), SwarmId::PLAYER);
     let mut app = App::new();
     app.insert_resource(grid).world_mut().spawn((
         Nanobot::default(),
@@ -620,12 +568,16 @@ fn state_get_reports_each_swarms_economy() {
     use bevy::prelude::*;
     use serde_json::json;
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas,
+        GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType, ProductionFacility,
     };
 
     let mut app = common::sim_app_with_population_demand();
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, 0);
+    let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::ZERO, 0);
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = Some(NanobotType::Worker);
     let (control, plugin) = AgentControlCorePlugin::channel(4);
     app.add_plugins(plugin);
     app.update();
@@ -642,7 +594,6 @@ fn state_get_reports_each_swarms_economy() {
         economy["spending_capacity"],
         json!(gather.spending_capacity)
     );
-    assert_eq!(economy["charge_demand"], json!(gather.charge_demand));
     assert_eq!(economy["reserve_target"], json!(gather.reserve_target));
     assert_eq!(economy["reserve_stock"], json!(gather.reserve_stock));
     assert_eq!(economy["gather_rate"], json!(gather.gather_rate));
@@ -652,7 +603,7 @@ fn state_get_reports_each_swarms_economy() {
     );
     assert_eq!(economy["gather_quota"], json!(gather.gather_quota));
     assert_eq!(economy["income_headroom"], json!(gather.income_headroom));
-    for field in ["income", "haul_quota", "haul_rate", "delivered_rate"] {
+    for field in ["income", "haul_quota", "delivered_rate"] {
         assert!(economy[field].is_null(), "no Haul Quota window has ended");
     }
 
@@ -677,6 +628,262 @@ fn state_get_reports_each_swarms_economy() {
         .expect("a Haul Quota window has ended");
     assert_eq!(economy["income"], json!(haul.income));
     assert_eq!(economy["haul_quota"], json!(haul.haul_quota));
-    assert_eq!(economy["haul_rate"], json!(haul.haul_rate));
     assert_eq!(economy["delivered_rate"], json!(haul.delivered_rate));
+}
+
+#[test]
+fn state_reports_source_counts_without_the_execution_limit() {
+    use bevy::prelude::*;
+    let mut app = common::sim_app_with_population_demand();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = app.world_mut().spawn((Swarm::default(), SwarmId(7))).id();
+    for i in 0..260 {
+        let source = common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+        if i == 0 {
+            app.world_mut().entity_mut(source).insert(Structure {
+                kind: StructureKind::Basic,
+                health: 1,
+                ticks_since_maintained: 0,
+                suspended: true,
+                withering: false,
+            });
+        }
+    }
+    let unmarked = common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 60);
+    app.world_mut()
+        .entity_mut(unmarked)
+        .insert(OwnerSwarm(player));
+    let planned = common::spawn_owned_source(&mut app, player, Vec2::ZERO, 0, 60);
+    app.world_mut()
+        .entity_mut(planned)
+        .insert(PlannedStructure::new(
+            PlannedKind::SourceStockpile,
+            IVec2::ZERO,
+        ));
+    common::spawn_owned_source(&mut app, opponent, Vec2::ZERO, 0, 60);
+    let sink = common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 60);
+    app.world_mut().entity_mut(sink).insert(OwnerSwarm(player));
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    let state = state_get(&mut app, &control, 1, 0, None, true);
+    assert_eq!(state["execution"]["structures"]["truncated"], true);
+    assert_eq!(state["swarms"][0]["economy"]["source_stockpiles"], 260);
+    assert_eq!(state["swarms"][1]["economy"]["source_stockpiles"], 1);
+}
+
+#[test]
+fn state_get_reports_each_swarms_ground_claims_and_objective() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimGrid,
+        nanobot::{
+            HeldGroundPlugin, MaintenancePlugin, configure_structure_lifecycle, nav_cell_center,
+        },
+    };
+
+    let mut app = common::sim_app_with_logistics_planned();
+    app.insert_resource(ClaimGrid::new(16, 16))
+        .add_plugins((HeldGroundPlugin, MaintenancePlugin));
+    configure_structure_lifecycle(&mut app);
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = 1;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let claim = |app: &mut App, cell| {
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
+    };
+    for cell in [IVec2::ZERO, IVec2::X] {
+        claim(&mut app, cell);
+    }
+    // The home Filament in claim cell (0, 0) and Filaments reaching into (1, 0).
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(5, 1)));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(6, 1)));
+    common::spawn_filament(&mut app, swarm, nav_cell_center(IVec2::new(7, 1)));
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    app.update();
+
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"],
+        json!({
+            "held_cells": [[0, 0], [1, 0]],
+            "cut_off_cells": [],
+            "claimed_cells": [[0, 0], [1, 0]],
+            "pending_cells": [],
+            "growing_cells": [],
+            "waiting_claims": [],
+            "blocked_claims": [],
+            "automatic_claims": 0,
+            "strongholds": [],
+            "attacks": [],
+            "defenders": { "garrison": 0, "stronghold": 0, "wave": 0, "returning": 0, "party": 0 },
+            "attack_counts": { "ordered": 0, "cancelled": 0, "won": 0, "lost": 0 },
+        })
+    );
+
+    claim(&mut app, IVec2::new(2, 0));
+    for _ in 0..3 {
+        common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
+    }
+    for _ in 0..12 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"]["pending_cells"],
+        json!([[2, 0]])
+    );
+    assert_eq!(
+        state["swarms"][0]["ground"]["growing_cells"],
+        json!([[2, 0]])
+    );
+    assert_eq!(
+        state["swarms"][0]["ground"]["defenders"],
+        json!({ "garrison": 3, "stronghold": 0, "wave": 0, "returning": 0, "party": 0 }),
+        "three Defenders spread over two Garrisons of four"
+    );
+
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(IVec2::X, SwarmId::PLAYER);
+    app.update();
+    let state = state_get(&mut app, &control, 3, 0, None, false);
+    assert_eq!(
+        state["swarms"][0]["ground"]["held_cells"],
+        json!([[0, 0], [1, 0]])
+    );
+    assert_eq!(
+        state["swarms"][0]["ground"]["cut_off_cells"],
+        json!([[1, 0]])
+    );
+}
+
+#[test]
+fn state_get_reports_each_swarms_strongholds_attacks_and_wave_members() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::{
+        claim::ClaimGrid,
+        nanobot::{Attacks, HeldGround, StrongholdMember, Strongholds},
+    };
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(ClaimGrid::new(32, 32));
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::tuning::Tuning>()
+        .combat
+        .garrison_review_ticks = u32::MAX;
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    let (stronghold, target) = (IVec2::new(1, 1), IVec2::new(2, 1));
+    common::hold_cells(&mut app, player, &[IVec2::new(0, 1), stronghold]);
+    common::hold_cells(&mut app, opponent, &[target]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::new(0, 1), stronghold]);
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    for _ in 0..12 {
+        app.update();
+    }
+    app.world_mut()
+        .resource_scope(|world, mut strongholds: Mut<Strongholds>| {
+            strongholds
+                .set(
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    50,
+                )
+                .unwrap();
+        });
+    let standing = (0..5)
+        .map(|index| {
+            let defender = common::spawn_stationary_defender_at(
+                &mut app,
+                common::cell_world_center(stronghold) + Vec2::X * (index as f32 * 20.0 - 40.0),
+                SwarmId::PLAYER,
+            );
+            app.world_mut()
+                .entity_mut(defender)
+                .insert(StrongholdMember { cell: stronghold });
+            defender
+        })
+        .collect::<Vec<_>>();
+    app.update();
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(
+        ground["strongholds"],
+        json!([{ "cell": [1, 1], "share": 50, "called": 5, "standing": 5 }])
+    );
+    assert_eq!(ground["attacks"], json!([]));
+
+    app.world_mut()
+        .resource_scope(|world, mut attacks: Mut<Attacks>| {
+            attacks
+                .order(
+                    world.resource::<Strongholds>(),
+                    world.resource::<HeldGround>(),
+                    SwarmId::PLAYER,
+                    stronghold,
+                    target,
+                )
+                .unwrap();
+        });
+    for _ in 0..3 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 2, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(
+        ground["strongholds"],
+        json!([{ "cell": [1, 1], "share": 50, "called": 5, "standing": 0 }]),
+        "the Wave counts toward the share while it is out"
+    );
+    assert_eq!(
+        ground["attacks"],
+        json!([{ "from": [1, 1], "target": [2, 1], "alive": 5, "set_out": 5 }])
+    );
+    assert_eq!(
+        ground["defenders"],
+        json!({ "garrison": 0, "stronghold": 0, "wave": 5, "returning": 0, "party": 0 })
+    );
+    assert_eq!(
+        ground["attack_counts"],
+        json!({ "ordered": 1, "cancelled": 0, "won": 0, "lost": 0 })
+    );
+    drop(standing);
+}
+
+#[test]
+fn state_get_reports_which_pending_claims_wait_and_which_wire_cannot_reach() {
+    use bevy::prelude::*;
+    use serde_json::json;
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
+
+    let mut app = common::sim_app_with_held_ground();
+    app.insert_resource(ClaimGrid::new(32, 32));
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    // (1, 0) grows, (2, 0) waits for it and (-1, -1) touches the held cell
+    // only by a corner.
+    let claims = [IVec2::ZERO, IVec2::X, IVec2::new(2, 0), IVec2::NEG_ONE];
+    common::claim_cells(&mut app, SwarmId::PLAYER, claims);
+    common::hold_cells(&mut app, player, &[IVec2::ZERO]);
+    let (control, plugin) = AgentControlCorePlugin::channel(4);
+    app.add_plugins(plugin);
+    for _ in 0..12 {
+        app.update();
+    }
+    let state = state_get(&mut app, &control, 1, 0, None, false);
+    let ground = &state["swarms"][0]["ground"];
+    assert_eq!(ground["growing_cells"], json!([[1, 0]]));
+    assert_eq!(ground["waiting_claims"], json!([[2, 0]]));
+    assert_eq!(
+        ground["blocked_claims"],
+        json!([{ "cell": [-1, -1], "reason": "no_way" }])
+    );
 }

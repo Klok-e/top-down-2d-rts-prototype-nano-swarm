@@ -1,9 +1,10 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Charge, Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
-        OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, world_to_cell,
+        Commitment, DefenderAttackCooldown, Health, MatchOutcome, Nanobot, NanobotType,
+        OpponentSwarm, OwnerSwarm, ProductionFacility, Swarm, SwarmId, SwarmMember, WaveMember,
+        world_to_cell,
     },
     ui::match_banner::{MatchBannerRoot, MatchBannerText},
 };
@@ -83,20 +84,22 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
                 .query_filtered::<&SwarmId, With<OpponentSwarm>>()
                 .single(ctx.world)
                 .expect("Standard starts with an opponent swarm");
-            ctx.world.resource_mut::<IntentGrid>().paint(
-                world_to_cell(position.truncate()),
-                IntentKind::Defend,
-                opponent,
-            );
+            ctx.world
+                .resource_mut::<ClaimGrid>()
+                .claim(world_to_cell(position.truncate()), opponent);
             ctx.world.spawn((
                 Nanobot {},
                 NanobotType::Defender,
                 Commitment::Idle,
                 Health::default(),
-                Charge::default(),
                 SwarmMember::new(opponent),
                 Transform::from_translation(position + Vec3::X * 65.0),
                 DefenderAttackCooldown::new(0),
+                // Out in a Wave, it acts on the Worker on the player's ground.
+                WaveMember {
+                    stronghold: world_to_cell(position.truncate()),
+                    returning_to: None,
+                },
             ));
         }
         4 => {
@@ -115,6 +118,20 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
             for entity in player_bots {
                 ctx.world.despawn(entity);
             }
+            // A swarm left without Nanobots lives on only while a facility
+            // is making a Worker (ADR 0081): the player's facility is.
+            let player = ctx
+                .world
+                .query_filtered::<(Entity, &SwarmId), With<Swarm>>()
+                .iter(ctx.world)
+                .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
+                .expect("Standard has a player swarm");
+            let mut facilities = ctx.world.query::<(&mut ProductionFacility, &OwnerSwarm)>();
+            for (mut facility, owner) in facilities.iter_mut(ctx.world) {
+                if owner.0 == player {
+                    facility.current_target = Some(NanobotType::Worker);
+                }
+            }
         }
         6 => {
             assert_eq!(
@@ -123,10 +140,7 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
             );
             assert!(visible_combat_alert(ctx.world).is_none());
             assert!(hud_shows_text(ctx.world, "No nanobots remaining"));
-            assert!(hud_shows_text(
-                ctx.world,
-                "Production: no Haulers to deliver"
-            ));
+            assert!(hud_shows_text(ctx.world, "Production: 1 Worker"));
             return TestFlow::Screenshot("hud_wipeout".into());
         }
         7 => return TestFlow::Exit,
@@ -135,7 +149,7 @@ pub fn hud_attack_and_wipeout(ctx: &mut TestContext) -> TestFlow {
     TestFlow::Continue
 }
 
-pub fn hud_spare_production(ctx: &mut TestContext) -> TestFlow {
+pub fn hud_defender_production(ctx: &mut TestContext) -> TestFlow {
     match ctx.frame {
         0 => {
             let player = ctx
@@ -151,16 +165,45 @@ pub fn hud_spare_production(ctx: &mut TestContext) -> TestFlow {
             {
                 if owner.0 == player {
                     facility.current_target = Some(NanobotType::Defender);
-                    facility.spare_production = true;
                     facility.progress = 0;
                 }
             }
         }
         3 => {
-            assert!(hud_shows_text(ctx.world, "Production: 1 spare Defender"));
-            return TestFlow::Screenshot("hud_spare_production".into());
+            assert!(hud_shows_text(ctx.world, "Production: 1 Defender"));
+            return TestFlow::Screenshot("hud_defender_production".into());
         }
         4 => return TestFlow::Exit,
+        _ => {}
+    }
+    TestFlow::Continue
+}
+
+/// The player raises the Defender Target with `=`: the panel's Defenders
+/// line shows the living Defenders against the new target and the two keys.
+pub fn hud_defender_target(ctx: &mut TestContext) -> TestFlow {
+    use bevy::input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    };
+
+    match ctx.frame {
+        1 => {
+            assert!(hud_shows_text(ctx.world, "Defenders 3 (want 16) [-] [=]"));
+            ctx.world.write_message(KeyboardInput {
+                key_code: KeyCode::Equal,
+                logical_key: Key::Character("=".into()),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        4 => {
+            assert!(hud_shows_text(ctx.world, "Defenders 3 (want 26) [-] [=]"));
+            return TestFlow::Screenshot("hud_defender_target".into());
+        }
+        5 => return TestFlow::Exit,
         _ => {}
     }
     TestFlow::Continue

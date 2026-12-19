@@ -15,8 +15,7 @@ MIOPEN.mkdir(parents=True, exist_ok=True)
 
 SIDE = 29
 CELLS = SIDE * SIDE
-KINDS = 4
-CELL_ACTIONS = KINDS * CELLS
+CELL_ACTIONS = CELLS
 STOP = CELL_ACTIONS
 PAD = 32
 
@@ -54,7 +53,7 @@ class BrushPolicy(nn.Module):
         self.blend_b = nn.Sequential(*[Block(b) for _ in range(blocks[1])])
         self.up_a = nn.ConvTranspose2d(b, a, 2, stride=2)
         self.blend_a = nn.Sequential(*[Block(a) for _ in range(blocks[0])])
-        self.edit = nn.Conv2d(a, KINDS, 1)
+        self.edit = nn.Conv2d(a, 1, 1)
         self.stop = nn.Linear(c, 1)
         self.value = nn.Sequential(nn.Linear(c, 64), nn.ReLU(), nn.Linear(64, 1))
         for layer in (self.edit, self.stop):
@@ -93,10 +92,10 @@ def split_input(raw, planes):
 
 
 def legal_edits(raw):
-    """Which edits the write rules accept: the first four planes are own paint, the fifth reachable ground."""
-    own = raw[:, : KINDS * CELLS] > 0
-    reachable = raw[:, KINDS * CELLS : (KINDS + 1) * CELLS] > 0
-    return own | reachable.repeat(1, KINDS)
+    """Which edits the write rules accept: the first plane is the own claims, the second reachable ground."""
+    own = raw[:, :CELLS] > 0
+    reachable = raw[:, CELLS : 2 * CELLS] > 0
+    return own | reachable
 
 
 def masked(edits, legal):

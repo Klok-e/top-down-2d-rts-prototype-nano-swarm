@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
         ActionableOpportunity, ActionableProjection, AllocationCandidate, AllocationClock,
         AllocationRegion, CandidateBounds, Cargo, CategoryEligibility, CategoryValues,
@@ -75,8 +75,11 @@ fn minimum_activation_covers_all_four_categories_before_weighted_pressure() {
     }
 }
 
+/// The runtime offers a Worker's region Planned Build work only while its
+/// swarm has no upkeep a Worker could take, so gathering left in the pressure
+/// then is gathering no Worker can take, and the only slot goes to building.
 #[test]
-fn one_worker_activates_planned_build_before_gather_pressure() {
+fn one_worker_activates_planned_build_before_gather_no_worker_can_take() {
     let pressure = CategoryValues::new([100, 1, 0, 0]);
 
     let budget = allocate_category_budget(1, pressure);
@@ -114,7 +117,7 @@ fn local_choice_obeys_region_candidate_owner_and_category_bounds() {
         0,
     );
     let bot = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -155,7 +158,7 @@ fn bounded_choice_falls_back_from_full_exact_claims_within_runtime_limit() {
         0,
     );
     let bot = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -224,7 +227,7 @@ fn worker_choice(gather: IVec2, maintenance: IVec2) -> OpportunityCategory {
         0,
     );
     let worker = AllocationCandidate {
-        entity_bits: 7,
+        key: 7,
         region: region(0, 0),
         cell: IVec2::ZERO,
         owner: None,
@@ -277,14 +280,14 @@ fn regional_pass_uses_stable_bot_order_and_reassignment_limit() {
     let work = [haul_opportunity(region(0, 0), IVec2::ZERO, 1)];
     let candidates = [
         AllocationCandidate {
-            entity_bits: 9,
+            key: 9,
             region: region(0, 0),
             cell: IVec2::ZERO,
             owner: None,
             eligibility: CategoryEligibility::all(),
         },
         AllocationCandidate {
-            entity_bits: 2,
+            key: 2,
             region: region(0, 0),
             cell: IVec2::ZERO,
             owner: None,
@@ -317,7 +320,7 @@ fn regional_pass_uses_stable_bot_order_and_reassignment_limit() {
     );
 
     assert_eq!(decisions.len(), 1);
-    assert_eq!(decisions[0].candidate.entity_bits, 2);
+    assert_eq!(decisions[0].candidate.key, 2);
 }
 
 #[test]
@@ -351,7 +354,8 @@ fn progress_renews_a_lease_and_no_progress_expires_it() {
 #[test]
 fn unsupported_opportunity_revokes_lease_in_the_same_app_update() {
     let mut app = App::new();
-    app.insert_resource(IntentGrid::new(16, 16))
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
+    app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()
@@ -366,7 +370,10 @@ fn unsupported_opportunity_revokes_lease_in_the_same_app_update() {
         );
     let plan = app
         .world_mut()
-        .spawn(PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO))
+        .spawn(PlannedStructure::new(
+            PlannedKind::SinkStockpile,
+            IVec2::ZERO,
+        ))
         .id();
     app.update();
 
@@ -433,6 +440,8 @@ fn a_blocked_worker_loses_its_lease_while_actual_construction_renews_it() {
 #[test]
 fn movement_toward_the_work_site_renews_the_lease() {
     let mut app = common::sim_app_with_movement();
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
     app.init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()
         .insert_resource({
@@ -453,7 +462,10 @@ fn movement_toward_the_work_site_renews_the_lease() {
     let cell = IVec2::X;
     let plan = app
         .world_mut()
-        .spawn((PlannedStructure::new(PlannedKind::Charger, cell), site))
+        .spawn((
+            PlannedStructure::new(PlannedKind::SinkStockpile, cell),
+            site,
+        ))
         .id();
     let start = Vec2::new(100.0, 0.0);
     let bot = common::spawn_worker_at(&mut app, start);
@@ -464,7 +476,7 @@ fn movement_toward_the_work_site_renews_the_lease() {
             OpportunityCategory::PlannedBuild,
             OpportunityTarget::PlannedBuild {
                 structure: plan,
-                kind: PlannedKind::Charger,
+                kind: PlannedKind::SinkStockpile,
             },
             None,
             0,
@@ -547,7 +559,8 @@ fn losing_a_deposit_clears_an_empty_gather_job_and_preserves_collected_minerals(
 
 fn run_construction_lease(working: bool, blocked: bool) -> (App, Entity, Entity) {
     let mut app = App::new();
-    app.insert_resource(IntentGrid::new(16, 16))
+    top_down_2d_rts_prototype_nano_swarm::nanobot::SimIdPlugin::ensure(&mut app);
+    app.insert_resource(ClaimGrid::new(16, 16))
         .init_resource::<top_down_2d_rts_prototype_nano_swarm::navigation::Navigation>()
         .init_resource::<ActionableProjection>()
         .init_resource::<AllocationClock>()
@@ -569,7 +582,7 @@ fn run_construction_lease(working: bool, blocked: bool) -> (App, Entity, Entity)
     let plan = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO).with_work_budget(10),
+            PlannedStructure::new(PlannedKind::SinkStockpile, IVec2::ZERO).with_work_budget(10),
             site,
         ))
         .id();

@@ -15,7 +15,12 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_asset::<Image>()
         .add_plugins((TransformPlugin, NanobotPresentationPlugin));
-    app.world_mut().resource_mut::<Tuning>().combat.rout_ratio = 0.0;
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.combat.rout_ratio = 0.0;
+        // Posts would send the winners to their Garrisons once it resolves.
+        tuning.combat.defender_target_start = 0;
+    }
     let scene = Scene::Skirmish;
     spawn_scene(app.world_mut(), scene, Variant::Standard);
     let mut metrics = CombatMetrics::new(app.world_mut(), scene);
@@ -34,6 +39,9 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
         survivors => panic!("expected one surviving side, found {survivors:?}"),
     };
     let expected_color = swarm_presentation_color(winner).with_alpha(0.4);
+    // A ring marks a fight whose winners are still there two seconds later.
+    // Left to themselves they walk back to their ground.
+    app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 0.0;
 
     let deadline = app.world().resource::<Time>().elapsed() + std::time::Duration::from_secs(3);
     while app.world().resource::<Time>().elapsed() <= deadline {

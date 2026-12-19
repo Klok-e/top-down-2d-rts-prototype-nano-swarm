@@ -1,10 +1,12 @@
 //! Full-app clearing and cancellation presentation, driven by simulation ticks.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{
+    TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities, hold_ground,
+};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::structure_overlay::CancelledPlanVisual;
 use top_down_2d_rts_prototype_nano_swarm::{
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Commitment, Health, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
         StrategicController, Structure, StructureClearing, StructureKind, Swarm, SwarmId,
@@ -38,10 +40,10 @@ fn prepare(world: &mut World, cancel: bool) {
     for entity in controllers {
         world.entity_mut(entity).remove::<StrategicController>();
     }
-    clear_intent(world);
+    clear_claims(world);
     world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)
@@ -63,6 +65,7 @@ fn prepare(world: &mut World, cancel: bool) {
         .iter(world)
         .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
         .expect("full app must retain the player swarm");
+    hold_ground(world, owner, IVec2::new(5, 1), &[]);
     let plan = world
         .spawn((
             PlannedStructure::new(kind, IVec2::ZERO),

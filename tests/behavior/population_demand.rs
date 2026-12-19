@@ -1,14 +1,12 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Charge, GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulQuotas, NanobotType,
-        OwnerSwarm, PopulationDemand, PowerNetworks, PowerStation, ProductionFacility, Structure,
-        Swarm, SwarmId, SwarmMember, charge_upkeep, charger_pulse_system,
-        defender_charge_drain_system, gather_quota, gather_quota_system, gather_worker_slots,
-        power_network_system, spending_capacity,
+        GatherAssignment, GatherQuotas, HAUL_WINDOW_TICKS, HaulEconomy, HaulQuotas, NanobotType,
+        OwnerSwarm, PopulationDemand, ProductionFacility, Swarm, SwarmId, SwarmMember,
+        gather_quota, spending_capacity,
     },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
+    resources::{ResourceDeposit, ResourceKind, Stockpile},
     tuning::Tuning,
 };
 
@@ -16,110 +14,27 @@ use top_down_2d_rts_prototype_nano_swarm::{
 mod common;
 
 #[test]
-fn swarm_tiles_create_rounded_reserve() {
+fn active_threat_count_replaces_the_defender_target_when_larger() {
     let mut app = common::sim_app_with_population_demand();
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(IVec2::ZERO, IntentKind::Gather, SwarmId::PLAYER);
-        grid.paint(IVec2::new(1, 0), IntentKind::Build, SwarmId::PLAYER);
-        grid.paint(IVec2::new(2, 0), IntentKind::Defend, SwarmId::PLAYER);
-    }
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker), 0);
-    assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler), 0);
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        2,
-        "three unique Swarm Tiles require a peaceful reserve of two Defenders",
-    );
-}
-
-#[test]
-fn single_owner_paint_creates_no_defender_demand_for_other_swarms() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
-
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 0);
-}
-
-#[test]
-fn overlapping_defend_creates_one_swarm_tile_for_each_owner() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    let cell = IVec2::ZERO;
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, opponent);
-    }
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1,
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 1);
-}
-
-#[test]
-fn erasing_one_owners_overlap_preserves_the_other_owners_demand() {
-    let mut app = common::sim_app_with_population_demand();
-    let opponent = SwarmId(7);
-    let cell = IVec2::ZERO;
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
-    app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        grid.paint(cell, IntentKind::Defend, opponent);
-    }
-    app.update();
-
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::HeldGroundPlugin);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .erase(cell, IntentKind::Defend, SwarmId::PLAYER);
-    app.update();
-
-    let demand = app.world().resource::<PopulationDemand>();
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        0,
-    );
-    assert_eq!(demand.desired_for(opponent, NanobotType::Defender), 1);
-}
-
-#[test]
-fn active_threat_count_replaces_peaceful_reserve_when_larger() {
-    let mut app = common::sim_app_with_population_demand();
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 1;
     let opponent = SwarmId(7);
-    app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     app.world_mut().spawn((Swarm {}, opponent));
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        for x in 0..4 {
-            grid.paint(IVec2::new(x, 0), IntentKind::Corridor, SwarmId::PLAYER);
-        }
-    }
+    common::hold_cells(&mut app, player, &[IVec2::ZERO]);
+    common::claim_cells(&mut app, SwarmId::PLAYER, [IVec2::ZERO]);
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        1,
+        "the Defender Target"
+    );
     for x in [64.0, 128.0, 192.0] {
         let hostile = common::spawn_worker_at(&mut app, Vec2::new(x, 64.0));
         app.world_mut()
@@ -129,11 +44,12 @@ fn active_threat_count_replaces_peaceful_reserve_when_larger() {
 
     app.update();
 
-    let demand = app.world().resource::<PopulationDemand>();
     assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
+        app.world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Defender),
         3,
-        "three physical Threats exceed the four-tile peaceful reserve of two",
+        "three Threats in the Held Cell exceed the Defender Target",
     );
 }
 
@@ -142,14 +58,12 @@ fn gather_work_creates_worker_demand_not_generic_population() {
     let mut app = common::sim_app_with_population_demand();
     app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
     app.world_mut().spawn((Swarm {}, SwarmId(7)));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Gather, SwarmId(7));
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId(7));
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -166,23 +80,15 @@ fn gather_work_creates_worker_demand_not_generic_population() {
     // Neither swarm spends minerals, so each keeps one gatherer on the deposit.
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Worker), 1);
     assert_eq!(demand.desired_for(SwarmId(7), NanobotType::Worker), 1);
-    assert_eq!(demand.desired_for(SwarmId(7), NanobotType::Defender), 1);
     assert_eq!(demand.desired_for(SwarmId::PLAYER, NanobotType::Hauler), 0);
-    assert_eq!(
-        demand.desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        1,
-        "owned Gather intent is also one Swarm Tile",
-    );
 }
 
 fn gather_quota_app() -> (App, Entity, Entity) {
     let mut app = common::sim_app_with_population_demand();
     let swarm = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -205,121 +111,9 @@ fn gather_quota_app() -> (App, Entity, Entity) {
 }
 
 #[test]
-fn charge_demand_follows_pulses_unless_supply_was_limited() {
-    const CYCLE_TICKS: usize = 60;
-    let (mut app, swarm, _) = gather_quota_app();
-    {
-        let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.charge.max_charge = CYCLE_TICKS as f32;
-        tuning.charge.drain_per_tick = 1.0;
-        // A pulse restores the ten ticks drained since the last one: one mineral.
-        tuning.charge.minerals_per_full_charge = 6.0;
-        tuning.charge.pulse_interval_ticks = 10;
-    }
-    app.init_resource::<PowerNetworks>()
-        .add_systems(
-            FixedUpdate,
-            power_network_system.before(gather_quota_system),
-        )
-        .add_systems(
-            Update,
-            (defender_charge_drain_system, charger_pulse_system).chain(),
-        );
-    // Each Charger has its own Power Station touching it from below.
-    let powered_charger = |app: &mut App, cell: IVec2, minerals| {
-        let charger = common::spawn_supplied_charger(app, swarm, SwarmId::PLAYER, cell);
-        let below = common::cell_world_center(cell) - Vec2::Y * 72.0;
-        (
-            charger,
-            common::spawn_power_station(app, swarm, below, minerals),
-        )
-    };
-    let cell = IVec2::new(1, 0);
-    let (charger, _) = powered_charger(&mut app, cell, 1_000);
-    let (new_charger, new_station) = powered_charger(&mut app, IVec2::new(2, 0), 0);
-    let defender =
-        common::spawn_defender_at(&mut app, common::cell_world_center(cell) + Vec2::X * 68.0);
-    app.world_mut().entity_mut(defender).insert(Charge {
-        current: CYCLE_TICKS as f32,
-        max: CYCLE_TICKS as f32,
-    });
-    // Idle Defenders raise upkeep far above what one Defender pulses.
-    for _ in 0..10 {
-        common::spawn_defender_at(&mut app, Vec2::ZERO);
-    }
-    let upkeep = charge_upkeep(11, app.world().resource::<Tuning>());
-    let demand = |app: &App| {
-        app.world()
-            .resource::<GatherQuotas>()
-            .economy(SwarmId::PLAYER)
-            .unwrap()
-            .charge_demand
-    };
-    let set_stock = |app: &mut App, amount| {
-        app.world_mut()
-            .get_mut::<PowerStation>(new_station)
-            .unwrap()
-            .amount = amount;
-        app.update();
-    };
-
-    app.update();
-    assert_eq!(demand(&app), upkeep, "no pulses measured yet");
-    for _ in 0..3 * CYCLE_TICKS {
-        app.update();
-    }
-    let measured = demand(&app);
-    assert!(
-        measured > 0.0 && measured < upkeep / 2.0,
-        "a Charger awaiting its first power is not dry: {measured} against {upkeep}"
-    );
-
-    set_stock(&mut app, 5);
-    assert!(demand(&app) < upkeep / 2.0);
-    set_stock(&mut app, 0);
-    assert_eq!(demand(&app), upkeep, "a powered Charger lost its power");
-
-    set_stock(&mut app, 5);
-    for _ in 0..CYCLE_TICKS {
-        app.update();
-    }
-    assert!(demand(&app) < upkeep / 2.0, "powered for a whole cycle");
-
-    let set_paint_suspended = |app: &mut App, suspended| {
-        for charger in [charger, new_charger] {
-            app.world_mut()
-                .get_mut::<Structure>(charger)
-                .unwrap()
-                .paint_suspended = suspended;
-        }
-    };
-    set_paint_suspended(&mut app, true);
-    app.update();
-    assert_eq!(demand(&app), upkeep, "no Charger in owned Build paint");
-    set_paint_suspended(&mut app, false);
-    app.update();
-    assert_eq!(demand(&app), upkeep, "unserved within the cycle");
-    for _ in 0..CYCLE_TICKS {
-        app.update();
-    }
-    assert!(
-        demand(&app) < upkeep / 2.0,
-        "upkeep expires a cycle after repainting"
-    );
-
-    app.world_mut().despawn(charger);
-    app.world_mut().despawn(new_charger);
-    app.update();
-    assert_eq!(demand(&app), upkeep, "no powered Charger");
-}
-
-#[test]
 fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     let (mut app, swarm, source) = gather_quota_app();
     app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
-    // A Power Station keeps the stock reachable for a consumer once the
-    // facility is gone.
-    common::spawn_power_station(&mut app, swarm, Vec2::new(2_000.0, 2_200.0), 0);
     let half_window = HAUL_WINDOW_TICKS / 2;
     let haul = |app: &App| {
         app.world()
@@ -329,8 +123,7 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     for _ in 0..half_window {
         app.update();
     }
-    // Every operational facility spends at its full rate, so spending stops
-    // only when the facility does.
+    // This facility has a funded Worker cycle for half the window.
     let facilities = app
         .world_mut()
         .query_filtered::<Entity, With<ProductionFacility>>()
@@ -339,12 +132,14 @@ fn target_flow_is_limited_by_the_window_mean_of_spending_capacity() {
     for facility in facilities {
         app.world_mut().despawn(facility);
     }
+    // An idle facility keeps the stock reachable for a consumer.
+    common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(2_000.0, 2_200.0), 0);
     for _ in 0..=half_window + 10 {
         app.update();
     }
 
     let economy = haul(&app).expect("the first window ended");
-    let producing = spending_capacity(1, 0.0, &Tuning::default());
+    let producing = spending_capacity([NanobotType::Worker], &Tuning::default());
     assert!(
         (economy.target_flow - producing / 2.0).abs() < 0.1,
         "target flow {} with {producing}/s for half the window and nothing after",
@@ -358,7 +153,7 @@ fn spending_capacity_raises_the_gather_quota() {
     app.update();
 
     let tuning = Tuning::default();
-    let spending = spending_capacity(1, 0.0, &tuning);
+    let spending = spending_capacity([NanobotType::Worker], &tuning);
     let expected = gather_quota(
         spending,
         0,
@@ -366,12 +161,9 @@ fn spending_capacity_raises_the_gather_quota() {
         tuning.production.backlog_horizon_seconds,
         tuning.production.gather_rate_fallback,
         1,
-        gather_worker_slots(32.0),
+        tuning.logistics.deposit_work_positions,
     );
-    // 4/s spending plus a 40-mineral reserve gap closed over the 30 s backlog
-    // horizon needs about 5.3/s; at the 0.3/s fallback that is 18 gatherers,
-    // held to the deposit's ring.
-    assert_eq!(expected, 6);
+    assert_eq!(expected, 6, "the deposit's six Work Positions bound quota");
     let economy = app
         .world()
         .resource::<GatherQuotas>()
@@ -429,6 +221,139 @@ fn a_full_reserve_drops_gathering_to_one_per_deposit() {
 }
 
 #[test]
+fn idle_quota_stops_and_recovers_when_facility_demand_returns() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    assert_eq!(quota(&app), 0);
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .next_target = Some(NanobotType::Defender);
+    app.update();
+    assert!(quota(&app) > 0);
+}
+
+#[test]
+fn an_idle_swarm_gathers_until_its_source_is_full_and_then_stops() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    // Stock in a Source with room left: the swarm goes on gathering.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 999;
+    app.update();
+    assert_eq!(quota(&app), 1, "one more load fits");
+
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    app.update();
+    assert_eq!(quota(&app), 0, "storage full");
+
+    // Spending a little of the bank reopens room, and gathering refills it.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 990;
+    app.update();
+    assert_eq!(quota(&app), 1);
+}
+
+#[test]
+fn with_no_source_beside_a_gathered_deposit_the_floor_remains() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    // The swarm's stock stands far from its only deposit, and nothing is spent.
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 100;
+    app.world_mut()
+        .get_mut::<Transform>(source)
+        .unwrap()
+        .translation = Vec3::new(5_000.0, 5_000.0, 0.0);
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+
+    let economy = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .unwrap();
+    assert!(economy.reserve_stock > 0, "{economy:?}");
+    assert_eq!(economy.gather_quota, 1, "the swarm builds its first Source");
+    assert_eq!(economy.gather_stop, None);
+}
+
+#[test]
+fn planning_a_facility_restarts_gathering_after_idle() {
+    let (mut app, _, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets>()
+        .set(SwarmId::PLAYER, 0);
+    app.world_mut().get_mut::<Stockpile>(source).unwrap().amount = 1_000;
+    let facility = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProductionFacility>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .current_target = None;
+    app.update();
+    let quota = |app: &App| {
+        app.world()
+            .resource::<GatherQuotas>()
+            .economy(SwarmId::PLAYER)
+            .unwrap()
+            .gather_quota
+    };
+    assert_eq!(quota(&app), 0);
+    common::spawn_planned_production_facility_at_cell(&mut app, IVec2::ZERO);
+    app.update();
+    assert!(quota(&app) > 0);
+}
+
+#[test]
 fn gatherers_are_capped_by_full_loads_of_source_room() {
     let (mut app, _, source) = gather_quota_app();
     let carry = Tuning::default().logistics.worker_carry_capacity;
@@ -467,7 +392,7 @@ fn income_headroom_counts_free_work_positions_up_to_full_loads_of_source_room() 
         swarm
     };
     app.update();
-    let slots = gather_worker_slots(32.0);
+    let slots = tuning.logistics.deposit_work_positions;
     assert!((headroom(&app) - slots as f32 * rate).abs() < 1e-4);
 
     let worker = common::spawn_worker_at(&mut app, Vec2::ZERO);
@@ -585,6 +510,10 @@ fn a_worker_turned_away_from_a_full_ring_takes_its_deposit_out_of_income_headroo
 #[test]
 fn income_headroom_fills_each_source_stockpile_up_to_its_own_room() {
     let (mut app, swarm, source) = gather_quota_app();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .logistics
+        .deposit_work_positions = 3;
     let tuning = app.world().resource::<Tuning>().clone();
     let carry = tuning.logistics.worker_carry_capacity;
     let rate = tuning.production.gather_rate_fallback;
@@ -622,11 +551,11 @@ fn a_source_stockpile_beside_two_deposits_shares_its_room_between_them() {
         .get_mut::<Stockpile>(source)
         .unwrap()
         .capacity = 2 * tuning.logistics.worker_carry_capacity;
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(0, 1),
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(0, 1), SwarmId::PLAYER,)
+    );
     app.world_mut().spawn((
         ResourceDeposit {
             kind: ResourceKind::Minerals,
@@ -653,12 +582,12 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
     let tuning = app.world().resource::<Tuning>().clone();
     let carry = tuning.logistics.worker_carry_capacity;
     let rate = tuning.production.gather_rate_fallback;
-    // A second deposit with room for three Workers, two of them taken.
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(0, 1),
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    ));
+    // A second deposit with room for two Workers, one of them taken.
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::new(0, 1), SwarmId::PLAYER,)
+    );
     let scarce = app
         .world_mut()
         .spawn((
@@ -671,13 +600,10 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
             Transform::from_xyz(32.0, 700.0, 0.0),
         ))
         .id();
-    assert_eq!(gather_worker_slots(1.0), 3);
-    for _ in 0..2 {
-        let worker = common::spawn_worker_at(&mut app, Vec2::new(32.0, 700.0));
-        app.world_mut()
-            .entity_mut(worker)
-            .insert(GatherAssignment::new(IVec2::new(0, 1), scarce));
-    }
+    let worker = common::spawn_worker_at(&mut app, Vec2::new(32.0, 700.0));
+    app.world_mut()
+        .entity_mut(worker)
+        .insert(GatherAssignment::new(IVec2::new(0, 1), scarce));
     // The first Source is beside the scarce deposit only; the second, beside
     // both deposits. Each takes one load.
     {
@@ -700,7 +626,7 @@ fn shared_source_room_goes_to_the_deposit_with_no_other_source() {
 }
 
 #[test]
-fn a_deposit_takes_no_more_gatherers_than_fit_on_its_ring() {
+fn a_deposit_allocates_as_many_workers_as_it_has_work_positions_with_room_for_more() {
     let mut app = common::sim_app_with_gather();
     let center = common::cell_world_center(IVec2::ZERO);
     let swarm = common::spawn_swarm_at(&mut app, center);
@@ -717,11 +643,9 @@ fn a_deposit_takes_no_more_gatherers_than_fit_on_its_ring() {
     app.world_mut()
         .entity_mut(stockpile)
         .insert(OwnerSwarm(swarm));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let workers: Vec<_> = (0..8)
         .map(|i| common::spawn_worker_at(&mut app, center + Vec2::new(-200.0, 30.0 * i as f32)))
         .collect();
@@ -733,7 +657,7 @@ fn a_deposit_takes_no_more_gatherers_than_fit_on_its_ring() {
         .iter()
         .filter(|worker| app.world().get::<GatherAssignment>(**worker).is_some())
         .count();
-    assert_eq!(gathering as u32, gather_worker_slots(24.0));
+    assert_eq!(gathering, 6);
     assert!(gathering < workers.len());
 }
 
@@ -759,17 +683,13 @@ fn construction_is_staffed_before_spare_gathering() {
     app.world_mut()
         .entity_mut(stockpile)
         .insert(OwnerSwarm(swarm));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let build_cell = IVec2::new(1, 0);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        build_cell,
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(build_cell, SwarmId::PLAYER);
     common::spawn_planned_structure_at_cell(&mut app, build_cell);
     let workers: Vec<_> = (0..3)
         .map(|i| common::spawn_worker_at(&mut app, center + Vec2::new(-200.0, 40.0 * i as f32)))
@@ -815,24 +735,28 @@ fn construction_is_staffed_before_spare_gathering() {
     );
 }
 
-/// A swarm with a twelve-line Power Line route planned on Build paint, each
-/// line costing `cost` minerals and two seconds of building.
-fn power_line_route_app(cost: u32) -> (App, Entity) {
+/// A swarm with a twelve-line Filament route, each line costing `cost`
+/// minerals and two seconds of building.
+fn filament_route_app(cost: u32) -> (App, Entity) {
+    filament_lines_app(12, cost)
+}
+
+/// A swarm with `lines` Filament plans in a row, each costing `cost` minerals
+/// and two seconds of building.
+fn filament_lines_app(lines: i32, cost: u32) -> (App, Entity) {
     use top_down_2d_rts_prototype_nano_swarm::nanobot::{
         PlannedKind, PlannedStructure, PopulationDemandPlugin,
     };
     let mut app = common::sim_app_with_gather_planned();
     app.add_plugins(PopulationDemandPlugin);
     let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
-    for x in 0..12 {
+    for x in 0..lines {
         let cell = IVec2::new(x, 2);
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Build,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER);
         let plan =
-            common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::PowerLine);
+            common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::Filament);
         let mut entity = app.world_mut().entity_mut(plan);
         entity.insert(OwnerSwarm(swarm));
         let mut state = entity.get_mut::<PlannedStructure>().unwrap();
@@ -849,7 +773,7 @@ fn desired(app: &App, kind: NanobotType) -> u32 {
 
 #[test]
 fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() {
-    let (mut app, _) = power_line_route_app(0);
+    let (mut app, _) = filament_route_app(0);
     for _ in 0..5 {
         app.update();
     }
@@ -859,14 +783,31 @@ fn a_paid_route_asks_for_the_workers_that_build_it_within_the_backlog_horizon() 
         .resource::<GatherQuotas>()
         .economy(SwarmId::PLAYER)
         .map_or(0, |economy| economy.gather_quota);
-    // Twelve 2 s lines plus a 2 s walk to each take 48 s: two Workers clear
-    // them within the 30 s horizon.
-    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 2);
+    // Twelve 2 s lines plus a 2 s walk to each take 48 s: one Worker clears
+    // them within the 60 s horizon.
+    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 1);
+}
+
+#[test]
+fn fifty_filament_plans_ask_for_four_workers_beyond_the_gather_quota() {
+    let (mut app, _) = filament_lines_app(50, 0);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let gather_quota = app
+        .world()
+        .resource::<GatherQuotas>()
+        .economy(SwarmId::PLAYER)
+        .map_or(0, |economy| economy.gather_quota);
+    // Fifty 2 s lines plus a 2 s walk to each take 200 s, which four Workers
+    // clear within the 60 s horizon.
+    assert_eq!(desired(&app, NanobotType::Worker), gather_quota + 4);
 }
 
 #[test]
 fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
-    let (mut app, swarm) = power_line_route_app(1);
+    let (mut app, swarm) = filament_route_app(1);
     common::spawn_owned_source(
         &mut app,
         swarm,
@@ -890,197 +831,128 @@ fn unpaid_build_costs_ask_for_haulers_by_the_minerals_owed() {
     assert_eq!(desired(&app, NanobotType::Hauler), 1);
 }
 
-/// Paint Defend on rows 1 to 3 of the default grid: 24 Swarm Tiles keep
-/// Defender demand above what one facility produces during these tests, so it
-/// never runs out of demand.
-fn paint_defend_rows(app: &mut App) {
-    for x in -4..4 {
-        for y in 1..4 {
-            assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::new(x, y),
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            ));
-        }
+/// A swarm whose one facility spends 3.6 minerals a second, with a Source
+/// Stockpile that holds plenty and sits `cells` cells of 512 units from the
+/// facility, from one interaction position to the other.
+fn flow_app(cells: f32, slack: f32) -> App {
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::InteractionRegion;
+
+    let mut app = common::sim_app_with_population_demand();
+    // A map the 20-cell route fits on.
+    app.insert_resource(ClaimGrid::new(48, 48));
+    {
+        let mut tuning = app.world_mut().resource_mut::<Tuning>();
+        tuning.production.cost_per_bot = 6;
+        tuning.production.ticks_per_bot = 100;
+        tuning.production.input_capacity = 10;
+        tuning.logistics.hauler_carry_capacity = 10;
+        tuning.logistics.hauler_transfer_per_pulse = 2;
+        tuning.logistics.material_work_ticks = 24;
+        tuning.logistics.bot_speed = 5.0;
+        tuning.logistics.haul_slack = slack;
+    }
+    let swarm = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
+    let source_at = Vec2::new(0.0, 0.0);
+    let source = common::spawn_owned_source(&mut app, swarm, source_at, 100_000, 100_000);
+    let route = |facility_x: f32| {
+        let source = app.world().get::<Transform>(source).unwrap();
+        let terminal = Transform::from_xyz(facility_x, 0.0, 0.0);
+        let dropoff = InteractionRegion::structure(&terminal).approach(source_at);
+        let pickup = InteractionRegion::structure(source).approach(dropoff);
+        pickup.distance(dropoff)
+    };
+    let facility_x = 1_000.0 + cells * 512.0 - route(1_000.0);
+    assert!((route(facility_x) - cells * 512.0).abs() < 0.5);
+    let mut facility = ProductionFacility::with_tuning(app.world().resource::<Tuning>());
+    facility.current_target = Some(NanobotType::Worker);
+    app.world_mut().spawn((
+        facility,
+        OwnerSwarm(swarm),
+        Transform::from_xyz(facility_x, 0.0, 0.0),
+    ));
+    app
+}
+
+fn hauler_demand_after_a_window(app: &mut App) -> (HaulEconomy, u32) {
+    for _ in 0..=HAUL_WINDOW_TICKS + 12 {
+        app.update();
+    }
+    let economy = app
+        .world()
+        .resource::<HaulQuotas>()
+        .economy(SwarmId::PLAYER)
+        .expect("a window has finished");
+    let demand = app
+        .world()
+        .resource::<PopulationDemand>()
+        .desired_for(SwarmId::PLAYER, NanobotType::Hauler);
+    (economy, demand)
+}
+
+#[test]
+fn a_flow_of_three_point_six_minerals_a_second_asks_for_haulers_by_its_route() {
+    for (cells, haulers) in [(2.0, 4), (10.0, 14), (20.0, 27)] {
+        let mut app = flow_app(cells, 1.0);
+        let (economy, demand) = hauler_demand_after_a_window(&mut app);
+        assert!(
+            (economy.target_flow - 3.6).abs() < 0.01,
+            "{cells} cells: {economy:?}"
+        );
+        assert_eq!(economy.haul_quota, haulers, "{cells} cells: {economy:?}");
+        assert_eq!(demand, haulers, "{cells} cells: Hauler demand");
     }
 }
 
 #[test]
-fn haul_quota_sizes_hauler_demand_once_a_window_is_measured() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        Cargo, HAUL_WINDOW_TICKS, HaulQuotas, throughput_quota,
-    };
-
-    let mut app = common::sim_app_with_production();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
-    // Stock far above the Reserve Target, so there is flow to deliver.
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    // Eight busy Haulers share one facility's consumption, so each delivers
-    // little and the quota outgrows the few pickup trips one facility offers.
-    for i in 0..8 {
-        let hauler = common::spawn_hauler_at(&mut app, Vec2::new(600.0 + 20.0 * i as f32, -600.0));
-        app.world_mut()
-            .entity_mut(hauler)
-            .insert(Cargo::empty(ResourceKind::Minerals));
-    }
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    let hauler_demand = |app: &App| {
-        app.world()
-            .resource::<PopulationDemand>()
-            .desired_for(SwarmId::PLAYER, NanobotType::Hauler)
-    };
-
-    for _ in 0..HAUL_WINDOW_TICKS / 2 {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    assert_eq!(economy(&app), None, "no quota before a full window");
-
-    for _ in 0..HAUL_WINDOW_TICKS {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    let economy = economy(&app).expect("a window has finished");
-    assert!(economy.delivered_rate > 0.0, "{economy:?}");
-    assert!(economy.haul_rate > 0.0, "{economy:?}");
-    assert!(economy.target_flow > 0.0, "{economy:?}");
-    let growth = app.world().resource::<Tuning>().logistics.haul_growth_step;
-    let step = ((economy.haulers as f32 * growth).floor() as u32).max(1);
-    let expected =
-        throughput_quota(economy.target_flow, economy.haul_rate).min(economy.haulers + step);
-    assert!(expected >= 4, "{economy:?}");
-    assert_eq!(economy.haul_quota, expected);
-    assert_eq!(
-        hauler_demand(&app),
-        expected,
-        "the Haul Quota, not pickup trips, sizes Hauler demand"
-    );
+fn a_terminal_no_route_reaches_takes_no_share_of_the_flow() {
+    let mut app = flow_app(10.0, 1.0);
+    let swarm = app
+        .world_mut()
+        .query_filtered::<Entity, With<Swarm>>()
+        .single(app.world())
+        .unwrap();
+    // A second facility outside the map: no route joins it to the Source.
+    let mut facility = ProductionFacility::with_tuning(app.world().resource::<Tuning>());
+    facility.current_target = Some(NanobotType::Worker);
+    app.world_mut().spawn((
+        facility,
+        OwnerSwarm(swarm),
+        Transform::from_xyz(1_000_000.0, 0.0, 0.0),
+    ));
+    let (economy, demand) = hauler_demand_after_a_window(&mut app);
+    // Both facilities count toward Spending Capacity, and the reachable one
+    // carries the whole target flow: 7.2 over ten cells, twice 3.6.
+    assert!((economy.target_flow - 7.2).abs() < 0.01, "{economy:?}");
+    assert_eq!(economy.haul_quota, 28, "{economy:?}");
+    assert_eq!(demand, 28);
 }
 
 #[test]
-fn a_facility_starved_beside_banked_stock_makes_the_haul_window_delivery_short() {
-    let delivery_short = |stock: u32| {
-        let mut app = common::sim_app_with_production();
-        let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-        paint_defend_rows(&mut app);
-        // Defenders are wanted, and no Hauler fills the empty hopper.
-        common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
-        let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), stock, 1_000);
-        app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-        for _ in 0..HAUL_WINDOW_TICKS * 3 / 2 {
+fn slack_adds_to_the_haulers_a_flow_needs() {
+    let mut app = flow_app(10.0, 1.2);
+    let (economy, demand) = hauler_demand_after_a_window(&mut app);
+    // 13.7 Haulers with 20% more.
+    assert_eq!(economy.haul_quota, 17, "{economy:?}");
+    assert_eq!(demand, 17);
+}
+
+#[test]
+fn hauler_demand_does_not_grow_while_flows_and_routes_stay_the_same() {
+    let mut app = flow_app(10.0, 1.2);
+    let (_, first) = hauler_demand_after_a_window(&mut app);
+    assert_eq!(first, 17);
+    // Nothing delivers anything here: deliveries as slow as can be change no
+    // flow and no route, so they change no demand.
+    for window in 0..6 {
+        for _ in 0..HAUL_WINDOW_TICKS {
             app.update();
         }
-        assert!(
-            app.world()
-                .resource::<ResourceLedger>()
-                .mineral_starved_facility_ticks_for(SwarmId::PLAYER)
-                > 0
-        );
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-            .expect("a window has finished")
-            .delivery_short
-    };
-
-    assert!(delivery_short(1_000), "stock above the Reserve Target");
-    assert!(!delivery_short(0), "nothing banked to deliver");
-}
-
-#[test]
-fn a_window_in_which_the_facility_is_fed_again_is_not_delivery_short() {
-    let mut app = common::sim_app_with_production();
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_with_hopper(&mut app, swarm, Vec2::new(0.0, -600.0), 0);
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    while economy(&app).is_none() {
-        app.update();
+        let demand = app
+            .world()
+            .resource::<PopulationDemand>()
+            .desired_for(SwarmId::PLAYER, NanobotType::Hauler);
+        assert_eq!(demand, first, "after window {window}");
     }
-    let starved = economy(&app);
-    assert!(starved.unwrap().delivery_short, "the empty hopper's window");
-
-    while economy(&app) == starved {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    assert!(
-        !economy(&app).unwrap().delivery_short,
-        "the earlier window's stalls do not carry over"
-    );
-}
-
-#[test]
-fn the_first_failed_trial_in_a_delivery_short_window_allows_another_step() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::Cargo;
-
-    let mut app = common::sim_app_with_production();
-    app.world_mut()
-        .resource_mut::<Tuning>()
-        .production
-        .ticks_per_bot = 120;
-    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    paint_defend_rows(&mut app);
-    let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(0.0, -600.0));
-    let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(600.0, 0.0), 1_000, 1_000);
-    app.world_mut().entity_mut(sink).insert(OwnerSwarm(swarm));
-    let spawn_busy_haulers = |app: &mut App, count: usize| {
-        for i in 0..count {
-            let hauler = common::spawn_hauler_at(app, Vec2::new(600.0 + 20.0 * i as f32, -600.0));
-            app.world_mut()
-                .entity_mut(hauler)
-                .insert(Cargo::empty(ResourceKind::Minerals));
-        }
-    };
-    let economy = |app: &App| {
-        app.world()
-            .resource::<HaulQuotas>()
-            .economy(SwarmId::PLAYER)
-    };
-    spawn_busy_haulers(&mut app, 8);
-    // The reference window: the facility consumes at its full rate.
-    while economy(&app).is_none() {
-        common::fill_facility_input(&mut app, facility);
-        app.update();
-    }
-    // The trial window: four more Haulers while the hopper is refilled only
-    // every six cycles' time, so delivery falls, the added Haulers fail their
-    // trial, and the facility loses cycles waiting.
-    spawn_busy_haulers(&mut app, 4);
-    let reference = economy(&app).unwrap();
-    for tick in 0.. {
-        if tick % 720 == 0 {
-            common::fill_facility_input(&mut app, facility);
-        }
-        app.update();
-        if economy(&app) != Some(reference) {
-            break;
-        }
-    }
-
-    let trial = economy(&app).unwrap();
-    assert!(
-        0.0 < trial.delivered_rate && trial.delivered_rate < reference.delivered_rate,
-        "{trial:?}"
-    );
-    assert!(trial.delivery_short, "{trial:?}");
-    assert!(
-        trial.haul_quota > trial.haulers,
-        "judgement restarts from every Hauler present, so demand may add more: {trial:?}"
-    );
 }
 
 #[test]
@@ -1155,13 +1027,18 @@ fn owed_minerals_count_every_pickup_that_can_fill_a_terminal() {
     let mut app = common::sim_app_with_gather_planned();
     app.add_plugins(PopulationDemandPlugin);
     let swarm = common::spawn_swarm_at(&mut app, common::cell_world_center(IVec2::ZERO));
-    // An empty Power Station awaits 40 minerals, more than either pickup holds.
-    common::spawn_power_station(
+    // An empty facility serving demand awaits more minerals than either
+    // pickup holds.
+    let facility = common::spawn_facility_with_hopper(
         &mut app,
         swarm,
         common::cell_world_center(IVec2::new(2, 0)),
         0,
     );
+    app.world_mut()
+        .get_mut::<ProductionFacility>(facility)
+        .unwrap()
+        .next_target = Some(NanobotType::Worker);
     for x in [5, 7] {
         common::spawn_owned_source(
             &mut app,

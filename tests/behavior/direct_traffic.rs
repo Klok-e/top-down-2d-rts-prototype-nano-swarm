@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
         Cargo, DirectMovementComponent, InteractionRegion, SwarmId, SwarmMember, WorkApproach,
     },
@@ -109,7 +109,7 @@ fn new_worker_follows_a_quieter_bend_past_counterflow_and_keeps_its_work_goal() 
 }
 
 #[test]
-fn painted_hauler_uses_the_only_clear_lane_without_waiting_for_corridor_optimization() {
+fn hauler_uses_the_only_clear_lane_without_waiting_for_route_optimization() {
     for budget in [0, NavigationBudget::default().0] {
         let mut app = common::sim_app_with_movement();
         app.insert_resource(NavigationBudget(budget));
@@ -118,11 +118,9 @@ fn painted_hauler_uses_the_only_clear_lane_without_waiting_for_corridor_optimiza
             let wall = common::spawn_structure_at(&mut app, Vec2::new(540.0, y));
             app.world_mut().get_mut::<Transform>(wall).unwrap().scale = Vec3::new(16.0, 1.125, 1.0);
         }
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::Y,
-            IntentKind::Corridor,
-            SwarmId::PLAYER,
-        );
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(IVec2::Y, SwarmId::PLAYER);
         let traffic = counterflow(&mut app, SwarmId::PLAYER);
         for _ in 0..2 {
             app.update();
@@ -214,11 +212,9 @@ fn nearby_loaded_hauler_starts_unloading_approach_without_navigation_budget() {
         },
         region.movement_from(START),
     ));
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::Y,
-        IntentKind::Corridor,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::Y, SwarmId::PLAYER);
 
     app.update();
 

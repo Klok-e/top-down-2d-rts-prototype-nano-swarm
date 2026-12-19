@@ -1,5 +1,5 @@
 ---
-status: superseded in part by ADR-0058 and ADR-0061
+status: superseded in part by ADR-0058, ADR-0061 and ADR-0073
 ---
 
 # Keep Hauler demand in step with delivery

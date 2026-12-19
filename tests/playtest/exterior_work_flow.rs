@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{Cargo, OwnerSwarm, ProductionFacility, SwarmId},
     resources::{ResourceDeposit, Stockpile, StockpileRole},
 };
@@ -13,11 +13,9 @@ mod common;
 #[test]
 fn worker_extracts_and_delivers_at_scaled_surfaces_near_a_hostile_defender() {
     let mut app = common::sim_app_with_gather();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     let deposit = common::spawn_deposit(
         &mut app,
         common::DepositFixture {

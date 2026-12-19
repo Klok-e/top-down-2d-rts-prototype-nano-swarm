@@ -1,11 +1,14 @@
 //! Fresh scenario sessions inside the persistent application shell.
 
-use bevy::{ecs::system::SystemState, prelude::*};
+use bevy::{
+    ecs::system::{SystemParam, SystemState},
+    prelude::*,
+};
 
 use crate::{
     MainCamera,
+    claim::ClaimGrid,
     fly_camera::{CameraZoom2d, FlyCamera2d, set_camera_view},
-    intent::{BrushSelection, IntentGrid},
     nanobot::{
         Nanobot, OpponentSwarmIdAlloc, PlannedStructure, ProductionFacility, Structure, Swarm,
     },
@@ -19,9 +22,34 @@ use crate::{
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartScenario(pub Scenario);
 
+/// Leave the session and play this file as `--replay` does.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct StartReplay(pub crate::replay::ReplayFile);
+
 /// Changes whenever a fresh session replaces the simulation state.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionGeneration(pub u64);
+
+/// A system's own state that starts again with each session, as a match must not
+/// depend on the one played before it.
+#[derive(SystemParam)]
+pub struct SessionLocal<'w, 's, T: Default + Send + 'static> {
+    value: Local<'s, T>,
+    generation: Local<'s, u64>,
+    session: Option<Res<'w, SessionGeneration>>,
+}
+
+impl<T: Default + Send + 'static> SessionLocal<'_, '_, T> {
+    /// The state this session has built up.
+    pub fn of_session(&mut self) -> &mut T {
+        let session = self.session.as_ref().map_or(0, |session| session.0);
+        if *self.generation != session {
+            *self.generation = session;
+            *self.value = T::default();
+        }
+        &mut self.value
+    }
+}
 
 /// Entities whose lifetime belongs to the current match, including their children.
 #[derive(Component, Default)]
@@ -32,15 +60,14 @@ impl Plugin for SessionLifecyclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SessionGeneration>()
             .add_message::<StartScenario>()
+            .add_message::<StartReplay>()
             .register_required_components::<Nanobot, SessionEntity>()
             .register_required_components::<Swarm, SessionEntity>()
             .register_required_components::<PlannedStructure, SessionEntity>()
             .register_required_components::<ProductionFacility, SessionEntity>()
             .register_required_components::<Structure, SessionEntity>()
             .register_required_components::<Stockpile, SessionEntity>()
-            .register_required_components::<crate::nanobot::Charger, SessionEntity>()
-            .register_required_components::<crate::nanobot::PowerStation, SessionEntity>()
-            .register_required_components::<crate::nanobot::PowerLine, SessionEntity>()
+            .register_required_components::<crate::nanobot::Filament, SessionEntity>()
             .register_required_components::<crate::nanobot::OwnerSwarm, SessionEntity>()
             .register_required_components::<ResourceDeposit, SessionEntity>()
             .register_required_components::<crate::terrain::RockFormation, SessionEntity>()
@@ -73,10 +100,24 @@ fn process_start_requests(world: &mut World) {
         .resource_mut::<Messages<StartScenario>>()
         .drain()
         .last();
-    let Some(StartScenario(scenario)) = request else {
+    let replay = world
+        .resource_mut::<Messages<StartReplay>>()
+        .drain()
+        .last()
+        .map(|StartReplay(file)| file);
+    let Some(scenario) = replay
+        .as_ref()
+        .map(|file| file.scenario)
+        .or(request.map(|StartScenario(scenario)| scenario))
+    else {
         return;
     };
     world.flush();
+    crate::replay::save_unfinished(world);
+    crate::replay::leave(world);
+    if let Some(file) = replay {
+        crate::replay::install(world, file);
+    }
     let entities: Vec<_> = world
         .query_filtered::<Entity, With<SessionEntity>>()
         .iter(world)
@@ -87,15 +128,16 @@ fn process_start_requests(world: &mut World) {
         }
     }
     world.flush();
-    world.resource_mut::<IntentGrid>().reset_session();
+    world.resource_mut::<ClaimGrid>().reset_session();
     world.insert_resource(ResourceLedger::default());
     world.insert_resource(OpponentSwarmIdAlloc::default());
-    world.insert_resource(BrushSelection::default());
     crate::nanobot::reset_session(world);
+    crate::growth::reset_session(world);
     crate::navigation_runtime::reset_session(world);
     world.remove_resource::<SwarmReachabilityMap>();
     world.resource_mut::<SessionGeneration>().0 += 1;
 
+    crate::watch::end_session(world);
     // The real clock and agent transport clock remain process-scoped.
     let timestep = world.resource::<Time<Fixed>>().timestep();
     world.insert_resource(Time::<Fixed>::from_duration(timestep));
@@ -115,7 +157,6 @@ fn process_start_requests(world: &mut World) {
         world.resource_mut::<ScenarioSelection>().error = Some(error.to_string());
         return;
     }
-    crate::ui::intent_layer_panel::reset_for_session(world);
     if let Some(mut menu) = world.get_resource_mut::<ScenarioMenu>() {
         menu.finish_scenario_start();
     }
@@ -131,12 +172,24 @@ fn populate_session(
         selection.error = None;
     }
     let ai_battle = world.resource::<crate::ai_battle::AiBattleConfig>().clone();
-    world.insert_resource::<SessionRules>(crate::scenario::session_rules(scenario));
+    let replay = world
+        .get_resource::<crate::replay::ReplayPlayback>()
+        .map(|playback| playback.file().end_tick);
+    world.insert_resource::<SessionRules>(crate::scenario::session_rules(
+        scenario,
+        replay.is_some(),
+    ));
+    if scenario == Scenario::AiBattle || replay.is_some() {
+        world.insert_resource(crate::watch::WatchedSession);
+    }
+    if let Some(end_tick) = replay {
+        world.insert_resource(crate::watch::MatchLength(end_tick));
+    }
     world.insert_resource(crate::strategic_runtime::ControllerTelemetry::default());
     let mut state = SystemState::<(
         Commands,
         Option<Res<AssetServer>>,
-        ResMut<IntentGrid>,
+        ResMut<ClaimGrid>,
         ResMut<OpponentSwarmIdAlloc>,
         Res<crate::tuning::Tuning>,
     )>::new(world);
@@ -151,6 +204,7 @@ fn populate_session(
         &tuning,
     )?;
     state.apply(world);
+    crate::nanobot::publish_held_ground(world);
     frame_home(
         world,
         crate::scenario::scenario_layout(scenario, ai_battle.layout),
@@ -162,6 +216,7 @@ fn populate_session(
     world.flush();
     crate::strategic_runtime::warm_policies(world);
     crate::battle_statistics::start_session(world);
+    crate::replay::start_recording(world);
     Ok(())
 }
 
@@ -179,6 +234,7 @@ fn frame_home(world: &mut World, layout: crate::scenario::LayoutSetup) {
         .iter_mut(world)
     {
         movement.home = center;
+        movement.fit_start = true;
         set_camera_view(
             &mut transform,
             &mut projection,

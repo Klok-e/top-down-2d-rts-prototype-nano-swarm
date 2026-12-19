@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{GatherAssignment, NanobotType, PopulationDemand, PopulationDemandPlugin, SwarmId},
     navigation::Navigation,
     navigation_runtime::NavigationBudget,
@@ -24,11 +24,9 @@ fn pending_worker_access_preserves_population_demand_until_budget_allows_assignm
             radius: 48.0,
         },
     );
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::ZERO,
-        IntentKind::Gather,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     app.world_mut().resource_mut::<NavigationBudget>().0 = 0;
     for _ in 0..12 {
         app.update();
@@ -69,11 +67,9 @@ fn pending_placement_waits_for_shared_navigation_work_before_reserving_a_plan() 
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_facility_at(&mut app, swarm, common::cell_world_center(IVec2::new(1, 0)));
     common::spawn_worker_at(&mut app, Vec2::ZERO);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(1, 0),
-        IntentKind::Build,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::new(1, 0), SwarmId::PLAYER);
     app.world_mut().resource_mut::<NavigationBudget>().0 = 0;
     for _ in 0..12 {
         app.update();
@@ -103,7 +99,7 @@ fn navigation_work_distinguishes_cold_connectivity_from_warm_route_search() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let navigation = Navigation::new(
         &grid,
         vec![Obstacle::Rectangle {
@@ -162,7 +158,7 @@ fn simultaneous_cold_routes_share_connectivity_work() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let navigation = Navigation::new(
         &grid,
         vec![Obstacle::Rectangle {
@@ -220,7 +216,7 @@ fn clearing_preempts_a_pending_detour_without_starving_its_aged_completion() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let navigation = Navigation::new(
         &grid,
         vec![Obstacle::Rectangle {
@@ -282,7 +278,7 @@ fn partial_connectivity_build_cannot_publish_a_route_through_changed_obstacles()
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let partial_wall = Obstacle::Rectangle {
         center: Vec2::ZERO,
         half: Vec2::new(72.0, 144.0),
@@ -338,7 +334,7 @@ fn connectivity_refresh_replaces_pending_geometry_and_caches_each_final_answer()
         ConnectivityStatus, Obstacle, RouteGoal,
     };
 
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let partial_wall = Obstacle::Rectangle {
         center: Vec2::ZERO,
         half: Vec2::new(72.0, 144.0),
@@ -408,7 +404,7 @@ fn connectivity_refresh_replaces_pending_geometry_and_caches_each_final_answer()
 
 fn finish_connectivity(
     navigation: &Navigation,
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
     start: Vec2,
     goal: top_down_2d_rts_prototype_nano_swarm::navigation::RouteGoal,
 ) -> (
@@ -432,7 +428,7 @@ fn clearing_footprint_blocks_outside_bodies_and_releases_its_occupant() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         ConnectivityStatus, Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let mut navigation = Navigation::new(&grid, vec![]);
     navigation.refresh_clearing(vec![Obstacle::Rectangle {
         center: Vec2::ZERO,
@@ -484,7 +480,7 @@ fn connectivity_far_from_clearing_needs_the_same_work_as_without_clearing() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         ConnectivityStatus, Obstacle, RouteGoal,
     };
-    let grid = IntentGrid::new(8, 8);
+    let grid = ClaimGrid::new(8, 8);
     let wall = Obstacle::Rectangle {
         center: Vec2::ZERO,
         half: Vec2::new(72.0, 144.0),
@@ -546,7 +542,7 @@ fn clearing_layer_routes_match_a_cold_build_after_main_geometry_changes() {
     use top_down_2d_rts_prototype_nano_swarm::navigation::{
         Obstacle, RouteGoal, RoutePriority, RouteStatus,
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let wall = Obstacle::Rectangle {
         center: Vec2::new(0.0, -300.0),
         half: Vec2::new(72.0, 444.0),
@@ -606,7 +602,7 @@ fn construction_access_reuses_the_built_hierarchy_outside_its_footprint() {
         nanobot::InteractionRegion,
         navigation::{AccessCheck, AccessStatus, Obstacle, RouteGoal, RoutePriority},
     };
-    let grid = IntentGrid::new(4, 4);
+    let grid = ClaimGrid::new(4, 4);
     let stockpiles = [
         Transform::from_xyz(-468.0, -396.0, 0.0).with_scale(Vec3::splat(1.125)),
         Transform::from_xyz(468.0, -396.0, 0.0).with_scale(Vec3::splat(1.125)),

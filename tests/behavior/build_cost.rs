@@ -6,10 +6,10 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     battle_statistics::BattleCounters,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{
-        Cargo, Charger, HaulerAssignment, LogisticsReservation, OwnerSwarm, PlannedKind,
-        PlannedStructure, PlannedStructurePlugin, PowerStation, SwarmId, configure_structure_paint,
+        Cargo, HaulerAssignment, LogisticsReservation, OwnerSwarm, PlannedKind, PlannedStructure,
+        PlannedStructurePlugin, ProductionFacility, SwarmId, configure_structure_lifecycle,
         reconcile_economy_tuning, reconcile_logistics_tuning,
     },
     resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
@@ -39,9 +39,9 @@ fn assert_no_unpaid_construction(app: &mut App) {
     }
 }
 
-/// A swarm with a stocked Source Stockpile, a Hauler, a Worker, and a Charger
-/// plan costing 10 minerals. Returns `(source, plan)`.
-fn charger_plan_with_supply(app: &mut App) -> (Entity, Entity) {
+/// A swarm with a stocked Source Stockpile, a Hauler, a Worker, and a
+/// Production Facility plan costing 10 minerals. Returns `(source, plan)`.
+fn planned_with_supply(app: &mut App) -> (Entity, Entity) {
     let swarm = common::spawn_swarm_at(app, Vec2::ZERO);
     let plan_cell = IVec2::new(2, 0);
     let plan_center = common::cell_world_center(plan_cell);
@@ -54,8 +54,11 @@ fn charger_plan_with_supply(app: &mut App) -> (Entity, Entity) {
     );
     common::spawn_hauler_at(app, plan_center - Vec2::new(350.0, 80.0));
     common::spawn_worker_at(app, plan_center + Vec2::new(0.0, 120.0));
-    let plan =
-        common::spawn_planned_structure_of_kind_at_cell(app, plan_cell, PlannedKind::Charger);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        app,
+        plan_cell,
+        PlannedKind::ProductionFacility,
+    );
     let mut entity = app.world_mut().entity_mut(plan);
     entity.insert(OwnerSwarm(swarm));
     let mut state = entity.get_mut::<PlannedStructure>().unwrap();
@@ -81,18 +84,18 @@ fn carrying_nothing(app: &mut App) -> bool {
 #[test]
 fn haulers_deliver_a_build_cost_before_a_worker_builds_and_completion_uses_it_up() {
     let mut app = haul_app();
-    let (source, plan) = charger_plan_with_supply(&mut app);
+    let (source, plan) = planned_with_supply(&mut app);
 
     for _ in 0..6000 {
         app.update();
         assert_no_unpaid_construction(&mut app);
-        if app.world().get::<Charger>(plan).is_some() && carrying_nothing(&mut app) {
+        if app.world().get::<ProductionFacility>(plan).is_some() && carrying_nothing(&mut app) {
             break;
         }
     }
 
     assert!(
-        app.world().get::<Charger>(plan).is_some(),
+        app.world().get::<ProductionFacility>(plan).is_some(),
         "the paid plan was built"
     );
     assert_eq!(
@@ -103,7 +106,7 @@ fn haulers_deliver_a_build_cost_before_a_worker_builds_and_completion_uses_it_up
     assert_eq!(
         swarm_minerals(&app),
         10,
-        "the Charger used its 10 minerals up"
+        "the Production Facility used its 10 minerals up"
     );
     assert_eq!(
         app.world()
@@ -139,8 +142,11 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
         100,
     );
     let hauler = common::spawn_hauler_at(&mut app, plan_center - Vec2::new(350.0, 80.0));
-    let plan =
-        common::spawn_planned_structure_of_kind_at_cell(&mut app, plan_cell, PlannedKind::Charger);
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut app,
+        plan_cell,
+        PlannedKind::ProductionFacility,
+    );
     let mut entity = app.world_mut().entity_mut(plan);
     entity.insert(OwnerSwarm(swarm));
     let mut state = entity.get_mut::<PlannedStructure>().unwrap();
@@ -162,13 +168,18 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
         "a full load, of which the plan claims only its Build Cost"
     );
 
-    // A Power Station beyond the plan has room for part of the rest.
+    // A Production Facility beyond the plan has room for part of the rest.
     let station_room = 10;
-    let station = common::spawn_power_station(
+    let station = common::spawn_facility_with_hopper(
         &mut app,
         swarm,
         plan_center + Vec2::new(300.0, 0.0),
-        tuning.power.power_station_capacity - station_room,
+        tuning.production.input_capacity - station_room,
+    );
+    app.world_mut().resource_mut::<ResourceLedger>().add_for(
+        SwarmId::PLAYER,
+        ResourceKind::Minerals,
+        tuning.production.input_capacity - station_room,
     );
     let mut loaded = false;
     for _ in 0..3000 {
@@ -183,8 +194,11 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
     let world = app.world();
     assert_eq!(world.get::<PlannedStructure>(plan).unwrap().minerals(), 3);
     assert_eq!(
-        world.get::<PowerStation>(station).unwrap().amount,
-        tuning.power.power_station_capacity,
+        world
+            .get::<ProductionFacility>(station)
+            .unwrap()
+            .input_amount,
+        tuning.production.input_capacity,
         "the rest topped up the next terminal with room"
     );
     assert_eq!(
@@ -192,13 +206,17 @@ fn a_full_load_pays_a_build_cost_then_tops_up_the_next_terminal_and_returns_the_
         100 - 3 - station_room,
         "what no terminal could take went back to a Stockpile"
     );
-    assert_eq!(swarm_minerals(&app), 100, "carried minerals were not lost");
+    assert_eq!(
+        swarm_minerals(&app),
+        100 + tuning.production.input_capacity - station_room,
+        "carried minerals were not lost"
+    );
 }
 
 #[test]
 fn a_hauler_bound_for_a_cancelled_plan_returns_its_load() {
     let mut app = haul_app();
-    let (source, plan) = charger_plan_with_supply(&mut app);
+    let (source, plan) = planned_with_supply(&mut app);
     let carrying_to_plan = |app: &mut App| {
         let world = app.world_mut();
         world
@@ -233,19 +251,26 @@ fn a_hauler_bound_for_a_cancelled_plan_returns_its_load() {
 }
 
 #[test]
-fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
-    let mut app = common::sim_app_with_planned();
-    configure_structure_paint(&mut app);
+fn losing_the_ground_under_a_part_paid_plan_loses_its_minerals() {
+    let mut app = common::sim_app_with_held_ground();
+    app.add_plugins(top_down_2d_rts_prototype_nano_swarm::nanobot::PlannedStructurePlugin);
+    configure_structure_lifecycle(&mut app);
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::new(1, 1);
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
+    let holder = common::hold_cell(&mut app, swarm, cell);
+    app.update();
+    let plan = common::spawn_planned_structure_of_kind_at_cell(
+        &mut app,
         cell,
-        IntentKind::Build,
-        SwarmId::PLAYER
-    ));
-    let plan =
-        common::spawn_planned_structure_of_kind_at_cell(&mut app, cell, PlannedKind::Charger);
-    let mut state = PlannedStructure::new(PlannedKind::Charger, cell).with_mineral_cost(10);
+        PlannedKind::ProductionFacility,
+    );
+    let mut state =
+        PlannedStructure::new(PlannedKind::ProductionFacility, cell).with_mineral_cost(10);
     state.receive_minerals(6);
     app.world_mut()
         .entity_mut(plan)
@@ -259,20 +284,18 @@ fn erasing_build_paint_under_a_part_paid_plan_loses_its_minerals() {
     app.update();
     assert!(
         app.world().get_entity(plan).is_ok(),
-        "the painted plan stands"
+        "the plan on held ground stands"
     );
     assert_eq!(swarm_minerals(&app), 6);
 
-    assert!(app.world_mut().resource_mut::<IntentGrid>().erase(
-        cell,
-        IntentKind::Build,
-        SwarmId::PLAYER
-    ));
+    app.world_mut().despawn(holder);
+    // Held ground is published after the check of the tick that loses it.
+    app.update();
     app.update();
 
     assert!(
         app.world().get_entity(plan).is_err(),
-        "losing its paint cancels the plan"
+        "losing its ground cancels the plan"
     );
     assert_eq!(swarm_minerals(&app), 0, "its delivered minerals are lost");
 }
@@ -291,11 +314,11 @@ fn lone_gatherer(app: &mut App, cost: u32) -> Entity {
         .construction
         .source_stockpile_cost = cost;
     let cell = IVec2::ZERO;
-    assert!(app.world_mut().resource_mut::<IntentGrid>().paint(
-        cell,
-        IntentKind::Gather,
-        SwarmId::PLAYER
-    ));
+    assert!(
+        app.world_mut()
+            .resource_mut::<ClaimGrid>()
+            .claim(cell, SwarmId::PLAYER)
+    );
     let deposit_pos = common::cell_world_center(cell);
     common::spawn_swarm_at(app, deposit_pos);
     common::spawn_worker_at(app, deposit_pos + Vec2::new(0.0, -100.0));
@@ -375,19 +398,20 @@ fn workers_pay_a_planned_source_stockpile_with_the_minerals_they_gather() {
 fn a_build_cost_edit_reprices_only_plans_no_mineral_has_reached_or_been_promised_to() {
     let mut world = World::new();
     let mut old = Tuning::default();
-    old.construction.charger_cost = 10;
+    old.construction.production_facility_cost = 10;
     let mut new = old.clone();
-    new.construction.charger_cost = 15;
+    new.construction.production_facility_cost = 15;
     let plan = |minerals| {
-        let mut plan = PlannedStructure::with_tuning(PlannedKind::Charger, IVec2::ZERO, &old);
+        let mut plan =
+            PlannedStructure::with_tuning(PlannedKind::ProductionFacility, IVec2::ZERO, &old);
         plan.receive_minerals(minerals);
         plan
     };
     let untouched = world.spawn(plan(0)).id();
     let part_paid = world.spawn(plan(6)).id();
     let promised = world.spawn(plan(0)).id();
-    let half_built =
-        world.spawn(plan(10).with_work_remaining(PlannedKind::Charger.work_ticks(&old) / 2));
+    let half_built = world
+        .spawn(plan(10).with_work_remaining(PlannedKind::ProductionFacility.work_ticks(&old) / 2));
     let half_built = half_built.id();
     let hauler = world.spawn_empty().id();
     world.entity_mut(hauler).insert(LogisticsReservation::new(

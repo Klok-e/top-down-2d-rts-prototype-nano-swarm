@@ -1,7 +1,7 @@
 //! Integration tests for issue #22: visual overlap for Gather deposits.
 //!
 //! The pre-#22 gather contract picked a deposit when its center sat
-//! in the same intent grid cell as the painted Gather paint. The
+//! in the same claim grid cell as the painted Gather paint. The
 //! new contract uses geometric overlap: a deposit is eligible when
 //! its circular work area (center, radius) intersects the
 //! rectangle of a painted Gather cell owned by the worker's swarm.
@@ -23,7 +23,7 @@
 use bevy::{math::Vec2, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{ActionableProjection, Commitment, GatherAssignment, OpportunityTarget, SwarmId},
     resources::ResourceDeposit,
 };
@@ -47,8 +47,8 @@ fn deposit_overlapping_painted_cell_is_eligible_when_center_in_other_cell() {
     let mut app = common::minimal_app_with_actionable_projection();
     let painted_cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(painted_cell, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(painted_cell, SwarmId::PLAYER));
     }
     // Deposit center sits in cell (1, 0) (cell x = 1 spans world
     // x = [512, 1024)). The chosen center (768, 256) is the cell
@@ -90,9 +90,9 @@ fn deposit_overlapping_two_painted_cells_uses_canonical_anchor() {
     let near_cell = IVec2::new(0, 0);
     let far_cell = IVec2::new(1, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(near_cell, IntentKind::Gather, SwarmId::PLAYER));
-        assert!(grid.paint(far_cell, IntentKind::Gather, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(near_cell, SwarmId::PLAYER));
+        assert!(grid.claim(far_cell, SwarmId::PLAYER));
     }
     // Deposit straddling the two cells. Center at (768, 256)
     // (cell (1, 0) center) with radius 300 reaches both cell
@@ -141,8 +141,8 @@ fn opponent_overlap_eligibility_does_not_leak_to_player_workers() {
     let opponent_id = SwarmId(11);
     let opponent_cell = IVec2::new(0, 0);
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(opponent_cell, IntentKind::Gather, opponent_id));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(opponent_cell, opponent_id));
     }
     // Deposit straddling the opponent cell with a generous
     // radius, so by the overlap rule it is a perfectly eligible

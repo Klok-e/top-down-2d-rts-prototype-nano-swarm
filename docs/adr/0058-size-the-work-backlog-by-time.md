@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0073
 ---
 
 # Size the Work Backlog by the time it takes to clear

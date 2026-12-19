@@ -18,8 +18,6 @@ mod defender_feel;
 mod defender_reachable_ground;
 #[path = "playtest/exterior_work_flow.rs"]
 mod exterior_work_flow;
-#[path = "playtest/intent_layer_flow.rs"]
-mod intent_layer_flow;
 #[path = "playtest/mouse_zone_painting.rs"]
 mod mouse_zone_painting;
 #[path = "playtest/offscreen_presentation.rs"]
@@ -36,6 +34,8 @@ mod regional_allocation;
 mod shared_navigation;
 #[path = "playtest/skirmish_end.rs"]
 mod skirmish_end;
+#[path = "playtest/stronghold_gestures.rs"]
+mod stronghold_gestures;
 #[path = "playtest/typed_population_demand.rs"]
 mod typed_population_demand;
 #[path = "playtest/world_space_nanobots.rs"]
@@ -49,6 +49,8 @@ mod construction_cancellation;
 #[path = "playtest/default_map.rs"]
 mod default_map;
 
+#[path = "playtest/same_match.rs"]
+mod same_match;
 #[path = "playtest/scenario_menu.rs"]
 mod scenario_menu;
 #[path = "playtest/session_restart.rs"]
@@ -56,8 +58,12 @@ mod session_restart;
 
 #[path = "playtest/battle_runtime.rs"]
 mod battle_runtime;
+#[path = "playtest/defender_upkeep_churn.rs"]
+mod defender_upkeep_churn;
 #[path = "playtest/headless_pacing.rs"]
 mod headless_pacing;
+#[path = "playtest/held_ground_growth.rs"]
+mod held_ground_growth;
 
 #[path = "playtest/tuning_panel.rs"]
 mod tuning_panel;

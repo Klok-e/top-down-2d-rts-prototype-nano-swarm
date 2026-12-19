@@ -1,14 +1,14 @@
 //! Full-app evidence that completed output waits for traffic to clear its exit.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
-        Commitment, DirectMovementComponent, Health, Nanobot, NanobotType, OwnerSwarm, PlannedKind,
-        PowerLine, PowerNetworks, PowerStation, ProductionFacility, StrategicController, Swarm,
-        SwarmId, SwarmMember, VelocityComponent,
+        Commitment, DirectMovementComponent, Filament, Health, Nanobot, NanobotType, OwnerSwarm,
+        PlannedKind, ProductionFacility, StrategicController, Swarm, SwarmId, SwarmMember,
+        VelocityComponent,
     },
     structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     tuning::Tuning,
@@ -59,10 +59,6 @@ pub fn production_exit(ctx: &mut TestContext) -> TestFlow {
         );
     }
     let production = ctx.world.get::<ProductionFacility>(facility).unwrap();
-    assert!(
-        ctx.world.resource::<PowerNetworks>().is_powered(facility),
-        "the exit fixture must isolate traffic from power loss"
-    );
     if phase <= 1 {
         assert_eq!(bots.len(), 8, "blocked facility must retain its output");
         assert_eq!(production.current_target, Some(NanobotType::Hauler));
@@ -158,10 +154,10 @@ fn prepare(world: &mut World) {
     {
         world.entity_mut(entity).remove::<StrategicController>();
     }
-    clear_intent(world);
+    clear_claims(world);
     world
-        .resource_mut::<IntentGrid>()
-        .paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::ZERO, SwarmId::PLAYER);
     world.resource_mut::<Tuning>().logistics.bot_speed = 0.;
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
@@ -198,24 +194,11 @@ fn prepare(world: &mut World) {
                 .with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))
         .id();
-    let line_kind = PlannedKind::PowerLine;
+    let line_kind = PlannedKind::Filament;
     world.spawn((
-        PowerLine,
+        Filament,
         OwnerSwarm(owner),
         line_kind.footprint_transform(Vec3::new(324., 252., GAMEPLAY_SPRITE_Z)),
-    ));
-    let station_kind = PlannedKind::PowerStation;
-    let image = world
-        .resource::<StructureSprites>()
-        .handle(station_kind, StructureVisualState::Completed)
-        .unwrap();
-    world.spawn((
-        PowerStation::full(world.resource::<Tuning>()),
-        OwnerSwarm(owner),
-        StructureVisual::completed(station_kind).components(
-            image,
-            station_kind.footprint_transform(Vec3::new(396., 252., GAMEPLAY_SPRITE_Z)),
-        ),
     ));
     let mut blocker = None;
     for y in -1..=1 {

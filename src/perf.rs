@@ -1,5 +1,7 @@
 mod fixed_phases;
 mod recorder;
+#[cfg(feature = "system-times")]
+pub(crate) mod system_times;
 
 #[cfg(feature = "perf-trace")]
 mod trace;
@@ -183,8 +185,9 @@ fn start_recording_frame(
         }
         let fixed_ticks_run = counters.fixed_tick - measurements.previous_fixed_tick;
         let session_frames = counters.frame - measurements.session_started_after_frame;
-        let paused = time.is_some_and(|time| time.is_paused());
-        let detection = if paused || session_frames <= SESSION_WARMUP_FRAMES {
+        let speed = time.as_ref().map_or(1.0, |time| time.relative_speed_f64());
+        let paused = speed == 0.0 || time.is_some_and(|time| time.is_paused());
+        let detection = if paused || speed > 1.0 || session_frames <= SESSION_WARMUP_FRAMES {
             HitchDetection::Excluded
         } else if pacing.is_some_and(|pacing| pacing.unbounded) {
             HitchDetection::Unbounded {

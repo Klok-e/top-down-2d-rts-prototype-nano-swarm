@@ -20,7 +20,20 @@ pub struct Swarm {}
 /// The id is a plain `u32` because the only thing the rest of
 /// the code does with it is compare and store; a richer handle
 /// would just be ceremony around equality.
-#[derive(Debug, Clone, Copy, Component, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Component,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct SwarmId(pub u32);
 
 impl SwarmId {
@@ -37,7 +50,7 @@ impl SwarmId {
 }
 
 /// Marks a nanobot as belonging to a specific [`SwarmId`]. The
-/// autonomy scoring uses this to filter out intent layers owned
+/// autonomy scoring uses this to filter out claims owned
 /// by other swarms; the production chain uses it to stamp the
 /// right id on newly produced children.
 ///
@@ -79,7 +92,7 @@ pub struct ProgressChecker {
     pub last_update_time: f64,
 }
 
-/// Shared health pool for Nanobot combat and empty-Charge damage.
+/// Shared health pool for Nanobot combat.
 /// Zero health is terminal; live tuning edits preserve the surviving fraction.
 #[derive(Debug, Component, Clone, Copy)]
 pub struct Health {

@@ -9,18 +9,20 @@ mod common;
 #[test]
 fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
+        claim::ClaimGrid,
         nanobot::{Commitment, SwarmId},
         resources::{ResourceKind, ResourceLedger},
     };
     let mut app = common::sim_app_with_production();
     app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 0.;
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 1;
     let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        IVec2::new(2, 2),
-        IntentKind::Corridor,
-        SwarmId::PLAYER,
-    );
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .claim(IVec2::new(2, 2), SwarmId::PLAYER);
     let retained = app
         .world_mut()
         .spawn((ProductionFacility::new(), Transform::from_xyz(36., 36., 0.)))
@@ -57,7 +59,10 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     }
     let waiting = app.world().get::<ProductionFacility>(retained).unwrap();
     assert_eq!(waiting.current_target, Some(NanobotType::Defender));
-    assert_eq!(waiting.progress, Tuning::default().production.ticks_per_bot);
+    assert_eq!(
+        waiting.progress,
+        Tuning::default().production.defender_ticks
+    );
     let idle = app
         .world_mut()
         .spawn((
@@ -80,15 +85,13 @@ fn retained_output_satisfies_typed_demand_without_funding_a_duplicate() {
     for _ in 0..250 {
         app.update();
     }
-    let spare = app.world().get::<ProductionFacility>(idle).unwrap();
+    let idle = app.world().get::<ProductionFacility>(idle).unwrap();
     assert!(
-        !spare.demand_waiting,
+        idle.next_target.is_none(),
         "retained Defender already covers the one-tile reserve"
     );
-    assert!(
-        spare.spare_production && !spare.serves_demand(),
-        "so the second facility's cycle spends Spare Production"
-    );
+    assert_eq!(idle.current_target, None);
+    assert!(!idle.serves_demand());
     assert_eq!(
         app.world_mut()
             .query_filtered::<&NanobotType, With<Nanobot>>()
@@ -216,10 +219,10 @@ fn retained_output_keeps_one_funded_cycle_and_is_lost_with_its_facility() {
         assert_eq!(retained.current_target, Some(NanobotType::Defender));
         assert_eq!(
             retained.input_amount, 40,
-            "only one forty-mineral cycle is charged while exits are blocked"
+            "only one forty-mineral cycle is paid while exits are blocked"
         );
         assert!(
-            !retained.is_busy(Tuning::default().production.ticks_per_bot),
+            !retained.is_busy(&Tuning::default().production),
             "exit waiting cannot justify production expansion"
         );
         assert_eq!(
@@ -356,7 +359,7 @@ fn clearing_footprint_blocks_the_only_free_production_exit() {
     let clearing = app
         .world_mut()
         .spawn((
-            PlannedStructure::new(PlannedKind::Charger, IVec2::ZERO),
+            PlannedStructure::new(PlannedKind::SinkStockpile, IVec2::ZERO),
             StructureClearing::validated(Vec2::new(180., 36.), 0),
             Transform::from_xyz(108., 36., 0.).with_scale(Vec3::new(1.125, 1.125, 1.)),
         ))

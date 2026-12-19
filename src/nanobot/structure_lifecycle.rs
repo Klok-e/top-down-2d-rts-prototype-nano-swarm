@@ -5,14 +5,14 @@ use bevy::prelude::*;
 use std::collections::HashSet;
 
 use super::{
-    Charger, Commitment, DirectMovementComponent, InteractionRegion, Nanobot, NanobotType,
-    OwnerSwarm, PowerLine, PowerStation, ProductionFacility, Structure, SwarmId, SwarmMember,
+    Commitment, DirectMovementComponent, Filament, HeldGround, HeldGroundRules, InteractionRegion,
+    Nanobot, NanobotType, OwnerSwarm, ProductionFacility, Structure, SwarmId, SwarmMember,
     construction_access::{CancelledSites, ConstructionAccess},
+    gather::world_to_cell,
     move_system::{BODY_DIAMETER, TransitBody},
-    placement::footprint_covered_by,
 };
 use crate::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     navigation::{CELL_WIDTH, Navigation, Obstacle},
     spatial::PackedSpatialBuckets,
     structure_sprites::{StructureSprites, StructureVisualState},
@@ -31,28 +31,27 @@ pub enum StructureLifecycleSet {
     Commit,
 }
 
-/// Paint coverage of completed structures is current after this set.
+/// The ground coverage of completed structures is current after this set.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StructurePaintSet;
+pub struct StructureGroundSet;
 
-pub fn configure_structure_paint(app: &mut App) {
+pub fn configure_structure_lifecycle(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        reconcile_structure_paint_system
-            .in_set(StructurePaintSet)
+        reconcile_structure_ground_system
+            .in_set(StructureGroundSet)
             .after(super::NanobotSimulationSet::Movement)
             .after(crate::strategic_runtime::StrategicControllerSet)
             .before(super::RegionalAllocationSet::Project)
-            .before(super::production::production_facility_pick_target_system)
-            .before(super::charge::defender_charge_drain_system),
+            .before(super::production::production_facility_pick_target_system),
     );
 }
 
 #[allow(clippy::type_complexity)]
-fn reconcile_structure_paint_system(
+fn reconcile_structure_ground_system(
     mut commands: Commands,
-    mut counters: Option<ResMut<BattleCounters>>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
+    held: HeldGroundRules,
     swarms: Query<&SwarmId>,
     mut structures: Query<
         (
@@ -62,46 +61,21 @@ fn reconcile_structure_paint_system(
             Option<&PlannedStructure>,
             Option<&mut Structure>,
             Has<ProductionFacility>,
-            Has<Charger>,
             Option<&StockpileRole>,
-            (Has<PowerStation>, Has<PowerLine>),
+            Has<Filament>,
         ),
         Or<(
             With<PlannedStructure>,
             With<ProductionFacility>,
-            With<Charger>,
             With<Stockpile>,
-            With<PowerStation>,
-            With<PowerLine>,
+            With<Filament>,
         )>,
     >,
-    workers: Query<
-        (
-            Entity,
-            Option<&PlannedStructureClaim>,
-            Option<&PlannedStructureProgress>,
-            Option<&ClearingEvacuation>,
-            Option<&DirectMovementComponent>,
-        ),
-        Or<(
-            With<PlannedStructureClaim>,
-            With<PlannedStructureProgress>,
-            With<ClearingEvacuation>,
-        )>,
-    >,
+    workers: ConstructionWorkers,
 ) {
     let mut cancelled = HashSet::new();
-    for (
-        entity,
-        transform,
-        owner,
-        plan,
-        condition,
-        facility,
-        charger,
-        stockpile_role,
-        (station, line),
-    ) in &mut structures
+    for (entity, transform, owner, plan, condition, facility, stockpile_role, line) in
+        &mut structures
     {
         let Ok(&swarm) = swarms.get(owner.0) else {
             continue;
@@ -110,12 +84,8 @@ fn reconcile_structure_paint_system(
             plan.kind
         } else if facility {
             PlannedKind::ProductionFacility
-        } else if charger {
-            PlannedKind::Charger
-        } else if station {
-            PlannedKind::PowerStation
         } else if line {
-            PlannedKind::PowerLine
+            PlannedKind::Filament
         } else if stockpile_role == Some(&StockpileRole::Sink) {
             PlannedKind::SinkStockpile
         } else {
@@ -124,43 +94,111 @@ fn reconcile_structure_paint_system(
         let Obstacle::Rectangle { center, half } = Obstacle::structure(transform) else {
             unreachable!();
         };
-        let intent = kind.placement_intent();
-        let covered = footprint_covered_by(center, half, |cell| {
-            grid.cell(cell)
-                .is_some_and(|paint| paint.has_owned(intent, swarm))
-        });
-        if plan.is_some() && !covered {
-            if kind == PlannedKind::Charger
-                && let Some(counters) = counters.as_deref_mut()
-            {
-                counters.record(swarm, BattleEvent::ChargerPlanPaintCancelled);
-            }
+        // A completed structure is covered while its swarm claims every cell
+        // under its footprint. A plan is cancelled when its Filament's cell
+        // loses its claim, or when a cell under any other plan's footprint
+        // stops being held; a plan under way continues on cut-off ground.
+        let covered = if kind == PlannedKind::Filament {
+            grid.is_claimed_by(super::world_to_cell(center), swarm)
+        } else {
+            super::footprint_claim_cells(center, half).all(|cell| grid.is_claimed_by(cell, swarm))
+        };
+        let stands = if kind == PlannedKind::Filament {
+            covered
+        } else {
+            held.footprint_is_held(transform, swarm)
+        };
+        if plan.is_some() && !stands {
             cancelled.insert(entity);
             commands.entity(entity).despawn();
         } else if let Some(mut condition) = condition
-            && condition.paint_suspended == covered
+            && condition.suspended == stands
         {
-            condition.paint_suspended = !covered;
+            condition.suspended = !stands;
         }
     }
 
+    release_workers_of(&mut commands, &cancelled, &workers);
+}
+
+/// Workers that build a plan, or clear a site for one.
+type ConstructionWorkers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static PlannedStructureClaim>,
+        Option<&'static PlannedStructureProgress>,
+        Option<&'static ClearingEvacuation>,
+        Option<&'static DirectMovementComponent>,
+    ),
+    Or<(
+        With<PlannedStructureClaim>,
+        With<PlannedStructureProgress>,
+        With<ClearingEvacuation>,
+    )>,
+>;
+
+/// Free the Workers of the `cancelled` plans.
+fn release_workers_of(
+    commands: &mut Commands,
+    cancelled: &HashSet<Entity>,
+    workers: &ConstructionWorkers,
+) {
     if cancelled.is_empty() {
         return;
     }
-    for (worker, claim, progress, evacuation, movement) in &workers {
+    for (worker, claim, progress, evacuation, movement) in workers {
         if claim.is_some_and(|claim| cancelled.contains(&claim.target))
             || progress.is_some_and(|progress| cancelled.contains(&progress.target))
         {
-            release_planned_worker(&mut commands, worker);
+            release_planned_worker(commands, worker);
             commands
                 .entity(worker)
                 .remove::<DirectMovementComponent>()
                 .insert(Commitment::Idle);
         }
         if let Some(evacuation) = evacuation.filter(|state| cancelled.contains(&state.structure)) {
-            stop_evacuation(&mut commands, worker, evacuation, movement);
+            stop_evacuation(commands, worker, evacuation, movement);
         }
     }
+}
+
+/// Another swarm holds the cell: Filament plans there are cancelled and
+/// completed Filaments there are removed. Runs once held
+/// ground is published, so a loser never outlives the tick that awards the
+/// cell.
+#[allow(clippy::type_complexity)]
+pub(crate) fn remove_displaced_filaments_system(
+    mut commands: Commands,
+    ground: Res<HeldGround>,
+    swarms: Query<&SwarmId>,
+    filaments: Query<
+        (Entity, &Transform, &OwnerSwarm, Option<&PlannedStructure>),
+        Or<(With<Filament>, With<PlannedStructure>)>,
+    >,
+    workers: ConstructionWorkers,
+) {
+    let mut cancelled = HashSet::new();
+    for (entity, transform, owner, plan) in &filaments {
+        let Ok(&swarm) = swarms.get(owner.0) else {
+            continue;
+        };
+        if plan.is_some_and(|plan| plan.kind != PlannedKind::Filament) {
+            continue;
+        }
+        let Obstacle::Rectangle { center, .. } = Obstacle::structure(transform) else {
+            unreachable!();
+        };
+        if ground
+            .holder(world_to_cell(center))
+            .is_some_and(|holder| holder != swarm)
+        {
+            cancelled.insert(entity);
+            commands.entity(entity).despawn();
+        }
+    }
+    release_workers_of(&mut commands, &cancelled, &workers);
 }
 
 /// Spatial consequence of a structure's lifecycle, independent of its kind.
@@ -253,7 +291,7 @@ pub fn clear_finished_structures_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     mut access: ParamSet<(ConstructionAccess, ResMut<CancelledSites>)>,
-    grid: Res<IntentGrid>,
+    grid: Res<ClaimGrid>,
     navigation: Res<Navigation>,
     sprites: Res<StructureSprites>,
     mut world: ParamSet<(
@@ -280,6 +318,7 @@ pub fn clear_finished_structures_system(
     engagements: Option<Res<super::DefenderEngagements>>,
     mut counters: Option<ResMut<BattleCounters>>,
     mut ledger: Option<ResMut<ResourceLedger>>,
+    ids: Res<super::SimIds>,
 ) {
     let physical = world.p0().snapshot();
     let mut plans = world.p1();
@@ -297,7 +336,17 @@ pub fn clear_finished_structures_system(
     let layout = access.p0().snapshot();
     let layout_key = layout.validation_key(&grid);
     let mut bodies = None;
-    for (entity, plan, transform, mut clearing, owner) in &mut plans {
+    // The checks below ask for routes, and finishing plans spends from the ledger, in
+    // the order of the plans' identity, whatever order the query has.
+    let mut order = plans
+        .iter()
+        .map(|(entity, ..)| (ids.key(entity), entity))
+        .collect::<Vec<_>>();
+    order.sort_unstable();
+    for (_, entity) in order {
+        let Ok((entity, plan, transform, mut clearing, owner)) = plans.get_mut(entity) else {
+            continue;
+        };
         let swarm = owner
             .and_then(|owner| swarms.get(owner.0).ok())
             .copied()
@@ -340,11 +389,6 @@ pub fn clear_finished_structures_system(
             false
         };
         if rejected {
-            if plan.kind == PlannedKind::Charger
-                && let Some(counters) = counters.as_deref_mut()
-            {
-                counters.record(swarm, BattleEvent::ChargerPlanAccessCancelled);
-            }
             access
                 .p1()
                 .record(&layout, entity, swarm, plan.kind, transform);
@@ -478,15 +522,10 @@ fn complete_plan(
     transform: Transform,
 ) {
     if let Some(counters) = completion.counters {
-        if plan.kind == PlannedKind::PowerLine {
-            counters.record(swarm, BattleEvent::PowerLineBuilt);
+        if plan.kind == PlannedKind::Filament {
+            counters.record(swarm, BattleEvent::FilamentBuilt);
         } else {
             counters.record(swarm, BattleEvent::StructureBuilt);
-        }
-        match plan.kind {
-            PlannedKind::Charger => counters.record(swarm, BattleEvent::ChargerBuilt),
-            PlannedKind::PowerStation => counters.record(swarm, BattleEvent::PowerStationBuilt),
-            _ => {}
         }
         counters.record(swarm, BattleEvent::ConstructionSpent(plan.minerals()));
     }
@@ -498,7 +537,6 @@ fn complete_plan(
         entity,
         plan.kind,
         transform,
-        plan.cell,
         completion.sprites,
         completion.tuning,
     );
@@ -515,6 +553,7 @@ pub struct PlannedStructure {
     active_worker: Option<Entity>,
     mineral_cost: u32,
     minerals: u32,
+    rejoin: bool,
 }
 
 impl PlannedStructure {
@@ -534,7 +573,19 @@ impl PlannedStructure {
             active_worker: None,
             mineral_cost: kind.mineral_cost(tuning),
             minerals: 0,
+            rejoin: false,
         }
+    }
+
+    /// Mark this Filament plan as joining a group of wire to the live network,
+    /// which Workers build before other planned Filaments.
+    pub fn for_rejoin(mut self) -> Self {
+        self.rejoin = true;
+        self
+    }
+
+    pub fn is_rejoin(&self) -> bool {
+        self.rejoin
     }
 
     /// Set the Build Cost: the minerals that must arrive before Workers build.
@@ -757,10 +808,8 @@ pub fn worker_planned_structure_claim_system(
         // The Planned Structure lifecycle is a Worker job:
         // only Workers carry material to a build site and
         // spend worker time on construction. Defenders and
-        // Haulers are filtered out so a Defend cell's
-        // defenders do not accidentally claim a planned
-        // Charger and a busy Hauler does not get pulled
-        // off its run to build a structure.
+        // Haulers are filtered out so they do not get pulled
+        // off their work to build a structure.
         if *nanobot_type != NanobotType::Worker {
             continue;
         }
@@ -929,17 +978,16 @@ fn promote_planned_to_completion(
     planned_entity: Entity,
     kind: PlannedKind,
     transform: Transform,
-    cell: IVec2,
     structure_sprites: &StructureSprites,
     tuning: &Tuning,
 ) {
     commands
         .entity(planned_entity)
         .remove::<(PlannedStructure, StructureClearing)>();
-    if kind == PlannedKind::PowerLine {
+    if kind == PlannedKind::Filament {
         commands.entity(planned_entity).insert((
-            PowerLine,
-            Structure::with_tuning(super::StructureKind::PowerLine, tuning),
+            Filament,
+            Structure::with_tuning(super::StructureKind::Filament, tuning),
             Visibility::default(),
         ));
         return;
@@ -983,18 +1031,7 @@ fn promote_planned_to_completion(
             // stockpile source/sink.
             commands.entity(planned_entity).insert((facility, visual));
         }
-        PlannedKind::Charger => {
-            // OwnerSwarm remains on the entity through Bevy component-merge semantics.
-            commands
-                .entity(planned_entity)
-                .insert((crate::nanobot::Charger::new(cell), visual));
-        }
-        PlannedKind::PowerStation => {
-            commands
-                .entity(planned_entity)
-                .insert((PowerStation::with_tuning(tuning), visual));
-        }
-        PlannedKind::PowerLine => unreachable!("handled above"),
+        PlannedKind::Filament => unreachable!("handled above"),
     }
 }
 
@@ -1043,17 +1080,21 @@ pub struct PlannedStructurePlugin;
 
 impl Plugin for PlannedStructurePlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.init_resource::<Tuning>()
             .init_resource::<crate::nanobot::construction_access::CancelledSites>()
             .add_observer(crate::resources::forget_held_minerals::<PlannedStructure>)
             .add_systems(
                 FixedUpdate,
-                crate::structure_overlay::animate_cancelled_plans_system,
+                crate::structure_overlay::animate_cancelled_plans_system
+                    .before_ignore_deferred(crate::nanobot::defender_engagement_system),
             )
             .add_systems(
                 FixedUpdate,
                 release_stale_planned_workers_system
                     .after(crate::nanobot::NanobotSimulationSet::Movement)
+                    .before(crate::strategic_runtime::StrategicControllerSet)
+                    .before(StructureGroundSet)
                     .before(crate::nanobot::RegionalAllocationSet::Project),
             )
             .add_systems(

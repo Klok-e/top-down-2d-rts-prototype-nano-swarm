@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded in part by ADR-0073
 ---
 
 # Require funded production and spare delivery for expansion

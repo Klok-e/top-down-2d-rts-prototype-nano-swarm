@@ -16,7 +16,12 @@ use bevy::{
 };
 
 use crate::{
-    GAMEPLAY_SPRITE_Z, nanobot::PresentedNanobot, navigation::STRUCTURE_SPRITE_SIZE, tuning::Tuning,
+    GAMEPLAY_SPRITE_Z,
+    nanobot::{
+        PresentedNanobot, SkirmishMember, SwarmMember, WaveMember, swarm_presentation_color,
+    },
+    navigation::STRUCTURE_SPRITE_SIZE,
+    tuning::Tuning,
 };
 
 use super::{
@@ -24,8 +29,8 @@ use super::{
     STRUCTURE_FLASH_LIFETIME,
 };
 use crate::nanobot::combat_presentation::{
-    ActiveChargerRadii, ActiveCombatBolts, ActiveCombatIndicators, ActivePowerLines,
-    ActiveSkirmishRings, CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
+    ActiveCombatBolts, ActiveCombatIndicators, ActiveFilaments, ActiveSkirmishRings,
+    CombatIndicatorKind, CombatView, CombatZoomTier, combat_hdr,
     indicators::{ARC_RADIUS, ARC_THICKNESS, draw_scaled_health_arc},
     render_anchor::{CombatCameras, queue_camera_sprite_anchor},
 };
@@ -33,9 +38,11 @@ use crate::nanobot::combat_presentation::{
 const DECAL_Z: f32 = GAMEPLAY_SPRITE_Z - 0.02;
 const EFFECT_Z: f32 = GAMEPLAY_SPRITE_Z + 1.25;
 const TILE_SIDE: u32 = 64;
-const CHARGER_RING_THICKNESS: f32 = 4.0;
-const POWER_LINE_THICKNESS: f32 = 10.0;
-const PLANNED_POWER_LINE_THICKNESS: f32 = 6.0;
+const PLANNED_FILAMENT_THICKNESS: f32 = 6.0;
+/// At far zoom planned Filaments draw a pixel wide at this share of their
+/// opacity, fainter than built wire.
+const PLANNED_FILAMENT_FAR_ALPHA: f32 = 0.4;
+const PLANNED_FILAMENT_FAR_PIXELS: f32 = 1.0;
 const TILE_COLUMNS: u32 = 8;
 
 #[repr(u32)]
@@ -80,14 +87,33 @@ struct EffectExtraction<'w, 's> {
     effects: Extract<'w, 's, Res<'static, ActiveCombatEffects>>,
     indicators: Extract<'w, 's, Res<'static, ActiveCombatIndicators>>,
     rings: Extract<'w, 's, Res<'static, ActiveSkirmishRings>>,
-    charger_radii: Extract<'w, 's, Res<'static, ActiveChargerRadii>>,
-    power_lines: Extract<'w, 's, Res<'static, ActivePowerLines>>,
+    filaments: Extract<'w, 's, Res<'static, ActiveFilaments>>,
     view: Extract<'w, 's, Res<'static, CombatView>>,
     tuning: Extract<'w, 's, Res<'static, Tuning>>,
     atlas_layouts: Extract<'w, 's, Res<'static, Assets<TextureAtlasLayout>>>,
     nanobots: Extract<'w, 's, Query<'static, 'static, &'static PresentedNanobot>>,
+    members: Extract<'w, 's, Query<'static, 'static, DotMember>>,
     cameras: CombatCameras<'w, 's>,
 }
+
+/// Screen pixels across the dot in its swarm's colour that marks each
+/// Nanobot from the far zoom, where its sprite is a speck.
+/// A Nanobot as its far dot sees it: where it is, its swarm and whether it is
+/// out in a Skirmish Party or a Wave.
+type DotMember = (
+    &'static PresentedNanobot,
+    &'static SwarmMember,
+    Has<SkirmishMember>,
+    Has<WaveMember>,
+);
+
+const FAR_DOT_PIXELS: f32 = 4.5;
+/// From the middle zoom, a Defender out in a Skirmish Party or a Wave is
+/// marked by a larger dot in a brighter tone of its swarm's colour inside a
+/// soft halo, so that fighting at the border shows from far.
+const FIGHTER_DOT_PIXELS: f32 = 7.0;
+const FIGHTER_HALO_PIXELS: f32 = 26.0;
+const FIGHTER_HALO_ALPHA: f32 = 0.5;
 
 fn extract_effect_sprites(
     mut commands: Commands,
@@ -100,14 +126,15 @@ fn extract_effect_sprites(
         effects,
         indicators,
         rings,
-        charger_radii,
-        power_lines,
+        filaments,
         view,
         tuning,
         atlas_layouts,
         nanobots,
+        members,
         cameras,
     } = extraction;
+    let draw_far_dots = view.tier != CombatZoomTier::Close && !members.is_empty();
     let draw_casualties = view.tier == CombatZoomTier::Far && !effects.casualties.is_empty();
     let draw_arcs = draw_scaled_health_arc(&view) && indicators.iter().len() > 0;
     if bolts.is_empty()
@@ -118,9 +145,8 @@ fn extract_effect_sprites(
         && !draw_casualties
         && !draw_arcs
         && rings.iter().next().is_none()
-        && charger_radii.iter().len() == 0
-        && power_lines.iter().len() == 0
-        && power_lines.unpowered_consumers().is_empty()
+        && filaments.iter().len() == 0
+        && !draw_far_dots
     {
         return;
     }
@@ -180,36 +206,22 @@ fn extract_effect_sprites(
             commands: &mut commands,
         };
 
-        for ring in charger_radii.iter() {
-            batch.ring(
-                ring.center,
-                ring.radius,
-                CHARGER_RING_THICKNESS,
-                ring.color,
-                None,
-                Art::SoftRingSegment,
-            );
-        }
-
-        for segment in power_lines.iter() {
+        let (planned_thickness, planned_alpha) = if view.tier == CombatZoomTier::Far {
+            (
+                PLANNED_FILAMENT_FAR_PIXELS * view.world_per_pixel,
+                PLANNED_FILAMENT_FAR_ALPHA,
+            )
+        } else {
+            (PLANNED_FILAMENT_THICKNESS, 1.0)
+        };
+        for segment in filaments.iter() {
             let along = segment.to - segment.from;
-            let thickness = if segment.planned {
-                PLANNED_POWER_LINE_THICKNESS
-            } else {
-                POWER_LINE_THICKNESS
-            };
+            let colour = segment.color;
             batch.sized(
                 (segment.from + segment.to) / 2.0,
-                Vec2::new(
-                    if segment.planned {
-                        along.length() * 0.52
-                    } else {
-                        along.length() + thickness / 2.0
-                    },
-                    thickness,
-                ),
+                Vec2::new(along.length() * 0.52, planned_thickness),
                 along.to_angle(),
-                segment.color,
+                colour.with_alpha(colour.alpha() * planned_alpha),
                 Art::RingSegment,
             );
         }
@@ -234,24 +246,44 @@ fn extract_effect_sprites(
         }
         batch.begin_layer(EFFECT_Z);
 
-        if view.tier != CombatZoomTier::Far {
-            for &position in power_lines.unpowered_consumers() {
-                batch.sized(position, Vec2::splat(31.0), 0.0, Color::BLACK, Art::Disc);
-                let color = Color::srgb(1.0, 0.68, 0.40);
-                batch.sized(
-                    position + Vec2::Y * 3.0,
-                    Vec2::new(4.0, 11.0),
-                    0.0,
-                    color,
-                    Art::RingSegment,
-                );
-                batch.sized(
-                    position - Vec2::Y * 6.0,
-                    Vec2::splat(4.0),
-                    0.0,
-                    color,
-                    Art::Disc,
-                );
+        if draw_far_dots {
+            let pixel = view.world_per_pixel;
+            let far = view.tier == CombatZoomTier::Far;
+            for (bot, member, skirmishing, in_wave) in &members {
+                let fighting = skirmishing || in_wave;
+                if !far && !fighting {
+                    continue;
+                }
+                let position = bot.sprite_translation().truncate();
+                if !view.contains_with_margin(position, FIGHTER_HALO_PIXELS * pixel) {
+                    continue;
+                }
+                let colour = swarm_presentation_color(member.0);
+                if fighting {
+                    let bright = colour.mix(&Color::WHITE, 0.35);
+                    batch.sized(
+                        position,
+                        Vec2::splat(FIGHTER_HALO_PIXELS * pixel),
+                        0.0,
+                        bright.with_alpha(FIGHTER_HALO_ALPHA),
+                        Art::Smoke,
+                    );
+                    batch.sized(
+                        position,
+                        Vec2::splat(FIGHTER_DOT_PIXELS * pixel),
+                        0.0,
+                        bright,
+                        Art::Disc,
+                    );
+                } else {
+                    batch.sized(
+                        position,
+                        Vec2::splat(FAR_DOT_PIXELS * pixel),
+                        0.0,
+                        colour,
+                        Art::Disc,
+                    );
+                }
             }
         }
 

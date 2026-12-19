@@ -1,14 +1,17 @@
-//! Observable behavior coverage for issue #55's responsive Defender staging.
+//! Staging of Defenders that hold no post: they stay in the cell they stand
+//! in, roam there continuously, and cross cells at normal travel speed.
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::tuning::Tuning;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
-    nanobot::{DefenderResponse, DirectMovementComponent, SwarmId, SwarmMember, world_to_cell},
+    claim::ClaimGrid,
+    nanobot::{DirectMovementComponent, SwarmId, world_to_cell},
 };
 
 #[path = "../common/mod.rs"]
 mod common;
+
+use common::HeldCellsFixture;
 
 fn movement_stays_in_current_cell(app: &App, defender: Entity) -> bool {
     let entity = app.world().entity(defender);
@@ -18,153 +21,37 @@ fn movement_stays_in_current_cell(app: &App, defender: Entity) -> bool {
         .is_none_or(|movement| world_to_cell(movement.xy) == current)
 }
 
-#[test]
-fn adding_owned_defend_paint_retargets_on_the_next_fixed_step() {
-    let mut app = common::sim_app();
-    let start = common::cell_world_center(IVec2::ZERO);
-    let target_cell = IVec2::X;
-    let defender = common::spawn_defender_at(&mut app, start);
-
+/// An app in which the player holds `cells` and claims none, so its
+/// Defenders are a Reserve with no Objective.
+fn held_app(cells: &[IVec2]) -> (App, HeldCellsFixture) {
+    let mut app = common::sim_app_with_held_ground();
+    let player = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let held = common::hold_cells(&mut app, player, cells);
     app.update();
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        target_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
-
-    app.update();
-
-    let movement = app
-        .world()
-        .entity(defender)
-        .get::<DirectMovementComponent>()
-        .expect("new Defend paint should create normal-speed cross-cell travel");
-    assert_eq!(world_to_cell(movement.xy), target_cell);
-    assert!(
-        movement.xy.x > start.x,
-        "the cross-cell destination should physically lead toward the new paint",
-    );
+    (app, held)
 }
 
-#[test]
-fn clumped_defenders_redistribute_to_balanced_painted_cells() {
-    let mut app = common::sim_app();
-    let crowded = IVec2::ZERO;
-    let empty = IVec2::X;
-    for cell in [crowded, empty] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
+/// An app in which the player holds `west` and `east`, which share no edge:
+/// it holds the cells between them first and then releases them.
+fn held_apart(west: IVec2, east: &[IVec2]) -> App {
+    let line = (west.x..=east[east.len() - 1].x)
+        .map(|x| IVec2::new(x, west.y))
+        .collect::<Vec<_>>();
+    let (mut app, mut held) = held_app(&line);
+    for cell in &line[1..] {
+        if !east.contains(cell) {
+            held.release(&mut app, *cell);
+        }
     }
-    let center = common::cell_world_center(crowded);
-    let defenders = [
-        common::spawn_defender_at(&mut app, center + Vec2::new(-20.0, 0.0)),
-        common::spawn_defender_at(&mut app, center),
-        common::spawn_defender_at(&mut app, center + Vec2::new(20.0, 0.0)),
-    ];
-
     app.update();
-
-    let moving_to_empty = defenders
-        .iter()
-        .filter(|defender| {
-            app.world()
-                .entity(**defender)
-                .get::<DirectMovementComponent>()
-                .is_some_and(|movement| world_to_cell(movement.xy) == empty)
-        })
-        .count();
-    assert_eq!(
-        moving_to_empty, 1,
-        "a 3-to-0 clump across two painted cells should rebalance to 2-to-1",
-    );
-
-    for _ in 0..180 {
-        app.update();
-    }
-    let crowded_count = defenders
-        .iter()
-        .filter(|defender| {
-            let position = app
-                .world()
-                .entity(**defender)
-                .get::<Transform>()
-                .unwrap()
-                .translation
-                .truncate();
-            world_to_cell(position) == crowded
-        })
-        .count();
-    let empty_count = defenders.len() - crowded_count;
-    assert_eq!((crowded_count, empty_count), (2, 1));
-}
-
-#[test]
-fn large_cohort_rebalances_once_and_keeps_the_observable_layout_stable() {
-    let mut app = common::sim_app();
-
-    let west = IVec2::ZERO;
-    let east = IVec2::X;
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(west, IntentKind::Defend, SwarmId::PLAYER);
-    let cohort_center = common::cell_world_center(IVec2::new(2, 2));
-    let defenders = (0..130)
-        .map(|index| {
-            let position =
-                cohort_center + Vec2::new((index % 13) as f32 * 8.0, (index / 13) as f32 * 8.0);
-            common::spawn_defender_at(&mut app, position)
-        })
-        .collect::<Vec<_>>();
-    app.update();
-
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(east, IntentKind::Defend, SwarmId::PLAYER);
-    app.update();
-
-    let assignments = defenders
-        .iter()
-        .map(|defender| {
-            let movement = app
-                .world()
-                .entity(*defender)
-                .get::<DirectMovementComponent>()
-                .expect("every off-paint Defender should travel to its balanced staging cell");
-            (*defender, world_to_cell(movement.xy))
-        })
-        .collect::<Vec<_>>();
-    let west_count = assignments.iter().filter(|(_, cell)| *cell == west).count();
-    let east_count = assignments.iter().filter(|(_, cell)| *cell == east).count();
-    assert_eq!((west_count, east_count), (65, 65));
-
-    app.update();
-    let unchanged_assignments = defenders
-        .iter()
-        .map(|defender| {
-            let movement = app
-                .world()
-                .entity(*defender)
-                .get::<DirectMovementComponent>()
-                .expect("the unchanged staging layout should keep each travel assignment");
-            (*defender, world_to_cell(movement.xy))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(unchanged_assignments, assignments);
+    app
 }
 
 #[test]
 fn large_cohort_avoids_crossed_travel_when_local_balanced_slots_exist() {
-    let mut app = common::sim_app();
-
-    let prior = IVec2::new(1, 3);
     let west = IVec2::new(0, 1);
     let east = IVec2::new(3, 1);
-    app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(prior, IntentKind::Defend, SwarmId::PLAYER);
+    let mut app = held_apart(west, &[east]);
     let mut defenders = Vec::new();
     for (cell, count) in [(west, 66), (east, 65)] {
         let center = common::cell_world_center(cell);
@@ -172,19 +59,6 @@ fn large_cohort_avoids_crossed_travel_when_local_balanced_slots_exist() {
             let offset = Vec2::new((index % 11) as f32 * 4.0, (index / 11) as f32 * 4.0);
             common::spawn_defender_at(&mut app, center + offset)
         }));
-    }
-    app.update();
-
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.erase(
-            prior,
-            IntentKind::Defend,
-            top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
-        );
-        for cell in [west, east] {
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        }
     }
     app.update();
 
@@ -204,205 +78,11 @@ fn large_cohort_avoids_crossed_travel_when_local_balanced_slots_exist() {
 }
 
 #[test]
-fn disconnected_zones_receive_defenders_in_proportion_to_painted_area() {
-    let mut app = common::sim_app();
-    let small_zone = IVec2::new(-2, 0);
-    let large_zone = [IVec2::new(1, 0), IVec2::new(2, 0), IVec2::new(3, 0)];
-    for cell in std::iter::once(small_zone).chain(large_zone) {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let center = common::cell_world_center(small_zone);
-    let defenders = (0..5)
-        .map(|index| {
-            common::spawn_defender_at(&mut app, center + Vec2::new(0.0, index as f32 * 8.0))
-        })
-        .collect::<Vec<_>>();
-
-    app.update();
-
-    let moving_to_large_zone = defenders
-        .iter()
-        .filter(|defender| {
-            app.world()
-                .entity(**defender)
-                .get::<DirectMovementComponent>()
-                .is_some_and(|movement| large_zone.contains(&world_to_cell(movement.xy)))
-        })
-        .count();
-    assert_eq!(
-        moving_to_large_zone, 4,
-        "one painted cell should stage one Defender while three cells stage four",
-    );
-}
-
-#[test]
-fn balanced_layout_chooses_the_extra_slot_that_minimizes_travel() {
-    let mut app = common::sim_app();
-    let west = IVec2::new(-2, 0);
-    let east = IVec2::new(2, 0);
-    for cell in [west, east] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let west_defender = common::spawn_defender_at(&mut app, common::cell_world_center(west));
-    let east_defender = common::spawn_defender_at(&mut app, common::cell_world_center(east));
-    let returning =
-        common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::new(1, 0)));
-
-    app.update();
-
-    let movement = app
-        .world()
-        .entity(returning)
-        .get::<DirectMovementComponent>()
-        .expect("the off-paint Defender should join one balanced staging cell");
-    assert_eq!(
-        world_to_cell(movement.xy),
-        east,
-        "the equally balanced 1-to-2 layout should choose the nearby eastern extra slot",
-    );
-    for defender in [west_defender, east_defender] {
-        assert!(
-            movement_stays_in_current_cell(&app, defender),
-            "Defenders already filling required cells should not be displaced",
-        );
-    }
-}
-
-#[test]
-fn remaining_cohort_uses_the_global_minimum_travel_assignment() {
-    let mut app = common::sim_app();
-    let west = IVec2::new(-2, 0);
-    let east = IVec2::new(2, 0);
-    for cell in [west, east] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let first = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    let second = common::spawn_defender_at(&mut app, Vec2::ZERO);
-    let (eastern_defender, western_defender) = if first.to_bits() < second.to_bits() {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    app.world_mut()
-        .entity_mut(eastern_defender)
-        .get_mut::<Transform>()
-        .unwrap()
-        .translation = Vec2::new(200.0, 0.0).extend(0.0);
-    app.world_mut()
-        .entity_mut(western_defender)
-        .get_mut::<Transform>()
-        .unwrap()
-        .translation = Vec2::new(-200.0, 0.0).extend(0.0);
-
-    app.update();
-
-    let target_cell = |defender: Entity| {
-        world_to_cell(
-            app.world()
-                .entity(defender)
-                .get::<DirectMovementComponent>()
-                .expect("an off-paint Defender should travel to its staging slot")
-                .xy,
-        )
-    };
-    assert_eq!(target_cell(eastern_defender), east);
-    assert_eq!(target_cell(western_defender), west);
-}
-
-#[test]
-fn remainder_capacity_and_matching_minimize_travel_together() {
-    let mut app = common::sim_app();
-    let west = IVec2::new(-2, 0);
-    let east = IVec2::new(2, 0);
-    for cell in [west, east] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let defenders = [
-        common::spawn_defender_at(&mut app, Vec2::new(-512.0, 256.0)),
-        common::spawn_defender_at(&mut app, Vec2::new(1023.9, 256.0)),
-        common::spawn_defender_at(&mut app, Vec2::new(1000.0, 156.0)),
-    ];
-
-    app.update();
-
-    let east_count = defenders
-        .into_iter()
-        .filter(|defender| {
-            app.world()
-                .entity(*defender)
-                .get::<DirectMovementComponent>()
-                .is_some_and(|movement| world_to_cell(movement.xy) == east)
-        })
-        .count();
-    assert_eq!(
-        east_count, 2,
-        "the extra eastern slot lowers total cohort travel despite a slightly cheaper western first match",
-    );
-}
-
-#[test]
-fn erasing_defend_paint_retargets_only_the_now_displaced_defender() {
-    let mut app = common::sim_app();
-    let west = IVec2::ZERO;
-    let east = IVec2::X;
-    for cell in [west, east] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let west_defender = common::spawn_defender_at(&mut app, common::cell_world_center(west));
-    let east_defender = common::spawn_defender_at(&mut app, common::cell_world_center(east));
-    app.update();
-
-    app.world_mut().resource_mut::<IntentGrid>().erase(
-        east,
-        IntentKind::Defend,
-        top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
-    );
-    app.update();
-
-    let east_movement = app
-        .world()
-        .entity(east_defender)
-        .get::<DirectMovementComponent>()
-        .expect("the Defender on erased paint should join the remaining staging cell");
-    assert_eq!(world_to_cell(east_movement.xy), west);
-    assert!(
-        movement_stays_in_current_cell(&app, west_defender),
-        "the Defender already filling the remaining staging cell should stay there",
-    );
-}
-
-#[test]
 fn cross_cell_redistribution_uses_normal_travel_speed() {
-    let mut app = common::sim_app();
-    app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
-    let start_cell = IVec2::ZERO;
     let target_cell = IVec2::X;
-    app.world_mut().resource_mut::<IntentGrid>().paint(
-        target_cell,
-        IntentKind::Defend,
-        SwarmId::PLAYER,
-    );
-    let defender = common::spawn_defender_at(&mut app, common::cell_world_center(start_cell));
+    let (mut app, _) = held_app(&[target_cell]);
+    app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 5.25;
+    let defender = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
     app.update();
     app.update();
     let before = app
@@ -430,178 +110,24 @@ fn cross_cell_redistribution_uses_normal_travel_speed() {
 }
 
 #[test]
-fn swarm_tiles_stage_defenders_when_owned_defend_paint_is_absent() {
-    let mut app = common::sim_app();
-    let crowded = IVec2::ZERO;
-    let empty = IVec2::X;
-    for cell in [crowded, empty] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Gather,
-            SwarmId::PLAYER,
-        );
-    }
-    let center = common::cell_world_center(crowded);
-    let defenders = [
-        common::spawn_defender_at(&mut app, center + Vec2::new(-20.0, 0.0)),
-        common::spawn_defender_at(&mut app, center),
-        common::spawn_defender_at(&mut app, center + Vec2::new(20.0, 0.0)),
-    ];
-
-    app.update();
-
-    let moving_to_empty = defenders
-        .iter()
-        .filter(|defender| {
-            app.world()
-                .entity(**defender)
-                .get::<DirectMovementComponent>()
-                .is_some_and(|movement| world_to_cell(movement.xy) == empty)
-        })
-        .count();
-    assert_eq!(moving_to_empty, 1);
-}
-
-#[test]
-fn response_defenders_do_not_consume_staging_slots() {
-    let mut app = common::sim_app();
-    let crowded = IVec2::ZERO;
-    let empty = IVec2::X;
-    for cell in [crowded, empty] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let crowded_center = common::cell_world_center(crowded);
-    let staged = [
-        common::spawn_defender_at(&mut app, crowded_center + Vec2::new(-20.0, 0.0)),
-        common::spawn_defender_at(&mut app, crowded_center),
-        common::spawn_defender_at(&mut app, crowded_center + Vec2::new(20.0, 0.0)),
-    ];
-    let empty_center = common::cell_world_center(empty);
-    let hostile = common::spawn_worker_at(&mut app, empty_center + Vec2::new(20.0, 0.0));
-    app.world_mut()
-        .entity_mut(hostile)
-        .insert(SwarmMember::new(SwarmId(1)));
-    let responder = common::spawn_defender_at(&mut app, empty_center);
-    app.world_mut()
-        .entity_mut(responder)
-        .insert(DefenderResponse { target: hostile });
-
-    app.update();
-
-    let moving_to_empty = staged
-        .iter()
-        .filter(|defender| {
-            app.world()
-                .entity(**defender)
-                .get::<DirectMovementComponent>()
-                .is_some_and(|movement| world_to_cell(movement.xy) == empty)
-        })
-        .count();
-    assert_eq!(
-        moving_to_empty, 1,
-        "a response duty should not satisfy the empty staging slot",
-    );
-    assert_eq!(
-        app.world()
-            .entity(responder)
-            .get::<DefenderResponse>()
-            .map(|response| response.target),
-        Some(hostile),
-    );
-}
-
-#[test]
-fn returning_response_defenders_join_the_current_layout() {
-    let mut app = common::sim_app();
-    let old_west = IVec2::ZERO;
-    let old_east = IVec2::X;
-    for cell in [old_west, old_east] {
-        app.world_mut().resource_mut::<IntentGrid>().paint(
-            cell,
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        );
-    }
-    let old_west_center = common::cell_world_center(old_west);
-    let old_east_center = common::cell_world_center(old_east);
-    let responder = common::spawn_defender_at(&mut app, old_west_center);
-    let second_responder = common::spawn_defender_at(&mut app, old_east_center);
-    app.update();
-
-    let hostile = common::spawn_worker_at(&mut app, old_east_center + Vec2::new(20.0, 0.0));
-    app.world_mut()
-        .entity_mut(hostile)
-        .insert(SwarmMember::new(SwarmId(1)));
-    app.world_mut()
-        .entity_mut(responder)
-        .insert(DefenderResponse { target: hostile });
-    app.world_mut()
-        .entity_mut(second_responder)
-        .insert(DefenderResponse { target: hostile });
-    app.update();
-
-    let new_west = IVec2::Y;
-    let new_east = IVec2::ONE;
-    {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        grid.erase(
-            old_west,
-            IntentKind::Defend,
-            top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
-        );
-        grid.erase(
-            old_east,
-            IntentKind::Defend,
-            top_down_2d_rts_prototype_nano_swarm::nanobot::SwarmId::PLAYER,
-        );
-        for cell in [new_west, new_east] {
-            grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER);
-        }
-    }
-    let west_incumbent = common::spawn_defender_at(&mut app, common::cell_world_center(new_west));
-    let east_incumbent = common::spawn_defender_at(&mut app, common::cell_world_center(new_east));
-    app.update();
-
-    app.world_mut().despawn(hostile);
-    app.update();
-
-    for (defender, expected_cell) in [(responder, new_west), (second_responder, new_east)] {
-        let movement = app
-            .world()
-            .entity(defender)
-            .get::<DirectMovementComponent>()
-            .expect("returning duty should travel to the current staging layout");
-        assert_eq!(world_to_cell(movement.xy), expected_cell,);
-        assert_ne!(world_to_cell(movement.xy), old_west);
-        assert_ne!(world_to_cell(movement.xy), old_east);
-    }
-    for incumbent in [west_incumbent, east_incumbent] {
-        assert!(
-            movement_stays_in_current_cell(&app, incumbent),
-            "returning duty should not displace a valid incumbent",
-        );
-    }
-}
-
-#[test]
-fn enemy_defend_paint_does_not_replace_current_cell_fallback() {
-    let mut app = common::sim_app();
+fn with_no_held_cell_a_defender_stays_in_its_current_cell_whatever_another_swarm_holds() {
     let current = IVec2::ZERO;
     let enemy = IVec2::X;
+    let mut app = common::sim_app_with_held_ground();
+    let opponent = common::spawn_opponent_swarm_with_nanobots(&mut app, Vec2::ZERO, &[]);
+    common::hold_cells(&mut app, opponent, &[enemy]);
+    common::claim_cells(&mut app, SwarmId(1), [enemy]);
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(enemy, IntentKind::Defend, SwarmId(11));
+        .resource_mut::<ClaimGrid>()
+        .claim(enemy, SwarmId(11));
+    app.update();
     let defender = common::spawn_defender_at(&mut app, common::cell_world_center(current));
 
     app.update();
 
     assert!(
         movement_stays_in_current_cell(&app, defender),
-        "enemy paint is neither owned Defend staging nor a Swarm Tile",
+        "another swarm's ground and paint are no staging cells",
     );
 }
 

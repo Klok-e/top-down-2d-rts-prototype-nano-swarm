@@ -13,7 +13,7 @@ use bevy::{
 };
 
 use crate::nanobot::{
-    Charge, Health, NanobotType, PresentedNanobot, ResolvedCombatFact, SwarmMember,
+    Health, HeldGroundBuff, NanobotType, PresentedNanobot, ResolvedCombatFact, SwarmMember,
     swarm_presentation_color,
 };
 
@@ -26,17 +26,24 @@ const HEALTH_DURATION: Duration = Duration::from_secs(2);
 pub(super) const ARC_RADIUS: f32 = 20.0;
 pub(super) const ARC_THICKNESS: f32 = 2.5;
 const CORE_RADIUS: f32 = 5.0;
+/// Radius of the core from middle zoom, where it fills the Defender's centre
+/// so that a crowd shows at a glance which Defenders are buffed.
+const MID_CORE_RADIUS: f32 = 9.0;
 const TILE_SIZE: usize = 44;
 const ATLAS_COLUMNS: usize = 16;
 const ATLAS_ROWS: usize = 8;
 const FULL_ARC_TILE: usize = ATLAS_COLUMNS * ATLAS_ROWS - 1;
-/// Swarm-colour brightness of the core of a Defender without the Charge buff.
-pub const UNCHARGED_CORE_BRIGHTNESS: f32 = 0.3;
+/// Swarm-colour brightness of the core of a Defender without the Held Ground buff.
+pub const DIM_CORE_BRIGHTNESS: f32 = 0.3;
+/// From middle zoom: how far a buffed core is lightened toward white, and
+/// the swarm-colour brightness of a core without the buff.
+pub const MID_BUFFED_CORE_WHITENESS: f32 = 0.6;
+pub const MID_DIM_CORE_BRIGHTNESS: f32 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CombatIndicatorKind {
     HealthArc { fraction: f32 },
-    ChargeCore,
+    HeldGroundCore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,7 +151,7 @@ fn collect_indicators(
         &PresentedNanobot,
         &NanobotType,
         &SwarmMember,
-        Option<&Charge>,
+        Has<HeldGroundBuff>,
         Option<&DamageIndicator>,
     )>,
     mut indicators: ResMut<ActiveCombatIndicators>,
@@ -157,7 +164,7 @@ fn collect_indicators(
     let margin =
         view.effect_size(Vec2::splat(ARC_RADIUS * 2.0)).x * 0.5 + view.line_width(ARC_THICKNESS);
 
-    for (owner, presented, kind, member, charge, damage) in &units {
+    for (owner, presented, kind, member, buffed, damage) in &units {
         let translation = presented.sprite_translation();
         let position = translation.truncate();
         let z = translation.z + 0.02;
@@ -190,24 +197,26 @@ fn collect_indicators(
             }
         }
 
-        if *kind == NanobotType::Defender
-            && let Some(charge) = charge
-        {
-            let strength = if charge.is_charged() {
-                1.0
-            } else {
-                UNCHARGED_CORE_BRIGHTNESS
-            };
+        if *kind == NanobotType::Defender {
             let base = swarm_presentation_color(member.0).to_linear();
-            indicators.0.push(CombatIndicator {
-                owner,
-                kind: CombatIndicatorKind::ChargeCore,
-                position,
-                color: Color::linear_rgb(
+            let scaled = |strength: f32| {
+                Color::linear_rgb(
                     base.red * strength,
                     base.green * strength,
                     base.blue * strength,
-                ),
+                )
+            };
+            let color = match (view.tier, buffed) {
+                (CombatZoomTier::Close, true) => scaled(1.0),
+                (CombatZoomTier::Close, false) => scaled(DIM_CORE_BRIGHTNESS),
+                (_, true) => Color::from(base.mix(&LinearRgba::WHITE, MID_BUFFED_CORE_WHITENESS)),
+                (_, false) => scaled(MID_DIM_CORE_BRIGHTNESS),
+            };
+            indicators.0.push(CombatIndicator {
+                owner,
+                kind: CombatIndicatorKind::HeldGroundCore,
+                position,
+                color,
                 z,
             });
         }
@@ -227,7 +236,7 @@ fn tile_rect(tile: usize) -> Rect {
     Rect::from_corners(min, min + Vec2::splat(TILE_SIZE as f32))
 }
 
-// Draw each health arc with a single quad and share its texture with the charge cores.
+// Draw each health arc with a single quad and share its texture with the Defender cores.
 fn indicator_atlas() -> Image {
     let width = TILE_SIZE * ATLAS_COLUMNS;
     let height = TILE_SIZE * ATLAS_ROWS;
@@ -278,7 +287,12 @@ fn extract_indicators(
         return;
     }
     let scaled_arcs = draw_scaled_health_arc(&view);
-    let core_scale = view.effect_size(Vec2::splat(2.0 * CORE_RADIUS)).x / (2.0 * CORE_RADIUS);
+    let core_radius = if view.tier == CombatZoomTier::Close {
+        CORE_RADIUS
+    } else {
+        MID_CORE_RADIUS
+    };
+    let core_scale = view.effect_size(Vec2::splat(2.0 * core_radius)).x / (2.0 * CORE_RADIUS);
     for (camera, render) in &cameras {
         queue_camera_sprite_anchor(&mut commands, camera, render);
         for indicator in indicators.iter() {
@@ -292,7 +306,7 @@ fn extract_indicators(
                         TILE_SIZE as f32,
                     )
                 }
-                CombatIndicatorKind::ChargeCore => (0, TILE_SIZE as f32 * core_scale),
+                CombatIndicatorKind::HeldGroundCore => (0, TILE_SIZE as f32 * core_scale),
             };
             extracted.sprites.push(ExtractedSprite {
                 main_entity: camera,

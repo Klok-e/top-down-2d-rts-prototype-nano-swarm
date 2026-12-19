@@ -6,7 +6,6 @@ use crate::nanobot::{
 use crate::navigation::STRUCTURE_SPRITE_SIZE;
 
 pub(crate) const PRODUCTION_FACILITY_TEXTURE: &str = "production_facility.png";
-pub(crate) const POWER_STATION_TEXTURE: &str = "power_station.png";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StructureVisualState {
@@ -59,12 +58,8 @@ pub struct StructureSprites {
     pub source_stockpile: Handle<Image>,
     pub planned_sink_stockpile: Handle<Image>,
     pub sink_stockpile: Handle<Image>,
-    pub planned_charger: Handle<Image>,
-    pub charger: Handle<Image>,
     pub planned_production_facility: Handle<Image>,
     pub production_facility: Handle<Image>,
-    pub planned_power_station: Handle<Image>,
-    pub power_station: Handle<Image>,
 }
 
 impl StructureSprites {
@@ -74,12 +69,8 @@ impl StructureSprites {
             source_stockpile: asset_server.load("source_stockpile.png"),
             planned_sink_stockpile: asset_server.load("planned_sink_stockpile.png"),
             sink_stockpile: asset_server.load("sink_stockpile.png"),
-            planned_charger: asset_server.load("planned_charger.png"),
-            charger: asset_server.load("charger.png"),
             planned_production_facility: asset_server.load("planned_production_facility.png"),
             production_facility: asset_server.load(PRODUCTION_FACILITY_TEXTURE),
-            planned_power_station: asset_server.load("planned_power_station.png"),
-            power_station: asset_server.load(POWER_STATION_TEXTURE),
         }
     }
 
@@ -89,33 +80,21 @@ impl StructureSprites {
         source_stockpile: Handle<Image>,
         planned_sink_stockpile: Handle<Image>,
         sink_stockpile: Handle<Image>,
-        planned_charger: Handle<Image>,
-        charger: Handle<Image>,
         planned_production_facility: Handle<Image>,
         production_facility: Handle<Image>,
-        planned_power_station: Handle<Image>,
-        power_station: Handle<Image>,
     ) -> Self {
         Self {
             planned_source_stockpile,
             source_stockpile,
             planned_sink_stockpile,
             sink_stockpile,
-            planned_charger,
-            charger,
             planned_production_facility,
             production_facility,
-            planned_power_station,
-            power_station,
         }
     }
 
     pub fn from_single_handle(handle: Handle<Image>) -> Self {
         Self::from_handles(
-            handle.clone(),
-            handle.clone(),
-            handle.clone(),
-            handle.clone(),
             handle.clone(),
             handle.clone(),
             handle.clone(),
@@ -139,22 +118,14 @@ impl StructureSprites {
             (PlannedKind::SinkStockpile, StructureVisualState::Completed) => {
                 self.sink_stockpile.clone()
             }
-            (PlannedKind::Charger, StructureVisualState::Planned) => self.planned_charger.clone(),
-            (PlannedKind::Charger, StructureVisualState::Completed) => self.charger.clone(),
             (PlannedKind::ProductionFacility, StructureVisualState::Planned) => {
                 self.planned_production_facility.clone()
             }
             (PlannedKind::ProductionFacility, StructureVisualState::Completed) => {
                 self.production_facility.clone()
             }
-            (PlannedKind::PowerStation, StructureVisualState::Planned) => {
-                self.planned_power_station.clone()
-            }
-            (PlannedKind::PowerStation, StructureVisualState::Completed) => {
-                self.power_station.clone()
-            }
-            // Power Lines are drawn procedurally between network members.
-            (PlannedKind::PowerLine, _) => return None,
+            // Filaments are drawn procedurally.
+            (PlannedKind::Filament, _) => return None,
         })
     }
 

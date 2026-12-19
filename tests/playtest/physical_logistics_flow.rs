@@ -232,7 +232,7 @@ fn assert_custody_and_ledger(app: &App, source: Entity, hauler: Entity, terminal
 #[test]
 fn a_single_physical_delivery_does_not_commit_another_facility() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
+        claim::ClaimGrid,
         nanobot::{
             Nanobot, NanobotType, PlannedKind, PlannedStructure, PlannedStructurePlugin,
             PopulationDemand, PopulationDemandPlugin, ProductionPlugin,
@@ -245,12 +245,11 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         ProductionPlugin,
         PlannedStructurePlugin,
     ));
-    let cost = 5;
+    let cost = Tuning::default().production.defender_cost;
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
-        tuning.production.cost_per_bot = cost;
-        tuning.production.ticks_per_bot = 120;
         tuning.logistics.material_work_ticks = 24;
+        tuning.combat.defender_target_start = 3;
     }
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     common::spawn_worker_at(&mut app, Vec2::new(440.0, 0.0));
@@ -263,10 +262,10 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         cost,
     );
     {
-        let mut grid = app.world_mut().resource_mut::<IntentGrid>();
-        assert!(grid.paint(IVec2::ZERO, IntentKind::Build, SwarmId::PLAYER));
+        let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
+        assert!(grid.claim(IVec2::ZERO, SwarmId::PLAYER));
         for cell in [IVec2::X, IVec2::Y] {
-            assert!(grid.paint(cell, IntentKind::Defend, SwarmId::PLAYER));
+            assert!(grid.claim(cell, SwarmId::PLAYER));
         }
     }
 
@@ -284,7 +283,7 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         );
         let facility = world.get::<ProductionFacility>(terminal).unwrap();
         saw_production |= facility.current_target == Some(NanobotType::Defender);
-        if saw_production && facility.current_target.is_none() && facility.demand_waiting {
+        if saw_production && facility.current_target.is_none() && facility.next_target.is_some() {
             waited_for_minerals = true;
             break;
         }
@@ -298,7 +297,8 @@ fn a_single_physical_delivery_does_not_commit_another_facility() {
         app.world()
             .resource::<PopulationDemand>()
             .desired_for(SwarmId::PLAYER, NanobotType::Defender),
-        2
+        3,
+        "the Defender Target"
     );
     let world = app.world_mut();
     assert_eq!(
@@ -435,9 +435,9 @@ fn spawn_trip_terminal(app: &mut App, owner: Entity) -> Entity {
 
 #[test]
 fn blocked_delivery_returns_cargo_to_source_stockpile_physically() {
-    use top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid;
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
     let mut app = common::sim_app_with_gather_haul();
-    app.world_mut().insert_resource(IntentGrid::new(2, 2));
+    app.world_mut().insert_resource(ClaimGrid::new(2, 2));
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_stockpile(&mut app, Vec2::new(-350.0, 0.0), 0, 100);
     let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(350.0, 0.0), 0, 100);
@@ -498,10 +498,10 @@ fn blocked_delivery_returns_cargo_to_source_stockpile_physically() {
 #[test]
 fn blocked_delivery_waits_with_cargo_then_reopens_without_duplicate_transfer() {
     use top_down_2d_rts_prototype_nano_swarm::{
-        intent::IntentGrid, navigation_runtime::NavigationBudget,
+        claim::ClaimGrid, navigation_runtime::NavigationBudget,
     };
     let mut app = common::sim_app_with_gather_haul();
-    app.world_mut().insert_resource(IntentGrid::new(2, 2));
+    app.world_mut().insert_resource(ClaimGrid::new(2, 2));
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_stockpile(&mut app, Vec2::new(-350.0, 0.0), 0, 0);
     let sink = common::spawn_sink_stockpile(&mut app, Vec2::new(350.0, 0.0), 0, 100);
@@ -577,10 +577,10 @@ fn blocked_delivery_waits_with_cargo_then_reopens_without_duplicate_transfer() {
 
 #[test]
 fn blocked_delivery_prefers_another_sink_before_returning_to_source_for_both_swarms() {
-    use top_down_2d_rts_prototype_nano_swarm::{intent::IntentGrid, nanobot::SwarmMember};
+    use top_down_2d_rts_prototype_nano_swarm::{claim::ClaimGrid, nanobot::SwarmMember};
     for swarm in [SwarmId::PLAYER, SwarmId(7)] {
         let mut app = common::sim_app_with_gather_haul();
-        app.world_mut().insert_resource(IntentGrid::new(2, 2));
+        app.world_mut().insert_resource(ClaimGrid::new(2, 2));
         let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
         app.world_mut().entity_mut(owner).insert(swarm);
         let source = common::spawn_stockpile(&mut app, Vec2::new(-350.0, 0.0), 0, 100);
@@ -710,9 +710,9 @@ fn interrupted_partial_pickup_delivers_only_the_cargo_already_loaded() {
 
 #[test]
 fn terminal_delivery_tries_another_terminal_before_returning_to_pickup_sink() {
-    use top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid;
+    use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
     let mut app = common::sim_app_with_gather_haul();
-    app.world_mut().insert_resource(IntentGrid::new(2, 2));
+    app.world_mut().insert_resource(ClaimGrid::new(2, 2));
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let source = common::spawn_sink_stockpile(&mut app, Vec2::new(-350.0, 0.0), 0, 100);
     app.world_mut().entity_mut(source).insert(OwnerSwarm(owner));
@@ -772,9 +772,7 @@ struct RestartRefill {
     light_pickup: Entity,
     full_pickup: Entity,
     facility: Entity,
-    /// Minerals the hopper holds when demand returns. They arrive with the
-    /// demand: a facility whose demand is covered would spend a whole cycle
-    /// of them on Spare Production first.
+    /// Minerals the hopper holds when demand returns.
     hopper: u32,
 }
 
@@ -789,11 +787,14 @@ impl RestartRefill {
         {
             let mut tuning = app.world_mut().resource_mut::<Tuning>();
             tuning.production.cost_per_bot = RESTART_COST;
+            tuning.production.defender_cost = RESTART_COST;
             tuning.production.input_capacity = 2 * RESTART_COST;
             tuning.production.ticks_per_bot = RESTART_CYCLE_TICKS;
+            tuning.production.defender_ticks = RESTART_CYCLE_TICKS;
             tuning.logistics.hauler_carry_capacity = 2 * RESTART_COST;
             tuning.logistics.hauler_transfer_per_pulse = 1;
             tuning.logistics.material_work_ticks = RESTART_TRANSFER_TICKS;
+            tuning.combat.defender_target_start = 0;
         }
         let facility_pos = Vec2::new(36.0, 36.0);
         let owner = common::spawn_swarm_at(&mut app, facility_pos);
@@ -802,10 +803,11 @@ impl RestartRefill {
         let fast_hauler = common::spawn_hauler_at(&mut app, Vec2::new(36.0, -120.0));
         app.update();
         assert!(
-            !app.world()
+            app.world()
                 .get::<ProductionFacility>(facility)
                 .unwrap()
-                .demand_waiting
+                .next_target
+                .is_none()
         );
         let light_pickup =
             common::spawn_owned_source(&mut app, owner, Vec2::new(-144.0, 36.0), light_stock, 100);
@@ -856,15 +858,13 @@ impl RestartRefill {
     }
 
     fn return_defender_demand(&mut self) {
-        use top_down_2d_rts_prototype_nano_swarm::intent::{IntentGrid, IntentKind};
+        use top_down_2d_rts_prototype_nano_swarm::nanobot::DefenderTargets;
 
         self.fill_hopper();
-        let mut grid = self.app.world_mut().resource_mut::<IntentGrid>();
-        for y in 0..3 {
-            for x in 0..4 {
-                assert!(grid.paint(IVec2::new(x, y), IntentKind::Defend, SwarmId::PLAYER));
-            }
-        }
+        self.app
+            .world_mut()
+            .resource_mut::<DefenderTargets>()
+            .set(SwarmId::PLAYER, 12);
     }
 
     fn cycle_starts(&mut self, ticks: u32) -> Vec<u32> {
@@ -894,11 +894,11 @@ impl RestartRefill {
     }
 
     fn warm_pickup_connectivity(&self, hauler: Entity, source: Entity) -> ConnectivityStatus {
-        use top_down_2d_rts_prototype_nano_swarm::intent::IntentGrid;
+        use top_down_2d_rts_prototype_nano_swarm::claim::ClaimGrid;
 
         let world = self.app.world();
         let navigation = world.resource::<Navigation>();
-        let grid = world.resource::<IntentGrid>();
+        let grid = world.resource::<ClaimGrid>();
         let budget = world.resource::<NavigationBudget>().0;
         let start = world
             .get::<Transform>(hauler)
@@ -1194,7 +1194,11 @@ fn an_untimed_dispatch_defers_timing_a_second_refill_in_the_same_pass() {
         .entity_mut(fixture.slow_hauler)
         .remove::<(HaulerAssignment, LogisticsReservation, Cargo)>();
     let mut haulers = [fixture.slow_hauler, fixture.fast_hauler];
-    haulers.sort_by_key(|hauler| hauler.to_bits());
+    haulers.sort_by_key(|hauler| {
+        world
+            .get::<top_down_2d_rts_prototype_nano_swarm::nanobot::SimId>(*hauler)
+            .map(|id| id.value())
+    });
     let [first, second] = haulers;
     world
         .entity_mut(first)
@@ -1250,7 +1254,7 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
             .world_mut()
             .resource_mut::<Tuning>()
             .production
-            .ticks_per_bot = 125;
+            .defender_ticks = 125;
 
         let world = fixture.app.world_mut();
         let pickup =
@@ -1295,9 +1299,8 @@ fn an_inbound_refill_across_a_detour_does_not_hide_a_timely_pickup() {
 
 #[test]
 fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
-    use top_down_2d_rts_prototype_nano_swarm::{
-        intent::{IntentGrid, IntentKind},
-        nanobot::{Commitment, NanobotType, PopulationDemand},
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
+        Commitment, DefenderTargets, NanobotType, PopulationDemand,
     };
 
     let mut fixture = RestartRefill::new(
@@ -1312,13 +1315,14 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
         .entity_mut(fixture.fast_hauler)
         .insert(Commitment::Working);
     fixture.fill_hopper();
-    for x in 0..4 {
-        assert!(fixture.app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 0),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        ));
-    }
+    let set_target = |fixture: &mut RestartRefill, count| {
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<DefenderTargets>()
+            .set(SwarmId::PLAYER, count);
+    };
+    set_target(&mut fixture, 2);
     assert_eq!(fixture.cycle_starts(12).len(), 1);
     assert_eq!(
         fixture
@@ -1334,13 +1338,7 @@ fn growing_demand_keeps_the_restart_boundary_during_the_funded_burst() {
     );
     assert!(fixture.picked_source().is_none());
 
-    for x in 0..2 {
-        assert!(fixture.app.world_mut().resource_mut::<IntentGrid>().paint(
-            IVec2::new(x, 1),
-            IntentKind::Defend,
-            SwarmId::PLAYER,
-        ));
-    }
+    set_target(&mut fixture, 3);
     fixture
         .app
         .world_mut()

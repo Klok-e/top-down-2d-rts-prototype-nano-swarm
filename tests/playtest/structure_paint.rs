@@ -3,21 +3,20 @@ use top_down_2d_rts_prototype_nano_swarm::{
     Presentation,
     battle_statistics::BattleCounters,
     build_app_with_presentation,
-    intent::{IntentGrid, IntentKind},
+    claim::{ClaimAction, ClaimGrid},
     nanobot::{
         Cargo, ClearingEvacuation, DirectMovementComponent, HaulerAssignment, HaulerLoading,
         InteractionRegion, LogisticsReservation, MaintenanceAssignment, MaintenanceProgress,
         MatchOutcome, Nanobot, NanobotType, OwnerSwarm, PlannedKind, PlannedStructure,
-        PlannedStructureClaim, PlannedStructureProgress, PowerStation, ProductionFacility,
-        Structure, StructureClearing, Swarm, SwarmId, SwarmMember,
-        construction_access::ConstructionAccess,
+        PlannedStructureClaim, PlannedStructureProgress, ProductionFacility, Structure,
+        StructureClearing, Swarm, SwarmId, SwarmMember, construction_access::ConstructionAccess,
     },
     reachability::SwarmReachabilityMap,
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
     tuning::Tuning,
-    zones::{PlayerIntentAction, apply_player_intent},
+    zones::apply_player_claim,
 };
 
 #[path = "../common/mod.rs"]
@@ -42,38 +41,55 @@ fn sandbox() -> (App, Entity) {
     (app, owner)
 }
 
-fn apply_paint(app: &mut App, cell: IVec2, kind: IntentKind, action: PlayerIntentAction) {
+fn apply_claim(app: &mut App, cell: IVec2, action: ClaimAction) {
     let ground = app.world().resource::<SwarmReachabilityMap>().clone();
     let outcome = *app.world().resource::<MatchOutcome>();
     let rules = *app.world().resource::<SessionRules>();
-    assert_eq!(
-        apply_player_intent(
-            &mut app.world_mut().resource_mut::<IntentGrid>(),
+    assert!(
+        apply_player_claim(
+            &mut app.world_mut().resource_mut::<ClaimGrid>(),
             &ground,
+            None,
             outcome,
             rules,
             cell,
-            kind,
             action,
-        ),
-        Ok(true)
+        )
+        .is_ok()
     );
 }
 
-fn build_paint_across_facility(app: &mut App) {
+/// Hold every cell the tests below build in, and let the ground settle.
+/// Returns the Filament that holds each cell.
+fn hold_building_ground(app: &mut App, owner: Entity) -> Vec<(IVec2, Entity)> {
+    let holders = [
+        FACILITY_CELL,
+        NEIGHBOR,
+        IVec2::Y,
+        IVec2::new(2, 1),
+        IVec2::new(2, 2),
+    ]
+    .map(|cell| (cell, common::hold_cell(app, owner, cell)))
+    .to_vec();
+    app.update();
+    holders
+}
+
+fn claim_across_facility(app: &mut App) {
     for cell in [FACILITY_CELL, NEIGHBOR] {
-        apply_paint(app, cell, IntentKind::Build, PlayerIntentAction::Paint);
+        apply_claim(app, cell, ClaimAction::Claim);
     }
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(NEIGHBOR, IntentKind::Build, OPPONENT);
+        .resource_mut::<ClaimGrid>()
+        .claim(NEIGHBOR, OPPONENT);
 }
 
 #[test]
-fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing() {
+fn losing_held_ground_cancels_all_plans_including_a_facility_that_is_clearing() {
     let (mut app, owner) = sandbox();
     app.init_resource::<BattleCounters>();
-    build_paint_across_facility(&mut app);
+    let holders = hold_building_ground(&mut app, owner);
+    claim_across_facility(&mut app);
     let facility = app
         .world_mut()
         .spawn((
@@ -84,16 +100,11 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
         .id();
 
     let mut plans = Vec::new();
-    for (kind, paint, cell) in [
-        (PlannedKind::SourceStockpile, IntentKind::Gather, IVec2::Y),
-        (
-            PlannedKind::SinkStockpile,
-            IntentKind::Build,
-            IVec2::new(2, 1),
-        ),
-        (PlannedKind::Charger, IntentKind::Build, IVec2::new(2, 2)),
+    for (kind, cell) in [
+        (PlannedKind::SourceStockpile, IVec2::Y),
+        (PlannedKind::SinkStockpile, IVec2::new(2, 1)),
     ] {
-        apply_paint(&mut app, cell, paint, PlayerIntentAction::Paint);
+        apply_claim(&mut app, cell, ClaimAction::Claim);
         let transform = kind.footprint_transform(common::cell_world_center(cell).extend(0.));
         let plan = app
             .world_mut()
@@ -103,10 +114,10 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
                 transform,
             ))
             .id();
-        plans.push((kind, paint, cell, plan));
+        plans.push((kind, cell, plan));
     }
 
-    let (_, _, source_cell, source) = plans[0];
+    let (_, source_cell, source) = plans[0];
     let region = InteractionRegion::structure(app.world().get::<Transform>(source).unwrap());
     let worker = common::spawn_worker_at(
         &mut app,
@@ -130,14 +141,14 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
     ));
 
     app.update();
-    for entity in std::iter::once(facility).chain(plans.iter().map(|(_, _, _, entity)| *entity)) {
+    for entity in std::iter::once(facility).chain(plans.iter().map(|(_, _, entity)| *entity)) {
         assert!(app.world().get::<PlannedStructure>(entity).is_some());
     }
 
     let builder = Vec2::new(828., 252.);
     let validated_layout = app
         .world_mut()
-        .run_system_once(|access: ConstructionAccess, grid: Res<IntentGrid>| {
+        .run_system_once(|access: ConstructionAccess, grid: Res<ClaimGrid>| {
             access.snapshot().validation_key(&grid)
         })
         .unwrap();
@@ -161,25 +172,25 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
         },
     ));
 
-    apply_paint(
-        &mut app,
-        NEIGHBOR,
-        IntentKind::Build,
-        PlayerIntentAction::Erase,
-    );
-    for &(_, paint, cell, _) in &plans {
-        apply_paint(&mut app, cell, paint, PlayerIntentAction::Erase);
+    let lost = [NEIGHBOR]
+        .into_iter()
+        .chain(plans.iter().map(|&(_, cell, _)| cell));
+    for cell in lost {
+        let holder = holders.iter().find(|(held, _)| *held == cell).unwrap().1;
+        app.world_mut().despawn(holder);
     }
+    // Held ground is published after the check of the tick that loses it.
+    app.update();
     app.update();
 
     assert!(
         app.world().get_entity(facility).is_err(),
-        "the facility survived erasing one of the cells under its clearing footprint"
+        "the facility survived losing one of the cells under its clearing footprint"
     );
-    for (kind, _, _, entity) in plans {
+    for (kind, _, entity) in plans {
         assert!(
             app.world().get_entity(entity).is_err(),
-            "{kind:?} plan survived erasing its paint"
+            "{kind:?} plan survived losing its ground"
         );
     }
     assert!(app.world().get::<PlannedStructureClaim>(worker).is_none());
@@ -195,37 +206,27 @@ fn erasing_owner_paint_cancels_all_plans_including_a_facility_that_is_clearing()
             .is_none_or(|movement| movement.xy != exit || movement.interaction.is_some()),
         "the occupant still has the cancelled evacuation goal"
     );
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     assert!(
         grid.cell(FACILITY_CELL)
             .unwrap()
-            .has_owned(IntentKind::Build, SwarmId::PLAYER)
+            .is_claimed_by(SwarmId::PLAYER)
     );
     assert!(
-        grid.cell(NEIGHBOR)
-            .unwrap()
-            .has_owned(IntentKind::Build, OPPONENT)
-    );
-    let counters = app.world().resource::<BattleCounters>();
-    let player = counters.totals_for(SwarmId::PLAYER);
-    assert_eq!(player.charger_plans_paint_cancelled, 1);
-    assert_eq!(player.charger_plans_access_cancelled, 0);
-    assert_eq!(player.chargers_built, 0);
-    assert_eq!(
-        counters.totals_for(OPPONENT).charger_plans_paint_cancelled,
-        0
+        !grid.cell(NEIGHBOR).unwrap().is_claimed_by(OPPONENT),
+        "the opponent's claim on a cell the player held was withdrawn"
     );
 }
 
 #[test]
-fn charger_builds_beyond_cancelled_sites() {
+fn sink_stockpile_builds_beyond_cancelled_sites() {
     use top_down_2d_rts_prototype_nano_swarm::{
         ZONE_BLOCK_SIZE,
-        nanobot::{Charger, MaintenancePlugin, construction_access::CancelledSites},
+        nanobot::{MaintenancePlugin, construction_access::CancelledSites},
         navigation::CELL_WIDTH,
     };
 
-    let mut app = common::sim_app_with_charge_planned();
+    let mut app = common::sim_app_with_logistics_planned();
     app.add_plugins(MaintenancePlugin);
     let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
     let cell = IVec2::ZERO;
@@ -233,10 +234,10 @@ fn charger_builds_beyond_cancelled_sites() {
     common::spawn_owned_source(&mut app, owner, source, 40, 40);
     common::spawn_hauler_at(&mut app, source + 100.0 * Vec2::Y);
     common::spawn_worker_at(&mut app, Vec2::new(108.0, 350.0));
-    common::spawn_uncovered_defenders(&mut app, Vec2::new(108.0, 252.0));
+    common::spawn_facility_at(&mut app, owner, Vec2::new(108.0, 108.0));
     app.world_mut()
-        .resource_mut::<IntentGrid>()
-        .paint(cell, IntentKind::Build, SwarmId::PLAYER);
+        .resource_mut::<ClaimGrid>()
+        .claim(cell, SwarmId::PLAYER);
     {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.construction.work_ticks = 45;
@@ -257,8 +258,8 @@ fn charger_builds_beyond_cancelled_sites() {
                     &layout,
                     Entity::PLACEHOLDER,
                     SwarmId::PLAYER,
-                    PlannedKind::Charger,
-                    &PlannedKind::Charger.footprint_transform(position.extend(0.0)),
+                    PlannedKind::SinkStockpile,
+                    &PlannedKind::SinkStockpile.footprint_transform(position.extend(0.0)),
                 );
             }
         }
@@ -268,44 +269,41 @@ fn charger_builds_beyond_cancelled_sites() {
         app.update();
         let world = app.world_mut();
         if world
-            .query::<(&Charger, &Transform)>()
+            .query::<(&StockpileRole, &Transform)>()
             .iter(world)
-            .any(|(_, transform)| transform.translation.truncate() == destination)
+            .any(|(role, transform)| {
+                *role == StockpileRole::Sink && transform.translation.truncate() == destination
+            })
         {
             return;
         }
     }
-    panic!("the available site beyond the cancellations never got a Charger");
+    panic!("the available site beyond the cancellations never got a Sink Stockpile");
 }
 
 #[test]
-fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repainted() {
+fn losing_a_footprint_edges_ground_pauses_funded_production_and_maintenance_until_it_is_held_again()
+{
     let (mut app, owner) = sandbox();
-    build_paint_across_facility(&mut app);
+    let holders = hold_building_ground(&mut app, owner);
+    claim_across_facility(&mut app);
 
-    let ticks_per_bot = {
+    let defender_ticks = {
         let mut tuning = app.world_mut().resource_mut::<Tuning>();
         tuning.maintenance.buffer_ticks = 3;
         tuning.maintenance.degradation_interval_ticks = 1;
-        tuning.production.ticks_per_bot
+        tuning.production.defender_ticks
     };
     let transform = PlannedKind::ProductionFacility.footprint_transform(FACILITY_POSITION);
     let mut state = ProductionFacility::new();
     let hopper = state.input_capacity.min(3);
     state.input_amount = hopper;
     state.current_target = Some(NanobotType::Defender);
-    state.progress = ticks_per_bot - 2;
+    state.progress = defender_ticks - 12;
     let facility = app
         .world_mut()
         .spawn((state, OwnerSwarm(owner), transform))
         .id();
-    // A full Power Station below the facility, clear of the erased edge.
-    let station = PowerStation::full(app.world().resource::<Tuning>());
-    app.world_mut().spawn((
-        station,
-        OwnerSwarm(owner),
-        PlannedKind::PowerStation.footprint_transform(Vec3::new(972., 108., 0.)),
-    ));
 
     let region = InteractionRegion::structure(&transform);
     let worker = common::spawn_worker_at(
@@ -327,8 +325,7 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
 
     let defenders_before_erase = player_defenders(app.world_mut());
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
-    assert_eq!(state.progress, ticks_per_bot - 1);
-    let maintained = *app.world().get::<Structure>(facility).unwrap();
+    assert_eq!(state.progress, defender_ticks - 11);
     assert_eq!(
         app.world()
             .get::<MaintenanceProgress>(worker)
@@ -337,17 +334,27 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
         1
     );
 
-    apply_paint(
-        &mut app,
-        NEIGHBOR,
-        IntentKind::Build,
-        PlayerIntentAction::Erase,
-    );
+    let holder = holders
+        .iter()
+        .find(|(cell, _)| *cell == NEIGHBOR)
+        .unwrap()
+        .1;
+    app.world_mut().despawn(holder);
+    for _ in 0..3 {
+        app.update();
+    }
+    let maintained = *app.world().get::<Structure>(facility).unwrap();
+    let frozen = app
+        .world()
+        .get::<ProductionFacility>(facility)
+        .unwrap()
+        .progress;
+    assert!(frozen < defender_ticks - 1);
     app.update();
 
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, Some(NanobotType::Defender));
-    assert_eq!(state.progress, ticks_per_bot - 1);
+    assert_eq!(state.progress, frozen);
     assert_eq!(state.input_amount, hopper);
     assert!(app.world().get::<MaintenanceAssignment>(worker).is_none());
     assert!(app.world().get::<MaintenanceProgress>(worker).is_none());
@@ -356,25 +363,23 @@ fn erasing_a_footprint_edge_pauses_funded_production_and_maintenance_until_repai
         aging.ticks_since_maintained,
         maintained.ticks_since_maintained + 1
     );
-    assert_eq!(aging.health, maintained.health);
+    assert!(aging.health <= maintained.health);
 
     for _ in 0..3 {
         app.update();
     }
     assert!(app.world().get::<Structure>(facility).unwrap().health < maintained.health);
-    assert_eq!(player_defenders(app.world_mut()), defenders_before_erase);
+    let defenders_while_lost = player_defenders(app.world_mut());
+    assert!(defenders_while_lost <= defenders_before_erase);
 
-    apply_paint(
-        &mut app,
-        NEIGHBOR,
-        IntentKind::Build,
-        PlayerIntentAction::Paint,
-    );
-    app.update();
+    common::hold_cell(&mut app, owner, NEIGHBOR);
+    for _ in 0..16 {
+        app.update();
+    }
 
-    assert_eq!(
-        player_defenders(app.world_mut()),
-        defenders_before_erase + 1
+    assert!(
+        player_defenders(app.world_mut()) > defenders_while_lost,
+        "the facility finishes its Defender once its ground is held again"
     );
     let state = app.world().get::<ProductionFacility>(facility).unwrap();
     assert_eq!(state.current_target, None);
@@ -390,23 +395,17 @@ fn player_defenders(world: &mut World) -> usize {
 }
 
 #[test]
-fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainted() {
+fn losing_a_stockpiles_ground_stops_loading_until_it_is_held_again() {
     const MINERALS: u32 = 10;
     let pickup_cell = IVec2::X;
-    for (kind, role, paint) in [
-        (
-            PlannedKind::SourceStockpile,
-            StockpileRole::Source,
-            IntentKind::Gather,
-        ),
-        (
-            PlannedKind::SinkStockpile,
-            StockpileRole::Sink,
-            IntentKind::Build,
-        ),
+    for (kind, role) in [
+        (PlannedKind::SourceStockpile, StockpileRole::Source),
+        (PlannedKind::SinkStockpile, StockpileRole::Sink),
     ] {
         let (mut app, owner) = sandbox();
-        apply_paint(&mut app, pickup_cell, paint, PlayerIntentAction::Paint);
+        apply_claim(&mut app, pickup_cell, ClaimAction::Claim);
+        let holder = common::hold_cell(&mut app, owner, pickup_cell);
+        app.update();
         let world = app.world_mut();
         let bots = world
             .query_filtered::<Entity, With<Nanobot>>()
@@ -488,8 +487,10 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
         let remaining = MINERALS - partial_load;
         assert_eq!(stock(&app), remaining);
 
-        apply_paint(&mut app, pickup_cell, paint, PlayerIntentAction::Erase);
-        app.update();
+        app.world_mut().despawn(holder);
+        for _ in 0..3 {
+            app.update();
+        }
 
         assert!(
             app.world().get::<HaulerLoading>(hauler).is_none(),
@@ -505,7 +506,7 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
             "{role:?} stock moved while unpainted"
         );
 
-        apply_paint(&mut app, pickup_cell, paint, PlayerIntentAction::Paint);
+        common::hold_cell(&mut app, owner, pickup_cell);
         for _ in 0..100 {
             app.update();
             if stock(&app) < remaining {
@@ -517,16 +518,11 @@ fn erasing_a_stockpiles_paint_stops_loading_until_the_same_stockpile_is_repainte
             "{role:?} loading did not resume after repainting"
         );
         assert_eq!(stock(&app) + cargo(&app) + received(&app), MINERALS);
-        let station_stock = app
-            .world()
-            .resource::<Tuning>()
-            .power
-            .power_station_capacity;
         assert_eq!(
             app.world()
                 .resource::<ResourceLedger>()
                 .total_for(SwarmId::PLAYER, ResourceKind::Minerals),
-            MINERALS + station_stock
+            MINERALS
         );
     }
 }

@@ -1,9 +1,5 @@
 use super::{BODY_RADIUS, CELL_WIDTH, Obstacle, RouteTraffic, traffic::segment_cells};
-use crate::{
-    ZONE_BLOCK_SIZE,
-    intent::{IntentGrid, IntentKind},
-    nanobot::{SwarmId, world_to_cell},
-};
+use crate::{ZONE_BLOCK_SIZE, claim::ClaimGrid, nanobot::SwarmId};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use std::{
@@ -53,8 +49,6 @@ pub struct Navigation {
     revision: u64,
     /// Distinct for every bounds, obstacle set and clearing a hierarchy has held.
     clearance: u64,
-    instance: u64,
-    prospective_addition: Option<(u64, Vec<Obstacle>)>,
     chunks: std::sync::Arc<Mutex<HashMap<IVec2, Chunk>>>,
     connections: std::sync::Arc<Mutex<ComponentEdges>>,
     scheduler: Mutex<budget::Scheduler>,
@@ -220,11 +214,11 @@ fn next_clearance() -> u64 {
 }
 impl Default for Navigation {
     fn default() -> Self {
-        Self::new(&IntentGrid::new(0, 0), vec![])
+        Self::new(&ClaimGrid::new(0, 0), vec![])
     }
 }
 impl Navigation {
-    pub fn new(grid: &IntentGrid, obstacles: Vec<Obstacle>) -> Self {
+    pub fn new(grid: &ClaimGrid, obstacles: Vec<Obstacle>) -> Self {
         let min = IVec2::new(-(grid.width() / 2), -(grid.height() / 2)).as_vec2() * ZONE_BLOCK_SIZE;
         let clearance = next_clearance();
         Self {
@@ -237,8 +231,6 @@ impl Navigation {
             base: None,
             revision: 1,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: std::sync::Arc::new(Mutex::new(HashMap::default())),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -248,7 +240,7 @@ impl Navigation {
     }
     /// Replace physical geometry and invalidate cached connectivity when it changes.
     /// Paint changes affect future costs without discarding physical connectivity.
-    pub fn refresh(&mut self, grid: &IntentGrid, obstacles: Vec<Obstacle>) -> bool {
+    pub fn refresh(&mut self, grid: &ClaimGrid, obstacles: Vec<Obstacle>) -> bool {
         let min = IVec2::new(-(grid.width() / 2), -(grid.height() / 2)).as_vec2() * ZONE_BLOCK_SIZE;
         let max = min + Vec2::new(grid.width() as f32, grid.height() as f32) * ZONE_BLOCK_SIZE;
         if min == self.min && max == self.max && obstacles == *self.obstacles {
@@ -274,11 +266,7 @@ impl Navigation {
         self.max = replacement.max;
         self.obstacles = replacement.obstacles;
         self.obstacle_index = replacement.obstacle_index;
-        let previous = self.clearance;
         self.invalidate_clearance();
-        if !bounds_changed && removed.is_empty() {
-            self.prospective_addition = Some((previous, added));
-        }
         self.rebuild_clearing_layer();
         true
     }
@@ -304,8 +292,6 @@ impl Navigation {
             base: self.base.clone(),
             revision: self.revision,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: self.chunks.clone(),
             connections: self.connections.clone(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -335,8 +321,6 @@ impl Navigation {
             ))),
             revision: self.revision,
             clearance,
-            instance: clearance,
-            prospective_addition: None,
             chunks: Default::default(),
             connections: Default::default(),
             scheduler: Mutex::new(budget::Scheduler::default()),
@@ -344,17 +328,6 @@ impl Navigation {
             expansions: self.expansions.clone(),
         }
     }
-    pub(crate) fn with_prospective_obstacle(&self, shape: Obstacle) -> Navigation {
-        self.variant(
-            self.obstacles
-                .iter()
-                .chain(&self.clearing)
-                .copied()
-                .chain([shape])
-                .collect(),
-        )
-    }
-
     fn rebuild_clearing_layer(&mut self) {
         self.clearing_layer = (!self.clearing.is_empty()).then(|| {
             let obstacles = self
@@ -399,21 +372,9 @@ impl Navigation {
     pub(crate) fn clearance_identity(&self) -> u64 {
         self.clearance
     }
-    /// Request IDs belong to one scheduler even when its geometry changes.
-    pub(crate) fn instance_identity(&self) -> u64 {
-        self.instance
-    }
-    /// Added shapes for a prospective route, which treats clearing footprints as solid.
-    pub(crate) fn prospective_obstacles_added_since(&self, clearance: u64) -> Option<&[Obstacle]> {
-        self.prospective_addition
-            .as_ref()
-            .filter(|(previous, _)| *previous == clearance)
-            .map(|(_, added)| added.as_slice())
-    }
     fn invalidate_clearance(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.clearance = next_clearance();
-        self.prospective_addition = None;
     }
     pub fn point_clear(&self, p: Vec2) -> bool {
         p.is_finite()
@@ -457,7 +418,7 @@ impl Navigation {
         &self,
         start: Vec2,
         end: Vec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -467,7 +428,7 @@ impl Navigation {
         &self,
         start: Vec2,
         region: crate::nanobot::InteractionRegion,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -478,7 +439,7 @@ impl Navigation {
         start: Vec2,
         center: Vec2,
         radius: f32,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> RouteOutcome {
@@ -494,7 +455,7 @@ impl Navigation {
         &self,
         start: Vec2,
         end: Vec2,
-        grid: &IntentGrid,
+        grid: &ClaimGrid,
         swarm: SwarmId,
         hauler: bool,
     ) -> Option<f32> {

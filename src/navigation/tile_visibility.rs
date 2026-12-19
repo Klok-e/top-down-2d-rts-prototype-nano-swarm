@@ -167,8 +167,8 @@ impl Navigation {
             let cells = width.saturating_mul(height);
             // Each sampled cell can compare against all earlier cells and the analytic probes.
             let candidates = cells.saturating_add(30);
-            charge_visibility_work(cells.saturating_mul(candidates)).await;
-            charge_visibility_sort(candidates).await;
+            spend_visibility_work(cells.saturating_mul(candidates)).await;
+            spend_visibility_sort(candidates).await;
         }
         let bounds = region
             .deposit_tile_band()
@@ -342,14 +342,14 @@ impl ObstacleIndex {
             }
         } else {
             // Wide queries scan the occupied-bucket index instead of walking empty space.
-            charge_visibility_work(self.buckets.capacity()).await;
+            spend_visibility_work(self.buckets.capacity()).await;
             for (&bucket, ids) in &self.buckets {
                 if bucket.cmpge(min).all() && bucket.cmple(max).all() {
                     buckets.push(ids);
                 }
             }
         }
-        charge_visibility_sort(buckets.iter().map(|ids| ids.len()).sum()).await;
+        spend_visibility_sort(buckets.iter().map(|ids| ids.len()).sum()).await;
         let mut candidates: Vec<_> = buckets.into_iter().flatten().copied().collect();
         candidates.sort_unstable();
         candidates.dedup();
@@ -357,16 +357,16 @@ impl ObstacleIndex {
     }
 }
 
-async fn charge_visibility_work(items: usize) {
+async fn spend_visibility_work(items: usize) {
     // Bound repeated bookkeeping in batches so sparse sweeps retain their low overhead.
     for _ in 0..items / 64 {
         WorkUnit::new().await;
     }
 }
 
-async fn charge_visibility_sort(items: usize) {
+async fn spend_visibility_sort(items: usize) {
     let passes = items.checked_ilog2().unwrap_or(0) as usize + 1;
-    charge_visibility_work(items.saturating_mul(passes)).await;
+    spend_visibility_work(items.saturating_mul(passes)).await;
 }
 
 struct EdgeSweep {
@@ -453,7 +453,7 @@ impl EdgeSweep {
     }
 
     async fn find_point(mut self, sweep: &Visibility<'_>) -> Option<Vec2> {
-        charge_visibility_sort(self.cuts.len()).await;
+        spend_visibility_sort(self.cuts.len()).await;
         self.cuts.sort_unstable_by(f64::total_cmp);
         self.cuts.dedup();
 
@@ -596,7 +596,7 @@ impl ArcSweep {
     }
 
     async fn find_point(mut self, sweep: &Visibility<'_>) -> Option<Vec2> {
-        charge_visibility_sort(self.cuts.len()).await;
+        spend_visibility_sort(self.cuts.len()).await;
         self.cuts.sort_unstable_by(f64::total_cmp);
         self.cuts.dedup();
         for angles in self.cuts.windows(2) {

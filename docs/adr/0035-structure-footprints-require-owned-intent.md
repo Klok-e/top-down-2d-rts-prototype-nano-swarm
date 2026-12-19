@@ -1,3 +1,7 @@
+---
+status: superseded in part by ADR-0071 and ADR-0072
+---
+
 # Structure footprints require owned intent
 
 [ADR 0055](0055-power-network-and-radius-charging.md) moves Chargers from Defend to Build paint and makes Power Lines traversable. The owned-footprint rule still applies.

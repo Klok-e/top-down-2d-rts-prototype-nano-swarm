@@ -1,10 +1,9 @@
 //! Render-time presentation of facts already resolved by Defender combat.
 
-mod charger_radius;
 mod effects;
+mod filaments;
 mod heat;
 mod indicators;
-mod power_lines;
 mod render_anchor;
 mod shake;
 mod skirmish_end;
@@ -13,7 +12,7 @@ use std::{collections::HashMap, time::Duration};
 
 use bevy::{
     camera::CameraProjection,
-    ecs::{query::QueryData, system::SystemParam},
+    ecs::{entity::EntityHashMap, query::QueryData, system::SystemParam},
     math::I64Vec2,
     prelude::*,
 };
@@ -32,22 +31,16 @@ use super::{
     swarm_presentation_color,
 };
 
-pub use charger_radius::{
-    ActiveChargerRadii, ChargerRadiusRing, IDLE_RING_ALPHA, OPERATIONAL_RING_ALPHA,
-};
 pub use effects::{
     ActiveCombatEffects, CombatCasualtyFlash, CombatDeathPop, CombatEffectSpawns, CombatParticle,
     CombatParticleKind,
 };
 use effects::{CombatEffectRequest, CombatEffectsPlugin};
+pub use filaments::{ActiveFilaments, FilamentSegment, PLANNED_LINE_ALPHA};
 pub use heat::{BattleMarker, CombatHeat};
 use indicators::CombatIndicatorsPlugin;
 pub use indicators::{
-    ActiveCombatIndicators, CombatIndicator, CombatIndicatorKind, UNCHARGED_CORE_BRIGHTNESS,
-};
-pub use power_lines::{
-    ActivePowerLines, PLANNED_LINE_ALPHA, POWERED_LINE_ALPHA, PowerLineSegment,
-    UNPOWERED_LINE_ALPHA,
+    ActiveCombatIndicators, CombatIndicator, CombatIndicatorKind, DIM_CORE_BRIGHTNESS,
 };
 pub use skirmish_end::{ActiveSkirmishRings, SkirmishRing};
 
@@ -320,7 +313,13 @@ impl ImpactDirections {
     }
 }
 
-#[derive(Debug, Component)]
+/// The flashes of structures hit while the view is close. They are a table, not
+/// components: adding one to a structure would move it to another archetype, and the
+/// simulation would visit structures in an order that depends on the camera.
+#[derive(Debug, Default, Resource)]
+struct StructureCombatFlashes(EntityHashMap<StructureCombatFlash>);
+
+#[derive(Debug)]
 struct StructureCombatFlash {
     neutral_color: Color,
     hit_count: f32,
@@ -338,28 +337,12 @@ struct AnimatedCombatVisual {
     pose: Option<&'static mut CombatPose>,
 }
 
-#[derive(QueryData)]
-#[query_data(mutable)]
-struct AnimatedStructureVisual {
-    entity: Entity,
-    sprite: &'static mut Sprite,
-    flash: &'static mut StructureCombatFlash,
-}
-
 #[derive(SystemParam)]
 struct CombatParticipants<'w, 's> {
     roots: Query<'w, 's, (Option<&'static Children>, &'static mut PresentedNanobot), With<Nanobot>>,
     visuals: Query<'w, 's, Option<&'static CombatPose>, With<NanobotVisual>>,
-    structures: Query<
-        'w,
-        's,
-        (
-            &'static Transform,
-            &'static Sprite,
-            Option<&'static StructureCombatFlash>,
-        ),
-        With<StructureVisual>,
-    >,
+    structures: Query<'w, 's, (&'static Transform, &'static Sprite), With<StructureVisual>>,
+    flashes: ResMut<'w, StructureCombatFlashes>,
 }
 
 impl CombatParticipants<'_, '_> {
@@ -405,14 +388,17 @@ pub fn reconcile_combat_presentation_tuning(world: &mut World, old: &Tuning, new
     for mut pose in world.query::<&mut CombatPose>().iter_mut(world) {
         rescale(&mut pose.elapsed);
     }
-    for mut flash in world.query::<&mut StructureCombatFlash>().iter_mut(world) {
-        rescale(&mut flash.elapsed);
+    if let Some(mut flashes) = world.get_resource_mut::<StructureCombatFlashes>() {
+        for flash in flashes.0.values_mut() {
+            rescale(&mut flash.elapsed);
+        }
     }
 }
 
 pub(super) fn reset_session(world: &mut World) {
     super::reset_resource::<ActiveCombatBolts>(world);
     super::reset_resource::<CombatView>(world);
+    super::reset_resource::<StructureCombatFlashes>(world);
     super::reset_resource::<CombatTickSnapshots>(world);
     if let Some(mut facts) = world.get_resource_mut::<Messages<ResolvedCombatFact>>() {
         facts.clear();
@@ -439,6 +425,7 @@ impl Plugin for CombatPresentationPlugin {
             .add_message::<NonCombatDestruction>()
             .init_resource::<ActiveCombatBolts>()
             .init_resource::<CombatView>()
+            .init_resource::<StructureCombatFlashes>()
             .init_resource::<CombatTickSnapshots>()
             .add_plugins((
                 CombatEffectsPlugin,
@@ -446,8 +433,7 @@ impl Plugin for CombatPresentationPlugin {
                 heat::CombatHeatPlugin,
                 shake::CombatShakePlugin,
                 skirmish_end::SkirmishEndPlugin,
-                charger_radius::ChargerRadiusPlugin,
-                power_lines::PowerLinesPlugin,
+                filaments::FilamentsPlugin,
             ))
             .add_observer(capture_despawning_structure)
             .add_observer(report_noncombat_nanobot_death)
@@ -819,15 +805,22 @@ fn resolve_combat(
         });
     }
     for (structure, hit_count) in structure_hits {
-        let Ok((_, sprite, active_flash)) = participants.structures.get(structure) else {
+        let Ok((_, sprite)) = participants.structures.get(structure) else {
             continue;
         };
-        commands.entity(structure).insert(StructureCombatFlash {
-            neutral_color: active_flash.map_or(sprite.color, |flash| flash.neutral_color),
-            hit_count: hit_count as f32,
-            elapsed: Duration::ZERO,
-            just_started: true,
-        });
+        let flashes = &mut participants.flashes.0;
+        let neutral_color = flashes
+            .get(&structure)
+            .map_or(sprite.color, |flash| flash.neutral_color);
+        flashes.insert(
+            structure,
+            StructureCombatFlash {
+                neutral_color,
+                hit_count: hit_count as f32,
+                elapsed: Duration::ZERO,
+                just_started: true,
+            },
+        );
     }
 }
 
@@ -947,17 +940,19 @@ fn animate_nanobot_visuals(
 }
 
 fn animate_structure_flashes(
-    mut commands: Commands,
+    mut flashes: ResMut<StructureCombatFlashes>,
     time: Option<Res<Time>>,
     tuning: Res<Tuning>,
     view: Res<CombatView>,
-    mut structures: Query<AnimatedStructureVisual, With<StructureVisual>>,
+    mut structures: Query<&mut Sprite, With<StructureVisual>>,
 ) {
     let settings = &tuning.presentation;
     let show_poses = view.tier == CombatZoomTier::Close;
     let delta = time.as_ref().map_or(Duration::ZERO, |time| time.delta());
-    for mut structure in &mut structures {
-        let flash = &mut *structure.flash;
+    flashes.0.retain(|&structure, flash| {
+        let Ok(mut sprite) = structures.get_mut(structure) else {
+            return false;
+        };
         let progress = transient_progress(
             &mut flash.elapsed,
             &mut flash.just_started,
@@ -965,28 +960,26 @@ fn animate_structure_flashes(
             Duration::from_secs_f32(settings.combat_recovery_duration_secs),
         );
         if progress >= 1.0 {
-            structure.sprite.color = flash.neutral_color;
-            commands
-                .entity(structure.entity)
-                .remove::<StructureCombatFlash>();
-            continue;
+            sprite.color = flash.neutral_color;
+            return false;
         }
         if !show_poses {
-            structure.sprite.color = flash.neutral_color;
-            continue;
+            sprite.color = flash.neutral_color;
+            return true;
         }
         let neutral = flash.neutral_color.to_srgba();
         let strength = (settings.combat_reaction_flash_per_hit * flash.hit_count)
             .min(settings.combat_reaction_flash_cap)
             .clamp(0.0, 1.0)
             * (1.0 - progress);
-        structure.sprite.color = Color::srgba(
+        sprite.color = Color::srgba(
             neutral.red + (1.0 - neutral.red) * strength,
             neutral.green + (1.0 - neutral.green) * strength,
             neutral.blue + (1.0 - neutral.blue) * strength,
             neutral.alpha,
         );
-    }
+        true
+    });
 }
 
 #[cfg(test)]

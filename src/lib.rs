@@ -9,22 +9,26 @@ pub mod ai_battle;
 pub mod battle_statistics;
 pub mod brush_policy;
 pub mod building;
+pub mod claim;
 pub mod deposit_presentation;
 pub mod fly_camera;
-pub mod intent;
+pub mod growth;
 pub mod materials;
 pub mod nanobot;
 pub mod navigation;
 pub mod navigation_runtime;
+pub mod offscreen_frames;
 pub mod perf;
 pub mod physical_world;
 pub mod reachability;
+pub mod replay;
 pub mod resources;
 pub mod runtime;
 pub mod scenario;
 pub mod scenario_selection;
 pub mod session;
 pub mod session_lifecycle;
+pub mod sim_checksum;
 pub mod spatial;
 pub mod strategic_runtime;
 pub mod structure_overlay;
@@ -35,9 +39,9 @@ pub mod terrain_presentation;
 pub mod tuning;
 pub mod ui;
 mod user_config;
+pub mod watch;
 pub mod zones;
 
-use ai::AiPlugin;
 use anyhow::Result;
 use bevy::{
     app::TerminalCtrlCHandlerPlugin,
@@ -58,8 +62,8 @@ use bevy::{
     },
     winit::WinitPlugin,
 };
+use claim::ClaimGrid;
 use fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d};
-use intent::IntentGrid;
 use materials::BackgroundMaterial;
 use nanobot::{
     CombatPlugin, NanobotPlugin, NanobotPresentationPlugin, PlannedStructurePlugin,
@@ -157,8 +161,6 @@ fn build_app_with_logging(
         .insert_resource(tuning::TuningReconciliation(vec![
             nanobot::reconcile_economy_tuning,
             nanobot::reconcile_combat_tuning,
-            nanobot::reconcile_charge_tuning,
-            nanobot::reconcile_power_tuning,
             nanobot::reconcile_logistics_tuning,
             nanobot::allocation::reconcile_autonomy_tuning,
             strategic_runtime::reconcile_controller_tuning,
@@ -196,6 +198,7 @@ fn build_app_with_logging(
             let mut image =
                 Image::new_target_texture(width, height, TextureFormat::bevy_default(), None);
             image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            app.add_plugins(offscreen_frames::OffscreenFramesPlugin);
             Some(app.world_mut().resource_mut::<Assets<Image>>().add(image))
         }
         Presentation::SimulationOnly => {
@@ -212,7 +215,7 @@ fn build_app_with_logging(
     app.insert_resource(fixed_simulation_time())
         .add_plugins(scenario::ScenarioPlugin)
         .insert_resource(virtual_simulation_time())
-        .insert_resource(IntentGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
+        .insert_resource(ClaimGrid::new(MAP_WIDTH as i32, MAP_HEIGHT as i32))
         .init_resource::<ResourceLedger>()
         .init_resource::<nanobot::OpponentSwarmIdAlloc>();
     if renders {
@@ -220,16 +223,21 @@ fn build_app_with_logging(
             .add_plugins(Material2dPlugin::<BackgroundMaterial>::default())
             .add_plugins(terrain_presentation::TerrainPresentationPlugin)
             .add_plugins(deposit_presentation::DepositPresentationPlugin)
+            .add_plugins(bevy::ui_render::UiMaterialPlugin::<ui::RadialMenuMaterial>::default())
             .add_plugins(NanoswarmUiSetupPlugin)
             .add_plugins(ui::scenario_menu::ScenarioMenuPlugin)
             .add_plugins(ZonesPlugin::default());
     }
-    app.add_plugins(session_lifecycle::SessionLifecyclePlugin)
-        .add_plugins(NanobotPlugin::default());
+    app.add_plugins((
+        session_lifecycle::SessionLifecyclePlugin,
+        watch::WatchPlugin,
+        replay::ReplayPlugin,
+    ))
+    .add_plugins(NanobotPlugin::default());
     if renders {
-        app.add_plugins(NanobotPresentationPlugin);
+        app.add_plugins((NanobotPresentationPlugin, growth::GrowthPlugin));
     }
-    nanobot::structure_lifecycle::configure_structure_paint(&mut app);
+    nanobot::structure_lifecycle::configure_structure_lifecycle(&mut app);
     app
         // GatherPlugin must come after NanobotPlugin: the gather
         // chain orders itself behind `move_velocity_system`, which
@@ -240,28 +248,18 @@ fn build_app_with_logging(
         // hauler systems wait for is the same one the gather chain
         // uses, so they only need to run after the movement step.
         .add_plugins(nanobot::HaulPlugin)
-        // The legacy `BuildPlugin` (issue #10's `BuildSite` /
-        // `Structure` auto-creation) is intentionally NOT
-        // registered. After the four Planned Structure
-        // migration issues (#25 Source Stockpile, #26 Sink
-        // Stockpile, #27 Production Facility, #28 Charger)
-        // every demand-driven support structure lives on
-        // the `PlannedStructurePlugin` lifecycle. Issue #29
-        // removed the remaining "spontaneous Build-paint
-        // spawn" path -- a Build cell now plans a Sink
-        // Stockpile through the planned-structure chain,
-        // and never spawns a legacy `BuildSite`. The
-        // `BuildSite` and `BuildPlugin` types still exist
-        // in the codebase for the unit tests in
-        // `src/nanobot/build.rs`; the `Structure` type
-        // also stays because the maintenance test fixtures
-        // spawn `Structure` entities directly to drive the
-        // maintenance chain. No production system
-        // auto-spawns any of them.
+        // `BuildPlugin` (`BuildSite` / `Structure` auto-creation) is
+        // not registered: every demand-driven support structure lives
+        // on the `PlannedStructurePlugin` lifecycle, and a Build cell
+        // plans a Sink Stockpile through it rather than spawning a
+        // `BuildSite`. `BuildSite` and `BuildPlugin` serve the unit
+        // tests in `src/nanobot/build.rs`, and the maintenance test
+        // fixtures spawn `Structure` entities directly. No production
+        // system auto-spawns any of them.
         .add_plugins(PlannedStructurePlugin)
         // MaintenancePlugin chains after planned-structure work so maintenance
         // can reset condition before degradation. Completed Stockpiles,
-        // Production Facilities, Chargers, and power structures receive the shared `Structure`
+        // Production Facilities, and Filaments receive the shared `Structure`
         // condition sidecar and participate in this lifecycle.
         .add_plugins(nanobot::MaintenancePlugin)
         // ProductionPlugin chains after `move_velocity_system`
@@ -272,12 +270,10 @@ fn build_app_with_logging(
         // Match outcomes observe completed creation and death cleanup each tick.
         .add_plugins(SwarmEliminationPlugin)
         .add_plugins(battle_statistics::BattleStatisticsPlugin)
-        // ChargePlugin drains Charge, pulses Chargers, and marks Defenders inside a
-        // Charger radius before combat reads them.
-        .add_plugins(nanobot::ChargePlugin)
-        // Power networks settle before Chargers pulse and facilities produce.
-        .add_plugins(nanobot::PowerPlugin)
-        // Combat consumes territory-wide responses and Charge-scaled stats.
+        // Held ground settles before facilities produce and
+        // the Held Ground buff before combat reads it.
+        .add_plugins(nanobot::HeldGroundPlugin)
+        // Combat consumes territory-wide responses and buffed Defender stats.
         .add_plugins(CombatPlugin)
         // The authored opponent changes only its own Defend intent; normal
         // allocation and role systems execute the resulting pressure.
@@ -285,8 +281,7 @@ fn build_app_with_logging(
         // Single allocator for regional work and territory-wide Defender responses.
         .add_plugins(RegionalAllocationPlugin)
         // Typed workload chooses required capacity and automatic production order.
-        .add_plugins(PopulationDemandPlugin)
-        .add_plugins(AiPlugin);
+        .add_plugins(PopulationDemandPlugin);
     if renders {
         app.add_plugins(StructureOverlayPlugin)
             .add_observer(structure_sprites::attach_footprint_outline)
@@ -295,6 +290,8 @@ fn build_app_with_logging(
             .add_systems(Startup, setup_things_startup.pipe(error_handler))
             .add_systems(PostUpdate, update_main_camera_bloom);
     }
+    #[cfg(feature = "system-times")]
+    perf::system_times::install(&mut app);
     #[cfg(feature = "perf-trace")]
     if app.is_plugin_added::<LogPlugin>() {
         perf::trace_main_world_frames(&mut app);
@@ -310,7 +307,8 @@ pub fn run() {
 pub const SIMULATION_HZ: f64 = 60.0;
 
 /// Maximum simulation steps consumed by one rendered frame. Capping catch-up
-/// prevents an overloaded frame from causing a self-sustaining lag spiral.
+/// prevents an overloaded frame from causing a self-sustaining lag spiral. A
+/// watched session raises it with its speed ([`watch`]).
 pub const MAX_SIMULATION_STEPS_PER_FRAME: u32 = 4;
 
 /// Canonical fixed clock shared by runtime and deterministic tests.
@@ -329,10 +327,10 @@ pub const MAP_WIDTH: u32 = 1000;
 pub const MAP_HEIGHT: u32 = 1000;
 pub const ZONE_BLOCK_SIZE: f32 = 512.;
 
-/// Z-translation for the floor, behind the intent grid and terrain.
+/// Z-translation for the floor, behind the claim grid and terrain.
 pub const BACKGROUND_OVERLAY_Z: f32 = -100.0;
 
-/// Z-translation for the player-intent zone mesh. Sits above the
+/// Z-translation for the claim overlay mesh. Sits above the
 /// background and below the gameplay sprites so the semi-transparent
 /// zone shader is visible and the swarm always renders in front of
 /// paint.
@@ -346,7 +344,7 @@ pub const GAMEPLAY_SPRITE_Z: f32 = 1.0;
 /// Startup camera zoom shared by [`CameraZoom2d`] and the orthographic projection.
 pub const DEFAULT_CAMERA_ZOOM: f32 = 2.0;
 
-/// Place the Intent Zone mesh above the floor and below the terrain.
+/// Place the claim overlay mesh above the floor and below the terrain.
 pub fn zone_overlay_transform(width: f32, height: f32) -> Transform {
     Transform::from_translation(Vec3::new(0.0, 0.0, ZONE_OVERLAY_Z))
         .with_scale(Vec3::new(width, height, 1.0))

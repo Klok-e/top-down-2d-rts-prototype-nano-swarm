@@ -3,12 +3,12 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
         Cargo, HaulerAssignment, HaulerLoading, Health, InteractionRegion, LogisticsReservation,
-        MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, PowerStation, ProductionFacility,
-        Swarm, SwarmId, SwarmMember,
+        MaterialWorkProgress, Nanobot, NanobotType, OwnerSwarm, ProductionFacility, Swarm, SwarmId,
+        SwarmMember,
     },
     resources::{ResourceKind, Stockpile, StockpileRole},
     structure_overlay::{
@@ -20,8 +20,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
 };
 
 use crate::harness::{
-    TestContext, TestFlow, assert_logistics_operational, clear_intent,
-    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+    TestContext, TestFlow, assert_logistics_operational, clear_claims,
+    clear_nanobots_and_sprite_entities, hold_logistics_footprints, paint_logistics_footprint,
+    refuse_automatic_claims_beside_claims,
 };
 
 #[derive(Resource)]
@@ -154,7 +155,6 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     let source = spawn_stockpile(world, Vec2::new(-150.0, -35.0), 16, StockpileRole::Source);
     let sink = spawn_stockpile(world, Vec2::new(-50.0, -35.0), 12, StockpileRole::Sink);
     let facility = spawn_facility(world, Vec2::new(50.0, -35.0));
-    let charger = spawn_charger(world, Vec2::new(150.0, -35.0));
     let worker = spawn_cargo_bot(world, Vec2::new(-55.0, 70.0), NanobotType::Worker, 3);
     let hauler = spawn_cargo_bot(world, Vec2::new(55.0, 70.0), NanobotType::Hauler, 12);
     let owner = player_swarm(world);
@@ -162,6 +162,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
         world.entity_mut(entity).insert(OwnerSwarm(owner));
         paint_logistics_footprint(world, entity);
     }
+    hold_logistics_footprints(world, owner, &[source, facility]);
     world.entity_mut(hauler).insert(LogisticsReservation {
         source,
         destination: facility,
@@ -172,7 +173,7 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
     });
     world.spawn(LogisticsReservation {
         source: sink,
-        destination: charger,
+        destination: facility,
         kind: ResourceKind::Minerals,
         amount: 8,
         source_remaining: 8,
@@ -185,7 +186,6 @@ fn spawn_scene(world: &mut World) -> PhysicalLogisticsTargets {
             (source, StructureOverlayKind::Stockpile),
             (sink, StructureOverlayKind::Stockpile),
             (facility, StructureOverlayKind::Facility),
-            (charger, StructureOverlayKind::PowerStation),
             (worker, StructureOverlayKind::Worker),
             (hauler, StructureOverlayKind::Hauler),
         ],
@@ -229,27 +229,6 @@ fn spawn_facility(world: &mut World, pos: Vec2) -> Entity {
             facility,
             Sprite {
                 color: Color::srgb(0.18, 0.28, 0.55),
-                custom_size: Some(Vec2::splat(58.0)),
-                ..default()
-            },
-            Transform::from_translation(pos.extend(GAMEPLAY_SPRITE_Z)),
-        ))
-        .id()
-}
-
-fn spawn_charger(world: &mut World, pos: Vec2) -> Entity {
-    let charger = PowerStation {
-        amount: 5,
-        capacity: 20,
-        ..PowerStation::with_tuning(
-            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
-        )
-    };
-    world
-        .spawn((
-            charger,
-            Sprite {
-                color: Color::srgb(0.42, 0.18, 0.55),
                 custom_size: Some(Vec2::splat(58.0)),
                 ..default()
             },
@@ -307,7 +286,7 @@ fn assert_scene_indicators(world: &mut World) {
     for (_, kind, outgoing, incoming) in overlays {
         let reservation_entity = match kind {
             StructureOverlayKind::Stockpile => outgoing,
-            StructureOverlayKind::Facility | StructureOverlayKind::PowerStation => incoming,
+            StructureOverlayKind::Facility => incoming,
             _ => continue,
         };
         let entity = world.entity(reservation_entity);
@@ -355,18 +334,16 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
                 .entity_mut(controller)
                 .remove::<StrategicController>();
         }
-        clear_intent(ctx.world);
+        clear_claims(ctx.world);
         let scene = spawn_restart_scene(ctx.world);
         ctx.world.insert_resource(scene);
-    }
-    if ctx.frame <= 2 {
-        return TestFlow::Continue;
-    }
-    if ctx.frame == 3 {
-        let mut grid = ctx.world.resource_mut::<IntentGrid>();
+        // The claims ask for the Defenders the facility produces.
+        let mut grid = ctx.world.resource_mut::<ClaimGrid>();
         for x in -2..=2 {
-            grid.paint(IVec2::new(x, 2), IntentKind::Defend, SwarmId::PLAYER);
+            grid.claim(IVec2::new(x, 2), SwarmId::PLAYER);
         }
+    }
+    if ctx.frame <= 3 {
         return TestFlow::Continue;
     }
 
@@ -436,22 +413,21 @@ pub fn restart_refill(ctx: &mut TestContext) -> TestFlow {
 
 fn spawn_restart_scene(world: &mut World) -> RestartScene {
     use top_down_2d_rts_prototype_nano_swarm::{
-        nanobot::{Commitment, PlannedKind, PowerStation, VelocityComponent},
+        nanobot::{Commitment, PlannedKind, VelocityComponent},
         resources::ResourceLedger,
         structure_sprites::{StructureSprites, StructureVisual, StructureVisualState},
     };
 
     let owner = player_swarm(world);
     let mut tuning = world.resource_mut::<Tuning>();
-    tuning.production.cost_per_bot = 5;
+    tuning.production.defender_cost = 5;
     tuning.production.input_capacity = 10;
-    tuning.production.ticks_per_bot = 120;
+    tuning.production.defender_ticks = 120;
     tuning.logistics.hauler_carry_capacity = 10;
     tuning.logistics.hauler_transfer_per_pulse = 1;
     tuning.logistics.material_work_ticks = 18;
     let mut facility = ProductionFacility::with_tuning(&tuning);
     facility.input_amount = 2;
-    let power = PowerStation::full(&tuning);
     let fast_pickup = spawn_stockpile(world, Vec2::new(-180.0, 36.0), 10, StockpileRole::Source);
     let full_pickup = spawn_stockpile(world, Vec2::new(252.0, 36.0), 10, StockpileRole::Source);
     let facility = world
@@ -461,19 +437,8 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
             Transform::from_xyz(36.0, 36.0, GAMEPLAY_SPRITE_Z),
         ))
         .id();
-    let station = world
-        .spawn((
-            power,
-            PlannedKind::PowerStation.footprint_transform(Vec3::new(
-                36.0,
-                108.0,
-                GAMEPLAY_SPRITE_Z,
-            )),
-        ))
-        .id();
     for (entity, kind) in [
         (facility, PlannedKind::ProductionFacility),
-        (station, PlannedKind::PowerStation),
         (fast_pickup, PlannedKind::SourceStockpile),
         (full_pickup, PlannedKind::SourceStockpile),
     ] {
@@ -487,6 +452,7 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
         ));
         paint_logistics_footprint(world, entity);
     }
+    hold_logistics_footprints(world, owner, &[facility, fast_pickup, full_pickup]);
     let hauler = |world: &mut World, position: Vec2| {
         world
             .spawn((
@@ -516,11 +482,11 @@ fn spawn_restart_scene(world: &mut World) -> RestartScene {
         },
         claim,
     ));
-    world.resource_mut::<ResourceLedger>().add_for(
-        SwarmId::PLAYER,
-        ResourceKind::Minerals,
-        27 + power.amount,
-    );
+    world
+        .resource_mut::<ResourceLedger>()
+        .add_for(SwarmId::PLAYER, ResourceKind::Minerals, 27);
+    // The scene's Workers are for its hauling, not for new wire.
+    refuse_automatic_claims_beside_claims(world, SwarmId::PLAYER);
     RestartScene {
         facility,
         fast_pickup,

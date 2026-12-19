@@ -5,20 +5,31 @@ use bevy::ui::{AlignItems, BorderRadius, FlexDirection, RelativeCursorPosition, 
 
 use crate::{
     nanobot::{
-        Charger, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
-        PopulationDemand, PowerLine, PowerNetworks, PowerStation, ProductionFacility,
-        ResolvedCombatFact, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot,
-        is_powered, swarm_presentation_color,
+        Attack, AttackStage, Attacks, BlockedClaim, BlockedReason, DefenderPosture, DefenderRoles,
+        DefenderTargets, DefenderUpkeep, Filament, GatherQuotas, GatherStop, HaulQuotas, Health,
+        HeldGround, MatchOutcome, Nanobot, NanobotSprites, NanobotType, OpponentSwarm, OwnerSwarm,
+        PendingClaims, PopulationDemand, ProductionFacility, ResolvedCombatFact, Stronghold,
+        Strongholds, SupportCondition, Swarm, SwarmId, SwarmMember, TerritorySnapshot, WaveMember,
+        swarm_presentation_color, world_to_cell,
     },
-    resources::{ResourceDeposit, ResourceKind, ResourceLedger},
+    resources::{ResourceDeposit, ResourceKind, ResourceLedger, Stockpile},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
+    tuning::Tuning,
 };
 
 use super::ui_setup::FontsResource;
 
+/// Upkeep above this share of income is said to cost the army the income.
+const ARMY_COST_WARNING_SHARE: f32 = 0.8;
+
 const WARNING_COLOR: Color = Color::srgb(1.0, 0.68, 0.40);
 const ATTACK_NOTICE_DURATION: Duration = Duration::from_secs(4);
+/// Shown beside the player's Defenders: the keys that lower and raise the
+/// Defender Target.
+const DEFENDER_TARGET_KEYS: &str = " [-] [=]";
+/// Lines of Strongholds and Attacks, legends included, the panel shows.
+const ARMY_LINES: usize = 8;
 
 #[derive(Debug, Component)]
 pub(super) enum StatusPanelText {
@@ -30,15 +41,14 @@ pub(super) enum StatusPanelText {
 #[derive(Debug, Component)]
 pub(super) enum SpectatorSpan {
     Details,
-    Power,
-    Unpowered,
+    Filaments,
     Production,
 }
 
 #[derive(Component)]
 pub(super) struct CombatAlert;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct SwarmHudState {
     minerals: u32,
     workers: u32,
@@ -47,28 +57,47 @@ struct SwarmHudState {
     worker_demand: u32,
     hauler_demand: u32,
     defender_demand: u32,
+    /// The swarm's Defender Target.
+    defender_target: u32,
+    roles: DefenderRoles,
+    /// The swarm's Strongholds and Attacks, by row then column.
+    strongholds: Vec<(IVec2, Stronghold)>,
+    attacks: Vec<(IVec2, Attack, AttackStage)>,
     facilities: u32,
-    power_stations: u32,
-    station_minerals: u32,
-    power_lines: u32,
-    unpowered_chargers: u32,
-    unpowered_facilities: u32,
+    filaments: u32,
+    /// The swarm's pending claims that wire cannot reach.
+    blocked_claims: Vec<BlockedClaim>,
     producing_workers: u32,
     producing_haulers: u32,
     producing_defenders: u32,
-    producing_spare_defenders: u32,
     production_status: ProductionStatus,
+    /// Minerals a second Workers gathered and the swarm spent, upkeep
+    /// included, as the Haul Quota last measured the facilities' part.
+    income: Option<(f32, f32)>,
+    /// Minerals a second the Defenders cost to keep.
+    upkeep: f32,
+    /// Upkeep is owed that the swarm's Stockpiles could not pay.
+    upkeep_unpaid: bool,
+    /// How many Defenders the swarm's deposits could keep, to the nearest ten,
+    /// while Defenders cost upkeep.
+    deposits_keep: Option<u32>,
+    /// Why gathering is stopped, when it is.
+    gathering_stopped: Option<GatherStop>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 enum ProductionStatus {
     #[default]
     DemandMet,
+    /// The upkeep hold keeps the army at its living Defenders though the
+    /// target is higher.
+    ArmyHeld,
     Producing,
-    WaitingForDelivery,
+    /// Minerals stand in Stockpiles, this many, that no Hauler has brought.
+    WaitingForDelivery(u32),
+    NoMinerals,
     NoHaulers,
     Unavailable,
-    Unpowered,
 }
 
 #[derive(Default)]
@@ -81,75 +110,178 @@ impl ProductionStatus {
     fn color(self) -> Color {
         match self {
             Self::DemandMet | Self::Producing => Color::WHITE,
-            Self::WaitingForDelivery | Self::NoHaulers | Self::Unavailable | Self::Unpowered => {
-                WARNING_COLOR
-            }
+            Self::ArmyHeld
+            | Self::WaitingForDelivery(_)
+            | Self::NoMinerals
+            | Self::NoHaulers
+            | Self::Unavailable => WARNING_COLOR,
         }
     }
 }
 
-fn format_player_panel(state: SwarmHudState, home_deposit_minerals: u32) -> String {
+fn format_player_panel(state: &SwarmHudState, home_deposit_minerals: u32) -> String {
+    let blocked = format_blocked_claims(&state.blocked_claims)
+        .map_or_else(String::new, |line| format!("\n{line}"));
     format!(
-        "Minerals: {}\nHome deposit minerals: {}\nFacilities: {}\n{}\n{}\n\nPopulation / Demand\nWorkers: {} / {}\nHaulers: {} / {}\nDefenders: {} / {}\n\nProduction: {}",
+        "Minerals: {}\n{}\nHome deposit minerals: {}\nFacilities: {}\n{}{blocked}\n\nPopulation: alive (want)\nWorkers: {}\nHaulers: {}\n{}\n\nProduction: {}",
         state.minerals,
+        format_income(state),
         home_deposit_minerals,
         state.facilities,
-        format_power(state),
-        format_unpowered(state),
-        state.workers,
-        state.worker_demand,
-        state.haulers,
-        state.hauler_demand,
-        state.defenders,
-        state.defender_demand,
+        format_filaments(state),
+        format_count(state.workers, state.worker_demand),
+        format_count(state.haulers, state.hauler_demand),
+        format_defenders(state, true),
         format_production(state),
     )
 }
 
-fn format_spectator_details(state: SwarmHudState) -> String {
+/// Living nanobots, then what the swarm wants of them.
+fn format_count(alive: u32, wanted: u32) -> String {
+    format!("{alive} (want {wanted})")
+}
+
+/// Minerals gathered and spent a second, and why gathering stopped when it has.
+fn format_income(state: &SwarmHudState) -> String {
+    let Some((gathered, spent)) = state.income else {
+        return "Income: measuring".into();
+    };
+    let mut text = format!("Income: {gathered:.1}/s in, {spent:.1}/s spent");
+    if state.upkeep > ARMY_COST_WARNING_SHARE * gathered {
+        // The army takes the income that would grow the ground.
+        text.push_str(&format!(
+            "\nArmy costs {:.1} of {gathered:.1}/s income",
+            state.upkeep
+        ));
+    } else if state.upkeep > 0.0 {
+        text.push_str(&format!("\n  (upkeep {:.1}/s)", state.upkeep));
+    }
+    if state.upkeep_unpaid {
+        text.push_str("\nUpkeep unpaid: Defenders\n  are disbanding");
+    }
+    if let Some(reason) = state.gathering_stopped {
+        text.push_str(match reason {
+            GatherStop::StorageFull => "\nGathering stopped:\n  storage full, nothing to build",
+            GatherStop::NoDeposit => "\nGathering stopped:\n  no deposit on held ground",
+            GatherStop::NoFreeWorker => {
+                "\nGathering stopped:\n  no free Worker (wire, maintenance)"
+            }
+        });
+    }
+    text
+}
+
+fn format_spectator_details(state: &SwarmHudState) -> String {
     format!(
-        "\nWorkers: {} / {}    Haulers: {} / {}\nDefenders: {} / {}\nMinerals: {}    Facilities: {}",
-        state.workers,
-        state.worker_demand,
-        state.haulers,
-        state.hauler_demand,
-        state.defenders,
-        state.defender_demand,
+        "\nWorkers: {}    Haulers: {}\n{}\nMinerals: {}    Facilities: {}",
+        format_count(state.workers, state.worker_demand),
+        format_count(state.haulers, state.hauler_demand),
+        format_defenders(state, false),
         state.minerals,
         state.facilities,
     )
 }
 
-fn format_power(state: SwarmHudState) -> String {
-    format!(
-        "Power stations: {}    Lines: {}\nStation minerals: {}",
-        state.power_stations, state.power_lines, state.station_minerals,
-    )
+/// Living Defenders against the Defender Target, with the keys that change
+/// it beside the player's own, the Defenders on posts, those of them out in
+/// Skirmish Parties, each Stronghold with
+/// its share, the Defenders standing in it and those it has called, and each
+/// Attack with its living members and those that set out.
+/// The Defenders `capacity` minerals a second keeps at `per_minute` each, to
+/// the nearest ten.
+fn deposits_keep(capacity: f32, per_minute: f32) -> u32 {
+    ((capacity * 60.0 / per_minute / 10.0).round() as u32) * 10
 }
 
-fn format_unpowered(state: SwarmHudState) -> String {
-    format!(
-        "Unpowered: {} Charger / {} Facility",
-        state.unpowered_chargers, state.unpowered_facilities,
-    )
+fn format_defenders(state: &SwarmHudState, keys: bool) -> String {
+    let living = state.roles.living();
+    let mut text = format!("Defenders {living} (want {})", state.defender_target);
+    if keys {
+        text.push_str(DEFENDER_TARGET_KEYS);
+    }
+    match state.deposits_keep {
+        Some(0) => text.push_str("\n  Deposits keep none"),
+        // An upper bound: a swarm sustained about 45 percent of it in play.
+        Some(kept) => text.push_str(&format!("\n  Deposits: up to ~{kept} Defenders")),
+        None => {}
+    }
+    text.push_str(&format!("\n  Garrisons: {}", state.roles.garrison));
+    if state.roles.returning > 0 {
+        text.push_str(&format!("\n  Returning: {}", state.roles.returning));
+    }
+    if state.roles.party > 0 {
+        text.push_str(&format!("\n  Skirmishing: {}", state.roles.party));
+    }
+    // One short line each, under a legend, and no more than `ARMY_LINES` of
+    // them, so twenty Strongholds do not run off the window.
+    let mut lines = Vec::new();
+    if !state.strongholds.is_empty() {
+        lines.push("  S cell share standing/called".to_string());
+    }
+    for (cell, stronghold) in &state.strongholds {
+        lines.push(format!(
+            "  S {},{} {}% {}/{}",
+            cell.x, cell.y, stronghold.share, stronghold.standing, stronghold.called,
+        ));
+    }
+    if !state.attacks.is_empty() {
+        lines.push("  A from>target alive/set out stage".to_string());
+    }
+    for (from, attack, stage) in &state.attacks {
+        lines.push(format!(
+            "  A {},{}>{},{} {}/{} {}",
+            from.x,
+            from.y,
+            attack.target.x,
+            attack.target.y,
+            attack.alive,
+            attack.set_out,
+            stage.word(),
+        ));
+    }
+    let more = lines.len().saturating_sub(ARMY_LINES);
+    for line in lines.into_iter().take(ARMY_LINES) {
+        text.push('\n');
+        text.push_str(&line);
+    }
+    if more > 0 {
+        text.push_str(&format!("\n  +{more} more"));
+    }
+    text
 }
 
-fn format_production(state: SwarmHudState) -> String {
+/// The claims wire cannot reach, while there are any. A way the player closed
+/// by releasing a cell is theirs to open again, so that is said.
+fn format_blocked_claims(claims: &[BlockedClaim]) -> Option<String> {
+    let released = claims
+        .iter()
+        .all(|claim| claim.reason == BlockedReason::WayReleased);
+    let reason = if released {
+        "way released"
+    } else {
+        "no way for wire"
+    };
+    (!claims.is_empty()).then(|| format!("Claims blocked: {}\n  ({reason})", claims.len()))
+}
+
+fn format_filaments(state: &SwarmHudState) -> String {
+    format!("Filaments: {}", state.filaments)
+}
+
+fn format_production(state: &SwarmHudState) -> String {
     match state.production_status {
-        ProductionStatus::DemandMet => "demand met".into(),
-        ProductionStatus::WaitingForDelivery => "waiting for delivery".into(),
+        ProductionStatus::DemandMet => "idle, demand met".into(),
+        ProductionStatus::ArmyHeld => "army held, upkeep unpaid".into(),
+        ProductionStatus::WaitingForDelivery(stock) => {
+            format!("waiting for delivery, {stock} minerals standing")
+        }
+        ProductionStatus::NoMinerals => "no minerals".into(),
         ProductionStatus::NoHaulers => "no Haulers to deliver".into(),
         ProductionStatus::Unavailable => "unavailable".into(),
-        ProductionStatus::Unpowered => "no power".into(),
         ProductionStatus::Producing => [
             (state.producing_workers, "Worker", "Workers"),
             (state.producing_haulers, "Hauler", "Haulers"),
             (state.producing_defenders, "Defender", "Defenders"),
-            (
-                state.producing_spare_defenders,
-                "spare Defender",
-                "spare Defenders",
-            ),
         ]
         .into_iter()
         .filter(|(count, _, _)| *count > 0)
@@ -241,8 +373,7 @@ pub(super) fn setup_status_panel(
                     .with_children(|text| {
                         for part in [
                             SpectatorSpan::Details,
-                            SpectatorSpan::Power,
-                            SpectatorSpan::Unpowered,
+                            SpectatorSpan::Filaments,
                             SpectatorSpan::Production,
                         ] {
                             text.spawn((
@@ -261,26 +392,34 @@ pub(super) fn setup_status_panel(
 pub(super) fn update_status_panel_system(
     swarms: Query<(Entity, &SwarmId, Has<OpponentSwarm>), With<Swarm>>,
     rules: Res<SessionRules>,
-    nanobots: Query<(&NanobotType, &SwarmMember), With<Nanobot>>,
-    deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
-    (facilities, power_structures, networks): (
-        Query<(
-            Entity,
-            &ProductionFacility,
-            &OwnerSwarm,
-            Option<&SupportCondition>,
-        )>,
-        Query<
-            (Entity, &OwnerSwarm, Option<&PowerStation>, Has<PowerLine>),
-            Or<(With<PowerStation>, With<PowerLine>, With<Charger>)>,
-        >,
-        Option<Res<PowerNetworks>>,
+    nanobots: Query<(&NanobotType, &SwarmMember, DefenderPosture, Option<&Health>), With<Nanobot>>,
+    (strongholds, attacks, pending_claims, tuning): (
+        Option<Res<Strongholds>>,
+        Option<Res<Attacks>>,
+        Option<Res<PendingClaims>>,
+        Option<Res<Tuning>>,
     ),
-    ledger: Res<ResourceLedger>,
-    population_demand: Option<Res<PopulationDemand>>,
-    territory: Option<Res<TerritorySnapshot>>,
-    outcome: Option<Res<MatchOutcome>>,
-    generation: Option<Res<SessionGeneration>>,
+    deposits: Query<(&ResourceDeposit, &OwnerSwarm)>,
+    wave: Query<(&WaveMember, &SwarmMember, &Transform, Option<&Health>), With<Nanobot>>,
+    ground: Option<Res<HeldGround>>,
+    (facilities, filaments, stockpiles): (
+        Query<(&ProductionFacility, &OwnerSwarm, Option<&SupportCondition>)>,
+        Query<&OwnerSwarm, With<Filament>>,
+        Query<(&Stockpile, &OwnerSwarm)>,
+    ),
+    (gather_quotas, haul_quotas, defender_upkeep): (
+        Option<Res<GatherQuotas>>,
+        Option<Res<HaulQuotas>>,
+        Option<Res<DefenderUpkeep>>,
+    ),
+    (ledger, population_demand, targets, territory, outcome, generation): (
+        Res<ResourceLedger>,
+        Option<Res<PopulationDemand>>,
+        Option<Res<DefenderTargets>>,
+        Option<Res<TerritorySnapshot>>,
+        Option<Res<MatchOutcome>>,
+        Option<Res<SessionGeneration>>,
+    ),
     time: Option<Res<Time<Virtual>>>,
     mut combat: Option<MessageReader<ResolvedCombatFact>>,
     mut recent_attack: Local<RecentAttack>,
@@ -318,6 +457,14 @@ pub(super) fn update_status_panel_system(
         }
     }
 
+    let default_tuning;
+    let tuning = match tuning.as_deref() {
+        Some(tuning) => tuning,
+        None => {
+            default_tuning = Tuning::default();
+            &default_tuning
+        }
+    };
     let player = swarms
         .iter()
         .find(|(_, id, _)| Some(**id) == rules.player_swarm);
@@ -332,77 +479,151 @@ pub(super) fn update_status_panel_system(
             worker_demand: demand(NanobotType::Worker),
             hauler_demand: demand(NanobotType::Hauler),
             defender_demand: demand(NanobotType::Defender),
+            defender_target: targets
+                .as_deref()
+                .and_then(|targets| targets.get(id))
+                .unwrap_or(tuning.combat.defender_target_start),
+            strongholds: strongholds
+                .as_deref()
+                .map_or_else(Vec::new, |strongholds| strongholds.of(id).collect()),
+            attacks: attacks.as_deref().map_or_else(Vec::new, |attacks| {
+                attacks
+                    .of(id)
+                    .map(|(from, attack)| {
+                        let in_target = wave
+                            .iter()
+                            .filter(|(member, owner, transform, health)| {
+                                owner.0 == id
+                                    && member.stronghold == from
+                                    && member.returning_to.is_none()
+                                    && health.is_none_or(|health| health.current > 0)
+                                    && world_to_cell(transform.translation.truncate())
+                                        == attack.target
+                            })
+                            .count() as u32;
+                        let held_by_another = ground.as_deref().is_some_and(|ground| {
+                            ground
+                                .holder(attack.target)
+                                .is_some_and(|holder| holder != id)
+                        });
+                        (from, attack, AttackStage::of(in_target, held_by_another))
+                    })
+                    .collect()
+            }),
             ..default()
         };
-        for (kind, member) in &nanobots {
+        for (kind, member, posture, health) in &nanobots {
             if member.0 == id {
                 match kind {
                     NanobotType::Worker => state.workers += 1,
                     NanobotType::Hauler => state.haulers += 1,
-                    NanobotType::Defender => state.defenders += 1,
+                    NanobotType::Defender => {
+                        state.defenders += 1;
+                        if health.is_none_or(|health| health.current > 0) {
+                            state.roles.count(posture.standing());
+                        }
+                    }
                 }
             }
         }
 
-        for (entity, owner, station, line) in &power_structures {
-            if owner.0 == swarm {
-                if let Some(station) = station {
-                    state.power_stations += 1;
-                    state.station_minerals = state.station_minerals.saturating_add(station.amount);
-                }
-                state.power_lines += u32::from(line);
-                if station.is_none() && !line && !is_powered(networks.as_deref(), entity) {
-                    state.unpowered_chargers += 1;
-                }
-            }
+        if let Some(claims) = &pending_claims {
+            state.blocked_claims = claims.blocked(id).to_vec();
+        }
+        for owner in &filaments {
+            state.filaments += u32::from(owner.0 == swarm);
         }
         let mut supported = false;
-        let mut powered = false;
-        for (entity, facility, owner, condition) in &facilities {
+        // What a facility trying to build needs in minerals: the cost of what
+        // it is trying to build, else of the smallest shortage's type.
+        let mut wanted_cost = u32::MAX;
+        for (facility, owner, condition) in &facilities {
             if owner.0 != swarm {
                 continue;
             }
             state.facilities += 1;
-            let has_power = is_powered(networks.as_deref(), entity);
-            state.unpowered_facilities += u32::from(!has_power);
             if condition.is_some_and(|condition| !condition.is_operational()) {
                 continue;
             }
             supported = true;
-            if !has_power {
-                continue;
+            if let Some(kind) = facility.production_type() {
+                wanted_cost = wanted_cost.min(tuning.production.cycle_cost(kind));
             }
-            powered = true;
             match facility.current_target {
                 Some(NanobotType::Worker) => state.producing_workers += 1,
                 Some(NanobotType::Hauler) => state.producing_haulers += 1,
-                Some(NanobotType::Defender) if facility.spare_production => {
-                    state.producing_spare_defenders += 1;
-                }
                 Some(NanobotType::Defender) => state.producing_defenders += 1,
                 None => {}
             }
         }
 
-        let active = state.producing_workers
-            + state.producing_haulers
-            + state.producing_defenders
-            + state.producing_spare_defenders;
+        let shortage_cost = [
+            (state.workers < state.worker_demand, NanobotType::Worker),
+            (state.haulers < state.hauler_demand, NanobotType::Hauler),
+            (
+                state.defenders < state.defender_demand,
+                NanobotType::Defender,
+            ),
+        ]
+        .into_iter()
+        .filter(|(short, _)| *short)
+        .map(|(_, kind)| tuning.production.cycle_cost(kind))
+        .min()
+        .unwrap_or_default();
+        let wanted_cost = if wanted_cost == u32::MAX {
+            shortage_cost
+        } else {
+            wanted_cost
+        };
+        let stock = stockpiles
+            .iter()
+            .filter(|(stockpile, owner)| {
+                owner.0 == swarm && stockpile.kind == ResourceKind::Minerals
+            })
+            .fold(0u32, |total, (stockpile, _)| {
+                total.saturating_add(stockpile.amount)
+            });
+        let gather = gather_quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(id));
+        state.upkeep = gather.map_or(0.0, |economy| economy.upkeep);
+        let per_minute = tuning.production.defender_upkeep_per_minute;
+        state.deposits_keep = (per_minute > 0.0).then(|| {
+            let capacity = gather.map_or(0.0, |economy| economy.income_capacity);
+            deposits_keep(capacity, per_minute)
+        });
+        state.upkeep_unpaid = defender_upkeep
+            .as_deref()
+            .is_some_and(|upkeep| upkeep.account(id).debt > 0);
+        state.income = haul_quotas
+            .as_deref()
+            .and_then(|quotas| quotas.economy(id))
+            .map(|haul| (haul.income, haul.delivered_rate + state.upkeep));
+        state.gathering_stopped = gather.and_then(|economy| economy.gather_stop);
+        let active = state.producing_workers + state.producing_haulers + state.producing_defenders;
         let has_shortage = state.workers < state.worker_demand
             || state.haulers < state.hauler_demand
             || state.defenders < state.defender_demand;
         state.production_status = if active > 0 {
             ProductionStatus::Producing
         } else if !has_shortage {
-            ProductionStatus::DemandMet
+            let army_held = defender_upkeep
+                .as_deref()
+                .is_some_and(|upkeep| upkeep.account(id).holds_the_army())
+                && state.defender_target > state.defenders;
+            if army_held {
+                ProductionStatus::ArmyHeld
+            } else {
+                ProductionStatus::DemandMet
+            }
         } else if !supported {
             ProductionStatus::Unavailable
-        } else if !powered {
-            ProductionStatus::Unpowered
         } else if state.haulers == 0 {
             ProductionStatus::NoHaulers
+        } else if stock >= wanted_cost {
+            ProductionStatus::WaitingForDelivery(stock)
         } else {
-            ProductionStatus::WaitingForDelivery
+            ProductionStatus::NoMinerals
         };
         state
     };
@@ -450,7 +671,7 @@ pub(super) fn update_status_panel_system(
     for (kind, mut node, mut text, mut color, children) in &mut panel {
         let next = match kind {
             StatusPanelText::Player if !rules.spectator() => {
-                Some(format_player_panel(state, home_deposit_minerals))
+                Some(format_player_panel(&state, home_deposit_minerals))
             }
             StatusPanelText::NoNanobots if no_nanobots => Some("No nanobots remaining".into()),
             StatusPanelText::Spectator { opponent } if rules.spectator() => swarms
@@ -465,21 +686,13 @@ pub(super) fn update_status_panel_system(
                         };
                         let (content, next_color) = match span {
                             SpectatorSpan::Details => {
-                                (format_spectator_details(state), Color::WHITE)
+                                (format_spectator_details(&state), Color::WHITE)
                             }
-                            SpectatorSpan::Power => {
-                                (format!("\n{}", format_power(state)), Color::WHITE)
+                            SpectatorSpan::Filaments => {
+                                (format!("\n{}", format_filaments(&state)), Color::WHITE)
                             }
-                            SpectatorSpan::Unpowered => (
-                                format!("\n{}", format_unpowered(state)),
-                                if state.unpowered_chargers > 0 || state.unpowered_facilities > 0 {
-                                    WARNING_COLOR
-                                } else {
-                                    Color::WHITE
-                                },
-                            ),
                             SpectatorSpan::Production => (
-                                format!("\nProduction: {}", format_production(state)),
+                                format!("\nProduction: {}", format_production(&state)),
                                 state.production_status.color(),
                             ),
                         };
@@ -515,6 +728,7 @@ pub(super) fn update_status_panel_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nanobot::{HeldGround, StrongholdMember, WaveMember};
 
     #[test]
     fn hud_minerals_use_complete_player_ledger() {
@@ -608,23 +822,20 @@ mod tests {
         app.update();
 
         let text = &app.world().entity(text).get::<Text>().unwrap().0;
-        assert!(text.contains("Production: demand met"));
+        assert!(text.contains("Production: idle, demand met"));
         assert!(text.contains("Facilities: 0"));
     }
 
     #[test]
-    fn hud_names_defenders_made_from_spare_production() {
+    fn hud_names_defender_production() {
         let mut app = App::new();
         app.init_resource::<crate::resources::ResourceLedger>()
             .init_resource::<SessionRules>()
             .add_systems(Update, update_status_panel_system);
         let player = app.world_mut().spawn((Swarm {}, SwarmId::PLAYER)).id();
-        let mut spare = ProductionFacility::new();
-        spare.current_target = Some(NanobotType::Defender);
-        spare.spare_production = true;
-        let mut waiting = ProductionFacility::new();
-        waiting.spare_production = true;
-        for facility in [spare, waiting] {
+        let mut producing = ProductionFacility::new();
+        producing.current_target = Some(NanobotType::Defender);
+        for facility in [producing, ProductionFacility::new()] {
             app.world_mut().spawn((facility, OwnerSwarm(player)));
         }
         let text = app
@@ -636,8 +847,208 @@ mod tests {
 
         let text = &app.world().entity(text).get::<Text>().unwrap().0;
         assert!(
-            text.ends_with("\nProduction: 1 spare Defender"),
-            "a facility waiting for Spare Production minerals adds no warning: {text}"
+            text.ends_with("\nProduction: 1 Defender"),
+            "only the active facility contributes to production: {text}"
         );
+    }
+
+    /// The player's panel with two held cells, one Defender posted to a
+    /// Garrison, three called by a Stronghold of 20 percent in the first cell
+    /// (two of them standing there) and, with `attacking`, two out in the
+    /// Stronghold's Attack at the cell beside them.
+    fn panel_with_stronghold(attacking: bool) -> String {
+        let mut app = App::new();
+        app.init_resource::<crate::resources::ResourceLedger>()
+            .init_resource::<SessionRules>()
+            .init_resource::<Tuning>()
+            .add_systems(Update, update_status_panel_system);
+        let (home, beside) = (IVec2::new(0, 0), IVec2::new(1, 0));
+        let ground = HeldGround::from_holders([(home, SwarmId::PLAYER), (beside, SwarmId(1))]);
+        let mut strongholds = Strongholds::default();
+        strongholds.set(&ground, SwarmId::PLAYER, home, 20).unwrap();
+        app.insert_resource(strongholds.with_counts(SwarmId::PLAYER, home, 3, 2));
+        app.insert_resource(ground);
+        if attacking {
+            app.insert_resource(Attacks::with_attack(SwarmId::PLAYER, home, beside, 3, 2));
+            for _ in 0..2 {
+                app.world_mut().spawn((
+                    Nanobot {},
+                    NanobotType::Defender,
+                    SwarmMember::new(SwarmId::PLAYER),
+                    WaveMember {
+                        stronghold: home,
+                        returning_to: None,
+                    },
+                    Transform::from_translation(crate::ai::get_world_from_zone(beside).extend(0.0)),
+                ));
+            }
+        }
+        app.world_mut().spawn((Swarm {}, SwarmId::PLAYER));
+        let at =
+            |cell| Transform::from_translation(crate::ai::get_world_from_zone(cell).extend(0.0));
+        for called in [false, true, true, true] {
+            let mut defender = app.world_mut().spawn((
+                Nanobot {},
+                NanobotType::Defender,
+                SwarmMember::new(SwarmId::PLAYER),
+                at(home),
+            ));
+            if called {
+                defender.insert(StrongholdMember { cell: home });
+            }
+        }
+        let text = app
+            .world_mut()
+            .spawn((Text::new(""), StatusPanelText::Player))
+            .id();
+
+        app.update();
+
+        app.world().entity(text).get::<Text>().unwrap().0.clone()
+    }
+
+    #[test]
+    fn the_panel_shows_the_garrisons_and_each_stronghold_with_its_share_standing_and_called() {
+        let text = panel_with_stronghold(false);
+        assert!(
+            text.contains(
+                "\nDefenders 4 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("  A "), "no Attack is out: {text}");
+    }
+
+    #[test]
+    fn an_attack_out_shows_its_living_members_and_how_many_set_out() {
+        let text = panel_with_stronghold(true);
+        assert!(
+            text.contains(
+                "\nDefenders 6 (want 16) [-] [=]\n  Garrisons: 1\n  S cell share standing/called\n  S 0,0 20% 2/3\n  A from>target alive/set out stage\n  A 0,0>1,0 2/3 fighting\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_panel_names_filaments_and_idle_production() {
+        let text = panel_with_stronghold(false);
+        assert!(text.contains("\nFilaments: 0\n"), "{text}");
+        assert!(text.ends_with("\nProduction: idle, demand met"), "{text}");
+    }
+
+    #[test]
+    fn the_income_line_gives_gathered_and_spent_and_why_gathering_stopped() {
+        let mut state = SwarmHudState::default();
+        assert_eq!(format_income(&state), "Income: measuring");
+        state.income = Some((3.7, 3.3));
+        assert_eq!(format_income(&state), "Income: 3.7/s in, 3.3/s spent");
+        state.upkeep = 2.1;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\n  (upkeep 2.1/s)"
+        );
+        state.upkeep = 3.1;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\nArmy costs 3.1 of 3.7/s income"
+        );
+        state.upkeep = 2.1;
+        state.upkeep_unpaid = true;
+        assert_eq!(
+            format_income(&state),
+            "Income: 3.7/s in, 3.3/s spent\n  (upkeep 2.1/s)\nUpkeep unpaid: Defenders\n  are disbanding"
+        );
+        state.upkeep = 0.0;
+        state.upkeep_unpaid = false;
+        for (reason, words) in [
+            (GatherStop::StorageFull, "storage full, nothing to build"),
+            (GatherStop::NoDeposit, "no deposit on held ground"),
+            (
+                GatherStop::NoFreeWorker,
+                "no free Worker (wire, maintenance)",
+            ),
+        ] {
+            state.income = Some((0.0, 0.0));
+            state.gathering_stopped = Some(reason);
+            assert_eq!(
+                format_income(&state),
+                format!("Income: 0.0/s in, 0.0/s spent\nGathering stopped:\n  {words}")
+            );
+        }
+    }
+
+    #[test]
+    fn the_defenders_line_says_how_many_defenders_the_deposits_keep() {
+        assert_eq!(deposits_keep(7.5, 3.0), 150);
+        assert_eq!(deposits_keep(7.4, 3.0), 150);
+        assert_eq!(deposits_keep(0.0, 3.0), 0);
+        assert_eq!(deposits_keep(1.0, 3.0), 20);
+        let mut state = SwarmHudState::default();
+        assert!(!format_defenders(&state, true).contains("Deposits"));
+        state.deposits_keep = Some(150);
+        assert!(
+            format_defenders(&state, true)
+                .starts_with("Defenders 0 (want 0) [-] [=]\n  Deposits: up to ~150 Defenders\n"),
+            "{}",
+            format_defenders(&state, true)
+        );
+        state.deposits_keep = Some(0);
+        assert!(format_defenders(&state, true).contains("\n  Deposits keep none\n"));
+    }
+
+    #[test]
+    fn the_panel_counts_the_players_blocked_claims_and_says_when_it_released_the_way() {
+        let claims = |reasons: &[BlockedReason]| {
+            reasons
+                .iter()
+                .enumerate()
+                .map(|(x, &reason)| BlockedClaim {
+                    cell: IVec2::new(x as i32, 0),
+                    reason,
+                })
+                .collect::<Vec<_>>()
+        };
+        use BlockedReason::{NoWay, WalledIn, WayReleased};
+        assert_eq!(format_blocked_claims(&[]), None);
+        assert_eq!(
+            format_blocked_claims(&claims(&[NoWay, WalledIn, WayReleased])).as_deref(),
+            Some("Claims blocked: 3\n  (no way for wire)")
+        );
+        assert_eq!(
+            format_blocked_claims(&claims(&[WayReleased; 2])).as_deref(),
+            Some("Claims blocked: 2\n  (way released)")
+        );
+        let mut state = SwarmHudState::default();
+        assert!(!format_player_panel(&state, 0).contains("blocked"));
+        state.blocked_claims = claims(&[NoWay; 6]);
+        let text = format_player_panel(&state, 0);
+        assert!(
+            text.contains("\nFilaments: 0\nClaims blocked: 6\n  (no way for wire)\n\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn counts_say_which_number_is_alive_and_which_is_wanted() {
+        assert_eq!(format_count(5, 3), "5 (want 3)");
+    }
+
+    #[test]
+    fn a_facility_not_building_says_why() {
+        let mut state = SwarmHudState::default();
+        for (status, words) in [
+            (ProductionStatus::DemandMet, "idle, demand met"),
+            (ProductionStatus::ArmyHeld, "army held, upkeep unpaid"),
+            (ProductionStatus::NoMinerals, "no minerals"),
+            (
+                ProductionStatus::WaitingForDelivery(343),
+                "waiting for delivery, 343 minerals standing",
+            ),
+            (ProductionStatus::NoHaulers, "no Haulers to deliver"),
+        ] {
+            state.production_status = status;
+            assert_eq!(format_production(&state), words);
+        }
     }
 }

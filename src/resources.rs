@@ -2,7 +2,7 @@
 //!
 //! The simulation owns resources as plain Rust data with no
 //! dependency on Bevy rendering or shader storage buffers. Future
-//! systems (production facilities, Power Stations, maintenance) read the
+//! systems (production facilities, maintenance) read the
 //! same [`ResourceLedger`] to decide whether the swarm can keep
 //! going.
 //!
@@ -16,7 +16,7 @@
 //!     [`ResourceKind`] so future systems (e.g. production) can ask
 //!     "how many minerals does the swarm have?" without scanning
 //!     every entity. It is updated whenever material enters or leaves
-//!     a physical buffer (stockpile, terminal hopper, Power Station, or
+//!     a physical buffer (stockpile, terminal hopper, or
 //!     Planned Structure).
 
 use std::collections::HashMap;
@@ -153,7 +153,6 @@ impl SinkUpkeep {
 pub(crate) fn buffered_minerals(
     facility: Option<&crate::nanobot::ProductionFacility>,
     stockpile: Option<&Stockpile>,
-    station: Option<&crate::nanobot::PowerStation>,
 ) -> u32 {
     facility
         .filter(|facility| facility.input_kind == ResourceKind::Minerals)
@@ -162,11 +161,6 @@ pub(crate) fn buffered_minerals(
             stockpile
                 .filter(|stockpile| stockpile.kind == ResourceKind::Minerals)
                 .map_or(0, |stockpile| stockpile.amount),
-        )
-        .saturating_add(
-            station
-                .filter(|station| station.kind == ResourceKind::Minerals)
-                .map_or(0, |station| station.amount),
         )
 }
 
@@ -184,12 +178,6 @@ impl HeldMinerals for Stockpile {
 impl HeldMinerals for crate::nanobot::ProductionFacility {
     fn held_minerals(&self) -> (ResourceKind, u32) {
         (self.input_kind, self.input_amount)
-    }
-}
-
-impl HeldMinerals for crate::nanobot::PowerStation {
-    fn held_minerals(&self) -> (ResourceKind, u32) {
-        (self.kind, self.amount)
     }
 }
 
@@ -226,8 +214,7 @@ pub struct ResourceLedger {
     swarm_totals: HashMap<crate::nanobot::SwarmId, HashMap<ResourceKind, u32>>,
     extracted_minerals: HashMap<crate::nanobot::SwarmId, u64>,
     consumed_minerals: HashMap<crate::nanobot::SwarmId, u64>,
-    charge_minerals: HashMap<crate::nanobot::SwarmId, u64>,
-    mineral_starved_facility_ticks: HashMap<crate::nanobot::SwarmId, u64>,
+    mineral_starved_facilities: HashMap<crate::nanobot::SwarmId, u64>,
 }
 
 impl ResourceLedger {
@@ -284,7 +271,7 @@ impl ResourceLedger {
         self.extracted_minerals.get(&swarm).copied().unwrap_or(0)
     }
 
-    /// Spend resources at a terminal: a production cycle or power for a produced nanobot.
+    /// Spend resources at a terminal: a production cycle.
     pub(crate) fn consume_for(
         &mut self,
         swarm: crate::nanobot::SwarmId,
@@ -297,24 +284,6 @@ impl ResourceLedger {
         }
     }
 
-    /// Spend Power Station minerals on Charge.
-    pub(crate) fn consume_for_charge(
-        &mut self,
-        swarm: crate::nanobot::SwarmId,
-        kind: ResourceKind,
-        amount: u32,
-    ) {
-        self.consume_for(swarm, kind, amount);
-        if kind == ResourceKind::Minerals {
-            *self.charge_minerals.entry(swarm).or_default() += u64::from(amount);
-        }
-    }
-
-    /// Minerals the swarm's Power Stations have spent on Charge since the run began.
-    pub(crate) fn charge_minerals_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
-        self.charge_minerals.get(&swarm).copied().unwrap_or(0)
-    }
-
     /// Minerals the swarm's terminals have consumed since the run began.
     pub(crate) fn consumed_minerals_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
         self.consumed_minerals.get(&swarm).copied().unwrap_or(0)
@@ -323,19 +292,16 @@ impl ResourceLedger {
     /// A Production Facility serving Population Demand spent a tick unable to
     /// start a cycle for want of minerals.
     pub(crate) fn record_mineral_starved_facility_tick(&mut self, swarm: crate::nanobot::SwarmId) {
-        *self
-            .mineral_starved_facility_ticks
-            .entry(swarm)
-            .or_default() += 1;
+        *self.mineral_starved_facilities.entry(swarm).or_default() += 1;
     }
 
     /// Facility-ticks the swarm's Production Facilities have waited for
     /// minerals since the run began.
     pub fn mineral_starved_facility_ticks_for(&self, swarm: crate::nanobot::SwarmId) -> u64 {
-        self.mineral_starved_facility_ticks
+        self.mineral_starved_facilities
             .get(&swarm)
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
     /// Legacy player-owned subtraction.

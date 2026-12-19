@@ -6,7 +6,6 @@ use super::{Cargo, SwarmId};
 pub(super) enum DestinationRole {
     Stockpile(StockpileRole),
     ProductionFacility,
-    PowerStation,
     /// A Planned Structure awaiting its Build Cost.
     PlannedStructure,
 }
@@ -37,9 +36,7 @@ impl Destination {
             DestinationRole::Stockpile(StockpileRole::Sink) => {
                 source_role == StockpileRole::Source && self.accepts_fill
             }
-            DestinationRole::ProductionFacility
-            | DestinationRole::PowerStation
-            | DestinationRole::PlannedStructure => true,
+            DestinationRole::ProductionFacility | DestinationRole::PlannedStructure => true,
         };
         if valid_tier && source_owner.is_some_and(|owner| self.accepts(owner, source_kind)) {
             source_amount.min(self.free_space)
@@ -61,9 +58,7 @@ impl Destination {
             DestinationRole::Stockpile(role) => {
                 returning || (role == StockpileRole::Sink && self.accepts_fill)
             }
-            DestinationRole::ProductionFacility
-            | DestinationRole::PowerStation
-            | DestinationRole::PlannedStructure => true,
+            DestinationRole::ProductionFacility | DestinationRole::PlannedStructure => true,
         };
         valid_tier
             && cargo.amount > 0
@@ -80,9 +75,8 @@ pub(super) struct PickupBuffer {
     pub role: DestinationRole,
     pub buffered: u32,
     pub capacity: u32,
-    /// False for a Production Facility that idles or spends Spare Production:
-    /// its refills never rank urgent.
-    pub serves_demand: bool,
+    /// Hopper minerals needed by the next cycle at a facility serving demand.
+    pub cycle_cost: Option<u32>,
 }
 
 pub(super) struct PickupQuote {
@@ -102,32 +96,24 @@ impl PickupBuffer {
         source_claims: u32,
         incoming: u32,
         hauler_capacity: u32,
-        production_cost: u32,
     ) -> PickupQuote {
         let unclaimed_space =
             unclaimed_space(self.capacity.saturating_sub(self.buffered), incoming);
         let load = hauler_capacity.min(source_amount.saturating_sub(source_claims));
         let drop = load.min(unclaimed_space);
+        let funded = self.buffered.saturating_add(incoming);
         let base_urgency = match self.role {
             // Startable only when this load is what lets the next cycle
             // start. Loads queued behind an already funded cycle cannot raise
             // output sooner, so they rank as ordinary refill and a starving
             // facility elsewhere outranks them.
             DestinationRole::ProductionFacility
-                if self.serves_demand
-                    && self.buffered.saturating_add(incoming) < production_cost
-                    && self.buffered.saturating_add(incoming).saturating_add(drop)
-                        >= production_cost =>
+                if self
+                    .cycle_cost
+                    .is_some_and(|cost| funded < cost && funded.saturating_add(drop) >= cost) =>
             {
                 3
             }
-            // A Power Station below half its buffer refills like a facility restart.
-            DestinationRole::PowerStation
-                if self.buffered.saturating_add(incoming) < self.capacity / 2 =>
-            {
-                3
-            }
-            DestinationRole::PowerStation => 4,
             // The load that completes a Build Cost lets construction start.
             DestinationRole::PlannedStructure if drop == unclaimed_space => 3,
             DestinationRole::PlannedStructure => 4,
@@ -148,6 +134,12 @@ impl PickupBuffer {
 /// load.
 pub(super) const NEAREST_TERMINAL_SOURCE_SLACK: f32 = 2.0 * crate::navigation::CELL_WIDTH;
 
+/// Whether a pickup `delivery` away from a terminal is near enough to it, next
+/// to its nearest stocked pickup `nearest` away, for Haulers to draw from.
+pub(super) fn within_nearest_pickup_slack(delivery: f32, nearest: f32) -> bool {
+    delivery <= nearest + NEAREST_TERMINAL_SOURCE_SLACK
+}
+
 /// Terminals skip a refilling Sink sliver rather than spend a round trip on it.
 pub(super) fn refilling_sliver(unclaimed: u32, inbound: u32, hauler_capacity: u32) -> bool {
     inbound > 0 && unclaimed < hauler_capacity
@@ -166,12 +158,12 @@ mod tests {
             role: DestinationRole::ProductionFacility,
             buffered,
             capacity: 25,
-            serves_demand: true,
+            cycle_cost: Some(5),
         }
     }
 
     fn urgency(buffer: &PickupBuffer, incoming: u32) -> u8 {
-        buffer.quote(100, 0, incoming, 10, 5).base_urgency
+        buffer.quote(100, 0, incoming, 10).base_urgency
     }
 
     #[test]
@@ -192,14 +184,14 @@ mod tests {
             4,
             "a load already on its way funds the cycle"
         );
-        let spare_only = PickupBuffer {
-            serves_demand: false,
+        let idle = PickupBuffer {
+            cycle_cost: None,
             ..facility(0)
         };
         assert_eq!(
-            urgency(&spare_only, 0),
+            urgency(&idle, 0),
             4,
-            "a Spare Production cycle is never urgent"
+            "an idle facility's refill is never urgent"
         );
     }
 
@@ -209,7 +201,7 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered,
             capacity: 25,
-            serves_demand: true,
+            cycle_cost: None,
         };
         assert_eq!(
             urgency(&site(0), 0),
@@ -230,39 +222,17 @@ mod tests {
             role: DestinationRole::PlannedStructure,
             buffered: 0,
             capacity: 1,
-            serves_demand: true,
+            cycle_cost: None,
         };
-        let quote = site.quote(100, 0, 0, 10, 5);
+        let quote = site.quote(100, 0, 0, 10);
         assert_eq!((quote.load, quote.drop), (10, 1));
         assert_eq!(quote.base_urgency, 3, "the drop pays the whole Build Cost");
 
-        let nearly_empty = site.quote(13, 10, 0, 10, 5);
+        let nearly_empty = site.quote(13, 10, 0, 10);
         assert_eq!(
             (nearly_empty.load, nearly_empty.drop),
             (3, 1),
             "a pickup short of a full load gives what it has left"
-        );
-    }
-
-    #[test]
-    fn a_dry_power_station_refills_like_a_facility_restart() {
-        let station = |buffered| PickupBuffer {
-            role: DestinationRole::PowerStation,
-            buffered,
-            capacity: 10,
-            serves_demand: true,
-        };
-        assert_eq!(
-            urgency(&station(0), 0),
-            3,
-            "an empty Power Station powers nothing"
-        );
-        assert_eq!(urgency(&station(4), 0), 3, "below half it is still dry");
-        assert_eq!(urgency(&station(0), 10), 4, "a load on its way refills it");
-        assert_eq!(
-            urgency(&station(6), 0),
-            4,
-            "a stocked Power Station tops up as usual"
         );
     }
 }

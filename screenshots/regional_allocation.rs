@@ -3,10 +3,10 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z, ZONE_BLOCK_SIZE,
+    claim::ClaimGrid,
     fly_camera::CameraZoom2d,
-    intent::{IntentGrid, IntentKind},
     nanobot::{
-        Charger, Commitment, GatherAssignment, GatherQuotas, Health, LogisticsReservation, Nanobot,
+        Commitment, GatherAssignment, GatherQuotas, Health, LogisticsReservation, Nanobot,
         NanobotType, OpportunityCategory, OwnerSwarm, PlannedStructure, PopulationDemand,
         ProductionFacility, RegionalLease, SpareGathering, Swarm, SwarmId, SwarmMember,
         VelocityComponent,
@@ -18,8 +18,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
 };
 
 use crate::harness::{
-    TestContext, TestFlow, assert_logistics_operational, clear_intent,
-    clear_nanobots_and_sprite_entities, paint_logistics_footprint,
+    TestContext, TestFlow, assert_logistics_operational, clear_claims,
+    clear_nanobots_and_sprite_entities, hold_logistics_footprints, paint_logistics_footprint,
 };
 
 #[derive(Component)]
@@ -47,9 +47,7 @@ pub fn regional_allocation(ctx: &mut TestContext) -> TestFlow {
     }
 
     if ctx.frame == 0 {
-        world
-            .resource_mut::<IntentGrid>()
-            .paint(CELL, IntentKind::Gather, TEST_SWARM);
+        world.resource_mut::<ClaimGrid>().claim(CELL, TEST_SWARM);
         world.spawn((
             ResourceDeposit {
                 kind: ResourceKind::Minerals,
@@ -86,11 +84,8 @@ pub fn regional_allocation(ctx: &mut TestContext) -> TestFlow {
     }
 
     if ctx.frame == 60 {
-        let grid = world.resource::<IntentGrid>();
-        assert!(
-            grid.cell(CELL)
-                .is_some_and(|cell| cell.has(IntentKind::Gather))
-        );
+        let grid = world.resource::<ClaimGrid>();
+        assert!(grid.cell(CELL).is_some_and(|cell| cell.is_claimed()));
         for (assignment, lease) in world
             .query_filtered::<(Option<&GatherAssignment>, Option<&RegionalLease>), With<ExhaustionTestWorker>>()
             .iter(world)
@@ -122,7 +117,6 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             .query_filtered::<Entity, Or<(
                 With<Stockpile>,
                 With<ProductionFacility>,
-                With<Charger>,
                 With<PlannedStructure>,
             )>>()
             .iter(world)
@@ -135,7 +129,7 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             .iter(world)
             .find_map(|(entity, id)| (*id == SwarmId::PLAYER).then_some(entity))
             .unwrap();
-        clear_intent(world);
+        clear_claims(world);
         for (mut projection, mut zoom) in world
             .query::<(&mut Projection, &mut CameraZoom2d)>()
             .iter_mut(world)
@@ -170,18 +164,20 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
                 Transform::from_translation((center + Vec2::X * 160.0).extend(GAMEPLAY_SPRITE_Z)),
             ))
             .id();
-        world.spawn((
-            Stockpile {
-                kind: ResourceKind::Minerals,
-                amount: 1000,
-                capacity: 1100,
-                radius: 32.0,
-            },
-            StockpileRole::Sink,
-            OwnerSwarm(owner),
-            Sprite::from_image(sprites.sink_stockpile),
-            Transform::from_translation((center - Vec2::Y * 200.0).extend(GAMEPLAY_SPRITE_Z)),
-        ));
+        let sink = world
+            .spawn((
+                Stockpile {
+                    kind: ResourceKind::Minerals,
+                    amount: 1000,
+                    capacity: 1100,
+                    radius: 32.0,
+                },
+                StockpileRole::Sink,
+                OwnerSwarm(owner),
+                Sprite::from_image(sprites.sink_stockpile),
+                Transform::from_translation((center - Vec2::Y * 200.0).extend(GAMEPLAY_SPRITE_Z)),
+            ))
+            .id();
         let facility = world
             .spawn((
                 ProductionFacility::new(),
@@ -192,9 +188,10 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
                 ),
             ))
             .id();
-        for entity in [source, facility] {
+        for entity in [source, sink, facility] {
             paint_logistics_footprint(world, entity);
         }
+        hold_logistics_footprints(world, owner, &[source, sink, facility]);
         for offset in [-Vec2::X * 170.0, Vec2::Y * 90.0] {
             world.spawn((
                 Nanobot {},
@@ -211,6 +208,11 @@ fn spare_gathering(world: &mut World, center: Vec2, frame: u32) -> TestFlow {
             facility,
             captured_reservation: false,
         });
+        return TestFlow::Continue;
+    }
+    // Held ground is published at the end of the first tick, which is when
+    // the fixtures stop being suspended.
+    if frame <= 2 {
         return TestFlow::Continue;
     }
     let scene = world.resource::<SpareGatherScene>();

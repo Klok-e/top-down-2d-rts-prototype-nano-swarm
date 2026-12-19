@@ -116,7 +116,6 @@ fn prepare(world: &mut World) {
         (PlannedKind::SourceStockpile, "Source"),
         (PlannedKind::SinkStockpile, "Sink"),
         (PlannedKind::ProductionFacility, "Production"),
-        (PlannedKind::Charger, "Charger"),
     ]
     .into_iter()
     .enumerate()

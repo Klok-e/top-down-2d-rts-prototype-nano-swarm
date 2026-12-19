@@ -1,12 +1,12 @@
 //! Offscreen evidence of opposing streams clearing a one-cell bottleneck.
-use crate::harness::{TestContext, TestFlow, clear_intent, clear_nanobots_and_sprite_entities};
+use crate::harness::{TestContext, TestFlow, clear_claims, clear_nanobots_and_sprite_entities};
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
     GAMEPLAY_SPRITE_Z,
     fly_camera::CameraZoom2d,
     nanobot::{
-        Commitment, DirectMovementComponent, Health, Nanobot, NanobotType, StrategicController,
-        Structure, StructureKind, SwarmId, SwarmMember, VelocityComponent,
+        Commitment, DirectMovementComponent, Filament, Health, Nanobot, NanobotType,
+        StrategicController, Structure, StructureKind, SwarmId, SwarmMember, VelocityComponent,
     },
 };
 
@@ -107,7 +107,7 @@ fn prepare(world: &mut World) {
     {
         world.entity_mut(entity).remove::<StrategicController>();
     }
-    clear_intent(world);
+    clear_claims(world);
     for (mut transform, mut projection, mut zoom) in world
         .query::<(&mut Transform, &mut Projection, &mut CameraZoom2d)>()
         .iter_mut(world)
@@ -198,7 +198,7 @@ pub fn startup_formations(ctx: &mut TestContext) -> TestFlow {
     );
     let shapes = ctx
         .world
-        .query_filtered::<&Transform, With<Structure>>()
+        .query_filtered::<&Transform, (With<Structure>, Without<Filament>)>()
         .iter(ctx.world)
         .map(top_down_2d_rts_prototype_nano_swarm::navigation::Obstacle::structure)
         .collect::<Vec<_>>();

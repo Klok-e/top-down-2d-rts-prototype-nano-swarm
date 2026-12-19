@@ -10,15 +10,14 @@ use super::{
     claims_for, region_distance_key,
 };
 use crate::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::{
-        Cargo, CombatIdentity, GatherAssignment, InteractionRegion, LogisticsReservation, Nanobot,
-        NanobotType, SpareGathering, Swarm, SwarmId, SwarmMember,
+        Cargo, GatherAssignment, InteractionRegion, LogisticsReservation, Nanobot, NanobotType,
+        SimId, SpareGathering, Swarm, SwarmId, SwarmMember,
         gather::{
             DropOffArea, DropOffs, GatherStockpiles, PlannedSites, find_reachable_drop_off,
-            painted_gather_regions,
+            held_gather_regions,
         },
-        gather_worker_slots,
         work_access::{WorkAccess, WorkReachability},
     },
     navigation::{ConnectivityStatus, Navigation, RouteGoal},
@@ -29,14 +28,15 @@ use crate::{
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub(super) struct GatheringInputs<'w, 's> {
-    access: WorkAccess<'w, 's>,
+    pub(super) access: WorkAccess<'w, 's>,
     stockpiles: GatherStockpiles<'w, 's>,
     swarms: Query<'w, 's, &'static SwarmId, With<Swarm>>,
-    identities: Query<'w, 's, &'static CombatIdentity>,
+    identities: Query<'w, 's, &'static SimId>,
     deliveries: Query<
         'w,
         's,
         (
+            Entity,
             &'static Transform,
             &'static SwarmMember,
             &'static NanobotType,
@@ -89,7 +89,7 @@ pub(super) fn assign_spare_gatherers(
     tick: u64,
     tuning: &Tuning,
     navigation: &Navigation,
-    grid: &IntentGrid,
+    grid: &ClaimGrid,
     gathering: &GatheringInputs,
     worker_regions: &[(AllocationRegion, Vec<ActionableOpportunity>)],
     gather_open: &BTreeMap<SwarmId, u32>,
@@ -129,7 +129,11 @@ pub(super) fn assign_spare_gatherers(
         return;
     }
     let mut pending_required_routes = BTreeSet::new();
-    for (transform, member, kind, cargo, claim) in &gathering.deliveries {
+    let mut deliveries = gathering.deliveries.iter().collect::<Vec<_>>();
+    deliveries.sort_unstable_by_key(|(entity, ..)| {
+        crate::nanobot::sim_key(*entity, gathering.identities.get(*entity).ok())
+    });
+    for (_, transform, member, kind, cargo, claim) in deliveries {
         if *kind != NanobotType::Worker || cargo.amount == 0 {
             continue;
         }
@@ -168,7 +172,7 @@ pub(super) fn assign_spare_gatherers(
 
     required_trips.sort_unstable_by_key(|trip| {
         (
-            crate::nanobot::combat_key(trip.worker, gathering.identities.get(trip.worker).ok()),
+            crate::nanobot::sim_key(trip.worker, gathering.identities.get(trip.worker).ok()),
             trip.worker.to_bits(),
         )
     });
@@ -269,11 +273,18 @@ pub(super) fn assign_spare_gatherers(
                 let available = state
                     .amount
                     .saturating_sub(expected_pickups.get(&deposit).copied().unwrap_or_default());
-                if claims >= gather_worker_slots(state.radius) as usize || available == 0 {
+                if claims >= tuning.logistics.deposit_work_positions as usize || available == 0 {
                     return None;
                 }
                 let approach = reachable_gather_approach(
-                    bot, deposit, cell, deposits, grid, navigation, rejected,
+                    bot,
+                    deposit,
+                    cell,
+                    deposits,
+                    grid,
+                    gathering.access.held(),
+                    navigation,
+                    rejected,
                 )?;
                 let (destination, _) = gathering
                     .drop_off(
@@ -308,7 +319,7 @@ pub(super) fn assign_spare_gatherers(
         let (approach, claim) = trips[&deposit];
         commands.entity(bot.entity).insert((
             SpareGathering,
-            GatherAssignment::from_paint(approach.cell, deposit),
+            GatherAssignment::in_held_cell(approach.cell, deposit),
             approach.region.movement_from(bot.position),
             claim,
             RegionalLease::new(
@@ -333,7 +344,8 @@ pub(super) fn reachable_gather_approach(
     deposit: Entity,
     cell: IVec2,
     deposits: &Query<(&ResourceDeposit, &Transform)>,
-    grid: &crate::intent::IntentGrid,
+    grid: &crate::claim::ClaimGrid,
+    held: &crate::nanobot::HeldGroundRules,
     navigation: &Navigation,
     rejected: Option<InteractionRegion>,
 ) -> Option<GatherApproach> {
@@ -355,7 +367,7 @@ pub(super) fn reachable_gather_approach(
     };
     let preferred = InteractionRegion::deposit(transform, state.radius).within_cell(cell);
     check_approach(cell, preferred).or_else(|| {
-        painted_gather_regions(grid, bot.swarm, *transform, state.radius)
+        held_gather_regions(grid, held, bot.swarm, *transform, state.radius)
             .filter(|(candidate, _)| *candidate != cell)
             .filter_map(|(cell, region)| check_approach(cell, region))
             .min_by_key(|approach| (approach.cell.x, approach.cell.y))

@@ -1,7 +1,11 @@
 mod camera_move;
 mod camera_zoom;
 
-use bevy::prelude::{IntoScheduleConfigs, Plugin, Update};
+use bevy::{
+    camera::CameraUpdateSystems,
+    prelude::{IntoScheduleConfigs, Plugin, PostUpdate, Update},
+    transform::TransformSystems,
+};
 pub use camera_move::*;
 pub use camera_zoom::*;
 
@@ -15,6 +19,12 @@ impl Plugin for Camera2dFlyPlugin {
             (camera_2d_zoom_system, camera_2d_movement_system)
                 .chain()
                 .after(crate::ui::check_ui_interaction),
+        )
+        .add_systems(
+            PostUpdate,
+            fit_start_view_system
+                .after(CameraUpdateSystems)
+                .before(TransformSystems::Propagate),
         );
     }
 }

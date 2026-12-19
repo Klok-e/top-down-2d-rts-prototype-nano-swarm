@@ -72,10 +72,6 @@ pub(super) fn configure(app: &mut App, layout: LaneLayout) {
 fn prepare(world: &mut World) {
     let layout = *world.resource::<LaneLayout>();
     let swarm = prepare_world(world, layout.camera);
-    let mut grid = world.resource_mut::<IntentGrid>();
-    for cell in [IVec2::ZERO, IVec2::X] {
-        grid.erase(cell, IntentKind::Gather, SwarmId::PLAYER);
-    }
     for &center in layout.walls {
         world.spawn((
             Structure::new(StructureKind::Basic),
@@ -145,14 +141,14 @@ fn prepare(world: &mut World) {
     });
     world.resource_mut::<Time<Virtual>>().pause();
     info!(
-        "{} before: eastbound delivery and westbound routes; paint corridor -3 -3 to start",
+        "{} before: eastbound delivery and westbound routes; claim -3 -3 to start",
         layout.label
     );
 }
 
 fn release_phase(world: &mut World) {
     let phase = world.resource::<LaneScene>().phase;
-    let Some(next) = release_after_corridor(world, phase, Some(SwarmId::PLAYER)) else {
+    let Some(next) = advance_on_claim(world, phase, Some(SwarmId::PLAYER)) else {
         return;
     };
     if next == Phase::Approaching {
@@ -221,7 +217,7 @@ fn verify_tick(world: &mut World) {
             } else {
                 assert!(offset > 60., "delivery did not take the quieter bend: {current}");
             }
-            info!("{} passing: tick {}, delivery {current:?}, westbound {westbound:?}; paint corridor -2 -3 to resume", layout.label, scene.ticks);
+            info!("{} passing: tick {}, delivery {current:?}, westbound {westbound:?}; claim -2 -3 to resume", layout.label, scene.ticks);
             scene.phase = Phase::Passing;
             world.resource_mut::<Time<Virtual>>().pause();
         } else if scene.phase == Phase::Resuming

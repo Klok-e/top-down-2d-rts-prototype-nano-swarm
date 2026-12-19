@@ -19,9 +19,10 @@ Run one focused test while developing:
 cargo test <test_name>
 ```
 
-Run the behavior or playtest integration target:
+Run one file of the behavior or playtest integration target, or the whole target:
 
 ```bash
+cargo test --test behavior <file_stem>::
 cargo test --test behavior
 cargo test --test playtest
 ```
@@ -34,22 +35,22 @@ cargo test --test screenshots -- --ignored smoke     # filter by name
 cargo test --test screenshots -- --list             # list
 ```
 
-During gameplay iteration, run the affected behavior tests, playtests, and named screenshot cases. Use rendered self-play for acceptance that depends on combat or survival in the player runtime.
+Use rendered self-play for acceptance that depends on combat or survival in the player runtime.
 
 Design each automated test or unattended verification scenario to finish within five minutes of wall-clock execution. If one takes longer, shorten its setup or scenario while preserving the behavior it checks. This applies to scripts that drive the agent control interface unattended.
 
 For checks that need longer observation, [drive the game interactively over the agent control interface](agent-control.md#client). Inspect state, counters, or screenshots between steps. The agent decides when it has enough evidence and sends `shutdown`.
 
-Once focused checks and gameplay review pass, run the following handoff checks on the reviewed gameplay revision:
+Before handoff, format and lint the final code:
 
 ```bash
 cargo fmt
 cargo clippy --all-targets -- -D warnings
-cargo test
-cargo test --test screenshots -- --ignored
 ```
 
-`cargo test` runs unit tests, behavior tests, and headless scripted playtests.
+A change to shared helpers in `tests/common/`, plugin wiring, schedule order, or a tuning value most scenarios read affects most of a suite: run that suite whole, with `cargo test` (unit tests, behavior tests, and headless scripted playtests) or `cargo test --test screenshots -- --ignored`.
+
+List each check in the handoff with its result and the commit it ran on.
 
 ## No-window policy
 
@@ -155,7 +156,7 @@ A handoff for runtime/player-facing fixes must state the playtest coverage by fi
 
 Use `tests/playtest/*.rs` for flows that combine app wiring and player actions. Examples:
 
-- Select an intent layer, paint/erase, and assert the intended layer changed.
+- Left- and right-click a cell to claim and release it, and assert the Claim Grid changed.
 - Press camera controls, advance frames, and assert camera state changed.
 - Click UI controls by setting `Interaction::Pressed`, advance frames, and assert resources/components changed.
 - Run a near-runtime plugin stack long enough to catch missing startup resources or ordering failures.
@@ -174,7 +175,7 @@ For a real-process playtest, launch `cargo run -- --headless` with a private `XD
 
 ### Screenshot evidence
 
-For any change, the agent must produce screenshot evidence in addition to deterministic ECS assertions: render the full game app into an offscreen image, capture a frame, read the image back, and describe the visual facts that satisfy the acceptance criteria. The screenshot exists to force the agent to look at the rendered result — deterministic assertions do not catch rendering, UI, camera, or scene-setup breakage, and "cargo test passed" alone is not sufficient evidence.
+For a change to rendering, shaders, UI, camera, scene setup, or startup wiring, or one whose acceptance criteria describe how something looks, the agent must produce screenshot evidence in addition to deterministic ECS assertions: render the full game app into an offscreen image, capture a frame, read the image back, and describe the visual facts that satisfy the acceptance criteria. The screenshot exists to force the agent to look at the rendered result — deterministic assertions do not catch rendering, UI, camera, or scene-setup breakage, and "cargo test passed" alone is not sufficient evidence.
 
 Offscreen tests live in `screenshots/`, a `harness = false` cargo target driven by `libtest-mimic`. They are marked ignored so the default `cargo test` skips GPU rendering (`test foo ... ignored`); run them with `cargo test --test screenshots -- --ignored` (filter: `-- --ignored <name>`). The harness creates no desktop window or compositor connection.
 
@@ -183,6 +184,20 @@ Each screenshot test is a `fn(&mut TestContext) -> TestFlow` callback called onc
 Screenshot evidence must be inspected, not merely produced. The producing agent must open/read the image artifact, describe the relevant visual facts, and state whether they satisfy the acceptance criteria. For visual bug fixes, the verifier must independently inspect the screenshots before passing. If a screenshot is ambiguous, improve the scripted setup or fail/needs-info with the exact blocker; do not pass on artifact existence alone. Rust pixel assertions are useful deterministic checks but do not replace agent inspection for visual bug fixes.
 
 GPU adapter or readback failures may surface as app-update panic, plugin-readiness failure, or exhausted completed-update budget; adapter-specific diagnostics are not guaranteed by Bevy/wgpu. `bevy_image_export` exposes worker count plus blocking `finish()`, but no worker `JoinHandle` or save-error channel. Harness can wait for worker completion, detect missing output, and clean temporary output through RAII, but cannot enforce exact timeout or recover dependency's logged save error. Harness never falls back to desktop window.
+
+## The same match twice
+
+A match is a function of its orders ([ADR 0086](../adr/0086-a-match-is-a-function-of-its-orders.md)). `tests/common/same_match.rs` plays one match in several modes and compares the simulation checksum (`state.checksum`, [Agent Control](agent-control.md#simulation-checksum)) every few ticks, reporting the first tick and category that differ. A mode varies what must not matter: how the fixed ticks fall into frames, cosmetic entities and components that come and go between frames as presentation adds them, whether the match is drawn offscreen, and screenshot requests.
+
+- `cargo test --test behavior same_match::` runs the short comparison: two armies in contact in a Standard match, 1,500 fixed ticks (25 seconds), five modes, among them cosmetic components added to and removed from Nanobots and structures between frames. The armies stand 160 units apart, so combat, targeting, movement among many bodies, Production and the economy all take part within the first seconds.
+- The long comparisons play a whole Standard match of 25 simulated minutes with a fixed list of 58 orders (`push_orders`: a claimed road, a Defender Target of 180, Strongholds and Attacks that bring the armies to battle) and check every 30 ticks (`SAME_MATCH_MARK_EVERY` sets the interval; 1 finds the exact tick). They are `#[ignore]`d for their duration and print a table of each mode's last compared tick and result:
+
+```bash
+ulimit -v 16000000; nice -n 19 timeout 7200 cargo test --test behavior same_match::long -- --ignored --nocapture --test-threads=1
+ulimit -v 16000000; nice -n 19 timeout 10800 flock /tmp/opencode/nano-swarm-gpu.lock cargo test --test playtest same_match -- --ignored --nocapture --test-threads=1   # draws offscreen: needs a GPU
+```
+
+`SAME_MATCH_MINUTES` shortens a long run (for example `SAME_MATCH_MINUTES=5`). The playtest `presentation_leaves_the_archetype_of_every_simulation_entity_alone` (GPU) watches that presentation moves no simulation entity to another archetype between ticks. When a comparison fails, the message gives the first tick and the category, the Nanobot fields or route requests that differ, and for a run that made other route requests the first request (id, tick, purpose, start bits, goal digest) that differs, and a temporary `eprintln!` with a `Backtrace` in `Scheduler::request` at that tick names the calling system. Read the category's records against [the audit categories](../adr/0086-a-match-is-a-function-of-its-orders.md#what-the-checksum-covers) to find the system that writes it, rerun with `every` set to the 1 or 2 ticks before the first difference (`Mode::reference()` against the failing mode, in a scratch test, and the checksum's `records` count tells whether something was spawned or lost), and look for a tie decided by an `Entity` value, the order of a hash container or a query, or presentation writing a component the simulation reads. Fix it in the simulation: ties go by `SimId` ([glossary](../../GLOSSARY.md)), never by the checksum sorting a difference away.
 
 ## Test data
 

@@ -13,25 +13,21 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::Window;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{BrushSelection, IntentGrid},
+    claim::ClaimGrid,
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
     session::SessionRules,
-    ui::{
-        NoPointerCapture, UiHandling, check_ui_interaction,
-        intent_layer_panel::IntentLayerPanelRoot,
-    },
+    ui::{NoPointerCapture, UiHandling, check_ui_interaction},
     zones::zone_brush_system,
 };
 
 fn build_app() -> App {
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin);
-    let grid = IntentGrid::new(16, 16);
+    let grid = ClaimGrid::new(16, 16);
     let reachability = SwarmReachabilityMap::new(&grid, [], [(SwarmId::PLAYER, Vec2::ZERO)])
         .expect("the empty UI-capture test map has a reachable player home");
     app.insert_resource(UiHandling::default());
-    app.insert_resource(BrushSelection::default());
     app.insert_resource(grid);
     app.insert_resource(reachability);
     app.insert_resource(SessionRules::default());
@@ -113,7 +109,7 @@ fn brush_skips_paint_when_ui_capture_is_set_in_current_frame() {
     press_left_mouse(&mut app);
     app.update();
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let dirty_count = grid.render_dirty_count();
     assert_eq!(
         dirty_count, 0,
@@ -123,7 +119,7 @@ fn brush_skips_paint_when_ui_capture_is_set_in_current_frame() {
 
 #[test]
 fn brush_paints_when_only_no_pointer_capture_root_is_over() {
-    // The intent-layer panel root spans the full window width and
+    // A full-width panel root spans the full window width and
     // would otherwise be flagged as "cursor over" for any cursor
     // position. With `NoPointerCapture` the capture system must
     // ignore it, so the brush paints as normal. This is the actual
@@ -140,14 +136,13 @@ fn brush_paints_when_only_no_pointer_capture_root_is_over() {
             cursor_over: true,
             normalized: None,
         },
-        IntentLayerPanelRoot,
         NoPointerCapture,
     ));
 
     press_left_mouse(&mut app);
     app.update();
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let dirty_count = grid.render_dirty_count();
     assert!(
         dirty_count > 0,
@@ -184,7 +179,7 @@ fn brush_paints_after_check_ui_clears_stale_over_ui_state() {
         "check_ui_interaction must clear the stale over-ui state when no UI is over the cursor"
     );
 
-    let grid = app.world().resource::<IntentGrid>();
+    let grid = app.world().resource::<ClaimGrid>();
     let dirty_count = grid.render_dirty_count();
     assert!(
         dirty_count > 0,
@@ -226,7 +221,7 @@ fn check_ui_interaction_keeps_capture_when_cursor_stays_over_unchanged_ui_node()
 
 #[test]
 fn check_ui_interaction_ignores_no_pointer_capture_but_picks_up_other_nodes() {
-    // The intent layer panel is a full-width layout anchor
+    // The claim panel is a full-width layout anchor
     // (`left: 0`, `right: 0`). Without `NoPointerCapture` its
     // `RelativeCursorPosition` would mark the cursor as "over UI"
     // for the whole viewport, blocking the world brush. The
@@ -249,7 +244,6 @@ fn check_ui_interaction_ignores_no_pointer_capture_but_picks_up_other_nodes() {
             cursor_over: true,
             normalized: None,
         },
-        IntentLayerPanelRoot,
         NoPointerCapture,
     ));
 

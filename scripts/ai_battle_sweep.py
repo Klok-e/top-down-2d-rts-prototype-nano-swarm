@@ -21,8 +21,8 @@ from offscreen_launcher import ROOT, cargo_launch
 LAYOUTS = ("standard", "flanks")
 SWARMS = (0, 1)
 SWARM_FIELDS = (
-    "elimination_seconds", "chargers_built", "power_stations_built", "power_lines_built",
-    "charger_pulses", "construction_minerals_spent",
+    "elimination_seconds", "filaments_built",
+    "construction_minerals_spent",
 )
 COLUMNS = (
     "layout", "seed", "status", "termination_reason", "outcome",

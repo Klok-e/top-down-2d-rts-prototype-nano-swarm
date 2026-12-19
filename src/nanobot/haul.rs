@@ -2,14 +2,14 @@
 //!
 //! Haulers move large physical loads between logistics buffers:
 //! source stockpiles, sink stockpiles, and terminal consumers
-//! (production facilities / stations). Deposits are worker-only
+//! (production facilities). Deposits are worker-only
 //! sources under the tiered logistics model; legacy manual hauler
 //! assignments can still drain them defensively for tests.
 
 pub(super) mod restart;
 
 use crate::battle_statistics::{BattleCounters, BattleEvent};
-use crate::{intent::IntentGrid, tuning::Tuning};
+use crate::tuning::Tuning;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::nanobot::{
@@ -17,7 +17,6 @@ use crate::nanobot::{
     ProductionFacility, SupportCondition,
     components::{DirectMovementComponent, Nanobot, Swarm, SwarmId, SwarmMember},
     logistics_leg::{Destination, DestinationRole},
-    power::{PowerShortfalls, PowerStation},
 };
 use crate::navigation::{ConnectivityStatus, Navigation, RouteGoal};
 use crate::resources::{
@@ -79,10 +78,13 @@ pub fn hauler_arrive_source_system(
     >,
     deposits: Query<(&ResourceDeposit, &Transform)>,
     stockpiles: Query<(&Stockpile, &Transform)>,
-    stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, transform, assignment, reservation) in &haulers {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, transform, assignment, reservation)) = haulers.get(entity) else {
+            continue;
+        };
         if !endpoint_is_operational(assignment.source, &conditions) {
             release_hauler_trip(&mut commands, entity);
             continue;
@@ -90,8 +92,6 @@ pub fn hauler_arrive_source_system(
         let region = if let Ok((d, t)) = deposits.get(assignment.source) {
             InteractionRegion::deposit(t, d.radius)
         } else if let Ok((_, t)) = stockpiles.get(assignment.source) {
-            InteractionRegion::structure(t)
-        } else if let Ok((_, t)) = stations.get(assignment.source) {
             InteractionRegion::structure(t)
         } else {
             // Source entity disappeared; drop the assignment and
@@ -126,7 +126,6 @@ pub fn hauler_load_system(
     tuning: Res<Tuning>,
     mut commands: Commands,
     navigation: Res<Navigation>,
-    grid: Res<IntentGrid>,
     mut haulers: Query<
         (
             Entity,
@@ -146,14 +145,17 @@ pub fn hauler_load_system(
     >,
     mut deposits: Query<(&mut ResourceDeposit, &Transform)>,
     mut source_stockpiles: Query<(&mut Stockpile, &Transform)>,
-    source_stations: Query<(&PowerStation, &Transform)>,
     conditions: Query<&SupportCondition>,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, mut cargo, transform, assignment, mut reservation, swarm, mut work, lease) in
-        &mut haulers
-    {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, mut cargo, transform, assignment, mut reservation, swarm, mut work, lease)) =
+            haulers.get_mut(entity)
+        else {
+            continue;
+        };
         let target_amount = reservation
             .as_ref()
             .map(|reservation| reservation.amount)
@@ -190,13 +192,7 @@ pub fn hauler_load_system(
                 stockpile.amount > 0,
             )
         } else {
-            (
-                source_stations
-                    .get(assignment.source)
-                    .ok()
-                    .map(|(_, target)| InteractionRegion::structure(target)),
-                false,
-            )
+            (None, false)
         };
         if let Some(region) = region
             && !region.contains(transform.translation.truncate())
@@ -227,7 +223,7 @@ pub fn hauler_load_system(
             continue;
         }
 
-        if let Ok((mut deposit, deposit_transform)) = deposits.get_mut(assignment.source) {
+        if let Ok((mut deposit, _)) = deposits.get_mut(assignment.source) {
             if deposit.amount == 0 {
                 finish_reservation(reservation.as_deref_mut(), cargo.amount);
                 transition_to_carrying(&mut commands, entity, cargo.amount);
@@ -243,20 +239,11 @@ pub fn hauler_load_system(
             deposit.amount -= actual;
             ledger.extract_for(swarm.0, deposit.kind, actual);
             if let Some(counters) = counters.as_deref_mut() {
-                let painted = super::gather::painted_gather_regions(
-                    &grid,
-                    swarm.0,
-                    *deposit_transform,
-                    deposit.radius,
-                )
-                .next()
-                .is_some();
                 counters.record(
                     swarm.0,
                     BattleEvent::Gathered {
                         amount: actual,
                         deposit: assignment.source,
-                        painted,
                     },
                 );
             }
@@ -283,12 +270,6 @@ pub fn hauler_load_system(
             if let Some(reservation) = reservation.as_deref_mut() {
                 reservation.source_remaining = reservation.source_remaining.saturating_sub(actual);
             }
-            continue;
-        }
-
-        if source_stations.get(assignment.source).is_ok() {
-            finish_reservation(reservation.as_deref_mut(), cargo.amount);
-            transition_to_carrying(&mut commands, entity, cargo.amount);
             continue;
         }
 
@@ -356,7 +337,7 @@ fn reservation_covers_destination(
 }
 
 /// Every buffer a Hauler can unload into: Stockpiles, Production Facility
-/// hoppers, Power Stations, and Planned Structures awaiting their Build Cost.
+/// hoppers, and Planned Structures awaiting their Build Cost.
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)]
 pub struct HaulDestinations<'w, 's> {
@@ -378,16 +359,6 @@ pub struct HaulDestinations<'w, 's> {
         (
             Entity,
             &'static mut ProductionFacility,
-            &'static Transform,
-            Option<&'static OwnerSwarm>,
-        ),
-    >,
-    stations: Query<
-        'w,
-        's,
-        (
-            Entity,
-            &'static mut PowerStation,
             &'static Transform,
             Option<&'static OwnerSwarm>,
         ),
@@ -435,17 +406,6 @@ impl HaulDestinations<'_, '_> {
                 },
                 transform,
             ))
-        } else if let Ok((_, station, transform, station_owner)) = self.stations.get(destination) {
-            Some((
-                Destination {
-                    kind: station.kind,
-                    role: DestinationRole::PowerStation,
-                    free_space: station.free_space(),
-                    owner: owner(station_owner),
-                    accepts_fill: true,
-                },
-                transform,
-            ))
         } else if let Ok((_, plan, transform, plan_owner)) = self.plans.get(destination) {
             Some((
                 Destination {
@@ -487,18 +447,20 @@ impl HaulDestinations<'_, '_> {
             .map_or(0, |(endpoint, ..)| endpoint.free_space)
     }
 
-    /// Every destination, flagged when it is a Stockpile.
-    fn candidates(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
+    /// Every destination in the order of its identity, which is the order routes to them
+    /// are asked for.
+    fn candidates(&self, ids: &super::SimIds) -> Vec<Entity> {
         let terminals = self
             .facilities
             .iter()
             .map(|(entity, ..)| entity)
-            .chain(self.stations.iter().map(|(entity, ..)| entity))
             .chain(self.plans.iter().map(|(entity, ..)| entity));
-        self.stockpiles
-            .iter()
-            .map(|(entity, ..)| (entity, true))
-            .chain(terminals.map(|entity| (entity, false)))
+        ids.ordered(
+            self.stockpiles
+                .iter()
+                .map(|(entity, ..)| entity)
+                .chain(terminals),
+        )
     }
 }
 
@@ -522,20 +484,15 @@ pub fn hauler_reroute_system(
     destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
     navigation: Res<Navigation>,
-    identities: Query<&super::CombatIdentity>,
-    mut ordered: Local<Vec<(u64, Entity)>>,
+    ids: Res<super::SimIds>,
 ) {
     let mut same_tick_claims = std::collections::HashMap::<Entity, u32>::new();
-    let identity = |entity: Entity| super::combat_key(entity, identities.get(entity).ok());
-    ordered.clear();
-    ordered.extend(
-        haulers
-            .iter()
-            .filter(|(_, _, cargo, ..)| cargo.amount > 0)
-            .map(|(entity, ..)| (identity(entity), entity)),
-    );
-    ordered.sort_unstable();
-    for &(_, entity) in &*ordered {
+    let mut candidates = None;
+    let loaded = haulers
+        .iter()
+        .filter(|(_, _, cargo, ..)| cargo.amount > 0)
+        .map(|(entity, ..)| entity);
+    for entity in ids.ordered(loaded) {
         let Ok((_, transform, cargo, mut assignment, swarm_member, reservation, returning)) =
             haulers.get_mut(entity)
         else {
@@ -576,7 +533,11 @@ pub fn hauler_reroute_system(
         }
         let mut best: Option<(bool, f32, Entity, InteractionRegion)> = None;
         let mut pending_destination = false;
-        for (candidate, is_stockpile) in destinations.candidates() {
+        for &candidate in candidates
+            .get_or_insert_with(|| destinations.candidates(&ids))
+            .iter()
+        {
+            let is_stockpile = destinations.stockpiles.contains(candidate);
             let ordinary = (role != StockpileRole::Sink || !is_stockpile)
                 .then(|| endpoint(candidate, false, cargo.amount))
                 .flatten();
@@ -596,18 +557,9 @@ pub fn hauler_reroute_system(
                 }
                 ConnectivityStatus::Unreachable => continue,
             };
-            if best
-                .as_ref()
-                .is_none_or(|(old_return, old_cost, old_entity, _)| {
-                    (is_return, cost, identity(candidate), candidate.to_bits())
-                        < (
-                            *old_return,
-                            *old_cost,
-                            identity(*old_entity),
-                            old_entity.to_bits(),
-                        )
-                })
-            {
+            if best.as_ref().is_none_or(|(old_return, old_cost, ..)| {
+                (is_return, cost) < (*old_return, *old_cost)
+            }) {
                 best = Some((is_return, cost, candidate, target));
             }
         }
@@ -684,8 +636,14 @@ pub fn hauler_carry_assign_system(
     >,
     destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
+    ids: Res<super::SimIds>,
 ) {
-    for (entity, transform, cargo, assignment, swarm_member, returning) in &haulers {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((entity, transform, cargo, assignment, swarm_member, returning)) =
+            haulers.get(entity)
+        else {
+            continue;
+        };
         if !reservation_covers_destination(
             reservations
                 .get(entity)
@@ -751,7 +709,7 @@ pub fn hauler_delivery_system(
     >,
     mut destinations: HaulDestinations,
     reservations: Query<(Entity, &LogisticsReservation)>,
-    (time, mut power_shortfalls): (Option<Res<Time<Fixed>>>, Option<ResMut<PowerShortfalls>>),
+    ids: Res<super::SimIds>,
 ) {
     let mut destination_claims = std::collections::HashMap::<Entity, u32>::new();
     for (_, reservation) in &reservations {
@@ -761,9 +719,20 @@ pub fn hauler_delivery_system(
         *total = total.saturating_add(reservation.destination_remaining);
     }
 
-    for (entity, transform, mut load, assignment, reservation, swarm_member, returning, work) in
-        &mut haulers
-    {
+    for entity in ids.ordered(haulers.iter().map(|row| row.0)) {
+        let Ok((
+            entity,
+            transform,
+            mut load,
+            assignment,
+            reservation,
+            swarm_member,
+            returning,
+            work,
+        )) = haulers.get_mut(entity)
+        else {
+            continue;
+        };
         if !reservation_covers_destination(reservation, assignment.sink, load.amount) {
             continue;
         }
@@ -819,15 +788,6 @@ pub fn hauler_delivery_system(
             let actual = transfer_limit.min(facility.input_free_space());
             facility.input_amount += actual;
             actual
-        } else if let Ok((_, mut station, ..)) = destinations.stations.get_mut(sink) {
-            let actual = transfer_limit.min(station.free_space());
-            station.amount += actual;
-            if actual > 0
-                && let (Some(time), Some(shortfalls)) = (&time, power_shortfalls.as_deref_mut())
-            {
-                shortfalls.observe_station(sink, &station, time.elapsed());
-            }
-            actual
         } else if let Ok((_, mut plan, ..)) = destinations.plans.get_mut(sink) {
             plan.receive_minerals(transfer_limit)
         } else {
@@ -871,14 +831,15 @@ pub fn hauler_delivery_system(
 /// Build-painted cell plans a `PlannedKind::SinkStockpile` that
 /// a Worker builds into a completed `Stockpile` stamped with
 /// [`crate::resources::StockpileRole::Sink`]. Source Stockpiles
-/// follow the same lifecycle but live in Gather cells (see
+/// follow the same lifecycle but live in held cells (see
 /// [`crate::nanobot::gather::source_stockpile_demand_system`]).
 /// There is no longer a path that spawns a completed `Stockpile`
-/// directly from Build paint.
+/// directly from a claim.
 pub struct HaulPlugin;
 
 impl Plugin for HaulPlugin {
     fn build(&self, app: &mut App) {
+        crate::nanobot::SimIdPlugin::ensure(app);
         app.add_systems(
             FixedUpdate,
             (

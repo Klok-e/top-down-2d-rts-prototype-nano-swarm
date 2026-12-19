@@ -167,6 +167,25 @@ pub fn is_inside_gather_zone(pos: Vec2, gather_cells: &[IVec2]) -> bool {
     gather_cells.contains(&cell)
 }
 
+/// A structure or plan as an obstacle to placing another structure. A
+/// Filament lies flat under traffic, so another footprint may share its
+/// edges: the planners' padding is taken off its footprint in advance.
+pub(crate) fn placement_obstacle(transform: &Transform, filament: bool) -> Obstacle {
+    const _: () = assert!(BUILDING_FOOTPRINT_PADDING == SOURCE_STOCKPILE_PADDING);
+    match Obstacle::structure(transform) {
+        Obstacle::Rectangle { center, half } if filament => Obstacle::Rectangle {
+            center,
+            half: (half - Vec2::splat(BUILDING_FOOTPRINT_PADDING)).max(Vec2::ZERO),
+        },
+        obstacle => obstacle,
+    }
+}
+
+/// Whether `plan` is a planned Filament.
+pub(crate) fn plans_filament(plan: Option<&super::PlannedStructure>) -> bool {
+    plan.is_some_and(|plan| plan.kind == super::PlannedKind::Filament)
+}
+
 /// True when the candidate rectangle intersects an obstacle or its padding.
 pub fn overlaps_any_obstacle(
     pos: Vec2,
@@ -187,8 +206,8 @@ fn snap_candidate(pos: Vec2) -> Vec2 {
         .truncate()
 }
 
-/// Intent cells intersecting the interior of a rectangular footprint.
-pub fn footprint_intent_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
+/// Claim cells intersecting the interior of a rectangular footprint.
+pub fn footprint_claim_cells(center: Vec2, half: Vec2) -> impl Iterator<Item = IVec2> {
     let min = world_to_cell(center - half);
     let max = world_to_cell(center + half - Vec2::splat(0.001));
     (min.x..=max.x).flat_map(move |x| (min.y..=max.y).map(move |y| IVec2::new(x, y)))
@@ -203,7 +222,7 @@ pub(super) fn footprint_covered_by(
     half: Vec2,
     covers: impl FnMut(IVec2) -> bool,
 ) -> bool {
-    footprint_intent_cells(center, half).all(covers)
+    footprint_claim_cells(center, half).all(covers)
 }
 
 /// Score a candidate for the haul-direction bias. The
@@ -443,9 +462,47 @@ pub(crate) fn find_build_zone_placement_until(
     find_dense_build_zone_placement(build_cells, obstacles, half_extent, kind_seed, &mut accepts)
 }
 
+/// Visit the footprint-valid sites for a structure of `half_extent` inside
+/// `build_cells` nearest `origin` first, on the dense lattice of one cell's
+/// width, ties by lower row and then lower column, and return the first one
+/// `accepts` takes. `accepts` answers `None` to end the search without a site.
+pub(crate) fn find_nearest_build_zone_placement_until(
+    build_cells: &[IVec2],
+    obstacles: &[Obstacle],
+    half_extent: f32,
+    origin: Vec2,
+    mut accepts: impl FnMut(Vec2) -> Option<bool>,
+) -> Option<(IVec2, Vec2)> {
+    let side = dense_build_zone_side();
+    let mut sites = Vec::with_capacity(build_cells.len() * (side * side) as usize);
+    for &cell in build_cells {
+        let center = crate::ai::get_world_from_zone(cell);
+        for index in 0..side * side {
+            let pos = dense_build_zone_position(center, side, index);
+            if world_to_cell(pos) == cell {
+                sites.push((origin.distance_squared(pos), cell, pos));
+            }
+        }
+    }
+    sites.sort_unstable_by(|(a, cell_a, pos_a), (b, cell_b, pos_b)| {
+        a.total_cmp(b)
+            .then_with(|| (cell_a.y, cell_a.x).cmp(&(cell_b.y, cell_b.x)))
+            .then_with(|| pos_a.y.total_cmp(&pos_b.y))
+            .then_with(|| pos_a.x.total_cmp(&pos_b.x))
+    });
+    for (_, cell, pos) in sites {
+        if footprint_inside_zone(pos, half_extent, build_cells)
+            && !overlaps_any_obstacle(pos, half_extent, BUILDING_FOOTPRINT_PADDING, obstacles)
+            && accepts(pos)?
+        {
+            return Some((cell, pos));
+        }
+    }
+    None
+}
+
 /// Footprint-valid sites for a one-cell support structure inside a set of
-/// intent cells, such as a swarm's Build cells for Chargers or a facility's
-/// Build cells for its Sink. It depends only on the cells and obstacles it was
+/// claim cells, such as a facility's Build cells for its Sink. It depends only on the cells and obstacles it was
 /// built from, so callers may keep it until either differs by value.
 pub struct SiteLattice {
     cells: Vec<IVec2>,
@@ -461,6 +518,18 @@ impl SiteLattice {
         let mut sites = Vec::new();
         for &cell in cells {
             let center = crate::ai::get_world_from_zone(cell);
+            // Sites lie in the cell, so only obstacles whose padded box meets it count.
+            let reach = Vec2::splat(
+                (crate::ZONE_BLOCK_SIZE + CELL_WIDTH) / 2.0 + BUILDING_FOOTPRINT_PADDING + 1.0,
+            );
+            let obstacles = obstacles
+                .iter()
+                .copied()
+                .filter(|obstacle| {
+                    let (other, half) = obstacle.bounds();
+                    (other - center).abs().cmple(reach + half).all()
+                })
+                .collect::<Vec<_>>();
             for index in 0..candidate_count {
                 let pos = dense_build_zone_position(center, side, index);
                 if world_to_cell(pos) == cell
@@ -469,7 +538,7 @@ impl SiteLattice {
                         pos,
                         CELL_WIDTH / 2.0,
                         BUILDING_FOOTPRINT_PADDING,
-                        obstacles,
+                        &obstacles,
                     )
                 {
                     sites.push((cell, pos));
@@ -509,11 +578,6 @@ impl SiteLattice {
             }
         }
         None
-    }
-
-    /// Every site, in cell order.
-    pub(crate) fn sites(&self) -> impl Iterator<Item = (IVec2, Vec2)> + '_ {
-        self.sites.iter().copied()
     }
 
     fn nearest_sites(&self, origin: Vec2) -> impl Iterator<Item = (IVec2, Vec2)> {
@@ -823,11 +887,38 @@ mod tests {
     }
 
     #[test]
+    fn a_structure_may_share_a_filaments_footprint_edge_but_not_overlap_it() {
+        let filament =
+            super::super::PlannedKind::Filament.footprint_transform(Vec3::new(36.0, 36.0, 0.0));
+        let facility_half = super::super::PlannedKind::ProductionFacility.footprint_half_extent();
+        let beside = Vec2::new(72.0 + facility_half, 36.0);
+        let overlapping = beside - Vec2::X * 36.0;
+        for (is_filament, admits_beside) in [(true, true), (false, false)] {
+            let obstacles = [placement_obstacle(&filament, is_filament)];
+            assert_eq!(
+                !overlaps_any_obstacle(
+                    beside,
+                    facility_half,
+                    BUILDING_FOOTPRINT_PADDING,
+                    &obstacles
+                ),
+                admits_beside
+            );
+            assert!(overlaps_any_obstacle(
+                overlapping,
+                facility_half,
+                BUILDING_FOOTPRINT_PADDING,
+                &obstacles
+            ));
+        }
+    }
+
+    #[test]
     fn overlaps_any_obstacle_empty_list_accepts_everything() {
         // No obstacles means no overlap. The "no valid
         // placement" path goes through the gather-zone
         // filter, not the obstacle filter, so this case is
-        // reachable only when a swarm has no gather paint.
+        // reachable only when a swarm holds no ground.
         assert!(!overlaps_any_obstacle(Vec2::new(0.0, 0.0), 32.0, 16.0, &[]));
     }
 

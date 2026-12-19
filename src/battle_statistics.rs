@@ -4,13 +4,16 @@ mod mineral_starvation;
 
 use crate::{
     ai_battle::AiBattleConfig,
+    claim::ClaimGrid,
     nanobot::{
-        Cargo, Charge, Charger, GatherQuotas, HaulQuotas, Health, MatchOutcome, Nanobot,
-        NanobotType, OwnerSwarm, PlannedStructure, PowerNetworks, PowerStation, ProductionFacility,
-        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        WithinChargerRadius, is_powered, world_to_cell,
+        Attacks, AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, DefenderUpkeep,
+        Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
+        Nanobot, NanobotType, OwnerSwarm, PendingClaims, PlannedStructure, ProductionFacility,
+        Strongholds, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
+        SwarmMember, border_cells, claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
+    reachability::SwarmReachabilityMap,
     resources::{ResourceDeposit, ResourceKind, Stockpile, buffered_minerals},
     session::SessionRules,
     strategic_runtime::{ControllerProfile, ControllerTelemetry},
@@ -39,6 +42,12 @@ pub struct BattleStatisticsConfig {
 pub struct BattleTotals {
     pub births: u64,
     pub deaths: u64,
+    pub worker_deaths: u64,
+    pub hauler_deaths: u64,
+    pub defender_deaths: u64,
+    /// Defenders disbanded for want of upkeep: not counted in `deaths`.
+    #[serde(default)]
+    pub defenders_disbanded: u64,
     pub minerals_gathered: u64,
     pub minerals_consumed: u64,
     pub structures_built: u64,
@@ -46,47 +55,27 @@ pub struct BattleTotals {
     pub effective_damage_total: u64,
     pub effective_damage_nanobots: u64,
     pub effective_damage_structures: u64,
-    #[serde(default)]
-    pub charger_plans_started: u64,
-    #[serde(default)]
-    pub chargers_built: u64,
-    pub power_stations_built: u64,
-    pub power_lines_built: u64,
-    pub power_lines_lost: u64,
-    pub power_minerals_spent_on_charge: u64,
-    pub power_minerals_spent_on_production: u64,
+    pub filaments_built: u64,
+    pub filaments_lost: u64,
     pub construction_minerals_spent: u64,
-    #[serde(skip)]
-    unpowered_facility_ticks: u64,
     #[serde(default)]
-    pub charger_plans_paint_cancelled: u64,
+    pub party_deaths: u64,
     #[serde(default)]
-    pub charger_plans_access_cancelled: u64,
-    #[serde(default)]
-    pub charger_pulses: u64,
+    pub party_cells_taken: u64,
 }
 
 pub enum BattleEvent {
     Birth,
-    Death,
-    ChargerPlanStarted,
-    ChargerBuilt,
-    PowerStationBuilt,
-    PowerLineBuilt,
-    PowerLineLost,
-    PowerSpentOnCharge(u32),
-    PowerSpentOnProduction(u32),
+    Death(NanobotType),
+    /// A Defender disbanded for want of upkeep.
+    Disbanded,
+    FilamentBuilt,
+    FilamentLost,
     /// Build Cost minerals a completed structure used up.
     ConstructionSpent(u32),
-    UnpoweredFacilityTick,
-    ChargerPlanPaintCancelled,
-    ChargerPlanAccessCancelled,
-    /// A Charger pulse restored Charge to at least one Defender.
-    ChargerPulse,
     Gathered {
         amount: u32,
         deposit: Entity,
-        painted: bool,
     },
     MineralStarvedFacilityTick,
     Consumed(u32),
@@ -94,6 +83,10 @@ pub enum BattleEvent {
     StructureLost,
     EffectiveNanobotDamage(u32),
     EffectiveStructureDamage(u32),
+    /// A Defender died out in a Skirmish Party.
+    PartyDeath,
+    /// A Skirmish Party took a cell.
+    PartyTookCell,
 }
 
 #[derive(Debug, Default)]
@@ -123,46 +116,33 @@ impl BattleCounters {
         let total = self.totals.entry(swarm.0).or_default();
         match event {
             BattleEvent::Birth => total.births += 1,
-            BattleEvent::Death => total.deaths += 1,
-            BattleEvent::ChargerPlanStarted => total.charger_plans_started += 1,
-            BattleEvent::ChargerBuilt => total.chargers_built += 1,
-            BattleEvent::PowerStationBuilt => total.power_stations_built += 1,
-            BattleEvent::PowerLineBuilt => total.power_lines_built += 1,
-            BattleEvent::PowerLineLost => total.power_lines_lost += 1,
-            BattleEvent::PowerSpentOnCharge(amount) => {
-                total.power_minerals_spent_on_charge += u64::from(amount);
-                total.minerals_consumed += u64::from(amount);
+            BattleEvent::Death(kind) => {
+                total.deaths += 1;
+                *match kind {
+                    NanobotType::Worker => &mut total.worker_deaths,
+                    NanobotType::Hauler => &mut total.hauler_deaths,
+                    NanobotType::Defender => &mut total.defender_deaths,
+                } += 1;
             }
-            BattleEvent::PowerSpentOnProduction(amount) => {
-                total.power_minerals_spent_on_production += u64::from(amount);
-                total.minerals_consumed += u64::from(amount);
-            }
+            BattleEvent::Disbanded => total.defenders_disbanded += 1,
+            BattleEvent::FilamentBuilt => total.filaments_built += 1,
+            BattleEvent::FilamentLost => total.filaments_lost += 1,
             BattleEvent::ConstructionSpent(amount) => {
                 total.construction_minerals_spent += u64::from(amount);
                 total.minerals_consumed += u64::from(amount);
             }
-            BattleEvent::UnpoweredFacilityTick => total.unpowered_facility_ticks += 1,
-            BattleEvent::ChargerPlanPaintCancelled => total.charger_plans_paint_cancelled += 1,
-            BattleEvent::ChargerPlanAccessCancelled => total.charger_plans_access_cancelled += 1,
-            BattleEvent::ChargerPulse => total.charger_pulses += 1,
-            BattleEvent::Gathered {
-                amount,
-                deposit,
-                painted,
-            } => {
+            BattleEvent::Gathered { amount, deposit } => {
                 total.minerals_gathered += u64::from(amount);
                 if amount > 0 {
                     *self
                         .minerals_by_deposit
                         .entry((swarm, deposit))
                         .or_default() += u64::from(amount);
-                    if painted {
-                        self.economy_windows
-                            .entry(swarm.0)
-                            .or_default()
-                            .extracted_deposits
-                            .insert(deposit);
-                    }
+                    self.economy_windows
+                        .entry(swarm.0)
+                        .or_default()
+                        .extracted_deposits
+                        .insert(deposit);
                 }
             }
             BattleEvent::MineralStarvedFacilityTick => {
@@ -178,6 +158,8 @@ impl BattleCounters {
                 total.effective_damage_total += u64::from(amount);
                 total.effective_damage_nanobots += u64::from(amount);
             }
+            BattleEvent::PartyDeath => total.party_deaths += 1,
+            BattleEvent::PartyTookCell => total.party_cells_taken += 1,
             BattleEvent::EffectiveStructureDamage(amount) => {
                 total.effective_damage_total += u64::from(amount);
                 total.effective_damage_structures += u64::from(amount);
@@ -212,8 +194,7 @@ impl Plugin for BattleStatisticsPlugin {
             )
             .add_systems(
                 FixedLast,
-                (record_unpowered_facility_ticks, collect_tick)
-                    .chain()
+                collect_tick
                     .after(SwarmEliminationSet)
                     .run_if(resource_exists::<BattleRun>),
             );
@@ -268,16 +249,86 @@ pub struct SwarmSample {
     pub mineral_income: u64,
     pub mineral_starved_facility_seconds: f64,
     pub unspent_minerals: u32,
-    pub charged_defenders: u64,
-    pub defenders_within_charger_radius: u64,
-    pub powered_chargers: u64,
-    pub unpowered_chargers: u64,
-    pub powered_production_facilities: u64,
-    pub unpowered_production_facilities: u64,
-    pub unpowered_facility_seconds: f64,
+    pub production_facilities: u64,
+    #[serde(default)]
+    pub held_cells: u64,
+    #[serde(default)]
+    pub cut_off_cells: u64,
+    /// Standing, completed Filaments, and how many of them are withering.
+    #[serde(default)]
+    pub filaments: u64,
+    #[serde(default)]
+    pub withering_filaments: u64,
+    #[serde(default)]
+    pub claimed_cells: u64,
+    #[serde(default)]
+    pub pending_cells: u64,
+    /// Of the controller's pending claims the swarm is not growing into, those
+    /// that wait for the claims before them and those wire cannot reach.
+    #[serde(default)]
+    pub waiting_claims: u64,
+    #[serde(default)]
+    pub blocked_claims: u64,
+    /// Claims the swarm made for itself since the match began, and its idle
+    /// Workers at its latest Filament planning review.
+    #[serde(default)]
+    pub automatic_claims: u64,
+    #[serde(default)]
+    pub idle_workers: u64,
+    /// The swarm's Defender Target at sample time.
+    #[serde(default)]
+    pub defender_target: u64,
+    /// Living Defenders posted to Garrisons or awaiting a post, called by a
+    /// Stronghold and not out in a Wave, and out in a Wave, returning ones
+    /// included.
+    #[serde(default)]
+    pub garrison_defenders: u64,
+    #[serde(default)]
+    pub stronghold_defenders: u64,
+    /// Living Defenders posted to a Front Cell, and to another Border Cell.
+    #[serde(default)]
+    pub front_posted_defenders: u64,
+    #[serde(default)]
+    pub border_posted_defenders: u64,
+    #[serde(default)]
+    pub wave_defenders: u64,
+    /// Members of a Wave whose Attack has ended, on their way back.
+    #[serde(default)]
+    pub returning_defenders: u64,
+    /// Living Defenders out in a Skirmish Party at sample time, who are also
+    /// counted in their other role.
+    #[serde(default)]
+    pub party_defenders: u64,
+    /// The swarm's Strongholds, and the Defenders standing in them, at sample
+    /// time.
+    #[serde(default)]
+    pub strongholds: u64,
+    #[serde(default)]
+    pub stronghold_standing_defenders: u64,
+    /// Attacks that are out at sample time.
+    #[serde(default)]
+    pub attacks_out: u64,
+    /// Attacks the swarm has ordered, cancelled, won (the target held) and
+    /// lost (all members dead), since the match began.
+    #[serde(default)]
+    pub attacks_ordered: u32,
+    #[serde(default)]
+    pub attacks_cancelled: u32,
+    #[serde(default)]
+    pub attacks_won: u32,
+    #[serde(default)]
+    pub attacks_lost: u32,
     /// Gather Quota inputs and result at sample time.
     #[serde(default)]
     pub spending_capacity: f32,
+    /// Minerals per second the swarm's Defenders cost to keep, minerals of it
+    /// paid since the match began, and the debt not yet paid.
+    #[serde(default)]
+    pub upkeep: f32,
+    #[serde(default)]
+    pub upkeep_paid: u64,
+    #[serde(default)]
+    pub upkeep_debt: u32,
     #[serde(default)]
     pub reserve_target: u32,
     #[serde(default)]
@@ -294,11 +345,7 @@ pub struct SwarmSample {
     #[serde(default)]
     pub delivered_rate: f32,
     #[serde(default)]
-    pub haul_rate: f32,
-    #[serde(default)]
     pub haul_quota: u32,
-    #[serde(default)]
-    pub haul_growing: bool,
     pub elimination_seconds: Option<f64>,
     #[serde(default)]
     pub deposit_extraction: Vec<DepositExtraction>,
@@ -432,7 +479,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 15,
+                schema_version: 28,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -554,6 +601,9 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "defenders": s.defenders,
                 "births": c.births,
                 "deaths": c.deaths,
+                "worker_deaths": c.worker_deaths,
+                "hauler_deaths": c.hauler_deaths,
+                "defender_deaths": c.defender_deaths,
                 "minerals_gathered": c.minerals_gathered,
                 "minerals_consumed": c.minerals_consumed,
                 "structures_built": c.structures_built,
@@ -573,32 +623,49 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "frame_p95_ms": frame.map(|f| f.p95_ms),
                 "frame_max_ms": frame.map(|f| f.max_ms),
                 "controller_reviews": controller.reviews,
-                "controller_intent_edits": controller.intent_edits,
+                "controller_claim_edits": controller.edits,
                 "controller_planning_micros": controller.planning_micros,
                 "owned_deposits": s.owned_deposits,
                 "mineral_income": s.mineral_income,
                 "mineral_starved_facility_seconds": s.mineral_starved_facility_seconds,
                 "unspent_minerals": s.unspent_minerals,
-                "charged_defenders": s.charged_defenders,
-                "defenders_within_charger_radius": s.defenders_within_charger_radius,
-                "powered_chargers": s.powered_chargers,
-                "unpowered_chargers": s.unpowered_chargers,
-                "powered_production_facilities": s.powered_production_facilities,
-                "unpowered_production_facilities": s.unpowered_production_facilities,
-                "unpowered_facility_seconds": s.unpowered_facility_seconds,
-                "charger_plans_started": c.charger_plans_started,
-                "chargers_built": c.chargers_built,
-                "power_stations_built": c.power_stations_built,
-                "power_lines_built": c.power_lines_built,
-                "power_lines_lost": c.power_lines_lost,
-                "power_minerals_spent_on_charge": c.power_minerals_spent_on_charge,
-                "power_minerals_spent_on_production": c.power_minerals_spent_on_production,
+                "production_facilities": s.production_facilities,
+                "held_cells": s.held_cells,
+                "cut_off_cells": s.cut_off_cells,
+                "filaments": s.filaments,
+                "withering_filaments": s.withering_filaments,
+                "claimed_cells": s.claimed_cells,
+                "pending_cells": s.pending_cells,
+                "waiting_claims": s.waiting_claims,
+                "blocked_claims": s.blocked_claims,
+                "automatic_claims": s.automatic_claims,
+                "idle_workers": s.idle_workers,
+                "defender_target": s.defender_target,
+                "garrison_defenders": s.garrison_defenders,
+                "stronghold_defenders": s.stronghold_defenders,
+                "front_posted_defenders": s.front_posted_defenders,
+                "border_posted_defenders": s.border_posted_defenders,
+                "wave_defenders": s.wave_defenders,
+                "returning_defenders": s.returning_defenders,
+                "party_defenders": s.party_defenders,
+                "party_deaths": c.party_deaths,
+                "party_cells_taken": c.party_cells_taken,
+                "strongholds": s.strongholds,
+                "stronghold_standing_defenders": s.stronghold_standing_defenders,
+                "attacks_out": s.attacks_out,
+                "attacks_ordered": s.attacks_ordered,
+                "attacks_cancelled": s.attacks_cancelled,
+                "attacks_won": s.attacks_won,
+                "attacks_lost": s.attacks_lost,
+                "filaments_built": c.filaments_built,
+                "filaments_lost": c.filaments_lost,
                 "construction_minerals_spent": c.construction_minerals_spent,
-                "charger_plans_paint_cancelled": c.charger_plans_paint_cancelled,
-                "charger_plans_access_cancelled": c.charger_plans_access_cancelled,
-                "charger_pulses": c.charger_pulses,
-                "defend_erased": controller.defend_erased,
+                "claims_released": controller.claims_released,
                 "spending_capacity": s.spending_capacity,
+                "upkeep": s.upkeep,
+                "upkeep_paid": s.upkeep_paid,
+                "upkeep_debt": s.upkeep_debt,
+                "defenders_disbanded": c.defenders_disbanded,
                 "reserve_target": s.reserve_target,
                 "reserve_stock": s.reserve_stock,
                 "gather_quota": s.gather_quota,
@@ -606,9 +673,7 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "gather_rate": s.gather_rate,
                 "haul_target_flow": s.haul_target_flow,
                 "delivered_rate": s.delivered_rate,
-                "haul_rate": s.haul_rate,
                 "haul_quota": s.haul_quota,
-                "haul_growing": s.haul_growing,
                 "deposit_extraction": s.deposit_extraction,
             })
         })
@@ -646,40 +711,31 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         Option<&Structure>,
         Option<&ProductionFacility>,
         Option<&Stockpile>,
-        Option<&PowerStation>,
-        Has<Charger>,
     ), (
         Without<PlannedStructure>,
-        Or<(
-            With<ProductionFacility>,
-            With<Stockpile>,
-            With<PowerStation>,
-            With<Charger>,
-        )>,
+        Or<(With<ProductionFacility>, With<Stockpile>)>,
     )>();
-    let networks = world.get_resource::<PowerNetworks>();
-    for (entity, owner, condition, facility, stockpile, station, charger) in structures.iter(world)
-    {
+    for (_, owner, condition, facility, stockpile) in structures.iter(world) {
         if condition.is_none_or(|condition| !condition.is_collapsed())
             && let Ok(id) = owners.get(world, owner.0)
         {
             let swarm = swarms.entry(id.0).or_default();
-            let minerals = buffered_minerals(facility, stockpile, station);
+            let minerals = buffered_minerals(facility, stockpile);
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(minerals);
-            let powered = is_powered(networks, entity);
-            if charger {
-                if powered {
-                    swarm.powered_chargers += 1;
-                } else {
-                    swarm.unpowered_chargers += 1;
-                }
-            }
             if facility.is_some() {
-                if powered {
-                    swarm.powered_production_facilities += 1;
-                } else {
-                    swarm.unpowered_production_facilities += 1;
-                }
+                swarm.production_facilities += 1;
+            }
+        }
+    }
+    let mut filaments = world
+        .query_filtered::<(Entity, &OwnerSwarm), (With<Filament>, Without<PlannedStructure>)>();
+    let held_ground = world.get_resource::<HeldGround>();
+    for (entity, owner) in filaments.iter(world) {
+        if let Ok(id) = owners.get(world, owner.0) {
+            let swarm = swarms.entry(id.0).or_default();
+            swarm.filaments += 1;
+            if held_ground.is_some_and(|ground| !ground.is_live(entity)) {
+                swarm.withering_filaments += 1;
             }
         }
     }
@@ -692,17 +748,16 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             swarm.unspent_minerals = swarm.unspent_minerals.saturating_add(plan.minerals());
         }
     }
-    for (owner, kind, charge, cargo, health, in_radius) in world
-        .query_filtered::<(
-            &SwarmMember,
-            &NanobotType,
-            Option<&Charge>,
-            Option<&Cargo>,
-            Option<&Health>,
-            Has<WithinChargerRadius>,
-        ), With<Nanobot>>()
-        .iter(world)
-    {
+    let mut nanobots = world.query_filtered::<(
+        &SwarmMember,
+        &NanobotType,
+        Option<&Cargo>,
+        Option<&Health>,
+        DefenderPosture,
+        Option<&GarrisonPost>,
+    ), With<Nanobot>>();
+    let mut posts = Vec::<(SwarmId, IVec2)>::new();
+    for (owner, kind, cargo, health, posture, post) in nanobots.iter(world) {
         let s = swarms.entry(owner.0.0).or_default();
         let living = health.is_none_or(|health| health.current > 0);
         if let Some(cargo) = cargo
@@ -720,8 +775,39 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
                 if !living {
                     continue;
                 }
-                s.charged_defenders += u64::from(charge.is_some_and(Charge::is_charged));
-                s.defenders_within_charger_radius += u64::from(in_radius);
+                let standing = posture.standing();
+                if standing.party {
+                    s.party_defenders += 1;
+                }
+                if let Some(post) = post.filter(|_| !standing.out && !standing.stronghold) {
+                    posts.push((owner.0, post.cell));
+                }
+                if standing.returning {
+                    s.returning_defenders += 1;
+                } else if standing.out {
+                    s.wave_defenders += 1;
+                } else if standing.stronghold {
+                    s.stronghold_defenders += 1;
+                } else {
+                    s.garrison_defenders += 1;
+                }
+            }
+        }
+    }
+    if let (Some(grid), Some(ground)) = (
+        world.get_resource::<ClaimGrid>(),
+        world.get_resource::<HeldGround>(),
+    ) {
+        let reachability = world.get_resource::<SwarmReachabilityMap>();
+        let mut borders = std::collections::HashMap::new();
+        for (swarm, cell) in posts {
+            let border = borders
+                .entry(swarm)
+                .or_insert_with(|| border_cells(grid, ground, reachability, swarm));
+            let s = swarms.entry(swarm.0).or_default();
+            match border.iter().find(|border| border.cell == cell) {
+                Some(border) if border.front => s.front_posted_defenders += 1,
+                _ => s.border_posted_defenders += 1,
             }
         }
     }
@@ -742,6 +828,7 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         for (id, economy) in quotas.iter() {
             if let Some(swarm) = swarms.get_mut(&id.0) {
                 swarm.spending_capacity = economy.spending_capacity;
+                swarm.upkeep = economy.upkeep;
                 swarm.reserve_target = economy.reserve_target;
                 swarm.reserve_stock = economy.reserve_stock;
                 swarm.gather_quota = economy.gather_quota;
@@ -750,22 +837,64 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             }
         }
     }
+    if let Some(upkeep) = world.get_resource::<DefenderUpkeep>() {
+        for (id, swarm) in &mut swarms {
+            let account = upkeep.account(SwarmId(*id));
+            swarm.upkeep_paid = account.paid;
+            swarm.upkeep_debt = account.debt;
+        }
+    }
     if let Some(quotas) = world.get_resource::<HaulQuotas>() {
         for (id, economy) in quotas.iter() {
             if let Some(swarm) = swarms.get_mut(&id.0) {
                 swarm.haul_target_flow = economy.target_flow;
                 swarm.delivered_rate = economy.delivered_rate;
-                swarm.haul_rate = economy.haul_rate;
                 swarm.haul_quota = economy.haul_quota;
-                swarm.haul_growing = economy.growing;
             }
         }
     }
+    let held_ground = world.get_resource::<HeldGround>();
+    let grid = world.get_resource::<ClaimGrid>();
     let counters = world.resource::<BattleCounters>();
     for (id, swarm) in &mut swarms {
-        swarm.totals = counters.totals_for(SwarmId(*id));
-        swarm.unpowered_facility_seconds =
-            swarm.totals.unpowered_facility_ticks as f64 * run.summary.timestep_seconds;
+        let swarm_id = SwarmId(*id);
+        swarm.totals = counters.totals_for(swarm_id);
+        if let Some(ground) = held_ground {
+            let cells = ground.held_cells(swarm_id);
+            swarm.held_cells = cells.len() as u64;
+            swarm.cut_off_cells = cells.iter().filter(|(_, cut_off)| *cut_off).count() as u64;
+        }
+        if let Some(claims) = world.get_resource::<PendingClaims>() {
+            swarm.waiting_claims = claims.waiting(swarm_id).len() as u64;
+            swarm.blocked_claims = claims.blocked(swarm_id).len() as u64;
+        }
+        if let Some(automatic) = world.get_resource::<AutomaticClaims>() {
+            swarm.automatic_claims = u64::from(automatic.made(swarm_id));
+            swarm.idle_workers = u64::from(automatic.idle_workers(swarm_id));
+        }
+        if let Some(targets) = world.get_resource::<DefenderTargets>() {
+            swarm.defender_target = u64::from(targets.get(swarm_id).unwrap_or_default());
+        }
+        if let Some(grid) = grid {
+            swarm.claimed_cells = claimed_cells(grid, swarm_id).len() as u64;
+            swarm.pending_cells = held_ground.map_or(swarm.claimed_cells, |ground| {
+                pending_cells(grid, ground, swarm_id).len() as u64
+            });
+        }
+        if let Some(strongholds) = world.get_resource::<Strongholds>() {
+            for (_, stronghold) in strongholds.of(swarm_id) {
+                swarm.strongholds += 1;
+                swarm.stronghold_standing_defenders += u64::from(stronghold.standing);
+            }
+        }
+        if let Some(attacks) = world.get_resource::<Attacks>() {
+            let counts = attacks.counts(swarm_id);
+            swarm.attacks_out = attacks.of(swarm_id).count() as u64;
+            swarm.attacks_ordered = counts.ordered;
+            swarm.attacks_cancelled = counts.cancelled;
+            swarm.attacks_won = counts.won;
+            swarm.attacks_lost = counts.lost;
+        }
         swarm.deposit_extraction = deposits
             .iter()
             .map(|&(cell, owner, deposit)| DepositExtraction {
@@ -813,26 +942,6 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
         frame_timing,
         controllers,
         swarms,
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn record_unpowered_facility_ticks(
-    networks: Option<Res<PowerNetworks>>,
-    facilities: Query<
-        (Entity, &OwnerSwarm, Option<&Structure>),
-        (With<ProductionFacility>, Without<PlannedStructure>),
-    >,
-    owners: Query<&SwarmId, With<Swarm>>,
-    mut counters: ResMut<BattleCounters>,
-) {
-    for (entity, owner, structure) in &facilities {
-        if structure.is_none_or(|structure| !structure.is_collapsed())
-            && !is_powered(networks.as_deref(), entity)
-            && let Ok(&swarm) = owners.get(owner.0)
-        {
-            counters.record(swarm, BattleEvent::UnpoweredFacilityTick);
-        }
     }
 }
 

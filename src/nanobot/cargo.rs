@@ -91,19 +91,37 @@ impl LogisticsReservation {
 #[allow(clippy::type_complexity)]
 pub fn nanobot_death_cleanup_system(
     mut commands: Commands,
-    dead: Query<(Entity, &Health, &SwarmMember, Option<&Cargo>), (With<Nanobot>, Changed<Health>)>,
+    dead: Query<
+        (
+            Entity,
+            &Health,
+            &SwarmMember,
+            &super::NanobotType,
+            Option<&Cargo>,
+            Has<super::SkirmishMember>,
+            Has<super::Disbanded>,
+        ),
+        (With<Nanobot>, Changed<Health>),
+    >,
     mut ledger: ResMut<ResourceLedger>,
     mut counters: Option<ResMut<BattleCounters>>,
     destruction: Option<Res<Messages<NonCombatDestruction>>>,
 ) {
     let mut deaths = dead
         .iter()
-        .filter(|(_, health, _, _)| health.current == 0)
+        .filter(|(_, health, ..)| health.current == 0)
         .collect::<Vec<_>>();
-    deaths.sort_unstable_by_key(|(entity, _, _, _)| entity.to_bits());
-    for (entity, _, swarm, cargo) in deaths {
+    deaths.sort_unstable_by_key(|(entity, ..)| entity.to_bits());
+    for (entity, _, swarm, kind, cargo, skirmishing, disbanded) in deaths {
         if let Some(counters) = counters.as_deref_mut() {
-            counters.record(swarm.0, BattleEvent::Death);
+            if disbanded {
+                counters.record(swarm.0, BattleEvent::Disbanded);
+            } else {
+                counters.record(swarm.0, BattleEvent::Death(*kind));
+                if skirmishing {
+                    counters.record(swarm.0, BattleEvent::PartyDeath);
+                }
+            }
         }
         if let Some(cargo) = cargo {
             ledger.remove_for(swarm.0, cargo.kind, cargo.amount);
@@ -151,19 +169,13 @@ pub fn reconcile_logistics_tuning(
             };
         }
     }
-    if old.logistics.corridor_cost_multiplier != new.logistics.corridor_cost_multiplier
-        && let Some(mut navigation) = world.get_resource_mut::<crate::navigation::Navigation>()
-    {
-        navigation.set_corridor_cost_multiplier(new.logistics.corridor_cost_multiplier);
-    }
-
     if old.logistics.worker_carry_capacity == new.logistics.worker_carry_capacity
         && old.logistics.hauler_carry_capacity == new.logistics.hauler_carry_capacity
         && old.logistics.stockpile_capacity == new.logistics.stockpile_capacity
         && old.logistics.sink_capacity == new.logistics.sink_capacity
         && old.production.input_capacity == new.production.input_capacity
         && old.production.cost_per_bot == new.production.cost_per_bot
-        && old.power.power_station_capacity == new.power.power_station_capacity
+        && old.production.defender_cost == new.production.defender_cost
     {
         return;
     }
@@ -181,9 +193,6 @@ pub fn reconcile_logistics_tuning(
     {
         free_capacity.insert(entity, facility.claimable_space(new));
     }
-    for (entity, station) in world.query::<(Entity, &super::PowerStation)>().iter(world) {
-        free_capacity.insert(entity, station.free_space());
-    }
     for (entity, plan) in world
         .query::<(Entity, &super::PlannedStructure)>()
         .iter(world)
@@ -197,10 +206,12 @@ pub fn reconcile_logistics_tuning(
             Option<&Cargo>,
             Option<&super::NanobotType>,
             Has<super::SpareGathering>,
+            Option<&super::SimId>,
         )>()
         .iter(world)
-        .map(|(entity, reservation, cargo, kind, spare)| {
+        .map(|(entity, reservation, cargo, kind, spare, identity)| {
             (
+                super::sim_key(entity, identity),
                 entity,
                 *reservation,
                 cargo.map_or(0, |cargo| cargo.amount),
@@ -209,10 +220,10 @@ pub fn reconcile_logistics_tuning(
             )
         })
         .collect();
-    reservations.sort_by_key(|(entity, _, carried, _, spare)| {
-        (*carried == 0, *carried == 0 && *spare, entity.to_bits())
+    reservations.sort_by_key(|(key, _, _, carried, _, spare)| {
+        (*carried == 0, *carried == 0 && *spare, *key)
     });
-    for (entity, mut reservation, carried, kind, spare) in reservations {
+    for (_, entity, mut reservation, carried, kind, spare) in reservations {
         let worker = kind == Some(super::NanobotType::Worker);
         let carry_capacity = if worker {
             new.logistics.worker_carry_capacity

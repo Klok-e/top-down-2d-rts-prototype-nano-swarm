@@ -102,21 +102,14 @@ fn scaled_pickup_pauses_when_displaced_and_keeps_material_custody() {
 
 #[test]
 fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
-    use top_down_2d_rts_prototype_nano_swarm::nanobot::{
-        PowerStation, ProductionFacility, SwarmId, SwarmMember,
-    };
+    use top_down_2d_rts_prototype_nano_swarm::nanobot::{ProductionFacility, SwarmId, SwarmMember};
     #[derive(Clone, Copy, Debug)]
     enum DestinationKind {
         Stockpile,
         Facility,
-        PowerStation,
     }
     for swarm in [SwarmId::PLAYER, SwarmId(1)] {
-        for destination_kind in [
-            DestinationKind::Stockpile,
-            DestinationKind::Facility,
-            DestinationKind::PowerStation,
-        ] {
+        for destination_kind in [DestinationKind::Stockpile, DestinationKind::Facility] {
             let mut app = common::sim_app_with_gather_haul();
             let owner = common::spawn_swarm_at(&mut app, Vec2::ZERO);
             app.world_mut().entity_mut(owner).insert(swarm);
@@ -125,7 +118,7 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                     common::spawn_stockpile(&mut app, Vec2::ZERO, 0, 100),
                     StockpileRole::Source,
                 ),
-                DestinationKind::Facility | DestinationKind::PowerStation => (
+                DestinationKind::Facility => (
                     common::spawn_sink_stockpile(&mut app, Vec2::ZERO, 0, 100),
                     StockpileRole::Sink,
                 ),
@@ -146,16 +139,6 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                     .world_mut()
                     .spawn((
                         ProductionFacility::new(),
-                        OwnerSwarm(owner),
-                        target_transform,
-                    ))
-                    .id(),
-                DestinationKind::PowerStation => app
-                    .world_mut()
-                    .spawn((
-                        PowerStation::with_tuning(
-                            &top_down_2d_rts_prototype_nano_swarm::tuning::Tuning::default(),
-                        ),
                         OwnerSwarm(owner),
                         target_transform,
                     ))
@@ -182,9 +165,6 @@ fn both_swarms_deliver_to_scaled_exteriors_and_resume_after_displacement() {
                         .get::<ProductionFacility>(sink)
                         .unwrap()
                         .input_amount
-                }
-                DestinationKind::PowerStation => {
-                    app.world().get::<PowerStation>(sink).unwrap().amount
                 }
             };
             for _ in 0..2_000 {

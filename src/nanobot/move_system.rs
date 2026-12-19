@@ -8,9 +8,9 @@ use bevy::{
 };
 
 use super::{
-    ClearingEvacuation, CombatIdentity, DefenderEngagements, DefenderRout, DirectMovementComponent,
-    Nanobot, SwarmId, SwarmMember, VelocityComponent, WaitingForWork, combat_key,
-    route_following::WAYPOINT_REACHED_DISTANCE,
+    ClearingEvacuation, DefenderEngagements, DefenderRout, DirectMovementComponent, Nanobot, SimId,
+    SwarmId, SwarmMember, VelocityComponent, WaitingForWork,
+    route_following::WAYPOINT_REACHED_DISTANCE, sim_key,
 };
 use crate::{nanobot::consts::BOT_SEPARATION_FORCE, spatial::PackedSpatialBuckets, tuning::Tuning};
 
@@ -86,7 +86,6 @@ pub struct LocalMotion {
 pub(super) type ActiveWork = Or<(
     With<super::ExtractProgress>,
     With<super::HaulerLoading>,
-    With<super::BuildProgress>,
     With<super::PlannedStructureProgress>,
     With<super::MaintenanceProgress>,
 )>;
@@ -95,7 +94,6 @@ pub(super) type AssignedWork = Or<(
     With<super::GatherAssignment>,
     With<super::ReturningToStockpile>,
     With<super::HaulerAssignment>,
-    With<super::BuildAssignment>,
     With<super::PlannedStructureClaim>,
     With<super::MaintenanceAssignment>,
 )>;
@@ -165,7 +163,7 @@ fn separation_deltas(entries: &[SeparationEntry]) -> Vec<(Entity, Vec2)> {
 
 #[allow(clippy::type_complexity)]
 pub fn separation_system(
-    snapshots: Query<(Entity, &Transform, Option<&CombatIdentity>, TransitBody), With<Nanobot>>,
+    snapshots: Query<(Entity, &Transform, Option<&SimId>, TransitBody), With<Nanobot>>,
     engagements: Option<Res<DefenderEngagements>>,
     mut velocities: Query<&mut VelocityComponent, With<Nanobot>>,
 ) {
@@ -174,7 +172,7 @@ pub fn separation_system(
         .map(|(entity, transform, identity, body)| SeparationEntry {
             entity,
             position: transform.translation.truncate(),
-            key: combat_key(entity, identity),
+            key: sim_key(entity, identity),
             transit: body.motion(entity, engagements.as_deref()),
         })
         .collect();
@@ -410,7 +408,7 @@ pub fn velocity_system(
             Option<&TrafficYield>,
             Option<&DirectMovementComponent>,
             Option<&mut super::RegionalLease>,
-            Option<&CombatIdentity>,
+            Option<&SimId>,
         )>,
     )>,
     mut yielding: Local<EntityHashMap<Yielding>>,
@@ -460,7 +458,7 @@ pub fn velocity_system(
                     entity,
                     start: transform.translation.truncate(),
                     delta: Vec2::ZERO,
-                    key: combat_key(entity, identity),
+                    key: sim_key(entity, identity),
                 },
                 clamp_velocity(velocity.value, tuning.logistics.bot_speed),
             )
@@ -490,7 +488,19 @@ pub fn velocity_system(
         })
         .collect();
     let mut demanded_regions = Vec::new();
-    for (entity, approach) in &approaches {
+    // A body steps away from the first region demanded of its swarm that it stands
+    // at, so the regions are listed in the order of the identity of who demands them.
+    let mut approaching: Vec<_> = approaches
+        .iter()
+        .map(|(entity, approach)| {
+            let key = indices
+                .get(&entity)
+                .map_or(u64::MAX, |&index| bodies[index].0.key);
+            (key, entity, approach)
+        })
+        .collect();
+    approaching.sort_unstable_by_key(|&(key, entity, _)| (key, entity.to_bits()));
+    for (_, entity, approach) in approaching {
         let Ok(body) = transit_bodies.get(entity) else {
             continue;
         };
@@ -612,7 +622,9 @@ pub fn velocity_system(
         let (body, desired) = bodies[i];
         if pinned.contains(&body.entity) {
             yielding.remove(&body.entity);
-            commands.entity(body.entity).remove::<TrafficYield>();
+            if query.get(body.entity).is_ok_and(|row| row.4.is_some()) {
+                commands.entity(body.entity).remove::<TrafficYield>();
+            }
             motion.entry(body.entity).or_default().velocity = Vec2::ZERO;
             continue;
         }

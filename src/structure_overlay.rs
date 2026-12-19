@@ -11,10 +11,9 @@ use bevy::prelude::*;
 use crate::GAMEPLAY_SPRITE_Z;
 use crate::fly_camera::CameraZoom2d;
 use crate::nanobot::{
-    BOT_RADIUS, Cargo, Charger, ExtractProgress, HaulerLoading, LogisticsReservation,
-    MaintenanceProgress, Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedKind,
-    PlannedStructure, PowerStation, PresentedNanobot, ProductionFacility, Structure, StructureKind,
-    UpdateNanobotPresentation,
+    BOT_RADIUS, Cargo, ExtractProgress, HaulerLoading, LogisticsReservation, MaintenanceProgress,
+    Nanobot, NanobotType, PLANNED_STRUCTURE_FOOTPRINT, PlannedKind, PlannedStructure,
+    PresentedNanobot, ProductionFacility, Structure, StructureKind, UpdateNanobotPresentation,
 };
 use crate::resources::{ResourceDeposit, Stockpile};
 use crate::tuning::{PresentationTuning, Tuning};
@@ -37,36 +36,33 @@ pub enum StructureOverlayKind {
     Planned,
     /// Minerals delivered toward a Planned Structure's Build Cost.
     BuildCost,
-    PowerStation,
     Worker,
     Hauler,
 }
 
 impl StructureOverlayKind {
     /// All kinds in stable declaration order.
-    pub const ALL: [StructureOverlayKind; 8] = [
+    pub const ALL: [StructureOverlayKind; 7] = [
         StructureOverlayKind::Deposit,
         StructureOverlayKind::Stockpile,
         StructureOverlayKind::Facility,
         StructureOverlayKind::Planned,
         StructureOverlayKind::BuildCost,
-        StructureOverlayKind::PowerStation,
         StructureOverlayKind::Worker,
         StructureOverlayKind::Hauler,
     ];
 
-    pub const STRUCTURES: [StructureOverlayKind; 6] = [
+    pub const STRUCTURES: [StructureOverlayKind; 5] = [
         StructureOverlayKind::Deposit,
         StructureOverlayKind::Stockpile,
         StructureOverlayKind::Facility,
         StructureOverlayKind::Planned,
         StructureOverlayKind::BuildCost,
-        StructureOverlayKind::PowerStation,
     ];
 
     /// A Planned Structure shows its Build Cost until paid, then its construction.
     pub fn for_plan(plan: &PlannedStructure) -> Option<Self> {
-        if plan.kind == PlannedKind::PowerLine {
+        if plan.kind == PlannedKind::Filament {
             None
         } else if plan.is_paid() {
             Some(Self::Planned)
@@ -147,8 +143,7 @@ pub fn overlay_label_offset_y(
         StructureOverlayKind::Stockpile
         | StructureOverlayKind::Facility
         | StructureOverlayKind::Planned
-        | StructureOverlayKind::BuildCost
-        | StructureOverlayKind::PowerStation => PLANNED_STRUCTURE_FOOTPRINT / 2.0,
+        | StructureOverlayKind::BuildCost => PLANNED_STRUCTURE_FOOTPRINT / 2.0,
         StructureOverlayKind::Worker | StructureOverlayKind::Hauler => BOT_RADIUS,
     };
     let gap = match kind {
@@ -203,8 +198,7 @@ pub fn overlay_background_color(kind: StructureOverlayKind) -> Color {
         StructureOverlayKind::Stockpile
         | StructureOverlayKind::Facility
         | StructureOverlayKind::Planned
-        | StructureOverlayKind::BuildCost
-        | StructureOverlayKind::PowerStation => Color::srgb(0.13, 0.16, 0.21),
+        | StructureOverlayKind::BuildCost => Color::srgb(0.13, 0.16, 0.21),
         _ => Color::srgba(0.0, 0.0, 0.0, 0.65),
     }
 }
@@ -217,7 +211,6 @@ pub fn overlay_fill_color(kind: StructureOverlayKind) -> Color {
         StructureOverlayKind::Facility => Color::srgb(0.25, 0.55, 1.0),
         StructureOverlayKind::Planned => Color::srgb(0.85, 0.85, 0.90),
         StructureOverlayKind::BuildCost => Color::srgb(1.0, 0.82, 0.30),
-        StructureOverlayKind::PowerStation => Color::srgb(0.75, 0.35, 1.0),
         StructureOverlayKind::Worker => Color::srgb(0.35, 1.0, 0.65),
         StructureOverlayKind::Hauler => Color::srgb(0.25, 0.90, 1.0),
     }
@@ -289,7 +282,6 @@ pub fn structure_overlay_spawn_system(
     stockpiles: Query<Entity, With<Stockpile>>,
     facilities: Query<Entity, With<ProductionFacility>>,
     planned: Query<(Entity, &PlannedStructure)>,
-    stations: Query<Entity, With<PowerStation>>,
     cargo_bots: Query<
         (
             Entity,
@@ -311,7 +303,6 @@ pub fn structure_overlay_spawn_system(
             &stockpiles,
             &facilities,
             &planned,
-            &stations,
             &cargo_bots,
         );
         if actual == Some(overlay.kind) {
@@ -348,13 +339,6 @@ pub fn structure_overlay_spawn_system(
             spawn_overlay_for(&mut commands, entity, kind, settings);
         }
     }
-    spawn_missing(
-        &mut commands,
-        &covered,
-        stations.iter(),
-        StructureOverlayKind::PowerStation,
-        settings,
-    );
     for (entity, cargo, bot_type, extracting, loading) in &cargo_bots {
         if covered.contains(&entity)
             || (cargo.amount == 0 && extracting.is_none() && loading.is_none())
@@ -381,7 +365,6 @@ fn actual_overlay_kind(
     stockpiles: &Query<Entity, With<Stockpile>>,
     facilities: &Query<Entity, With<ProductionFacility>>,
     planned: &Query<(Entity, &PlannedStructure)>,
-    stations: &Query<Entity, With<PowerStation>>,
     cargo_bots: &Query<
         (
             Entity,
@@ -401,8 +384,6 @@ fn actual_overlay_kind(
         Some(StructureOverlayKind::Facility)
     } else if let Ok((_, plan)) = planned.get(target) {
         StructureOverlayKind::for_plan(plan)
-    } else if stations.get(target).is_ok() {
-        Some(StructureOverlayKind::PowerStation)
     } else if let Ok((_, cargo, bot_type, extracting, loading)) = cargo_bots.get(target) {
         if cargo.amount == 0 && extracting.is_none() && loading.is_none() {
             None
@@ -495,9 +476,7 @@ pub fn condition_overlay_spawn_system(
         Or<(
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
-            With<PowerStation>,
-            With<crate::nanobot::PowerLine>,
+            With<crate::nanobot::Filament>,
         )>,
     >,
     maintenance_workers: Query<
@@ -531,7 +510,7 @@ pub fn condition_overlay_spawn_system(
 
 fn condition_bars(condition: &Structure, tuning: &Tuning) -> &'static [ConditionOverlayKind] {
     use ConditionOverlayKind::{Health, Maintenance};
-    if condition.kind != StructureKind::PowerLine {
+    if condition.kind != StructureKind::Filament {
         &[Maintenance, Health]
     } else if condition.is_full_health(tuning) {
         &[]
@@ -704,7 +683,6 @@ pub fn structure_overlay_update_system(
     stockpiles: Query<&Stockpile, Without<StructureOverlay>>,
     facilities: Query<&ProductionFacility, Without<StructureOverlay>>,
     planned: Query<&PlannedStructure, Without<StructureOverlay>>,
-    stations: Query<&PowerStation, Without<StructureOverlay>>,
     cargo: Query<&Cargo, Without<StructureOverlay>>,
     reservations: Query<&LogisticsReservation>,
     target_transforms: Query<
@@ -723,8 +701,7 @@ pub fn structure_overlay_update_system(
             StructureOverlayKind::Stockpile
             | StructureOverlayKind::Facility
             | StructureOverlayKind::Planned
-            | StructureOverlayKind::BuildCost
-            | StructureOverlayKind::PowerStation => {
+            | StructureOverlayKind::BuildCost => {
                 support_resource_offset_y(target_transform, settings)
             }
             _ => overlay_label_offset_y(overlay.kind, deposit_radius, settings),
@@ -744,7 +721,6 @@ pub fn structure_overlay_update_system(
             &stockpiles,
             &facilities,
             &planned,
-            &stations,
             &cargo,
             &reservations,
             &tuning,
@@ -775,7 +751,6 @@ fn compute_overlay_amounts(
     stockpiles: &Query<&Stockpile, Without<StructureOverlay>>,
     facilities: &Query<&ProductionFacility, Without<StructureOverlay>>,
     planned: &Query<&PlannedStructure, Without<StructureOverlay>>,
-    stations: &Query<&PowerStation, Without<StructureOverlay>>,
     cargo: &Query<&Cargo, Without<StructureOverlay>>,
     reservations: &Query<&LogisticsReservation>,
     tuning: &Tuning,
@@ -801,10 +776,6 @@ fn compute_overlay_amounts(
         StructureOverlayKind::BuildCost => planned
             .get(target)
             .map(|plan| (plan.minerals(), plan.mineral_cost()))
-            .unwrap_or_default(),
-        StructureOverlayKind::PowerStation => stations
-            .get(target)
-            .map(|value| (value.amount, value.capacity))
             .unwrap_or_default(),
         StructureOverlayKind::Worker => cargo
             .get(target)
@@ -832,7 +803,6 @@ fn compute_overlay_amounts(
         StructureOverlayKind::Stockpile
             | StructureOverlayKind::Facility
             | StructureOverlayKind::BuildCost
-            | StructureOverlayKind::PowerStation
     ) {
         reservations
             .iter()
@@ -955,9 +925,7 @@ pub fn condition_overlay_cleanup_system(
         Or<(
             With<Stockpile>,
             With<ProductionFacility>,
-            With<Charger>,
-            With<PowerStation>,
-            With<crate::nanobot::PowerLine>,
+            With<crate::nanobot::Filament>,
         )>,
     >,
     maintenance_workers: Query<(), (With<Nanobot>, With<MaintenanceProgress>)>,

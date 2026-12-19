@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::{IntentGrid, IntentKind},
+    claim::ClaimGrid,
     nanobot::{MatchOutcome, NanobotType, SwarmId},
     scenario_selection::{Scenario, ScenarioSelection},
 };
@@ -23,13 +23,11 @@ fn sandbox_remains_open_ended_when_player_is_eliminated() {
             Vec2::new(500.0, 0.0),
             &[(NanobotType::Defender, 1)],
         );
-        common::spawn_home_facility(&mut app, opponent);
+        common::spawn_home(&mut app, opponent);
         for x in -4..4 {
-            app.world_mut().resource_mut::<IntentGrid>().paint(
-                IVec2::new(x, 0),
-                IntentKind::Defend,
-                SwarmId::PLAYER,
-            );
+            app.world_mut()
+                .resource_mut::<ClaimGrid>()
+                .claim(IVec2::new(x, 0), SwarmId::PLAYER);
         }
         for _ in 0..3 {
             app.update();

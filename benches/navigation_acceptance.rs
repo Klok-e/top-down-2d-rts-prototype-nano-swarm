@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use top_down_2d_rts_prototype_nano_swarm::{
-    intent::IntentGrid,
+    claim::ClaimGrid,
     nanobot::DirectMovementComponent,
     navigation::{BODY_RADIUS, CELL_WIDTH, Navigation, Obstacle},
     tuning::Tuning,
@@ -80,7 +80,7 @@ fn main() {
         "simultaneous_replanning",
     ] {
         let mut app = common::sim_app_with_movement();
-        app.insert_resource(IntentGrid::new(MAP, MAP));
+        app.insert_resource(ClaimGrid::new(MAP, MAP));
         app.insert_resource(Time::<Fixed>::from_duration(Duration::from_nanos(
             16_666_667,
         )));
@@ -174,7 +174,7 @@ fn main() {
         results.push(summary);
     }
     let comparison = reference::run();
-    let report = json!({"cpu":cpu,"logical_cpus":std::thread::available_parallelism().unwrap().get(),"map_intent_cells":[MAP,MAP],"map_world_units":[MAP*512,MAP*512],"body_radius":BODY_RADIUS,"cell_width":CELL_WIDTH,"chunk_width_cells":8,"budget":32768,"simulation_hz":60,"profile":"bench","scope":"minimal simulation movement and navigation, excludes allocation/economy/rendering","queue_latency_note":"completion latency is observed only for completed requests; pending requests are right censored at final tick","scenarios":results,"route_comparison":comparison});
+    let report = json!({"cpu":cpu,"logical_cpus":std::thread::available_parallelism().unwrap().get(),"map_claim_cells":[MAP,MAP],"map_world_units":[MAP*512,MAP*512],"body_radius":BODY_RADIUS,"cell_width":CELL_WIDTH,"chunk_width_cells":8,"budget":32768,"simulation_hz":60,"profile":"bench","scope":"minimal simulation movement and navigation, excludes allocation/economy/rendering","queue_latency_note":"completion latency is observed only for completed requests; pending requests are right censored at final tick","scenarios":results,"route_comparison":comparison});
     fs::write(
         format!("{directory}/report.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
