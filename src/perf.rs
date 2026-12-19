@@ -1,5 +1,7 @@
 mod fixed_phases;
 mod recorder;
+#[cfg(feature = "system-times")]
+pub(crate) mod system_times;
 
 #[cfg(feature = "perf-trace")]
 mod trace;

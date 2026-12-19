@@ -90,12 +90,10 @@ pub use sprites::*;
 
 use bevy::prelude::*;
 
-use crate::ai::AiStateComponent;
-
 pub use self::components::{Health, Nanobot, SwarmId, SwarmMember, VelocityComponent};
 
 /// Bundle for a freshly spawned nanobot, defaulting to a Worker with zero
-/// velocity and a fresh AI state. Spawners override fields to specialise it.
+/// velocity. Spawners override fields to specialise it.
 ///
 /// `swarm_member` defaults to [`SwarmId::PLAYER`]. Opponent spawners and
 /// production set it to the owning swarm so each bot acts on its own intent.
@@ -104,7 +102,6 @@ pub struct NanobotBundle {
     pub nanobot: Nanobot,
     pub nanobot_type: NanobotType,
     pub velocity: VelocityComponent,
-    pub ai_state: AiStateComponent,
     pub health: Health,
     pub swarm_member: SwarmMember,
 }
@@ -115,7 +112,6 @@ impl Default for NanobotBundle {
             nanobot: Nanobot {},
             nanobot_type: NanobotType::Worker,
             velocity: VelocityComponent::default(),
-            ai_state: AiStateComponent::new(),
             health: Health::default(),
             swarm_member: SwarmMember::new(SwarmId::PLAYER),
         }

@@ -3,7 +3,6 @@
 
 use bevy::prelude::*;
 use top_down_2d_rts_prototype_nano_swarm::{
-    ai::AiPlugin,
     battle_statistics::BattleCounters,
     nanobot::{
         Cargo, Health, LogisticsReservation, NanobotBundle, NanobotPlugin, NanobotType, SwarmId,
@@ -88,7 +87,7 @@ fn loaded_nanobot_death_loses_exact_cargo_and_releases_reservation() {
 #[test]
 fn nanobot_plugin_cleans_dead_bot_after_ai_deferred_commands() {
     let mut app = common::minimal_app();
-    app.add_plugins((NanobotPlugin::default(), AiPlugin));
+    app.add_plugins(NanobotPlugin::default());
     let cargo_amount = 7;
     app.world_mut().resource_mut::<ResourceLedger>().add_for(
         SwarmId::PLAYER,

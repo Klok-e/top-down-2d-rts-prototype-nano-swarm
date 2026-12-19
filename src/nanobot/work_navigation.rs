@@ -232,6 +232,7 @@ pub fn move_velocity_system(
         Option<&TrafficYield>,
         Option<&mut super::RegionalLease>,
         Option<&super::GatherAssignment>,
+        (Option<&mut RemainingTravel>, Has<WorkApproach>),
     )>,
     bodies: Query<(Entity, &Transform, TransitBody), With<super::Nanobot>>,
     waiting: Query<&DirectMovementComponent, With<WaitingForWork>>,
@@ -290,7 +291,7 @@ pub fn move_velocity_system(
         active
     });
 
-    for (entity, destination, ..) in &bots {
+    for (entity, destination, .., (_, approaching)) in &bots {
         if is_engaged(entity) {
             continue;
         }
@@ -319,14 +320,16 @@ pub fn move_velocity_system(
             }
         } else {
             approaches.entries.remove(&entity);
-            commands.entity(entity).remove::<WorkApproach>();
+            if approaching {
+                commands.entity(entity).remove::<WorkApproach>();
+            }
         }
     }
     let mut ordered: Vec<_> = bots
         .iter()
         .filter_map(|(entity, ..)| (!is_engaged(entity)).then_some(entity))
         .collect();
-    ordered.sort_by_key(|entity| {
+    ordered.sort_by_cached_key(|entity| {
         let approach = approaches.entries.get(entity);
         (
             approach
@@ -347,7 +350,7 @@ pub fn move_velocity_system(
         if route.forecast_distance <= 0.0 {
             continue;
         }
-        let Ok((_, order, transform, _, _, _, None, None, _, _)) = bots.get(entity) else {
+        let Ok((_, order, transform, _, _, _, None, None, _, _, _)) = bots.get(entity) else {
             continue;
         };
         let Some(motion) = body_motion(entity).filter(|motion| !motion.combat_controlled) else {
@@ -380,6 +383,10 @@ pub fn move_velocity_system(
         priority: StandingPriority::Unassigned,
     }));
     let mut claims = FixedSpatialBuckets::new(2.0 * crate::navigation::BODY_RADIUS);
+    // Bots whose remaining travel has not been measured again this tick. One that has is
+    // written in place: removing and inserting the component would move the bot between
+    // archetypes twice a tick.
+    let mut unmeasured = Vec::new();
     for entity in ordered {
         let Ok((
             entity,
@@ -392,6 +399,7 @@ pub fn move_velocity_system(
             yielding,
             lease,
             gather,
+            (mut remaining_travel, approaching),
         )) = bots.get_mut(entity)
         else {
             continue;
@@ -399,7 +407,17 @@ pub fn move_velocity_system(
         if let Some(route) = routes.get_mut(&entity) {
             route.forecast_distance = 0.0;
         }
-        commands.entity(entity).remove::<RemainingTravel>();
+        if remaining_travel.is_some() {
+            unmeasured.push(entity);
+        }
+        let mut measure = |commands: &mut Commands, travel: f32| {
+            if let Some(remaining) = remaining_travel.as_deref_mut() {
+                remaining.0 = travel;
+                unmeasured.pop();
+            } else {
+                commands.entity(entity).insert(RemainingTravel(travel));
+            }
+        };
         let keep_order_after_evacuation = evacuation.is_some_and(|evacuation| {
             destination.interaction.is_some() || destination.xy != evacuation.goal
         });
@@ -548,7 +566,9 @@ pub fn move_velocity_system(
                 // Route to the selected perimeter position, never the occupied nearest face.
                 selected_destination.xy = point;
                 selected_destination.interaction = None;
-                commands.entity(entity).remove::<WaitingForWork>();
+                if waiting.contains(entity) {
+                    commands.entity(entity).remove::<WaitingForWork>();
+                }
             } else {
                 let carrying = loads.get(entity).is_ok_and(|cargo| cargo.amount > 0);
                 if carrying || kind == Some(&super::NanobotType::Defender) {
@@ -602,7 +622,7 @@ pub fn move_velocity_system(
                 }
                 continue;
             }
-        } else {
+        } else if approaching || waiting.contains(entity) {
             commands
                 .entity(entity)
                 .remove::<(WaitingForWork, WorkApproach)>();
@@ -642,9 +662,7 @@ pub fn move_velocity_system(
                 .is_some_and(|region| region.contains(destination.xy))
             && navigation.movement_clear(position, destination.xy)
         {
-            commands
-                .entity(entity)
-                .insert(RemainingTravel(last_step.length()));
+            measure(&mut commands, last_step.length());
             velocity.value += last_step;
             continue;
         }
@@ -667,9 +685,7 @@ pub fn move_velocity_system(
                 {
                     navigation.cancel(request.id);
                 }
-                commands
-                    .entity(entity)
-                    .insert(RemainingTravel(step.length()));
+                measure(&mut commands, step.length());
                 velocity.value += super::clamp_velocity(
                     step,
                     destination.speed.unwrap_or(tuning.logistics.bot_speed),
@@ -886,7 +902,7 @@ pub fn move_velocity_system(
                     .windows(2)
                     .map(|segment| segment[0].distance(segment[1]))
                     .sum::<f32>();
-            commands.entity(entity).insert(RemainingTravel(remaining));
+            measure(&mut commands, remaining);
             if yielding.is_some() {
                 commands.entity(entity).insert(TrafficYield {
                     rejoin: Some(*next),
@@ -894,6 +910,9 @@ pub fn move_velocity_system(
             }
             velocity.value += step;
         }
+    }
+    for entity in unmeasured {
+        commands.entity(entity).remove::<RemainingTravel>();
     }
 }
 

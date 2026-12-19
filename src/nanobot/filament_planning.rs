@@ -143,6 +143,10 @@ pub struct FilamentPlanning {
     last_review: Option<Duration>,
     /// Each swarm's latest search for ways to its blocked claims.
     way_searches: HashMap<SwarmId, WaySearch>,
+    /// The terrain of the latest review, and whether it clears each navigation cell
+    /// asked about since it last changed.
+    terrain: Vec<Obstacle>,
+    terrain_clear: RefCell<HashMap<IVec2, bool>>,
 }
 
 /// A search for ways to a swarm's blocked claims.
@@ -194,9 +198,8 @@ struct CellMap<'a> {
     /// This swarm's built and planned Filament cells.
     own_lines: HashSet<IVec2>,
     terrain: &'a [Obstacle],
-    /// Whether terrain clears each navigation cell asked about, which the
-    /// terrain of one review leaves as it is.
-    terrain_clear: RefCell<HashMap<IVec2, bool>>,
+    /// Whether `terrain` clears each navigation cell asked about.
+    terrain_clear: &'a RefCell<HashMap<IVec2, bool>>,
 }
 
 /// The Claim Grid cells a path of Filaments may use.
@@ -451,7 +454,7 @@ pub(crate) fn starting_filaments(
         planned: HashSet::new(),
         own_lines: HashSet::new(),
         terrain,
-        terrain_clear: default(),
+        terrain_clear: &default(),
     };
     let into_link = |cell| cell == home || cell == link;
     let rule = PathRule {
@@ -503,6 +506,9 @@ fn unjoined_groups(
     built: &HashSet<IVec2>,
     live: &HashSet<IVec2>,
 ) -> (Vec<Vec<IVec2>>, HashSet<IVec2>) {
+    if built.iter().all(|cell| live.contains(cell)) {
+        return default();
+    }
     let mut sorted = own_lines.iter().copied().collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|cell| (cell.y, cell.x));
     let mut seen = HashSet::new();
@@ -668,6 +674,10 @@ pub fn filament_planning_system(
                 .map(|(rock, transform)| rock.obstacle(transform)),
         )
         .collect::<Vec<_>>();
+    if planning.terrain != terrain {
+        planning.terrain.clone_from(&terrain);
+        planning.terrain_clear.borrow_mut().clear();
+    }
     // Counted at the first swarm that needs it.
     let idle_workers = OnceCell::new();
     // A cell another swarm holds is no longer refused to a swarm's Automatic
@@ -730,7 +740,7 @@ pub fn filament_planning_system(
                 .flat_map(|line| line.cells.iter().copied())
                 .collect(),
             terrain: &terrain,
-            terrain_clear: default(),
+            terrain_clear: &planning.terrain_clear,
         };
         let live_start = lines
             .iter()
@@ -1032,7 +1042,7 @@ mod tests {
             planned: HashSet::new(),
             own_lines: lines.iter().copied().collect(),
             terrain: &[],
-            terrain_clear: default(),
+            terrain_clear: Box::leak(Box::default()),
         }
     }
 

@@ -6,7 +6,6 @@ use std::{collections::HashMap, time::Duration};
 use bevy::{asset::AssetPlugin, math::Vec2, prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH,
-    ai::AiPlugin,
     ai_battle::AiBattleLayout,
     claim::ClaimGrid,
     nanobot::{
@@ -79,7 +78,6 @@ fn default_headless_app() -> App {
         .add_plugins(StrategicControllerPlugin)
         .add_plugins(RegionalAllocationPlugin)
         .add_plugins(PopulationDemandPlugin)
-        .add_plugins(AiPlugin)
         .add_systems(Startup, spawn_default_scenario_startup);
     app
 }

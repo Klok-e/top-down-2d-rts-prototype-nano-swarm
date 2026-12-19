@@ -42,7 +42,6 @@ mod user_config;
 pub mod watch;
 pub mod zones;
 
-use ai::AiPlugin;
 use anyhow::Result;
 use bevy::{
     app::TerminalCtrlCHandlerPlugin,
@@ -282,8 +281,7 @@ fn build_app_with_logging(
         // Single allocator for regional work and territory-wide Defender responses.
         .add_plugins(RegionalAllocationPlugin)
         // Typed workload chooses required capacity and automatic production order.
-        .add_plugins(PopulationDemandPlugin)
-        .add_plugins(AiPlugin);
+        .add_plugins(PopulationDemandPlugin);
     if renders {
         app.add_plugins(StructureOverlayPlugin)
             .add_observer(structure_sprites::attach_footprint_outline)
@@ -292,6 +290,8 @@ fn build_app_with_logging(
             .add_systems(Startup, setup_things_startup.pipe(error_handler))
             .add_systems(PostUpdate, update_main_camera_bloom);
     }
+    #[cfg(feature = "system-times")]
+    perf::system_times::install(&mut app);
     #[cfg(feature = "perf-trace")]
     if app.is_plugin_added::<LogPlugin>() {
         perf::trace_main_world_frames(&mut app);

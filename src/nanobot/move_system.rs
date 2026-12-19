@@ -622,7 +622,9 @@ pub fn velocity_system(
         let (body, desired) = bodies[i];
         if pinned.contains(&body.entity) {
             yielding.remove(&body.entity);
-            commands.entity(body.entity).remove::<TrafficYield>();
+            if query.get(body.entity).is_ok_and(|row| row.4.is_some()) {
+                commands.entity(body.entity).remove::<TrafficYield>();
+            }
             motion.entry(body.entity).or_default().velocity = Vec2::ZERO;
             continue;
         }

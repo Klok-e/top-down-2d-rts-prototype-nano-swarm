@@ -140,6 +140,7 @@ pub struct SwarmEliminationPlugin;
 impl Plugin for SwarmEliminationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HeldGround>()
+            .init_resource::<super::held_ground::GroundCache>()
             .init_resource::<SwarmEliminationState>()
             .init_resource::<SwarmsThatHadWorkers>()
             .init_resource::<Tuning>()

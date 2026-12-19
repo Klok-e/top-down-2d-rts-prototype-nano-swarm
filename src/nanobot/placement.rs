@@ -518,6 +518,18 @@ impl SiteLattice {
         let mut sites = Vec::new();
         for &cell in cells {
             let center = crate::ai::get_world_from_zone(cell);
+            // Sites lie in the cell, so only obstacles whose padded box meets it count.
+            let reach = Vec2::splat(
+                (crate::ZONE_BLOCK_SIZE + CELL_WIDTH) / 2.0 + BUILDING_FOOTPRINT_PADDING + 1.0,
+            );
+            let obstacles = obstacles
+                .iter()
+                .copied()
+                .filter(|obstacle| {
+                    let (other, half) = obstacle.bounds();
+                    (other - center).abs().cmple(reach + half).all()
+                })
+                .collect::<Vec<_>>();
             for index in 0..candidate_count {
                 let pos = dense_build_zone_position(center, side, index);
                 if world_to_cell(pos) == cell
@@ -526,7 +538,7 @@ impl SiteLattice {
                         pos,
                         CELL_WIDTH / 2.0,
                         BUILDING_FOOTPRINT_PADDING,
-                        obstacles,
+                        &obstacles,
                     )
                 {
                     sites.push((cell, pos));
