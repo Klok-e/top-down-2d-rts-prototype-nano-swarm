@@ -21,7 +21,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     tuning::{Tuning, TuningStore},
     ui::{
         NanoswarmUiSetupPlugin,
-        scenario_menu::{MenuAction, MenuRoot, ScenarioMenu, ScenarioMenuPlugin},
+        scenario_menu::{MenuAction, MenuRoot, ScenarioMenu, ScenarioMenuPlugin, SessionKind},
     },
     watch::{WatchSpeed, WatchedSession},
     zones::{BrushFeedback, StrongholdGesture, stronghold_gesture_system, zone_brush_system},
@@ -812,7 +812,9 @@ fn toggle_menu(run: &mut Run) {
 fn press_menu(run: &mut Run, action: MenuAction) {
     let world = run.app().world_mut();
     assert!(
-        world.resource::<ScenarioMenu>().offers(action),
+        world
+            .resource::<ScenarioMenu>()
+            .offers(action, SessionKind::of(world)),
         "{action:?} is offered"
     );
     let button = world
@@ -954,9 +956,10 @@ fn the_menu_lists_the_saved_replays_newest_first_with_what_each_holds() {
     }
     assert!(!lines[2].contains("another build"), "{:?}", lines[2]);
     assert_eq!(lines[7..], ["Back"]);
-    let menu = run.app().world().resource::<ScenarioMenu>();
+    let world = run.app().world();
+    let menu = world.resource::<ScenarioMenu>();
     let offered = (0..6)
-        .filter(|row| menu.offers(MenuAction::Replay(*row)))
+        .filter(|row| menu.offers(MenuAction::Replay(*row), SessionKind::of(world)))
         .collect::<Vec<_>>();
     assert_eq!(offered, [0, 1, 3], "a broken file cannot be chosen");
 
@@ -1033,4 +1036,83 @@ fn a_replay_that_went_away_is_named_in_the_menu_and_the_session_stays() {
     );
     assert!(!run.app().world().contains_resource::<ReplayPlayback>());
     assert_eq!(run.ticks(), 10);
+}
+
+#[test]
+fn save_replay_in_the_menu_writes_the_match_and_names_the_file_or_the_error() {
+    let directory = Directory::new("menu-save");
+    let mut run = run_with_menu(&directory);
+    run.advance_to(130);
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::SaveReplay);
+    let notice = menu_lines(&mut run)
+        .into_iter()
+        .find(|line| line.starts_with("Replay saved to "))
+        .expect("the menu names the file");
+    let path = PathBuf::from(notice.strip_prefix("Replay saved to ").unwrap());
+    assert_eq!(path.parent(), Some(directory.0.as_path()));
+    assert_eq!(ReplayFile::load(&path).unwrap().end_tick, 130);
+
+    // The list holds it at once.
+    press_menu(&mut run, MenuAction::WatchReplays);
+    assert!(menu_lines(&mut run)[2].contains("Player vs Expand plan"));
+    press_menu(&mut run, MenuAction::Back);
+    assert!(
+        !menu_lines(&mut run)
+            .iter()
+            .any(|line| line.starts_with("Replay saved")),
+        "a notice goes with the next action"
+    );
+
+    let blocked = directory.0.join("a-file");
+    std::fs::write(&blocked, "").unwrap();
+    run.app()
+        .world_mut()
+        .resource_mut::<ReplaySettings>()
+        .directory = Some(blocked);
+    press_menu(&mut run, MenuAction::SaveReplay);
+    assert!(
+        menu_lines(&mut run)
+            .iter()
+            .any(|line| line.starts_with("The replay is not saved: cannot write"))
+    );
+}
+
+#[test]
+fn an_ended_replay_says_how_to_go_on_and_watch_again_restarts_the_same_file() {
+    let directory = Directory::new("again");
+    let mut recording = record(&directory, &short_match());
+    recording.advance_to(400);
+    let file = saved(&directory, &mut recording);
+    let mut run = run_with_menu(&directory);
+    toggle_menu(&mut run);
+    let offers = |run: &mut Run, action| {
+        let world = run.app().world();
+        world
+            .resource::<ScenarioMenu>()
+            .offers(action, SessionKind::of(world))
+    };
+    assert!(!offers(&mut run, MenuAction::WatchAgain));
+    press_menu(&mut run, MenuAction::WatchReplays);
+    press_menu(&mut run, MenuAction::Replay(0));
+    assert!(!playback(&mut run).line().contains("Escape"));
+    for _ in 0..2 {
+        run.advance_to(file.end_tick);
+        assert_every_checksum_matched(&mut run, &file);
+        assert!(
+            playback(&mut run)
+                .line()
+                .contains("Press Escape for the menu")
+        );
+        toggle_menu(&mut run);
+        assert_eq!(menu_lines(&mut run)[0], "Replay ended");
+        assert!(
+            !offers(&mut run, MenuAction::SaveReplay),
+            "a replay is not saved again"
+        );
+        press_menu(&mut run, MenuAction::WatchAgain);
+        assert!(!run.app().world().resource::<ScenarioMenu>().open);
+        assert_eq!(run.ticks(), 0);
+        assert!(!playback(&mut run).ended());
+    }
 }

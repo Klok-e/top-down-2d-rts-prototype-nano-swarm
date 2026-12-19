@@ -100,6 +100,9 @@ impl ReplayPlayback {
         if MODIFIED_BUILD {
             lines.push("Played by a modified build".into());
         }
+        if self.ended() {
+            lines.push("Press Escape for the menu, to watch it again or leave".into());
+        }
         lines.join("\n")
     }
 

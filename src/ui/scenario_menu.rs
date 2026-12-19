@@ -2,7 +2,10 @@
 
 use super::ui_setup::FontsResource;
 use crate::nanobot::MatchOutcome;
-use crate::replay::{REPLAYS_A_PAGE, ReplayFile, ReplayLibrary, ReplayRow, ReplaySettings};
+use crate::replay::{
+    self, MatchRecorder, REPLAYS_A_PAGE, ReplayFile, ReplayLibrary, ReplayPlayback, ReplayRow,
+    ReplaySettings,
+};
 use crate::scenario_selection::{Scenario, ScenarioSelection};
 use crate::session_lifecycle::{StartReplay, StartScenario};
 use bevy::{input::InputSystems, prelude::*, ui::UiSystems};
@@ -36,11 +39,14 @@ impl ScenarioMenu {
         &self.notice
     }
 
-    /// Whether the page in view has a button for `action` that can be pressed.
-    pub fn offers(&self, action: MenuAction) -> bool {
+    /// Whether the page in view has a button for `action` that can be pressed
+    /// in a session that plays a match or a replay, or neither.
+    pub fn offers(&self, action: MenuAction, session: SessionKind) -> bool {
         use MenuAction::*;
         match (&self.replays, action) {
             (None, Select(_) | Start | WatchReplays | Quit) => true,
+            (None, SaveReplay) => session == SessionKind::Match,
+            (None, WatchAgain) => session == SessionKind::Replay,
             (Some(_), Back) => true,
             (Some(replays), NewerReplays) => replays.newer() > 0,
             (Some(replays), OlderReplays) => replays.older() > 0,
@@ -61,6 +67,32 @@ impl ScenarioMenu {
     }
 }
 
+/// What the session in play is to the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// A match that is being recorded.
+    Match,
+    Replay,
+    Unrecorded,
+}
+
+impl SessionKind {
+    pub fn of(world: &World) -> Self {
+        Self::from_presence(
+            world.contains_resource::<ReplayPlayback>(),
+            world.contains_resource::<MatchRecorder>(),
+        )
+    }
+
+    fn from_presence(replay: bool, recorder: bool) -> Self {
+        match (replay, recorder) {
+            (true, _) => Self::Replay,
+            (false, true) => Self::Match,
+            (false, false) => Self::Unrecorded,
+        }
+    }
+}
+
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MenuInputSet {
     Keyboard,
@@ -71,6 +103,10 @@ pub enum MenuInputSet {
 pub enum MenuAction {
     Select(Scenario),
     Start,
+    /// Save the match so far as a replay.
+    SaveReplay,
+    /// Play the replay in view from its start again.
+    WatchAgain,
     /// Show the list of saved replays.
     WatchReplays,
     Quit,
@@ -196,20 +232,24 @@ fn menu_keyboard(
     menu.blocks_world_input |= menu.open;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn menu_actions(
+    mut commands: Commands,
     buttons: Query<(&Interaction, &MenuAction), Changed<Interaction>>,
     mut menu: ResMut<ScenarioMenu>,
     mut selection: ResMut<ScenarioSelection>,
     settings: Option<Res<ReplaySettings>>,
+    (playback, recorder): (Option<Res<ReplayPlayback>>, Option<Res<MatchRecorder>>),
     mut starts: MessageWriter<StartScenario>,
     mut replays: MessageWriter<StartReplay>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let session = SessionKind::from_presence(playback.is_some(), recorder.is_some());
     for (interaction, action) in &buttons {
         if *interaction != Interaction::Pressed {
             continue;
         }
-        if menu.open && menu.offers(*action) {
+        if menu.open && menu.offers(*action, session) {
             menu.notice.clear();
             match action {
                 MenuAction::Select(scenario) => {
@@ -220,6 +260,12 @@ fn menu_actions(
                 }
                 MenuAction::Quit => {
                     exit.write(AppExit::Success);
+                }
+                MenuAction::SaveReplay => commands.queue(save_replay),
+                MenuAction::WatchAgain => {
+                    if let Some(playback) = &playback {
+                        replays.write(StartReplay(playback.file().clone()));
+                    }
                 }
                 MenuAction::WatchReplays => {
                     let directories = settings
@@ -259,6 +305,14 @@ fn menu_actions(
     }
 }
 
+fn save_replay(world: &mut World) {
+    let notice = match replay::save(world, None) {
+        Ok(saved) => format!("Replay saved to {}", saved.path.display()),
+        Err((_, message)) => format!("The replay is not saved: {message}"),
+    };
+    world.resource_mut::<ScenarioMenu>().notice = notice;
+}
+
 fn synchronize_pause(mut menu: ResMut<ScenarioMenu>, mut time: ResMut<Time<Virtual>>) {
     if menu.open {
         if menu.was_paused_before_open.is_none() {
@@ -290,16 +344,22 @@ fn menu_text(value: &str, size: f32, font: &Handle<Font>) -> impl Bundle {
     )
 }
 fn button(action: MenuAction) -> impl Bundle {
+    button_with(action, button_node(20.0, 12.0))
+}
+fn button_node(horizontal_padding: f32, vertical_padding: f32) -> Node {
+    Node {
+        padding: UiRect::axes(Val::Px(horizontal_padding), Val::Px(vertical_padding)),
+        border: UiRect::all(Val::Px(2.0)),
+        border_radius: BorderRadius::all(Val::Px(6.0)),
+        justify_content: JustifyContent::Center,
+        ..default()
+    }
+}
+fn button_with(action: MenuAction, node: Node) -> impl Bundle {
     (
         Button,
         action,
-        Node {
-            padding: UiRect::axes(Val::Px(20.0), Val::Px(12.0)),
-            border: UiRect::all(Val::Px(2.0)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
+        node,
         BackgroundColor(Color::srgb(0.12, 0.17, 0.24)),
         BorderColor::all(Color::srgb(0.25, 0.34, 0.44)),
     )
@@ -355,10 +415,28 @@ fn setup_menu(mut commands: Commands, fonts: Option<Res<FontsResource>>) {
                     b.spawn(menu_text("Start selected scenario", 18.0, &font));
                 });
                 panel
-                    .spawn(button(MenuAction::WatchReplays))
-                    .with_children(|b| {
-                        b.spawn(menu_text("Watch replay", 18.0, &font));
+                    .spawn(Node {
+                        column_gap: Val::Px(12.0),
+                        ..default()
+                    })
+                    .with_children(|replays| {
+                        for (action, label) in [
+                            (MenuAction::SaveReplay, "Save replay"),
+                            (MenuAction::WatchAgain, "Watch again"),
+                            (MenuAction::WatchReplays, "Watch replay"),
+                        ] {
+                            // They share the width evenly.
+                            let node = Node {
+                                flex_grow: 1.0,
+                                flex_basis: Val::Px(0.0),
+                                ..button_node(12.0, 12.0)
+                            };
+                            replays.spawn(button_with(action, node)).with_children(|b| {
+                                b.spawn(menu_text(label, 18.0, &font));
+                            });
+                        }
                     });
+                panel.spawn((menu_text("", 15.0, &font), MenuLabel::Notice));
                 panel.spawn(button(MenuAction::Quit)).with_children(|b| {
                     b.spawn(menu_text("Quit to desktop", 18.0, &font));
                 });
@@ -403,15 +481,12 @@ fn setup_menu(mut commands: Commands, fonts: Option<Res<FontsResource>>) {
 }
 
 fn spawn_replay_row(panel: &mut ChildSpawnerCommands, row: usize, font: &Handle<Font>) {
-    let bundle = button(MenuAction::Replay(row));
+    let node = Node {
+        justify_content: JustifyContent::FlexStart,
+        ..button_node(12.0, 6.0)
+    };
     panel
-        .spawn(bundle)
-        .insert(Node {
-            padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
-            border: UiRect::all(Val::Px(2.0)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
-            ..default()
-        })
+        .spawn(button_with(MenuAction::Replay(row), node))
         .with_children(|b| {
             for (column, width) in REPLAY_COLUMNS {
                 b.spawn((
@@ -430,12 +505,13 @@ fn shown(yes: bool) -> Display {
     if yes { Display::Flex } else { Display::None }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn refresh_menu(
     menu: Res<ScenarioMenu>,
     selection: Res<ScenarioSelection>,
     outcome: Option<Res<MatchOutcome>>,
     settings: Option<Res<ReplaySettings>>,
+    (playback, recorder): (Option<Res<ReplayPlayback>>, Option<Res<MatchRecorder>>),
     mut pages: Query<(&mut Node, Option<&MenuPage>), Or<(With<MenuRoot>, With<MenuPage>)>>,
     mut labels: Query<
         (&MenuLabel, &mut Text, &mut Node),
@@ -452,6 +528,7 @@ fn refresh_menu(
         (Without<MenuRoot>, Without<MenuPage>),
     >,
 ) {
+    let session = SessionKind::from_presence(playback.is_some(), recorder.is_some());
     let page = if menu.replays.is_some() {
         MenuPage::Replays
     } else {
@@ -467,8 +544,10 @@ fn refresh_menu(
         return;
     }
     let complete = outcome.is_some_and(|outcome| *outcome != MatchOutcome::InProgress);
+    let replay_ended = playback.is_some_and(|playback| playback.ended());
     for (label, mut text, mut node) in &mut labels {
         let value = match label {
+            MenuLabel::Title if replay_ended => "Replay ended".to_owned(),
             MenuLabel::Title if complete => "Match complete".to_owned(),
             MenuLabel::Title => "Paused".to_owned(),
             MenuLabel::CurrentScenario => format!("Current: {}", selection.current.label()),
@@ -491,7 +570,7 @@ fn refresh_menu(
     for (action, interaction, mut node, mut background, mut border) in &mut buttons {
         let listed = match (action, &menu.replays) {
             (MenuAction::Replay(row), Some(replays)) => *row < replays.rows().len(),
-            _ => menu.offers(*action),
+            _ => menu.offers(*action, session),
         };
         if node.display != shown(listed) {
             node.display = shown(listed);
@@ -503,7 +582,7 @@ fn refresh_menu(
             Color::srgb(0.25, 0.34, 0.44)
         });
         background.0 = match (selected, *interaction == Interaction::Hovered) {
-            _ if !menu.offers(*action) => Color::srgb(0.06, 0.08, 0.11),
+            _ if !menu.offers(*action, session) => Color::srgb(0.06, 0.08, 0.11),
             (true, true) => Color::srgb(0.13, 0.39, 0.42),
             (true, false) => Color::srgb(0.10, 0.31, 0.33),
             (false, true) => Color::srgb(0.20, 0.28, 0.36),

@@ -124,6 +124,7 @@ fn main() -> std::process::ExitCode {
         })
         .with_ignored_flag(true),
         Trial::test("scenario_menu", || run(scenario_menu::scenario_menu)).with_ignored_flag(true),
+        Trial::test("replay_menu", || run(scenario_menu::replay_menu)).with_ignored_flag(true),
         Trial::test("tuning_panel", || {
             harness::run_screenshot_test_at_size(tuning_panel::tuning_panel, (800, 600))
                 .map(|_| ())

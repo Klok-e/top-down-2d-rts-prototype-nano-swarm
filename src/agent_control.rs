@@ -1,5 +1,5 @@
 use crate::scenario_selection::{Scenario, ScenarioSelection};
-use crate::ui::scenario_menu::{MenuAction, MenuInputSet, ScenarioMenu};
+use crate::ui::scenario_menu::{MenuAction, MenuInputSet, ScenarioMenu, SessionKind};
 use std::{
     collections::HashMap,
     io::{self, BufRead},
@@ -99,6 +99,8 @@ pub enum ProtocolButton {
     MenuStandard,
     MenuSandbox,
     MenuAiBattle,
+    MenuSaveReplay,
+    MenuWatchAgain,
     MenuWatchReplays,
     /// This row of the list of replays, from 0.
     MenuReplay(usize),
@@ -110,11 +112,13 @@ pub enum ProtocolButton {
 }
 
 impl ProtocolButton {
-    const NAMED: [(Self, &str); 10] = [
+    const NAMED: [(Self, &str); 12] = [
         (Self::MenuStart, "menu.start"),
         (Self::MenuStandard, "menu.standard"),
         (Self::MenuSandbox, "menu.sandbox"),
         (Self::MenuAiBattle, "menu.ai_battle"),
+        (Self::MenuSaveReplay, "menu.save_replay"),
+        (Self::MenuWatchAgain, "menu.watch_again"),
         (Self::MenuWatchReplays, "menu.watch_replay"),
         (Self::MenuNewerReplays, "menu.newer_replays"),
         (Self::MenuOlderReplays, "menu.older_replays"),
@@ -1606,7 +1610,10 @@ fn resolve_button(world: &mut World, button: ProtocolButton) -> Result<Entity, &
         if !menu_open {
             return Err("open the menu first");
         }
-        if !world.resource::<ScenarioMenu>().offers(action) {
+        if !world
+            .resource::<ScenarioMenu>()
+            .offers(action, SessionKind::of(world))
+        {
             return Err("the menu does not offer this button now");
         }
         world
@@ -1929,6 +1936,8 @@ impl ProtocolButton {
             Self::MenuStandard => MenuAction::Select(Scenario::Standard),
             Self::MenuSandbox => MenuAction::Select(Scenario::Sandbox),
             Self::MenuAiBattle => MenuAction::Select(Scenario::AiBattle),
+            Self::MenuSaveReplay => MenuAction::SaveReplay,
+            Self::MenuWatchAgain => MenuAction::WatchAgain,
             Self::MenuWatchReplays => MenuAction::WatchReplays,
             Self::MenuReplay(row) => MenuAction::Replay(row),
             Self::MenuNewerReplays => MenuAction::NewerReplays,
