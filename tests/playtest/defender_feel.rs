@@ -671,7 +671,6 @@ fn spawn_runtime_front() -> (App, IVec2) {
 }
 
 #[test]
-#[ignore = "its outcome changed when ties went by simulation identity (T34); see docs/agents/maintenance.md"]
 fn an_army_intruding_on_held_ground_meets_readable_combat() {
     let (mut app, front) = spawn_runtime_front();
     let initial_player_health = aggregate_defender_health(app.world_mut(), SwarmId::PLAYER);

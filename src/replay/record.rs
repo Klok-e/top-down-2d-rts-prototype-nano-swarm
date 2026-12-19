@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{
     ChecksumMark, Controller, FORMAT, LoggedOrder, MatchOrder, OrderRefusal, OrderSource,
-    ReplayFile, ReplayPlayback, ReplaySettings, file::Seat,
+    ReplayFile, ReplayPlayback, ReplaySettings, SHORTEST_UNFINISHED, file::Seat,
 };
 use crate::{
     ai_battle::AiBattleConfig,
@@ -111,7 +111,7 @@ pub(super) fn record_tick(world: &mut World) {
     let settings = world.resource::<ReplaySettings>();
     let (due, save_now) = (
         tick.is_multiple_of(settings.mark_every) || outcome.is_some(),
-        settings.save_at_outcome && outcome.is_some(),
+        settings.save_by_itself && outcome.is_some(),
     );
     let mark = due.then(|| mark(world, tick));
     let replay = &mut world.resource_mut::<MatchRecorder>().replay;
@@ -119,11 +119,31 @@ pub(super) fn record_tick(world: &mut World) {
     replay.outcome = outcome;
     replay.checksums.extend(mark);
     if save_now {
-        match save(world, None) {
-            Ok(saved) => info!("Saved the match's replay to {}", saved.path.display()),
-            Err((_, message)) => warn!("The match's replay is not saved: {message}"),
-        }
+        save_by_itself(world);
     }
+}
+
+fn save_by_itself(world: &mut World) {
+    match save(world, None) {
+        Ok(saved) => info!("Saved the match's replay to {}", saved.path.display()),
+        Err((_, message)) => warn!("The match's replay is not saved: {message}"),
+    }
+}
+
+/// End the recording with a session that ends before its match does, as when
+/// another is started or the game quits, and save what it holds.
+pub(crate) fn save_unfinished(world: &mut World) {
+    let Some(recorder) = world.get_resource::<MatchRecorder>() else {
+        return;
+    };
+    if world.resource::<ReplaySettings>().save_by_itself
+        && recorder.incomplete.is_none()
+        && recorder.replay.outcome.is_none()
+        && recorder.replay.end_tick >= SHORTEST_UNFINISHED
+    {
+        save_by_itself(world);
+    }
+    world.remove_resource::<MatchRecorder>();
 }
 
 pub(super) fn mark(world: &mut World, tick: u64) -> ChecksumMark {
@@ -166,10 +186,9 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
         return Err(("replay_incomplete", reason.clone()));
     }
     let mut replay = recorder.replay.clone();
-    // The checksum of a tick is taken before the orders given after it.
-    let before = |tick: Option<u64>| tick.is_none_or(|tick| tick < replay.end_tick);
-    if before(replay.orders.last().map(|order| order.tick))
-        && before(replay.checksums.last().map(|mark| mark.tick))
+    let at_end = |tick: Option<u64>| tick == Some(replay.end_tick);
+    if at_end(replay.orders.last().map(|order| order.tick))
+        || !at_end(replay.checksums.last().map(|mark| mark.tick))
     {
         replay.checksums.push(mark(world, replay.end_tick));
     }

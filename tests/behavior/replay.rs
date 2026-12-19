@@ -3,18 +3,23 @@
 #[path = "../common/same_match.rs"]
 mod harness;
 
-use bevy::prelude::*;
+use bevy::{camera::CameraProjection, prelude::*, time::TimeUpdateStrategy};
 use harness::{
     Churn, MatchSpec, Mode, Order, Pacing, Render, Run, contact_match, two_armies_in_contact,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use top_down_2d_rts_prototype_nano_swarm::{
     agent_control::{AgentCommand, AgentControlCorePlugin, AgentRequest, RequestId},
+    ai::get_world_from_zone,
+    battle_statistics::BattleStatisticsConfig,
     claim::{ClaimAction, ClaimClass, ClaimGrid},
     nanobot::{DefenderTargets, MatchOutcome, SwarmId},
     replay::{self, MatchRecorder, OrderSource, ReplayFile, ReplayPlayback, ReplaySettings},
     session::SessionRules,
     tuning::{Tuning, TuningStore},
+    ui::NanoswarmUiSetupPlugin,
+    watch::{WatchSpeed, WatchedSession},
+    zones::{BrushFeedback, StrongholdGesture, stronghold_gesture_system, zone_brush_system},
 };
 
 const TICKS: u64 = 1500;
@@ -148,6 +153,55 @@ fn a_match_played_from_its_file_agrees_at_every_checksum_and_stops_at_its_end() 
 }
 
 #[test]
+fn a_replay_watched_at_16x_with_pauses_and_speed_changes_agrees_and_stops_at_its_end() {
+    let directory = Directory::new("watched");
+    let spec = recorded_match();
+    let mut recording = record(&directory, &spec);
+    // No whole number of frames at any speed ends here.
+    let end = TICKS + 7;
+    recording.advance_to(end);
+    let file = saved(&directory, &mut recording);
+
+    let spec = MatchSpec {
+        orders: Vec::new(),
+        ..spec
+    };
+    let mut run = Run::start(Mode::reference(), &spec, |app| {
+        app.insert_resource(TuningStore::new(directory.0.join("viewer.ron")));
+        replay::install(app.world_mut(), file.clone());
+    });
+    let timestep = run.app().world().resource::<Time<Fixed>>().timestep();
+    run.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(timestep));
+    let mut most_ticks_a_frame = 0;
+    for frame in 0..TICKS {
+        let mut speed = run.app().world_mut().resource_mut::<WatchSpeed>();
+        match frame % 24 {
+            0 => assert!(speed.run_at(16)),
+            12 => speed.slower(),
+            15 => speed.pause(),
+            19 => assert!(speed.run_at(2)),
+            _ => {}
+        }
+        let before = run.ticks();
+        run.app().update();
+        let ticks = run.ticks() - before;
+        most_ticks_a_frame = most_ticks_a_frame.max(ticks);
+        // The speed set before a frame holds from the next one on.
+        if (16..19).contains(&(frame % 24)) {
+            assert_eq!(ticks, 0, "a paused replay stands still");
+        }
+    }
+
+    assert!(
+        most_ticks_a_frame > 4,
+        "a frame ran at most {most_ticks_a_frame} ticks"
+    );
+    assert_every_checksum_matched(&mut run, &file);
+    assert_eq!(run.ticks(), end, "no speed carries a replay past its end");
+}
+
+#[test]
 fn an_altered_order_diverges_at_the_first_checksum_after_it() {
     let directory = Directory::new("altered");
     let spec = recorded_match();
@@ -186,10 +240,10 @@ fn a_match_recorded_after_another_in_the_same_process_and_saved_again_and_again_
             (0, Order::Claim(IVec2::new(1, 0))),
             (300, Order::DefenderTarget(24)),
         ]);
-        let mut file = saved(&directory, &mut recording);
+        let mut last = None;
         for turn in [290, 310, 905, TICKS] {
             recording.advance_to(turn);
-            file = saved(&directory, &mut recording);
+            let file = last.insert(saved(&directory, &mut recording));
             assert_eq!(file.end_tick, turn);
             assert_eq!(
                 file.checksums.last().unwrap().tick,
@@ -197,6 +251,7 @@ fn a_match_recorded_after_another_in_the_same_process_and_saved_again_and_again_
                 "a save adds a checksum at its own tick"
             );
         }
+        let file = last.unwrap();
         assert_eq!(
             file.orders.len(),
             2,
@@ -271,7 +326,9 @@ fn a_replay_refuses_every_order_of_agent_control_and_answers_the_rest() {
             "{order:?}"
         );
     }
+    assert!(ask(AgentCommand::WatchSpeed { speed: Some(8) }).ok);
     let status = ask(AgentCommand::ReplayStatus).result.unwrap();
+    assert_eq!(status["speed"], 8);
     assert_eq!(status["state"], "playing");
     assert_eq!(status["end_tick"], 60);
     assert_eq!(status["first_mismatch"], serde_json::Value::Null);
@@ -365,7 +422,7 @@ fn a_match_that_ends_is_saved_once_with_its_outcome_and_recorded_no_further() {
     {
         let mut settings = run.app().world_mut().resource_mut::<ReplaySettings>();
         settings.directory = Some(replays.clone());
-        settings.save_at_outcome = true;
+        settings.save_by_itself = true;
     }
     run.advance_to(70);
     run.app()
@@ -392,4 +449,320 @@ fn a_match_that_ends_is_saved_once_with_its_outcome_and_recorded_no_further() {
         file,
         "nothing is recorded after it"
     );
+}
+
+/// Orders given while the match stands at the count it is saved at, as by a
+/// player who pauses, orders and saves, are played and checked too.
+#[test]
+fn orders_given_at_the_very_end_are_applied_and_checked() {
+    for end in [130, 180] {
+        let directory = Directory::new("end");
+        let mut recording = record(&directory, &recorded_match());
+        recording.advance_to(end);
+        for order in [
+            Order::Claim(IVec2::new(1, 0)),
+            Order::Tuning {
+                key: "combat.base_attack".into(),
+                value: 33.0,
+            },
+            Order::DefenderTarget(77),
+        ] {
+            harness::apply_order(recording.app().world_mut(), order);
+        }
+        recording
+            .app()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        for _ in 0..5 {
+            recording.app().update();
+        }
+        let file = saved(&directory, &mut recording);
+        assert_eq!(file.end_tick, end);
+        assert_eq!(file.orders.last().unwrap().tick, end);
+        assert_eq!(file.checksums.last().unwrap().tick, end);
+
+        let mut played = play(&directory, &file, recorded_match().setup);
+        assert_every_checksum_matched(&mut played, &file);
+        assert_eq!(
+            played
+                .app()
+                .world()
+                .resource::<DefenderTargets>()
+                .get(SwarmId::PLAYER),
+            Some(77)
+        );
+
+        let mut without_the_last = file;
+        without_the_last.orders.pop();
+        let mut played = play(&directory, &without_the_last, recorded_match().setup);
+        assert_eq!(playback(&mut played).first_mismatch(), Some(end));
+    }
+}
+
+#[test]
+fn the_line_says_what_was_checked_refused_and_by_which_build() {
+    let directory = Directory::new("line");
+    let mut recording = record(&directory, &recorded_match());
+    recording.advance_to(130);
+    let mut file = saved(&directory, &mut recording);
+    file.dirty_worktree = true;
+    file.orders.push(replay::LoggedOrder {
+        tick: 100,
+        swarm: SwarmId::PLAYER,
+        source: OrderSource::AgentControl,
+        order: Order::CancelAttack(IVec2::ZERO),
+    });
+    let mut played = play(&directory, &file, recorded_match().setup);
+    let line = playback(&mut played).line();
+    for part in [
+        "Replay ended: all 3/3 checksums matched",
+        "1 recorded order was refused",
+        "Recorded by a modified build",
+    ] {
+        assert!(line.contains(part), "{part:?} in {line:?}");
+    }
+
+    file.checksums.clear();
+    let mut played = play(&directory, &file, recorded_match().setup);
+    let line = playback(&mut played).line();
+    assert!(line.contains("only 0/0 checksums compared"), "{line:?}");
+}
+
+fn files_in(directory: &std::path::Path) -> Vec<ReplayFile> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .map(|file| ReplayFile::load(&file.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_match_left_unfinished_after_a_minute_is_saved_when_another_starts_or_the_game_quits() {
+    for quits in [false, true] {
+        for (ticks, files) in [(3599, 0), (3601, 1)] {
+            let directory = Directory::new("unfinished");
+            let replays = directory.0.join("replays");
+            let mut run = record(&directory, &recorded_match());
+            {
+                let mut settings = run.app().world_mut().resource_mut::<ReplaySettings>();
+                settings.directory = Some(replays.clone());
+                settings.save_by_itself = true;
+            }
+            run.advance_to(ticks);
+            if quits {
+                run.app()
+                    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+                    .world_mut()
+                    .write_message(AppExit::Success);
+                run.app().update();
+                run.app().update();
+            } else {
+                run.restart(Vec::new());
+            }
+            let saved = files_in(&replays);
+            assert_eq!(saved.len(), files, "quits: {quits}, after {ticks} ticks");
+            for file in saved {
+                assert_eq!(file.end_tick, ticks);
+                assert_eq!(file.outcome, None);
+                assert_eq!(file.orders.len(), recorded_match().orders.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn starting_a_scenario_during_a_replay_leaves_it_and_records_the_new_match() {
+    let directory = Directory::new("left");
+    let mut spec = recorded_match();
+    spec.seed = 7;
+    let mut recording = record(&directory, &spec);
+    recording.advance_to(200);
+    let mut file = saved(&directory, &mut recording);
+    file.tuning.combat.base_attack = 44.0;
+    let viewer = directory.0.join("viewer.ron");
+    let store = TuningStore::new(&viewer);
+    store.save(&Tuning::default()).unwrap();
+    let replays = directory.0.join("replays");
+    let mut run = Run::start(
+        Mode::reference(),
+        &MatchSpec {
+            orders: Vec::new(),
+            ..spec
+        },
+        |app| {
+            app.insert_resource(store);
+            replay::install(app.world_mut(), file);
+            let mut settings = app.world_mut().resource_mut::<ReplaySettings>();
+            settings.directory = Some(replays.clone());
+            settings.save_by_itself = true;
+        },
+    );
+    run.advance_to(100);
+    run.restart(vec![(30, Order::DefenderTarget(50))]);
+    run.advance_to(130);
+
+    assert!(files_in(&replays).is_empty(), "a replay is not recorded");
+    let world = run.app().world();
+    assert!(!world.contains_resource::<ReplayPlayback>());
+    assert!(!world.contains_resource::<WatchedSession>());
+    assert_eq!(
+        world.resource::<SessionRules>().player_swarm,
+        Some(SwarmId::PLAYER)
+    );
+    assert_eq!(world.resource::<BattleStatisticsConfig>().seed, 0);
+    let recorded = world.resource::<MatchRecorder>().replay();
+    assert_eq!((recorded.seed, recorded.end_tick), (0, 130));
+    assert_eq!(recorded.tuning, Tuning::default());
+    assert_eq!(recorded.orders.len(), 1);
+}
+
+const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
+
+/// A match played with the simulated mouse and keys of the player.
+#[test]
+fn a_match_played_by_mouse_and_keys_plays_again_from_its_file() {
+    let directory = Directory::new("by-hand");
+    let spec = MatchSpec {
+        seed: 3,
+        setup: None,
+        orders: Vec::new(),
+    };
+    let mut run = Run::start(Mode::reference(), &spec, |app| {
+        app.add_plugins((
+            bevy::asset::AssetPlugin::default(),
+            bevy::diagnostic::FrameCountPlugin,
+        ))
+        .init_asset::<Font>()
+        .init_asset::<Image>()
+        .init_asset_loader::<bevy::text::FontLoader>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<BrushFeedback>()
+        .add_plugins(NanoswarmUiSetupPlugin)
+        .add_systems(
+            PostUpdate,
+            (stronghold_gesture_system, zone_brush_system).chain(),
+        )
+        .insert_resource(TuningStore::new(directory.0.join("balance.ron")))
+        .world_mut()
+        .resource_mut::<ReplaySettings>()
+        .mark_every = 60;
+    });
+    let window = run
+        .app()
+        .world_mut()
+        .spawn(Window {
+            resolution: (WINDOW.x as u32, WINDOW.y as u32).into(),
+            ..default()
+        })
+        .id();
+    let home = get_world_from_zone(IVec2::ZERO);
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+        physical_size: WINDOW.as_uvec2(),
+        scale_factor: 1.0,
+    });
+    let mut projection = OrthographicProjection::default_2d();
+    projection.scale = 3.0;
+    projection.update(WINDOW.x, WINDOW.y);
+    camera.computed.clip_from_view = projection.get_clip_from_view();
+    run.app().world_mut().spawn((
+        Camera2d,
+        camera,
+        Transform::from_translation(home.extend(0.0)),
+    ));
+    let over = |run: &mut Run, cell: IVec2| {
+        let offset = (get_world_from_zone(cell) - home) / 3.0;
+        run.app()
+            .world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .set_cursor_position(Some(WINDOW / 2.0 + Vec2::new(offset.x, -offset.y)));
+    };
+    let frames = |run: &mut Run, count: u64| {
+        for _ in 0..count {
+            let next = run.ticks() + 1;
+            run.advance_to(next);
+            let world = run.app().world_mut();
+            world.resource_mut::<ButtonInput<KeyCode>>().clear();
+            world.resource_mut::<ButtonInput<MouseButton>>().clear();
+        }
+    };
+    let press = |run: &mut Run, button| {
+        run.app()
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(button)
+    };
+    let release = |run: &mut Run, button| {
+        run.app()
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(button)
+    };
+
+    frames(&mut run, 20);
+    // A stroke of the brush east and back with the other button.
+    for (button, cells) in [
+        (MouseButton::Left, [IVec2::new(1, 0), IVec2::new(2, 0)]),
+        (MouseButton::Right, [IVec2::new(2, 0), IVec2::new(2, 0)]),
+    ] {
+        over(&mut run, cells[0]);
+        press(&mut run, button);
+        frames(&mut run, 2);
+        over(&mut run, cells[1]);
+        frames(&mut run, 2);
+        release(&mut run, button);
+        frames(&mut run, 3);
+    }
+    // The Defender Target by key.
+    run.app()
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Equal);
+    frames(&mut run, 2);
+    // A Stronghold from the radial menu on the home cell.
+    over(&mut run, IVec2::ZERO);
+    press(&mut run, MouseButton::Left);
+    frames(&mut run, 40);
+    let menu = run
+        .app()
+        .world()
+        .resource::<StrongholdGesture>()
+        .menu
+        .expect("the menu is open");
+    run.app()
+        .world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .set_cursor_position(Some(menu.center + Vec2::new(0.0, -79.0)));
+    frames(&mut run, 2);
+    release(&mut run, MouseButton::Left);
+    frames(&mut run, 600);
+
+    let file = saved(&directory, &mut run);
+    let orders = file
+        .orders
+        .iter()
+        .map(|order| order.order.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        file.orders
+            .iter()
+            .all(|order| order.source == OrderSource::Player)
+    );
+    assert_eq!(
+        orders,
+        [
+            Order::Claim(IVec2::new(1, 0)),
+            Order::Claim(IVec2::new(2, 0)),
+            Order::Release(IVec2::new(2, 0)),
+            Order::DefenderTarget(26),
+            Order::Stronghold {
+                cell: IVec2::ZERO,
+                share: 5
+            },
+        ]
+    );
+    let mut played = play(&directory, &file, None);
+    assert_every_checksum_matched(&mut played, &file);
 }

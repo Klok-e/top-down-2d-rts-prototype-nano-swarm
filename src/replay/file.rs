@@ -47,7 +47,8 @@ pub struct LoggedOrder {
     pub order: MatchOrder,
 }
 
-/// The total of `state.checksum` at the end of a fixed tick.
+/// The total of `state.checksum` at the end of a fixed tick, before the orders
+/// given there. Only a file's last one, at its `end_tick`, is taken after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChecksumMark {
     pub tick: u64,
@@ -96,6 +97,13 @@ impl ReplayFile {
         }
         let mut replay: Self =
             serde_json::from_str(text).map_err(|error| format!("invalid replay: {error}"))?;
+        replay
+            .tuning
+            .validate()
+            .map_err(|error| format!("invalid replay: {error}"))?;
+        if replay.end_tick == 0 {
+            return Err("invalid replay: it holds no fixed tick".into());
+        }
         replay.orders.sort_by_key(|order| order.tick);
         Ok(replay)
     }
@@ -324,6 +332,14 @@ mod tests {
         let (_, tuning) = crate::tuning::TuningStore::load(crate::tuning::default_path()).unwrap();
         let replay = ReplayFile { tuning, ..replay() };
         assert_eq!(ReplayFile::parse(&replay.to_text()), Ok(replay));
+    }
+
+    #[test]
+    fn a_file_whose_tuning_the_game_cannot_run_is_refused() {
+        let mut broken = replay();
+        broken.tuning.combat.attack_interval_ticks = 0;
+        let error = ReplayFile::parse(&broken.to_text()).unwrap_err();
+        assert!(error.contains("combat.attack_interval_ticks"), "{error}");
     }
 
     #[test]

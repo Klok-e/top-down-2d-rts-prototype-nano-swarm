@@ -99,6 +99,7 @@ fn process_start_requests(world: &mut World) {
         return;
     };
     world.flush();
+    crate::replay::save_unfinished(world);
     crate::replay::leave(world);
     let entities: Vec<_> = world
         .query_filtered::<Entity, With<SessionEntity>>()

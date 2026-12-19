@@ -313,7 +313,6 @@ fn a_claim_grows_into_a_held_cell() {
 }
 
 #[test]
-#[ignore = "its outcome changed when ties went by simulation identity (T34); see docs/agents/maintenance.md"]
 fn an_erased_claim_withers_and_is_removed_unless_repainted_in_time() {
     let wither_ticks = 20 * SECONDS;
     let mut app = sandbox(wither_ticks);

@@ -453,7 +453,7 @@ pub fn build_runtime_app(
     app.insert_resource(crate::session::SimulationSeed(options.seed));
     app.insert_resource(options.ai_battle.clone());
     app.insert_resource(BattleStatisticsConfig {
-        seed: replay.as_ref().map_or(options.seed, |replay| replay.seed),
+        seed: options.seed,
         headless,
         unbounded,
         simulation_only: options.simulation_only,
@@ -466,7 +466,7 @@ pub fn build_runtime_app(
         // Only the game itself leaves files with the player's.
         app.world_mut()
             .resource_mut::<ReplaySettings>()
-            .save_at_outcome = !options.simulation_only;
+            .save_by_itself = !options.simulation_only;
         app.add_plugins(AgentControlPlugin::bind(control)?);
     }
     Ok(app)

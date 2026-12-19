@@ -6,11 +6,17 @@ use bevy::prelude::*;
 use super::{Controller, ReplayFile, apply_order, clock, record};
 use crate::{
     ai_battle::AiBattleConfig,
+    battle_statistics::BattleStatisticsConfig,
     scenario_selection::ScenarioSelection,
     session::SimulationSeed,
     strategic_runtime::{ControllerKind, DefaultController, OutsideOpponent},
     tuning::{Tuning, TuningStore, fixed_tick},
+    watch::WatchSpeed,
 };
+
+/// Whether uncommitted changes went into this build: its revision does not say
+/// which rules it plays by.
+const MODIFIED_BUILD: bool = matches!(env!("NANO_SWARM_DIRTY_WORKTREE").as_bytes(), b"true");
 
 /// The replay the session plays.
 #[derive(Resource, Debug)]
@@ -64,33 +70,56 @@ impl ReplayPlayback {
         self.file.code_revision != env!("NANO_SWARM_CODE_REVISION")
     }
 
-    /// The line the viewer reads: where the replay is and what is wrong with it.
+    /// What the checksums said, and of how many.
+    fn verdict(&self) -> String {
+        let (compared, total) = (self.compared, self.file.checksums.len());
+        match self.first_mismatch {
+            Some(tick) => format!(
+                "{compared}/{total} checksums compared, DIVERGED at {}",
+                clock(tick)
+            ),
+            None if compared == total && total > 0 => {
+                format!("all {compared}/{total} checksums matched")
+            }
+            None => format!("only {compared}/{total} checksums compared"),
+        }
+    }
+
+    /// The lines the viewer reads: that this is a replay, what is wrong with it
+    /// and, at its end, what the check came to. The match clock says where it is.
     pub fn line(&self) -> String {
-        let mut line = format!(
-            "{} {} / {}",
-            if self.ended() {
-                "Replay ended"
-            } else {
-                "Replay"
-            },
-            clock(self.tick),
-            clock(self.file.end_tick)
-        );
-        if let Some(tick) = self.first_mismatch {
-            line.push_str(&format!("\nDIVERGED at {}", clock(tick)));
+        let mut lines = vec![if self.ended() {
+            format!("Replay ended: {}", self.verdict())
+        } else if let Some(tick) = self.first_mismatch {
+            format!("Replay DIVERGED at {}", clock(tick))
+        } else {
+            "Replay".into()
+        }];
+        match self.refused_orders {
+            0 => {}
+            1 => lines.push("1 recorded order was refused".into()),
+            count => lines.push(format!("{count} recorded orders were refused")),
         }
         if self.from_another_revision() {
-            line.push_str("\nRecorded by another version of the game");
+            lines.push("Recorded by another version of the game".into());
         }
-        line
+        if self.file.dirty_worktree {
+            lines.push("Recorded by a modified build".into());
+        }
+        if MODIFIED_BUILD {
+            lines.push("Played by a modified build".into());
+        }
+        lines.join("\n")
     }
 
     /// What `replay.status` reports.
     pub(crate) fn status(&self, world: &World) -> serde_json::Value {
+        let speed = world.resource::<WatchSpeed>();
         serde_json::json!({
             "state": if self.ended() { "ended" } else { "playing" },
             "tick": self.tick,
             "end_tick": self.file.end_tick,
+            "speed": if speed.is_paused() { 0 } else { speed.rate() },
             "orders_applied": self.next_order,
             "orders_total": self.file.orders.len(),
             "orders_refused": self.refused_orders,
@@ -102,15 +131,23 @@ impl ReplayPlayback {
             "recorded_revision": self.file.code_revision,
             "recorded_dirty_worktree": self.file.dirty_worktree,
             "running_revision": env!("NANO_SWARM_CODE_REVISION"),
-            "running_dirty_worktree": env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
+            "running_dirty_worktree": MODIFIED_BUILD,
         })
     }
+}
+
+/// Sets the seed of the next session and of its battle statistics.
+fn set_seed(world: &mut World, seed: SimulationSeed) {
+    if let Some(mut statistics) = world.get_resource_mut::<BattleStatisticsConfig>() {
+        statistics.seed = seed.0;
+    }
+    world.insert_resource(seed);
 }
 
 /// Make the session that starts next play `file`.
 pub fn install(world: &mut World, file: ReplayFile) {
     world.get_resource_or_init::<ScenarioSelection>().current = file.scenario;
-    world.insert_resource(SimulationSeed(file.seed));
+    set_seed(world, SimulationSeed(file.seed));
     world.insert_resource(AiBattleConfig {
         layout: file.layout,
     });
@@ -147,7 +184,7 @@ pub(crate) fn leave(world: &mut World) {
     if world.remove_resource::<ReplayPlayback>().is_none() {
         return;
     }
-    world.insert_resource(SimulationSeed::default());
+    set_seed(world, SimulationSeed::default());
     world.insert_resource(AiBattleConfig::default());
     world.remove_resource::<OutsideOpponent>();
     world.remove_resource::<DefaultController>();
@@ -161,9 +198,15 @@ pub(crate) fn leave(world: &mut World) {
     }
 }
 
-/// Apply the orders given after the tick before this one, in log order.
+/// Apply the orders given after the tick before this one.
 pub(super) fn apply_due_orders(world: &mut World) {
     let completed = fixed_tick(world) - 1;
+    apply_orders_given_by(world, completed);
+}
+
+/// Apply the orders not yet applied that were given at a count of at most
+/// `completed` ticks, in log order.
+fn apply_orders_given_by(world: &mut World, completed: u64) {
     loop {
         let mut playback = world.resource_mut::<ReplayPlayback>();
         let Some(due) = playback
@@ -191,40 +234,48 @@ pub(super) fn apply_due_orders(world: &mut World) {
 /// the file's last tick.
 pub(super) fn check_tick(world: &mut World) {
     let tick = fixed_tick(world);
-    let playback = world.resource::<ReplayPlayback>();
-    let recorded = playback
-        .file
-        .checksums
-        .get(playback.compared)
-        .filter(|mark| mark.tick == tick)
-        .copied();
-    let differs = recorded.map(|recorded| record::mark(world, tick) != recorded);
     let mut playback = world.resource_mut::<ReplayPlayback>();
     playback.tick = tick;
-    if let Some(differs) = differs {
-        playback.compared += 1;
-        if differs && playback.first_mismatch.is_none() {
-            playback.first_mismatch = Some(tick);
-            error!("Replay DIVERGED at {} (tick {tick})", clock(tick));
-        }
-    }
     if !playback.ended() {
+        compare_checksum(world, tick);
         return;
     }
-    match playback.first_mismatch {
-        None => info!(
-            "Replay ended at {}: all {} checksums matched",
-            clock(tick),
-            playback.compared
-        ),
-        Some(first) => warn!(
-            "Replay ended at {}: it diverged at {}",
-            clock(tick),
-            clock(first)
-        ),
+    // The file's last checksum follows the orders given at its end.
+    if playback.file.checksums.len() - playback.compared > 1 {
+        compare_checksum(world, tick);
+    }
+    apply_orders_given_by(world, tick);
+    compare_checksum(world, tick);
+    let playback = world.resource::<ReplayPlayback>();
+    let line = format!("Replay ended at {}: {}", clock(tick), playback.verdict());
+    if playback.first_mismatch.is_none() && playback.compared == playback.file.checksums.len() {
+        info!("{line}");
+    } else {
+        warn!("{line}");
     }
     world.resource_mut::<Time<Virtual>>().pause();
     let mut fixed = world.resource_mut::<Time<Fixed>>();
     let overstep = fixed.overstep();
     fixed.discard_overstep(overstep);
+}
+
+/// Compare the next recorded checksum when it is of `tick`, the tick just done.
+fn compare_checksum(world: &mut World, tick: u64) {
+    let playback = world.resource::<ReplayPlayback>();
+    let Some(recorded) = playback
+        .file
+        .checksums
+        .get(playback.compared)
+        .filter(|mark| mark.tick == tick)
+        .copied()
+    else {
+        return;
+    };
+    let differs = record::mark(world, tick) != recorded;
+    let mut playback = world.resource_mut::<ReplayPlayback>();
+    playback.compared += 1;
+    if differs && playback.first_mismatch.is_none() {
+        playback.first_mismatch = Some(tick);
+        error!("Replay DIVERGED at {} (tick {tick})", clock(tick));
+    }
 }

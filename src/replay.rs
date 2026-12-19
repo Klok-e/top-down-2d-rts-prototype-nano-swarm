@@ -19,6 +19,7 @@ pub use playback::{ReplayPlayback, install};
 pub use record::{MatchRecorder, SavedReplay, save, start_recording};
 
 pub(crate) use playback::leave;
+pub(crate) use record::save_unfinished;
 
 use std::path::PathBuf;
 
@@ -26,6 +27,9 @@ use bevy::{app::FixedMainScheduleOrder, ecs::schedule::ScheduleLabel, prelude::*
 
 /// Fixed ticks between two checksums of a recorded match.
 pub const MARK_EVERY: u64 = 600;
+
+/// Fixed ticks a match without an outcome must have run to be saved by itself.
+pub const SHORTEST_UNFINISHED: u64 = 60 * crate::SIMULATION_HZ as u64;
 
 /// Runs before everything else of a fixed tick, with the clock already at it.
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
@@ -41,8 +45,9 @@ pub struct ReplaySettings {
     pub mark_every: u64,
     /// Where a replay goes when its saver names no path.
     pub directory: Option<PathBuf>,
-    /// Save every match that ends in an outcome.
-    pub save_at_outcome: bool,
+    /// Save every match that ends: at its outcome or, once it has run for
+    /// [`SHORTEST_UNFINISHED`], when its session ends without one.
+    pub save_by_itself: bool,
 }
 
 impl Default for ReplaySettings {
@@ -50,7 +55,7 @@ impl Default for ReplaySettings {
         Self {
             mark_every: MARK_EVERY,
             directory: crate::user_config::directory().map(|root| root.join("replays")),
-            save_at_outcome: false,
+            save_by_itself: false,
         }
     }
 }
@@ -73,15 +78,17 @@ impl Plugin for ReplayPlugin {
                     playback::check_tick.run_if(resource_exists::<ReplayPlayback>),
                 )
                     .chain(),
-            );
+            )
+            .add_systems(Last, record::save_unfinished.run_if(on_message::<AppExit>));
         let mut order = app.world_mut().resource_mut::<FixedMainScheduleOrder>();
         order.insert_before(FixedFirst, BeforeTick);
         order.insert_after(FixedLast, AfterTick);
     }
 }
 
-/// Match time as minutes and seconds.
+/// The match clock's reading after `ticks` fixed ticks.
 pub(crate) fn clock(ticks: u64) -> String {
-    let seconds = ticks / crate::SIMULATION_HZ as u64;
-    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    crate::watch::minutes_text(std::time::Duration::from_secs(
+        ticks / crate::SIMULATION_HZ as u64,
+    ))
 }

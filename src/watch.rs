@@ -169,6 +169,11 @@ impl ReachedSpeed {
     }
 }
 
+/// Match time as minutes and seconds.
+pub(crate) fn minutes_text(time: Duration) -> String {
+    format!("{}:{:02}", time.as_secs() / 60, time.as_secs() % 60)
+}
+
 /// What the match clock reads at `time` of a match of `length`, in a session
 /// watched at the given speed, which has reached the given one.
 pub fn clock_text(
@@ -176,10 +181,9 @@ pub fn clock_text(
     length: Option<Duration>,
     watched: Option<(WatchSpeed, Option<f64>)>,
 ) -> String {
-    let minutes = |time: Duration| format!("{}:{:02}", time.as_secs() / 60, time.as_secs() % 60);
-    let mut text = minutes(time);
+    let mut text = minutes_text(time);
     if let Some(length) = length {
-        text.push_str(&format!(" / {}", minutes(length)));
+        text.push_str(&format!(" / {}", minutes_text(length)));
     }
     let Some((speed, reached)) = watched else {
         return text;

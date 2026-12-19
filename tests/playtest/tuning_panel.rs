@@ -20,7 +20,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d},
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
-    replay::MatchOrder,
+    replay::{MatchOrder, MatchRecorder, ReplayPlayback},
     session::SessionRules,
     tuning::{Tuning, TuningRevision, TuningStore},
     ui::{
@@ -431,4 +431,21 @@ fn agent_tuning_acceptance_replaces_rejected_field_text_including_noop() {
             "reopening must show the accepted external value"
         );
     }
+}
+
+#[test]
+fn the_panel_changes_nothing_during_a_replay() {
+    let directory = StoreDirectory::new();
+    let mut app = editor_app(&directory);
+    common::record_orders(&mut app);
+    let file = app.world().resource::<MatchRecorder>().replay().clone();
+    app.insert_resource(ReplayPlayback::new(file));
+    let before = live(&app, "production.cost_per_bot");
+    key(&mut app, KeyCode::F2, None);
+    click_group(&mut app, "production");
+    click_field(&mut app, "production.cost_per_bot");
+    key(&mut app, KeyCode::Digit5, Some("5"));
+    key(&mut app, KeyCode::ArrowUp, None);
+    assert_eq!(live(&app, "production.cost_per_bot"), before);
+    assert_eq!(saved(&directory, "production.cost_per_bot"), before);
 }

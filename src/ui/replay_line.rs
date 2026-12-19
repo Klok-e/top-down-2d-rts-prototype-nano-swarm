@@ -1,5 +1,5 @@
-//! The line that tells the viewer of a replay where it is and whether it still
-//! agrees with the recorded match.
+//! The line that tells the viewer that the match is a replay and whether it
+//! still agrees with the recorded one.
 
 use bevy::prelude::*;
 
