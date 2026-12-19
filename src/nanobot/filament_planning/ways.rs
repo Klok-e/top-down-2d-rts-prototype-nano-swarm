@@ -347,7 +347,7 @@ mod tests {
             planned: default(),
             own_lines: default(),
             terrain: &[],
-            terrain_clear: default(),
+            terrain_clear: Box::leak(Box::default()),
         }
     }
 
