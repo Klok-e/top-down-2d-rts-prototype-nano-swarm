@@ -17,7 +17,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         CombatPlugin, Filament, GarrisonPost, GatherPlugin, HaulPlugin, HeldCell, HeldGround,
         HeldGroundPlugin, MaintenancePlugin, NanobotPlugin, OpponentSwarmIdAlloc,
         PlannedStructurePlugin, PopulationDemandPlugin, ProductionPlugin, RegionalAllocationPlugin,
-        SwarmId, configure_structure_lifecycle, world_to_cell,
+        Structure, SwarmId, configure_structure_lifecycle, world_to_cell,
     },
     reachability::{SwarmReachabilityMap, apply_reachable_claim},
     scenario::spawn_selected_scenario,
@@ -318,6 +318,16 @@ fn an_erased_claim_withers_and_is_removed_unless_repainted_in_time() {
     let mut app = sandbox(wither_ticks);
     claim(&mut app, EAST);
     assert!(run_until(&mut app, 90, |app| held(app, EAST) == live(false)));
+    // Filaments built ahead of the wire that joins them wither already.
+    let connected = (0..60 * SECONDS).any(|_| {
+        app.update();
+        let filaments = filaments_in(&mut app, EAST);
+        filaments.len() > 1
+            && filaments
+                .iter()
+                .all(|filament| !app.world().get::<Structure>(*filament).unwrap().withering)
+    });
+    assert!(connected, "the cell's wire is all joined");
     let grown = filaments_in(&mut app, EAST);
     assert!(!grown.is_empty());
 

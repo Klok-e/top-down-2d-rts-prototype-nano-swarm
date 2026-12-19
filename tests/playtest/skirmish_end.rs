@@ -1,8 +1,6 @@
 use bevy::{asset::AssetPlugin, prelude::*};
 use top_down_2d_rts_prototype_nano_swarm::{
-    nanobot::{
-        ActiveSkirmishRings, Filament, NanobotPresentationPlugin, SwarmId, swarm_presentation_color,
-    },
+    nanobot::{ActiveSkirmishRings, NanobotPresentationPlugin, SwarmId, swarm_presentation_color},
     tuning::Tuning,
 };
 
@@ -41,17 +39,9 @@ fn resolved_skirmish_plays_a_ring_in_the_winners_color() {
         survivors => panic!("expected one surviving side, found {survivors:?}"),
     };
     let expected_color = swarm_presentation_color(winner).with_alpha(0.4);
-    // The fight ends between the two blocks of held ground. Without held
-    // ground the winners' Reserve stays where it won, as the ring needs;
-    // with it, the Reserve would leave to stage over its Held Cells.
-    let ground = app
-        .world_mut()
-        .query_filtered::<Entity, With<Filament>>()
-        .iter(app.world())
-        .collect::<Vec<_>>();
-    for entity in ground {
-        app.world_mut().despawn(entity);
-    }
+    // A ring marks a fight whose winners are still there two seconds later.
+    // Left to themselves they walk back to their ground.
+    app.world_mut().resource_mut::<Tuning>().logistics.bot_speed = 0.0;
 
     let deadline = app.world().resource::<Time>().elapsed() + std::time::Duration::from_secs(3);
     while app.world().resource::<Time>().elapsed() <= deadline {

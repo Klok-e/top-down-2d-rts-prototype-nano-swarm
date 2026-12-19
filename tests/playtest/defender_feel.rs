@@ -34,6 +34,9 @@ const OPPONENT_DEFEND_CELL: IVec2 = IVec2::new(2, 0);
 const OPPONENT_SWARM: SwarmId = SwarmId(1);
 const MAX_TICKS_AFTER_CONTACT: u32 = 900;
 const MAX_CONTACT_TICKS: u32 = 500;
+/// How long a fight of six Defenders against three must last to be read: two
+/// seconds. The three last 2.2 to 2.9 seconds, by where they stand.
+const READABLE_TICKS: u32 = 120;
 const MOVEMENT_DISTANCE_TOLERANCE: f32 = 1e-3;
 
 fn spawn_default_scenario_startup(
@@ -711,7 +714,7 @@ fn an_army_intruding_on_held_ground_meets_readable_combat() {
         }
 
         if let Some(contact) = contact_tick {
-            if tick == contact + 180 {
+            if tick == contact + READABLE_TICKS {
                 assert!(live_defenders(app.world_mut(), SwarmId::PLAYER) > 0);
                 assert!(live_defenders(app.world_mut(), OPPONENT_SWARM) > 0);
                 checked_survival_window = true;

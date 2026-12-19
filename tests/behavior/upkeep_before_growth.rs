@@ -9,9 +9,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     nanobot::{
         Cargo, DefenderTargets, GatherAssignment, GatherQuotas, HaulPlugin, HeldGroundPlugin,
         MaintenanceAssignment, MaintenancePlugin, MaintenanceProgress, PlannedKind,
-        PlannedStructure, PlannedStructureClaim, PlannedStructurePlugin, PopulationDemand,
-        PopulationDemandPlugin, ProductionFacility, ProductionPlugin, Structure, SwarmId,
-        configure_structure_lifecycle,
+        PlannedStructure, PlannedStructureClaim, PlannedStructurePlugin, PlannedStructureProgress,
+        PopulationDemand, PopulationDemandPlugin, ProductionFacility, ProductionPlugin, Structure,
+        SwarmId, configure_structure_lifecycle,
     },
     tuning::Tuning,
 };
@@ -937,19 +937,30 @@ fn with_a_gather_quota_one_above_its_workers_one_gathers_and_one_builds() {
     let mut fixture = Fixture::new();
     fixture.app.add_plugins(PlannedStructurePlugin);
     fixture.deposits(3, Some(1_000));
-    let plan = fixture.plan(PlannedKind::Filament, BESIDE, 100_000);
+    fixture.plan(PlannedKind::Filament, BESIDE, 100_000);
     let workers = fixture.workers(2, BESIDE);
 
-    let mut gathered = false;
-    for _ in 0..600 {
+    // Both may make a first trip before the route to a site is known.
+    let shared = (0..1_200).any(|_| {
         fixture.app.update();
-        gathered |= workers.iter().any(|w| fixture.gathering(*w));
-    }
+        let at_a_site = |worker: &Entity| {
+            fixture
+                .app
+                .world()
+                .get::<PlannedStructureProgress>(*worker)
+                .is_some()
+        };
+        let builders = workers.iter().filter(|worker| at_a_site(worker)).count();
+        let gatherers = workers
+            .iter()
+            .filter(|worker| fixture.gathering(**worker))
+            .count();
+        assert!(builders < 2, "gathering holds one Worker back");
+        builders == 1 && gatherers == 1
+    });
 
     assert_eq!(fixture.quota(), 3);
-    let builder = fixture.staffed(plan).expect("a Worker builds");
-    assert!(workers.contains(&builder));
-    assert!(gathered, "the other Worker gathers");
+    assert!(shared, "one Worker works at a site while the other gathers");
 }
 
 #[test]
@@ -1000,12 +1011,38 @@ fn maintenance_off_held_ground_holds_no_worker_back() {
     assert!(fixture.both_build());
 }
 
+/// Maintenance goes by held ground: erased paint suspends none of it. It takes
+/// the one Worker it needs and gives it back.
 #[test]
-fn maintenance_suspended_by_erased_paint_holds_no_worker_back() {
+fn maintenance_on_unclaimed_held_ground_takes_one_worker_and_then_both_build() {
     let mut fixture = Fixture::new();
+    fixture.app.add_plugins(PlannedStructurePlugin);
+    assert!(
+        fixture
+            .app
+            .world_mut()
+            .resource_mut::<ClaimGrid>()
+            .release(GROUND, SwarmId::PLAYER)
+    );
     fixture.due(Fixture::center() + Vec2::new(150.0, 150.0));
+    fixture.plan(PlannedKind::Filament, BESIDE, 10_000);
+    fixture.plan(PlannedKind::Filament, BESIDE + Vec2::new(0.0, 80.0), 10_000);
+    let workers = fixture.workers(2, BESIDE);
 
-    assert!(fixture.both_build());
+    let (mut maintained, mut built_meanwhile) = (false, false);
+    let both_build = (0..400).any(|_| {
+        fixture.app.update();
+        let building = workers.iter().filter(|w| fixture.building(**w)).count();
+        let maintaining = workers.iter().filter(|w| fixture.maintaining(**w)).count();
+        assert!(maintaining < 2, "one Worker is enough");
+        maintained |= maintaining == 1;
+        built_meanwhile |= maintaining == 1 && building == 1;
+        building == 2
+    });
+
+    assert!(maintained, "the due structure gets its Worker");
+    assert!(built_meanwhile, "the other Worker builds meanwhile");
+    assert!(both_build, "then both build");
 }
 
 #[test]
