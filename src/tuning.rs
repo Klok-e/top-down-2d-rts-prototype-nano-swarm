@@ -145,7 +145,10 @@ pub fn set_value(world: &mut World, key: &str, value: f64) -> Result<u64, String
     }
     let revision = revision.checked_add(1).ok_or("Tuning revision exhausted")?;
     let tick = fixed_tick(world);
-    store.save(&next)?;
+    // A replay's tuning is the recorded match's, not the player's.
+    if !world.contains_resource::<crate::replay::ReplayPlayback>() {
+        store.save(&next)?;
+    }
     let old_value = old.get(key).expect("validated key");
     let value = next.get(key).expect("validated key");
     world.insert_resource(next.clone());

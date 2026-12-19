@@ -10,6 +10,7 @@ Agents may extend the agent-control interface as they see fit.
 cargo run
 cargo run -- --headless
 cargo run -- --headless --width 1280 --height 720
+cargo run -- --replay match.nsreplay.json
 ```
 
 The interface requires `XDG_RUNTIME_DIR` and reads connection requests from its control FIFO:
@@ -73,6 +74,8 @@ python scripts/nano_swarm_control.py camera 1024 256 2
 python scripts/nano_swarm_control.py pan 128 -64
 python scripts/nano_swarm_control.py wait --fixed-ticks 60
 python scripts/nano_swarm_control.py screenshot --name assault
+python scripts/nano_swarm_control.py replay-save match.nsreplay.json
+python scripts/nano_swarm_control.py replay-status
 python scripts/nano_swarm_control.py shutdown
 ```
 
@@ -142,6 +145,8 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `attack.order` | `swarm`, `from`, `target` | Sends the called Defenders standing in the Stronghold `from` as a Wave to the cell `target`, which another swarm holds, or at which the Stronghold's Attack is already under way, whoever holds it, so that the Defenders now standing there join it; refused with `not_a_stronghold`, `target_not_hostile`, `nobody_standing` or `attack_under_way` |
 | `attack.odds` | `swarm`, `from`, `target` | Read-only: what an Attack ordered now from the Stronghold `from` at `target` would set out and meet, as the player's targeting line and the scripted plans count it. `set_out` (called Defenders standing in the Stronghold now), `walking` (called ones still on their way), `hostile_nearby` (the hostile Defenders an Attack at `target` would meet: those that may answer a new Threat there, posted (Garrison post, else Stronghold cell, else where they stand) within `reach`, the `threat_response_reach_cells` key, of it, plus any that stands in it; Defenders in a Rout, committed or returning, and members of a Wave or Skirmish Party elsewhere, do not count; the plan's own count is the same), `needed` (attackers an even fight against them takes: their number times what the Held Ground buff makes a Defender worth, rounded up), `verdict` (`good` at 1.25 times that, `even` at it, otherwise `poor`) and `refusal` (what `attack.order` would be refused with, or null). `set_out` counts the Defenders an order would send, by the rule the order uses |
 | `attack.cancel` | `swarm`, `target` | Cancels the swarm's Attack at `target`, which sends its Wave back to the Stronghold; `no_attack` when none is out |
+| `replay.save` | optional `path` | Saves the match so far as a [replay](#replays): its absolute `path`, `bytes`, the number of `orders` and `checksums`, and `end_tick` |
+| `replay.status` | none | How the [replay](#replays) being played goes, or the match being recorded |
 | `camera.set` | `x`, `y`, optional `zoom` | Applied camera view |
 | `camera.pan` | `dx`, `dy` | Applied camera view |
 | `frame.wait` | optional `frames`, optional `fixed_ticks` | Actual elapsed clocks, plus `halted` when a finished battle cut the wait short |
@@ -155,6 +160,14 @@ The Source Stockpile count includes damaged and suspended completed mineral Sour
 A `claim` or `release` names the swarm it edits: the player's swarm as the mouse does, or a swarm left to an outside driver. It touches no other swarm's claims.
 
 Player-action commands are rejected after Victory, Defeat, or Draw. State, camera, screenshot, wait, hello, and shutdown remain available for terminal-state inspection. With the scenario menu closed, `button match.dismiss` hides the visible result banner so you can inspect the completed match. It returns `button_unavailable` when the banner is hidden or the menu is open.
+
+## Replays
+
+Every match is recorded as it is played: what it started from, each accepted order of the player and of agent control with its tick, and the simulation checksum every 600 ticks ([ADR 0087](../adr/0087-a-replay-is-the-orders-of-a-match.md)). `replay.save` writes the match so far. Without a `path` the file is `<date>-<time>-<scenario>.nsreplay.json` in `replays/` under the game's configuration directory (`$XDG_CONFIG_HOME/nano-swarm`, else `~/.config/nano-swarm`), where a match that ends in an outcome is also saved by itself, except under `--simulation-only`. It fails with `replay_incomplete` in a match played by `--policy`, whose orders are not recorded, with `replay_playing` during a replay and with `replay_failed` when the file cannot be written.
+
+`--replay PATH` simulates the recorded match again and compares the checksums. The file gives the scenario, layout, seed, controllers and tuning, so the flag cannot be combined with theirs. The viewer has a spectator's view and the camera; `claim`, `release`, `army.target`, `stronghold.*`, `attack.order`, `attack.cancel` and `tuning.set` are refused with `replay_playing`. At the file's last tick the match pauses, and a `frame.wait` for further `fixed_ticks` completes with `halted` set to `replay_end`. Starting a scenario from the menu leaves the replay.
+
+During a replay `replay.status` returns `state` (`playing` or `ended`), `tick` and `end_tick`, `orders_applied`, `orders_total` and `orders_refused` (accepted when recorded, refused now), `checksums_compared` and `checksums_total`, `first_mismatch` (the tick of the first checksum that differed, or null), `outcome` and `recorded_outcome`, and the code revisions `recorded_revision` and `running_revision`, each with its `dirty_worktree` flag. Otherwise `state` is `recording` with the `tick` and the number of `orders` and `checksums`. A replay agrees only with the revision that recorded it, and between drawn runs (windowed or `--headless`).
 
 ## Hitch episodes
 

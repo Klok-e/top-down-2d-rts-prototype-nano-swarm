@@ -21,6 +21,7 @@ pub mod offscreen_frames;
 pub mod perf;
 pub mod physical_world;
 pub mod reachability;
+pub mod replay;
 pub mod resources;
 pub mod runtime;
 pub mod scenario;
@@ -228,6 +229,7 @@ fn build_app_with_logging(
             .add_plugins(ZonesPlugin::default());
     }
     app.add_plugins(session_lifecycle::SessionLifecyclePlugin)
+        .add_plugins(replay::ReplayPlugin)
         .add_plugins(NanobotPlugin::default());
     if renders {
         app.add_plugins((NanobotPresentationPlugin, growth::GrowthPlugin));

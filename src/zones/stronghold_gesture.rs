@@ -8,9 +8,10 @@ use super::{BrushFeedback, Prompt, PromptTone, get_zone_pos_from_world};
 use crate::{
     nanobot::{
         AttackOdds, AttackRefusal, Attacks, HeldGround, HostileDefender, MatchOutcome, Nanobot,
-        SHARES, StrongholdRefusal, Strongholds, SwarmId, ThreatResponder, Verdict,
-        defender_strength_multiplier, hostile_defenders, hostile_defenders_near,
+        SHARES, Strongholds, SwarmId, ThreatResponder, Verdict, defender_strength_multiplier,
+        hostile_defenders, hostile_defenders_near,
     },
+    replay::{MatchOrder, MatchRecorder, OrderSource},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     tuning::Tuning,
@@ -180,6 +181,7 @@ pub struct GestureWorld<'w, 's> {
     strongholds: Option<ResMut<'w, Strongholds>>,
     attacks: Option<ResMut<'w, Attacks>>,
     tuning: Option<Res<'w, Tuning>>,
+    recorder: Option<ResMut<'w, MatchRecorder>>,
 }
 
 /// Opens the radial menu on a held press, and takes its pick and a targeting
@@ -244,6 +246,12 @@ pub fn stronghold_gesture_system(
         gesture.ignore_right = false;
     }
     let mut notice = gesture.pending_notice.take();
+    let recorder = &mut world.recorder;
+    let mut log = |order| {
+        if let Some(recorder) = recorder.as_mut() {
+            recorder.record(owner, OrderSource::Player, order);
+        }
+    };
     // A press that began on a button of the overlay is the button's: neither
     // the brush nor a gesture takes it, even once the button is gone.
     if left_began && ui_handling.is_pointer_over_ui {
@@ -290,17 +298,16 @@ pub fn stronghold_gesture_system(
                 if let Some(choice) = hover.map(|segment| MENU_CHOICES[segment]) {
                     match choice {
                         MenuChoice::Share(share) => {
-                            if let Err(refusal) = strongholds.set(ground, owner, open.cell, share) {
-                                notice = Some(refusal.message());
+                            let cell = open.cell;
+                            match strongholds.set(ground, owner, cell, share) {
+                                Ok(()) => log(MatchOrder::Stronghold { cell, share }),
+                                Err(refusal) => notice = Some(refusal.message()),
                             }
                         }
-                        MenuChoice::Reset => {
-                            if let Err(StrongholdRefusal::NotAStronghold) =
-                                strongholds.clear(owner, open.cell)
-                            {
-                                notice = Some(StrongholdRefusal::NotAStronghold.message());
-                            }
-                        }
+                        MenuChoice::Reset => match strongholds.clear(owner, open.cell) {
+                            Ok(()) => log(MatchOrder::ClearStronghold(open.cell)),
+                            Err(refusal) => notice = Some(refusal.message()),
+                        },
                         MenuChoice::Attack => {
                             if strongholds
                                 .get(owner, open.cell)
@@ -323,7 +330,10 @@ pub fn stronghold_gesture_system(
             gesture.ignore_left = true;
             if let Some(cell) = cursor_cell {
                 match attacks.order(strongholds, ground, owner, from, cell) {
-                    Ok(()) => gesture.targeting = None,
+                    Ok(()) => {
+                        gesture.targeting = None;
+                        log(MatchOrder::Attack { from, target: cell });
+                    }
                     Err(refusal) => notice = Some(refusal.message()),
                 }
             }

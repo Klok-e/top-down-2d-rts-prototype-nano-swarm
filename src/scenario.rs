@@ -425,15 +425,19 @@ impl Plugin for ScenarioPlugin {
 
 fn configure_session(
     selection: Res<crate::scenario_selection::ScenarioSelection>,
+    playback: Option<Res<crate::replay::ReplayPlayback>>,
     mut rules: ResMut<crate::session::SessionRules>,
 ) {
-    *rules = session_rules(selection.current);
+    *rules = session_rules(selection.current, playback.is_some());
 }
 
+/// The rules of a session of `scenario`. Nobody plays a swarm in a replay.
 pub(crate) fn session_rules(
     scenario: crate::scenario_selection::Scenario,
+    replay: bool,
 ) -> crate::session::SessionRules {
-    scenario.definition().rules
+    let rules = scenario.definition().rules;
+    if replay { rules.watched() } else { rules }
 }
 
 pub(crate) fn scenario_layout(

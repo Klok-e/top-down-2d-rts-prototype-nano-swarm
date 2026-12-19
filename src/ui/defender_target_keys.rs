@@ -3,7 +3,12 @@
 use bevy::prelude::*;
 
 use super::{scenario_menu::ScenarioMenu, tuning_panel::TuningEditor};
-use crate::{nanobot::DefenderTargets, session::SessionRules, tuning::Tuning};
+use crate::{
+    nanobot::DefenderTargets,
+    replay::{MatchOrder, MatchRecorder, OrderSource},
+    session::SessionRules,
+    tuning::Tuning,
+};
 
 /// Defenders one press of `=` or `-` adds or removes.
 pub const TARGET_STEP: u32 = 10;
@@ -21,6 +26,7 @@ pub fn defender_target_keys_system(
     rules: Res<SessionRules>,
     tuning: Res<Tuning>,
     mut targets: ResMut<DefenderTargets>,
+    mut recorder: Option<ResMut<MatchRecorder>>,
 ) {
     let Some(player) = rules.player_swarm else {
         return;
@@ -40,7 +46,14 @@ pub fn defender_target_keys_system(
         (false, [KeyCode::Minus, KeyCode::NumpadSubtract]),
     ] {
         if keys.any_just_pressed(pressed) {
-            targets.step(player, raise, step, tuning.combat.defender_target_start);
+            let target = targets.step(player, raise, step, tuning.combat.defender_target_start);
+            if let Some(recorder) = &mut recorder {
+                recorder.record(
+                    player,
+                    OrderSource::Player,
+                    MatchOrder::DefenderTarget(target),
+                );
+            }
         }
     }
 }

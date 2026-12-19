@@ -27,68 +27,27 @@ use std::time::Duration;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use top_down_2d_rts_prototype_nano_swarm::{
-    Presentation, build_app_with_presentation,
-    claim::{ClaimAction, ClaimGrid},
-    nanobot::{Attacks, DefenderTargets, HeldGround, Nanobot, Strongholds, Structure, SwarmId},
-    reachability::{SwarmReachabilityMap, apply_claim},
+    Presentation,
+    ai::get_world_from_zone,
+    build_app_with_presentation,
+    nanobot::{
+        Commitment, Health, Nanobot, NanobotType, Structure, SwarmId, SwarmMember,
+        VelocityComponent,
+    },
+    replay::{OrderSource, give_order},
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
+    session_lifecycle::StartScenario,
     sim_checksum::{CategoryChecksum, SimChecksum, nanobot_fields, sim_checksum},
+    tuning::Tuning,
 };
 
 /// An order of the player's swarm, given between two fixed ticks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Order {
-    Claim(IVec2),
-    Release(IVec2),
-    DefenderTarget(u32),
-    Stronghold { cell: IVec2, share: u32 },
-    ClearStronghold(IVec2),
-    Attack { from: IVec2, target: IVec2 },
-    CancelAttack(IVec2),
-}
+pub use top_down_2d_rts_prototype_nano_swarm::replay::MatchOrder as Order;
 
-/// Applies `order` as the player's controls do. A refusal changes nothing.
+/// Gives `order` to the player's swarm as agent control does. A refusal changes nothing.
 pub fn apply_order(world: &mut World, order: Order) {
-    let player = SwarmId::PLAYER;
-    match order {
-        Order::Claim(cell) | Order::Release(cell) => {
-            let action = if matches!(order, Order::Claim(_)) {
-                ClaimAction::Claim
-            } else {
-                ClaimAction::Release
-            };
-            world.resource_scope(|world, mut grid: Mut<ClaimGrid>| {
-                let reachability = world.resource::<SwarmReachabilityMap>();
-                let ground = world.get_resource::<HeldGround>();
-                let _ = apply_claim(&mut grid, reachability, ground, player, cell, action);
-            });
-        }
-        Order::DefenderTarget(count) => {
-            world
-                .resource_mut::<DefenderTargets>()
-                .set_by_driver(player, count);
-        }
-        Order::Stronghold { cell, share } => {
-            world.resource_scope(|world, mut strongholds: Mut<Strongholds>| {
-                let ground = world.resource::<HeldGround>();
-                let _ = strongholds.set(ground, player, cell, share);
-            });
-        }
-        Order::ClearStronghold(cell) => {
-            let _ = world.resource_mut::<Strongholds>().clear(player, cell);
-        }
-        Order::Attack { from, target } => {
-            world.resource_scope(|world, mut attacks: Mut<Attacks>| {
-                let strongholds = world.resource::<Strongholds>();
-                let ground = world.resource::<HeldGround>();
-                let _ = attacks.order(strongholds, ground, player, from, target);
-            });
-        }
-        Order::CancelAttack(target) => {
-            let _ = world.resource_mut::<Attacks>().cancel(player, target);
-        }
-    }
+    let _ = give_order(world, SwarmId::PLAYER, OrderSource::AgentControl, order);
 }
 
 /// How the fixed ticks fall into frames.
@@ -179,6 +138,11 @@ pub struct Run {
 impl Run {
     /// A Standard match of `spec` played in `mode`.
     pub fn new(mode: Mode, spec: &MatchSpec) -> Self {
+        Self::start(mode, spec, |_| {})
+    }
+
+    /// [`Run::new`], with `prepare` changing the app before its session starts.
+    pub fn start(mode: Mode, spec: &MatchSpec, prepare: impl FnOnce(&mut App)) -> Self {
         let presentation = match mode.render {
             Render::Off => Presentation::SimulationOnly,
             Render::Offscreen { .. } => Presentation::Offscreen {
@@ -192,6 +156,7 @@ impl Run {
         app.insert_resource(selection)
             .insert_resource(SimulationSeed(spec.seed))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        prepare(&mut app);
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
         }
@@ -227,6 +192,17 @@ impl Run {
         &mut self.app
     }
 
+    /// Starts a new session of the Standard match in the same app, with `orders`.
+    pub fn restart(&mut self, orders: Vec<(u64, Order)>) {
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .world_mut()
+            .write_message(StartScenario(Scenario::Standard));
+        self.app.update();
+        self.orders = orders;
+        self.next_order = 0;
+    }
+
     /// Completed fixed ticks of the match's clock.
     pub fn ticks(&self) -> u64 {
         let time = self.app.world().resource::<Time<Fixed>>();
@@ -249,7 +225,7 @@ impl Run {
                 .get(self.next_order)
                 .is_some_and(|(due, _)| *due <= now)
             {
-                let (_, order) = self.orders[self.next_order];
+                let order = self.orders[self.next_order].1.clone();
                 self.next_order += 1;
                 apply_order(self.app.world_mut(), order);
             }
@@ -908,4 +884,41 @@ pub fn report_agreement(modes: &[Mode], every: u64) -> Vec<String> {
         }
     }
     failures
+}
+
+const ARMY: usize = 24;
+
+/// Two armies, one of each swarm, standing 160 units apart in the middle of the map.
+pub fn two_armies_in_contact(world: &mut World) {
+    let health = Health::with_tuning(world.resource::<Tuning>());
+    let centre = get_world_from_zone(IVec2::new(12, 12));
+    for (swarm, side) in [(SwarmId::PLAYER, -1.0), (SwarmId(1), 1.0)] {
+        for index in 0..ARMY {
+            let column = (index % 6) as f32;
+            let row = (index / 6) as f32;
+            let position = centre + Vec2::new(side * (80.0 + row * 28.0), (column - 2.5) * 28.0);
+            world.spawn((
+                Nanobot {},
+                NanobotType::Defender,
+                Commitment::Idle,
+                VelocityComponent::default(),
+                health,
+                SwarmMember::new(swarm),
+                Transform::from_translation(position.extend(0.0)),
+            ));
+        }
+    }
+}
+
+pub fn contact_match() -> MatchSpec {
+    MatchSpec {
+        seed: 7,
+        setup: Some(two_armies_in_contact),
+        orders: vec![
+            (60, Order::DefenderTarget(40)),
+            (120, Order::Claim(IVec2::new(1, 1))),
+            (240, Order::Claim(IVec2::new(2, 2))),
+            (360, Order::DefenderTarget(60)),
+        ],
+    }
 }

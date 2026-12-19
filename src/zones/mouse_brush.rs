@@ -10,6 +10,7 @@ use crate::{
     fly_camera::FlyCamera2d,
     nanobot::{HeldGround, MatchOutcome},
     reachability::SwarmReachabilityMap,
+    replay::{MatchOrder, MatchRecorder, OrderSource},
     session::SessionRules,
     ui::{UiHandling, scenario_menu::ScenarioMenu},
 };
@@ -35,6 +36,7 @@ pub fn zone_brush_system(
     mut previous: Local<Option<BrushSample>>,
     mut feedback: Option<ResMut<BrushFeedback>>,
     mut gesture: Option<ResMut<StrongholdGesture>>,
+    mut recorder: Option<ResMut<MatchRecorder>>,
 ) {
     let previous_sample = previous.take();
     let outcome = outcome.as_deref().copied().unwrap_or_default();
@@ -105,6 +107,11 @@ pub fn zone_brush_system(
     }
     let mut refusals = Refusals::default();
     let mut apply = |grid: &mut ClaimGrid, cell: IVec2, action: ClaimAction| {
+        // The brush edits its cell again every frame. Claiming a cell the swarm
+        // claims by itself makes the claim the player's, which changes no owner.
+        let claim =
+            |grid: &ClaimGrid| (grid.claim_class(owner, cell), grid.is_refused(cell, owner));
+        let before = claim(grid);
         refusals.note(apply_player_claim(
             grid,
             &reachability,
@@ -114,6 +121,15 @@ pub fn zone_brush_system(
             cell,
             action,
         ));
+        if claim(grid) != before
+            && let Some(recorder) = &mut recorder
+        {
+            let order = match action {
+                ClaimAction::Claim => MatchOrder::Claim(cell),
+                ClaimAction::Release => MatchOrder::Release(cell),
+            };
+            recorder.record(owner, OrderSource::Player, order);
+        }
     };
     // A press released before the hold time paints its cell.
     if let Some(click) = click {

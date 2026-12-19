@@ -27,7 +27,7 @@ pub use transport::{AgentControlConfig, AgentControlPlugin, AgentControlServerEr
 
 use crate::{
     MainCamera,
-    brush_policy::{ClaimEdit, PLANES, SCALARS, SIDE},
+    brush_policy::{PLANES, SCALARS, SIDE},
     claim::{ClaimAction, ClaimGrid},
     fly_camera::{CameraControlError, CameraZoom2d, FlyCamera2d, set_camera_view},
     nanobot::{
@@ -37,12 +37,12 @@ use crate::{
         Swarm, SwarmEliminationState, SwarmId, SwarmMember, claimed_cells, pending_cells,
     },
     perf::RecordedHitches,
-    reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
+    replay::{self, MatchOrder, MatchRecorder, OrderSource, ReplayPlayback, give_order},
     resources::{ResourceKind, ResourceLedger, Stockpile, StockpileRole},
     session::SessionRules,
     session_lifecycle::SessionGeneration,
-    strategic_runtime::StrategicController,
-    zones::{ClaimError, apply_player_claim},
+    strategic_runtime::outside_controller,
+    zones::ClaimError,
 };
 
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -52,8 +52,8 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 12;
-pub const SUPPORTED_METHODS: [&str; 24] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 13;
+pub const SUPPORTED_METHODS: [&str; 26] = [
     "session.hello",
     "state.get",
     "state.checksum",
@@ -73,6 +73,8 @@ pub const SUPPORTED_METHODS: [&str; 24] = [
     "attack.order",
     "attack.odds",
     "attack.cancel",
+    "replay.save",
+    "replay.status",
     "camera.set",
     "camera.pan",
     "frame.wait",
@@ -184,6 +186,11 @@ pub enum AgentCommand {
         swarm: u32,
         target: IVec2,
     },
+    /// Save the match so far as a replay.
+    ReplaySave {
+        path: Option<PathBuf>,
+    },
+    ReplayStatus,
     /// What an Attack from a Stronghold at a cell would set out and meet.
     AttackOdds {
         swarm: u32,
@@ -642,6 +649,12 @@ fn queue_deferred_screenshots(world: &mut World) {
     }
 }
 
+fn tuning_revision(world: &World) -> u64 {
+    world
+        .get_resource::<crate::tuning::TuningRevision>()
+        .map_or(0, |revision| revision.revision)
+}
+
 fn collect_tuning(world: &World) -> serde_json::Value {
     let tuning = world.resource::<crate::tuning::Tuning>();
     let fields = crate::tuning::Tuning::fields()
@@ -655,7 +668,7 @@ fn collect_tuning(world: &World) -> serde_json::Value {
         .collect::<Vec<_>>();
     let editor = world.get_resource::<crate::ui::tuning_panel::TuningEditor>();
     serde_json::json!({
-        "revision": world.get_resource::<crate::tuning::TuningRevision>().map_or(0, |revision| revision.revision),
+        "revision": tuning_revision(world),
         "fields": fields,
         "editor": editor.map(|editor| serde_json::json!({
             "open": editor.open,
@@ -671,6 +684,17 @@ fn execute_agent_command(
     request: AgentRequest,
     clock: AgentControlClock,
 ) -> AgentResponse {
+    if (request.command.is_player_action()
+        || matches!(request.command, AgentCommand::TuningSet { .. }))
+        && world.contains_resource::<ReplayPlayback>()
+    {
+        return AgentResponse::failure(
+            request.id,
+            clock,
+            "replay_playing",
+            "a replay is playing; its file gives every order",
+        );
+    }
     if (request.command.is_player_action()
         || matches!(
             request.command,
@@ -766,12 +790,19 @@ fn execute_agent_command(
         }
         AgentCommand::TuningGet => collect_tuning(world),
         AgentCommand::TuningSet { key, value } => {
-            match crate::ui::tuning_panel::edit_value(world, &key, &value.to_string()) {
-                Ok(revision) => {
-                    serde_json::json!({"key": key, "value": world.resource::<crate::tuning::Tuning>().get(&key), "revision": revision})
-                }
-                Err(error) => {
-                    return AgentResponse::failure(request.id, clock, "invalid_tuning", error);
+            let order = MatchOrder::Tuning {
+                key: key.clone(),
+                value,
+            };
+            // Both swarms play by the tuning; the order is logged as the first's.
+            match give_order(world, SwarmId::PLAYER, OrderSource::AgentControl, order) {
+                Ok(_) => serde_json::json!({
+                    "key": key,
+                    "value": world.resource::<crate::tuning::Tuning>().get(&key),
+                    "revision": tuning_revision(world),
+                }),
+                Err((code, message)) => {
+                    return AgentResponse::failure(request.id, clock, code, message);
                 }
             }
         }
@@ -860,49 +891,30 @@ fn execute_agent_command(
             }
         }
         AgentCommand::FrameWait { .. } => unreachable!("frame waits are queued before execution"),
-        AgentCommand::ClaimEdit {
-            action,
-            x,
-            y,
-            swarm,
-        } if world
-            .resource::<SessionRules>()
-            .player_swarm
-            .is_none_or(|player| player.0 != swarm) =>
-        {
-            let spectator = world.resource::<SessionRules>().player_swarm.is_none();
-            match apply_outside_claim(world, SwarmId(swarm), IVec2::new(x, y), action) {
-                Err(("swarm_not_driven", _)) if spectator => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "spectator_only",
-                        ClaimError::SpectatorOnly.to_string(),
-                    );
-                }
-                Ok(result) => result,
-                Err((code, message)) => {
-                    return AgentResponse::failure(request.id, clock, code, message);
-                }
-            }
-        }
-        AgentCommand::ArmyTarget { swarm, count } => {
-            match set_army_target(world, SwarmId(swarm), count) {
-                Ok(result) => result,
-                Err((code, message)) => {
-                    return AgentResponse::failure(request.id, clock, code, message);
-                }
-            }
-        }
-        command @ (AgentCommand::StrongholdSet { .. }
+        ref command @ (AgentCommand::ClaimEdit { .. }
+        | AgentCommand::ArmyTarget { .. }
+        | AgentCommand::StrongholdSet { .. }
         | AgentCommand::StrongholdClear { .. }
         | AgentCommand::AttackOrder { .. }
-        | AgentCommand::AttackCancel { .. }) => match army_order(world, command) {
+        | AgentCommand::AttackCancel { .. }) => match give_swarm_order(world, command) {
             Ok(result) => result,
             Err((code, message)) => {
                 return AgentResponse::failure(request.id, clock, code, message);
             }
         },
+        AgentCommand::ReplaySave { path } => match replay::save(world, path) {
+            Ok(saved) => serde_json::json!({
+                "path": saved.path.to_string_lossy(),
+                "bytes": saved.bytes,
+                "orders": saved.orders,
+                "checksums": saved.checksums,
+                "end_tick": saved.end_tick,
+            }),
+            Err((code, message)) => {
+                return AgentResponse::failure(request.id, clock, code, message);
+            }
+        },
+        AgentCommand::ReplayStatus => replay_status(world),
         AgentCommand::AttackOdds {
             swarm,
             from,
@@ -913,97 +925,6 @@ fn execute_agent_command(
                 Ok(result) => result,
                 Err((code, message)) => {
                     return AgentResponse::failure(request.id, clock, code, message);
-                }
-            }
-        }
-        AgentCommand::ClaimEdit { action, x, y, .. } => {
-            let outcome = world
-                .get_resource::<MatchOutcome>()
-                .copied()
-                .unwrap_or_default();
-            let rules = *world.resource::<SessionRules>();
-            if rules.player_swarm.is_none() {
-                return AgentResponse::failure(
-                    request.id,
-                    clock,
-                    "spectator_only",
-                    ClaimError::SpectatorOnly.to_string(),
-                );
-            }
-            if outcome != MatchOutcome::InProgress {
-                return AgentResponse::failure(
-                    request.id,
-                    clock,
-                    "match_finished",
-                    ClaimError::MatchFinished.to_string(),
-                );
-            }
-            let Some(reachability) = world.get_resource::<SwarmReachabilityMap>().cloned() else {
-                return AgentResponse::failure(
-                    request.id,
-                    clock,
-                    "runtime_unavailable",
-                    "SwarmReachabilityMap resource is unavailable",
-                );
-            };
-            let ground = world.get_resource::<HeldGround>().cloned();
-            let Some(mut grid) = world.get_resource_mut::<ClaimGrid>() else {
-                return AgentResponse::failure(
-                    request.id,
-                    clock,
-                    "runtime_unavailable",
-                    "ClaimGrid resource is unavailable",
-                );
-            };
-            match apply_player_claim(
-                &mut grid,
-                &reachability,
-                ground.as_ref(),
-                outcome,
-                rules,
-                IVec2::new(x, y),
-                action,
-            ) {
-                Ok(changed) => serde_json::json!({ "changed": changed }),
-                Err(ClaimError::MatchFinished) => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "match_finished",
-                        ClaimError::MatchFinished.to_string(),
-                    );
-                }
-                Err(ClaimError::SpectatorOnly) => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "spectator_only",
-                        ClaimError::SpectatorOnly.to_string(),
-                    );
-                }
-                Err(ClaimError::OutOfBounds) => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "out_of_bounds",
-                        ClaimError::OutOfBounds.to_string(),
-                    );
-                }
-                Err(ClaimError::Unreachable) => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "unreachable_claim_cell",
-                        ClaimError::Unreachable.to_string(),
-                    );
-                }
-                Err(ClaimError::HeldByAnother) => {
-                    return AgentResponse::failure(
-                        request.id,
-                        clock,
-                        "cell_held_by_another",
-                        ClaimError::HeldByAnother.to_string(),
-                    );
                 }
             }
         }
@@ -1020,135 +941,102 @@ fn execute_agent_command(
 
 type CommandFailure = (&'static str, String);
 
-/// The controller of `swarm` when an outside driver chooses its edits.
-fn outside_controller(
-    world: &mut World,
-    swarm: SwarmId,
-) -> Result<Mut<'_, StrategicController>, CommandFailure> {
-    let mut controllers = world.query::<&mut StrategicController>();
-    controllers
-        .iter_mut(world)
-        .find(|controller| controller.owner() == swarm && controller.is_outside())
-        .ok_or_else(|| {
-            (
-                "swarm_not_driven",
-                format!("swarm {} is not left to an outside driver", swarm.0),
-            )
-        })
-}
-
-/// Claim or release for a swarm left to an outside driver, under the write rules
-/// of the Strategic Controller's edits.
-fn apply_outside_claim(
-    world: &mut World,
-    swarm: SwarmId,
-    cell: IVec2,
-    action: ClaimAction,
-) -> Result<serde_json::Value, CommandFailure> {
-    outside_controller(world, swarm)?;
-    let unavailable = |name: &str| ("runtime_unavailable", format!("{name} is unavailable"));
-    let reachability = world
-        .get_resource::<SwarmReachabilityMap>()
-        .cloned()
-        .ok_or_else(|| unavailable("SwarmReachabilityMap"))?;
-    let ground = world.get_resource::<HeldGround>().cloned();
-    let mut grid = world
-        .get_resource_mut::<ClaimGrid>()
-        .ok_or_else(|| unavailable("ClaimGrid"))?;
-    let changed = apply_claim(
-        &mut grid,
-        &reachability,
-        ground.as_ref(),
-        swarm,
-        cell,
-        action,
+fn swarm_not_driven(swarm: SwarmId) -> CommandFailure {
+    (
+        "swarm_not_driven",
+        format!("swarm {} is not left to an outside driver", swarm.0),
     )
-    .map_err(|error| {
-        let code = match error {
-            ClaimWriteError::OutOfBounds => "out_of_bounds",
-            ClaimWriteError::Unreachable => "unreachable_claim_cell",
-            ClaimWriteError::HeldByAnother => "cell_held_by_another",
-        };
-        (code, error.to_string())
-    })?;
-    if changed {
-        outside_controller(world, swarm)?.note_outside_edit(ClaimEdit { cell, action });
-    }
-    Ok(serde_json::json!({ "changed": changed }))
 }
 
-/// Give an order to the Strongholds and Attacks of the player's swarm, or of
-/// a swarm left to an outside driver, through the write functions the
-/// player's controls use. A refusal fails with its reason.
-fn army_order(
+/// Give an order to the player's swarm, or to a swarm left to an outside
+/// driver. Any swarm's Defender Target can be set.
+fn give_swarm_order(
     world: &mut World,
-    command: AgentCommand,
+    command: &AgentCommand,
 ) -> Result<serde_json::Value, CommandFailure> {
-    let (swarm, cell) = match command {
-        AgentCommand::StrongholdSet { swarm, cell, .. }
-        | AgentCommand::StrongholdClear { swarm, cell } => (swarm, cell),
-        AgentCommand::AttackOrder { swarm, from, .. } => (swarm, from),
-        AgentCommand::AttackCancel { swarm, target } => (swarm, target),
-        _ => unreachable!("only army orders are given here"),
+    let at = |cell: IVec2| serde_json::json!([cell.x, cell.y]);
+    let (swarm, order, mut result) = match *command {
+        AgentCommand::ClaimEdit {
+            action,
+            x,
+            y,
+            swarm,
+        } => {
+            let cell = IVec2::new(x, y);
+            let order = match action {
+                ClaimAction::Claim => MatchOrder::Claim(cell),
+                ClaimAction::Release => MatchOrder::Release(cell),
+            };
+            (swarm, order, serde_json::json!({}))
+        }
+        AgentCommand::ArmyTarget { swarm, count } => (
+            swarm,
+            MatchOrder::DefenderTarget(count),
+            serde_json::json!({ "swarm": swarm, "defender_target": count }),
+        ),
+        AgentCommand::StrongholdSet { swarm, cell, share } => (
+            swarm,
+            MatchOrder::Stronghold { cell, share },
+            serde_json::json!({ "cell": at(cell), "share": share }),
+        ),
+        AgentCommand::StrongholdClear { swarm, cell } => (
+            swarm,
+            MatchOrder::ClearStronghold(cell),
+            serde_json::json!({ "cell": at(cell) }),
+        ),
+        AgentCommand::AttackOrder {
+            swarm,
+            from,
+            target,
+        } => (
+            swarm,
+            MatchOrder::Attack { from, target },
+            serde_json::json!({ "from": at(from), "target": at(target) }),
+        ),
+        AgentCommand::AttackCancel { swarm, target } => (
+            swarm,
+            MatchOrder::CancelAttack(target),
+            serde_json::json!({ "target": at(target) }),
+        ),
+        _ => unreachable!("only a swarm's orders are given here"),
     };
     let swarm = SwarmId(swarm);
     let player = world.resource::<SessionRules>().player_swarm;
-    if player != Some(swarm) {
-        match outside_controller(world, swarm) {
-            Err(("swarm_not_driven", _)) if player.is_none() => {
-                return Err(("spectator_only", ClaimError::SpectatorOnly.to_string()));
-            }
-            Err(failure) => return Err(failure),
-            Ok(_) => {}
-        }
+    if !matches!(order, MatchOrder::DefenderTarget(_))
+        && player != Some(swarm)
+        && outside_controller(world, swarm).is_none()
+    {
+        return Err(if player.is_none() {
+            ("spectator_only", ClaimError::SpectatorOnly.to_string())
+        } else {
+            swarm_not_driven(swarm)
+        });
     }
-    let unavailable = |name: &str| ("runtime_unavailable", format!("{name} is unavailable"));
-    let refused = |code: &'static str, message: &'static str| (code, message.to_string());
-    let cell_json = |cell: IVec2| serde_json::json!([cell.x, cell.y]);
-    match command {
-        AgentCommand::StrongholdSet { share, .. } => {
-            world.resource_scope(|world, mut strongholds: Mut<Strongholds>| {
-                let ground = world
-                    .get_resource::<HeldGround>()
-                    .ok_or_else(|| unavailable("HeldGround"))?;
-                strongholds
-                    .set(ground, swarm, cell, share)
-                    .map_err(|refusal| refused(refusal.code(), refusal.message()))
-            })?;
-            Ok(serde_json::json!({ "cell": cell_json(cell), "share": share }))
-        }
-        AgentCommand::StrongholdClear { .. } => {
-            world
-                .get_resource_mut::<Strongholds>()
-                .ok_or_else(|| unavailable("Strongholds"))?
-                .clear(swarm, cell)
-                .map_err(|refusal| refused(refusal.code(), refusal.message()))?;
-            Ok(serde_json::json!({ "cell": cell_json(cell) }))
-        }
-        AgentCommand::AttackOrder { from, target, .. } => {
-            world.resource_scope(|world, mut attacks: Mut<Attacks>| {
-                let (Some(strongholds), Some(ground)) = (
-                    world.get_resource::<Strongholds>(),
-                    world.get_resource::<HeldGround>(),
-                ) else {
-                    return Err(unavailable("Strongholds"));
-                };
-                attacks
-                    .order(strongholds, ground, swarm, from, target)
-                    .map_err(|refusal| refused(refusal.code(), refusal.message()))
-            })?;
-            Ok(serde_json::json!({ "from": cell_json(from), "target": cell_json(target) }))
-        }
-        AgentCommand::AttackCancel { target, .. } => {
-            world
-                .get_resource_mut::<Attacks>()
-                .ok_or_else(|| unavailable("Attacks"))?
-                .cancel(swarm, target)
-                .map_err(|refusal| refused(refusal.code(), refusal.message()))?;
-            Ok(serde_json::json!({ "target": cell_json(target) }))
-        }
-        _ => unreachable!("only army orders are given here"),
+    let claims = matches!(order, MatchOrder::Claim(_) | MatchOrder::Release(_));
+    let changed = give_order(world, swarm, OrderSource::AgentControl, order)?;
+    if claims {
+        result["changed"] = changed.into();
     }
+    Ok(result)
+}
+
+/// How the replay being played goes, or the match being recorded.
+fn replay_status(world: &World) -> serde_json::Value {
+    if let Some(playback) = world.get_resource::<ReplayPlayback>() {
+        return playback.status(world);
+    }
+    world.get_resource::<MatchRecorder>().map_or_else(
+        || serde_json::json!({ "state": "unavailable" }),
+        |recorder| {
+            let replay = recorder.replay();
+            serde_json::json!({
+                "state": "recording",
+                "tick": replay.end_tick,
+                "orders": replay.orders.len(),
+                "checksums": replay.checksums.len(),
+            })
+        },
+    )
 }
 
 /// What an Attack ordered now from `swarm`'s Stronghold `from` at `target`
@@ -1204,30 +1092,6 @@ fn attack_odds(world: &mut World, swarm: SwarmId, from: IVec2, target: IVec2) ->
     })
 }
 
-/// Set the Defender Target of any swarm of the match.
-fn set_army_target(
-    world: &mut World,
-    swarm: SwarmId,
-    count: u32,
-) -> Result<serde_json::Value, CommandFailure> {
-    let exists = world
-        .query_filtered::<&SwarmId, With<Swarm>>()
-        .iter(world)
-        .any(|id| *id == swarm);
-    if !exists {
-        return Err((
-            "unknown_swarm",
-            format!("swarm {} is not in the match", swarm.0),
-        ));
-    }
-    let mut targets = world.get_resource_mut::<DefenderTargets>().ok_or((
-        "runtime_unavailable",
-        "DefenderTargets is unavailable".to_string(),
-    ))?;
-    targets.set_by_driver(swarm, count);
-    Ok(serde_json::json!({ "swarm": swarm.0, "defender_target": count }))
-}
-
 /// The observation a model reads for a swarm left to an outside driver, as of
 /// its latest decision.
 fn outside_observation(
@@ -1237,7 +1101,7 @@ fn outside_observation(
     let session = world
         .get_resource::<SessionGeneration>()
         .map_or(0, |generation| generation.0);
-    let controller = outside_controller(world, swarm)?;
+    let controller = outside_controller(world, swarm).ok_or_else(|| swarm_not_driven(swarm))?;
     let (tick, input, board) = controller.latest_observation().ok_or((
         "observation_unavailable",
         format!("swarm {} has not decided yet", swarm.0),
@@ -1920,9 +1784,16 @@ fn advance_agent_fixed_tick(
 fn complete_agent_waits(
     clock: Res<AgentControlClock>,
     battle: Option<Res<crate::battle_statistics::BattleRun>>,
+    playback: Option<Res<ReplayPlayback>>,
     mut pending: ResMut<PendingWaits>,
 ) {
-    let halt_reason = battle.and_then(|run| run.halt_reason());
+    let halt_reason = if playback.is_some_and(|playback| playback.ended()) {
+        Some(serde_json::json!("replay_end"))
+    } else {
+        battle
+            .and_then(|run| run.halt_reason())
+            .map(|reason| serde_json::json!(reason))
+    };
     let mut remaining = Vec::new();
     for wait in std::mem::take(&mut pending.0) {
         if wait.cancellation.is_cancelled() {
@@ -1938,7 +1809,7 @@ fn complete_agent_waits(
             "waited_fixed_ticks": clock.fixed_tick.saturating_sub(wait.start.fixed_tick),
         });
         if ticks_short {
-            result["halted"] = serde_json::to_value(halt_reason).unwrap();
+            result["halted"] = serde_json::json!(halt_reason);
         }
         let _ = wait
             .reply
@@ -2049,6 +1920,13 @@ struct AttackOddsParams {
 struct AttackCancelParams {
     swarm: u32,
     target: [i32; 2],
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaySaveParams {
+    #[serde(default)]
+    path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -2362,6 +2240,19 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 swarm: params.swarm,
                 target: IVec2::from(params.target),
             }
+        }
+        "replay.save" => {
+            let params = if request.params.is_null() {
+                ReplaySaveParams::default()
+            } else {
+                serde_json::from_value::<ReplaySaveParams>(request.params)
+                    .map_err(ProtocolError::InvalidJson)?
+            };
+            AgentCommand::ReplaySave { path: params.path }
+        }
+        "replay.status" => {
+            require_empty_params(request.params)?;
+            AgentCommand::ReplayStatus
         }
         "process.shutdown" => {
             require_empty_params(request.params)?;
@@ -2872,7 +2763,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 12);
+        assert_eq!(result["protocol_version"], 13);
         assert!(
             result["methods"]
                 .as_array()

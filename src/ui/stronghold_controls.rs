@@ -14,6 +14,7 @@ use super::ui_setup::FontsResource;
 use crate::{
     ZONE_BLOCK_SIZE,
     nanobot::{Attacks, Strongholds, SwarmId, swarm_presentation_color},
+    replay::{MatchOrder, MatchRecorder, OrderSource},
     session::SessionRules,
     zones::{
         MENU_CHOICES, MENU_HALF_SIZE, MENU_INNER_RADIUS, MENU_OUTER_RADIUS, MenuChoice,
@@ -535,23 +536,38 @@ pub(super) fn stronghold_pill_click_system(
     mut strongholds: Option<ResMut<Strongholds>>,
     mut attacks: Option<ResMut<Attacks>>,
     mut gesture: ResMut<StrongholdGesture>,
+    mut recorder: Option<ResMut<MatchRecorder>>,
 ) {
     for (interaction, pill) in &pills {
         if *interaction != Interaction::Pressed || rules.player_swarm != Some(pill.swarm) {
             continue;
         }
-        let refusal = match pill.kind {
-            PillKind::Stronghold => strongholds
-                .as_deref_mut()
-                .and_then(|strongholds| strongholds.clear(pill.swarm, pill.cell).err())
-                .map(|refusal| refusal.message()),
-            PillKind::Attack => attacks
-                .as_deref_mut()
-                .and_then(|attacks| attacks.cancel(pill.swarm, pill.cell).err())
-                .map(|refusal| refusal.message()),
+        let (order, result) = match pill.kind {
+            PillKind::Stronghold => (
+                MatchOrder::ClearStronghold(pill.cell),
+                strongholds.as_deref_mut().map(|strongholds| {
+                    strongholds
+                        .clear(pill.swarm, pill.cell)
+                        .map_err(|refusal| refusal.message())
+                }),
+            ),
+            PillKind::Attack => (
+                MatchOrder::CancelAttack(pill.cell),
+                attacks.as_deref_mut().map(|attacks| {
+                    attacks
+                        .cancel(pill.swarm, pill.cell)
+                        .map_err(|refusal| refusal.message())
+                }),
+            ),
         };
-        if let Some(message) = refusal {
-            gesture.refuse(message);
+        match result {
+            Some(Ok(())) => {
+                if let Some(recorder) = &mut recorder {
+                    recorder.record(pill.swarm, OrderSource::Player, order);
+                }
+            }
+            Some(Err(message)) => gesture.refuse(message),
+            None => {}
         }
     }
 }

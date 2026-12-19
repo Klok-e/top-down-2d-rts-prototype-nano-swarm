@@ -3,6 +3,7 @@ pub mod consts;
 mod defender_target_keys;
 mod fps_count;
 pub mod match_banner;
+mod replay_line;
 pub mod scenario_menu;
 mod status_panel;
 mod stronghold_controls;
@@ -10,6 +11,7 @@ pub mod tuning_panel;
 mod ui_interaction_system;
 mod ui_setup;
 
+pub use replay_line::ReplayLine;
 pub use stronghold_controls::{Pill, PillKind, RadialMenuMaterial};
 pub use ui_interaction_system::*;
 pub use ui_setup::*;
@@ -31,6 +33,7 @@ use self::{
     defender_target_keys::defender_target_keys_system,
     fps_count::fps_ui_system,
     match_banner::{setup_match_banner, update_match_banner_system},
+    replay_line::update_replay_line,
     status_panel::{setup_status_panel, update_status_panel_system},
     stronghold_controls::{
         setup_stronghold_controls, stronghold_pill_click_system, update_radial_menu,
@@ -67,6 +70,7 @@ impl Plugin for NanoswarmUiSetupPlugin {
             )
             .add_systems(Update, update_status_panel_system)
             .add_systems(Update, update_match_banner_system)
+            .add_systems(Update, update_replay_line)
             .add_systems(Update, stronghold_pill_click_system)
             .add_systems(
                 PostUpdate,

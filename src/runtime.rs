@@ -17,6 +17,7 @@ use crate::{
     battle_statistics::{BattleCounters, BattleStatisticsConfig},
     brush_policy::BrushModel,
     build_app_with_logging,
+    replay::{self, ReplayFile, ReplayPlayback, ReplaySettings},
     scenario_selection::{Scenario, ScenarioSelection},
     strategic_runtime::{ControllerKind, DefaultController, OutsideOpponent},
 };
@@ -56,7 +57,7 @@ fn configure_headless_time_strategy(
     };
 }
 
-/// A frozen battle has nothing left to simulate, so even an unbounded loop paces itself.
+/// A frozen battle or an ended replay has nothing left to simulate, so even an unbounded loop paces itself.
 fn headless_frame_delay(unbounded: bool, frozen: bool, elapsed: Duration) -> Duration {
     if unbounded && !frozen {
         Duration::ZERO
@@ -83,7 +84,11 @@ fn run_dynamic_headless(mut app: App) -> AppExit {
         let frozen = app
             .world()
             .get_resource::<BattleCounters>()
-            .is_some_and(BattleCounters::is_frozen);
+            .is_some_and(BattleCounters::is_frozen)
+            || app
+                .world()
+                .get_resource::<ReplayPlayback>()
+                .is_some_and(ReplayPlayback::ended);
         let delay = headless_frame_delay(
             app.world().resource::<HeadlessPacing>().unbounded,
             frozen,
@@ -110,12 +115,14 @@ Options:\n\
     --outside-opponent  Leave Standard's Opponent Swarm to a driver over agent control\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\
+    --replay <PATH>    Watch a recorded match\n\
     --unbounded       Run headless simulation without frame pacing (a frozen battle is still throttled)\n\
     -h, --help         Print help\n\
 \n\
 `--unbounded` requires `--headless` and applies to every scenario.\n\
 `--simulation-only` and `--max-ticks` require `--scenario ai-battle`.\n\
 `--outside-opponent` applies to Standard matches and cannot be combined with another `--scenario`.\n\
+`--replay` takes the scenario, seed, layout, controllers and tuning from its file.\n\
 \n\
 The agent control interface always reads its control FIFO at $XDG_RUNTIME_DIR/nano-swarm/control.fifo.\n";
 
@@ -134,6 +141,8 @@ pub struct RuntimeOptions {
     pub outside_opponent: bool,
     pub seed: u64,
     pub ai_battle: AiBattleConfig,
+    /// Play this recorded match instead of starting one.
+    pub replay: Option<PathBuf>,
 }
 
 impl Default for RuntimeOptions {
@@ -151,6 +160,7 @@ impl Default for RuntimeOptions {
             outside_opponent: false,
             seed: 0,
             ai_battle: AiBattleConfig::default(),
+            replay: None,
         }
     }
 }
@@ -187,6 +197,8 @@ pub enum RuntimeOptionsError {
     OptionRequiresAiBattle { flag: String },
     #[error("--outside-opponent applies only to Standard")]
     OutsideOpponentRequiresStandard,
+    #[error("--replay takes the match from its file and cannot be combined with {flag}")]
+    ReplayConflict { flag: &'static str },
     #[error("{flag} requires --headless")]
     OptionRequiresHeadless { flag: String },
     #[error("unknown argument: {0}")]
@@ -199,6 +211,8 @@ pub enum RuntimeBuildError {
     InvalidOptions(#[from] RuntimeOptionsError),
     #[error("cannot load tuning: {0}")]
     Tuning(String),
+    #[error("cannot play the replay: {0}")]
+    Replay(String),
     #[error("cannot load policy: {0}")]
     Policy(#[from] crate::brush_policy::ModelError),
     #[error(transparent)]
@@ -248,7 +262,7 @@ impl RuntimeOptions {
                 "--unbounded" => options.unbounded = true,
                 "--outside-opponent" => options.outside_opponent = true,
                 flag @ ("--scenario" | "--seed" | "--layout" | "--tuning-file" | "--policy"
-                | "--max-ticks") => {
+                | "--max-ticks" | "--replay") => {
                     let value = args
                         .next()
                         .ok_or_else(|| RuntimeOptionsError::MissingValue(flag.to_string()))?;
@@ -268,6 +282,7 @@ impl RuntimeOptions {
                         }
                         "--tuning-file" => options.tuning_file = PathBuf::from(value),
                         "--policy" => options.policy = Some(PathBuf::from(value)),
+                        "--replay" => options.replay = Some(PathBuf::from(value)),
                         "--seed" => {
                             options.seed = value
                                 .parse()
@@ -321,6 +336,22 @@ impl RuntimeOptions {
     }
 
     fn validate(self, dimensions_requested: bool) -> Result<Self, RuntimeOptionsError> {
+        if self.replay.is_some() {
+            let default = Self::default();
+            for (flag, present) in [
+                ("--scenario", self.scenario.is_some()),
+                ("--seed", self.seed != default.seed),
+                ("--tuning-file", self.tuning_file != default.tuning_file),
+                ("--policy", self.policy.is_some()),
+                ("--outside-opponent", self.outside_opponent),
+                ("--simulation-only", self.simulation_only),
+                ("--max-ticks", self.max_ticks.is_some()),
+            ] {
+                if present {
+                    return Err(RuntimeOptionsError::ReplayConflict { flag });
+                }
+            }
+        }
         for (flag, present) in [
             ("--simulation-only", self.simulation_only),
             ("--max-ticks", self.max_ticks.is_some()),
@@ -383,6 +414,12 @@ pub fn build_runtime_app(
     control: Option<AgentControlConfig>,
 ) -> Result<App, RuntimeBuildError> {
     let options = options.validate(false)?;
+    let replay = options
+        .replay
+        .as_deref()
+        .map(ReplayFile::load)
+        .transpose()
+        .map_err(RuntimeBuildError::Replay)?;
     let mut selection = ScenarioSelection::from_environment();
     if let Some(scenario) = options.scenario {
         selection.current = scenario;
@@ -416,13 +453,20 @@ pub fn build_runtime_app(
     app.insert_resource(crate::session::SimulationSeed(options.seed));
     app.insert_resource(options.ai_battle.clone());
     app.insert_resource(BattleStatisticsConfig {
-        seed: options.seed,
+        seed: replay.as_ref().map_or(options.seed, |replay| replay.seed),
         headless,
         unbounded,
         simulation_only: options.simulation_only,
         max_ticks: options.max_ticks,
     });
+    if let Some(replay) = replay {
+        replay::install(app.world_mut(), replay);
+    }
     if let Some(control) = control {
+        // Only the game itself leaves files with the player's.
+        app.world_mut()
+            .resource_mut::<ReplaySettings>()
+            .save_at_outcome = !options.simulation_only;
         app.add_plugins(AgentControlPlugin::bind(control)?);
     }
     Ok(app)

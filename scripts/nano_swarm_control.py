@@ -124,6 +124,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     commands.add_parser("checksum")
+    replay_save = commands.add_parser("replay-save")
+    replay_save.add_argument("path", type=Path, nargs="?", help="default: a new file in the game's replay directory")
+    commands.add_parser("replay-status")
 
     perf_hitches = commands.add_parser("perf-hitches")
     perf_hitches.add_argument("--after-id", type=int)
@@ -214,6 +217,10 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "state.get", params
     if args.command == "checksum":
         return "state.checksum", None
+    if args.command == "replay-save":
+        return "replay.save", {"path": str(args.path.resolve())} if args.path else None
+    if args.command == "replay-status":
+        return "replay.status", None
     if args.command == "perf-hitches":
         if args.after_id is None:
             return "perf.hitches", None

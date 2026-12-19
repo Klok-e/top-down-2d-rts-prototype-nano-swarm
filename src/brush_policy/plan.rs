@@ -646,7 +646,10 @@ impl View {
 }
 
 /// The scripted plans written in Rust.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Plan {
     /// Claims a line to the nearest neutral deposit, then to the next, then
     /// toward the enemy home.

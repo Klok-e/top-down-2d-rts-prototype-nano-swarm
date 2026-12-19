@@ -1,6 +1,9 @@
 //! Fresh scenario sessions inside the persistent application shell.
 
-use bevy::{ecs::system::SystemState, prelude::*};
+use bevy::{
+    ecs::system::{SystemParam, SystemState},
+    prelude::*,
+};
 
 use crate::{
     MainCamera,
@@ -22,6 +25,27 @@ pub struct StartScenario(pub Scenario);
 /// Changes whenever a fresh session replaces the simulation state.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionGeneration(pub u64);
+
+/// A system's own state that starts again with each session, as a match must not
+/// depend on the one played before it.
+#[derive(SystemParam)]
+pub struct SessionLocal<'w, 's, T: Default + Send + 'static> {
+    value: Local<'s, T>,
+    generation: Local<'s, u64>,
+    session: Option<Res<'w, SessionGeneration>>,
+}
+
+impl<T: Default + Send + 'static> SessionLocal<'_, '_, T> {
+    /// The state this session has built up.
+    pub fn of_session(&mut self) -> &mut T {
+        let session = self.session.as_ref().map_or(0, |session| session.0);
+        if *self.generation != session {
+            *self.generation = session;
+            *self.value = T::default();
+        }
+        &mut self.value
+    }
+}
 
 /// Entities whose lifetime belongs to the current match, including their children.
 #[derive(Component, Default)]
@@ -75,6 +99,7 @@ fn process_start_requests(world: &mut World) {
         return;
     };
     world.flush();
+    crate::replay::leave(world);
     let entities: Vec<_> = world
         .query_filtered::<Entity, With<SessionEntity>>()
         .iter(world)
@@ -128,7 +153,8 @@ fn populate_session(
         selection.error = None;
     }
     let ai_battle = world.resource::<crate::ai_battle::AiBattleConfig>().clone();
-    world.insert_resource::<SessionRules>(crate::scenario::session_rules(scenario));
+    let replay = world.contains_resource::<crate::replay::ReplayPlayback>();
+    world.insert_resource::<SessionRules>(crate::scenario::session_rules(scenario, replay));
     world.insert_resource(crate::strategic_runtime::ControllerTelemetry::default());
     let mut state = SystemState::<(
         Commands,
@@ -160,6 +186,7 @@ fn populate_session(
     world.flush();
     crate::strategic_runtime::warm_policies(world);
     crate::battle_statistics::start_session(world);
+    crate::replay::start_session(world);
     Ok(())
 }
 

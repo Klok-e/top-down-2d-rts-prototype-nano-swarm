@@ -12,51 +12,9 @@ mod harness;
 
 use bevy::prelude::*;
 use harness::{
-    Churn, MatchSpec, Mode, Order, Pacing, Render, Run, compare_modes, first_divergence,
+    Churn, Mode, Order, Pacing, Render, Run, compare_modes, contact_match, first_divergence,
     report_agreement,
 };
-use top_down_2d_rts_prototype_nano_swarm::{
-    ai::get_world_from_zone,
-    nanobot::{Commitment, Health, Nanobot, NanobotType, SwarmId, SwarmMember, VelocityComponent},
-    tuning::Tuning,
-};
-
-const ARMY: usize = 24;
-
-/// Two armies, one of each swarm, standing 160 units apart in the middle of the map.
-fn two_armies_in_contact(world: &mut World) {
-    let health = Health::with_tuning(world.resource::<Tuning>());
-    let centre = get_world_from_zone(IVec2::new(12, 12));
-    for (swarm, side) in [(SwarmId::PLAYER, -1.0), (SwarmId(1), 1.0)] {
-        for index in 0..ARMY {
-            let column = (index % 6) as f32;
-            let row = (index / 6) as f32;
-            let position = centre + Vec2::new(side * (80.0 + row * 28.0), (column - 2.5) * 28.0);
-            world.spawn((
-                Nanobot {},
-                NanobotType::Defender,
-                Commitment::Idle,
-                VelocityComponent::default(),
-                health,
-                SwarmMember::new(swarm),
-                Transform::from_translation(position.extend(0.0)),
-            ));
-        }
-    }
-}
-
-fn contact_match() -> MatchSpec {
-    MatchSpec {
-        seed: 7,
-        setup: Some(two_armies_in_contact),
-        orders: vec![
-            (60, Order::DefenderTarget(40)),
-            (120, Order::Claim(IVec2::new(1, 1))),
-            (240, Order::Claim(IVec2::new(2, 2))),
-            (360, Order::DefenderTarget(60)),
-        ],
-    }
-}
 
 /// Fixed ticks played: 25 seconds, in which the two armies meet and fight.
 const SHORT_RUN_TICKS: u64 = 1500;

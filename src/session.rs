@@ -41,6 +41,18 @@ impl SessionRules {
         self.player_swarm.is_none()
     }
 
+    /// The rules of the same match for a viewer who plays no swarm.
+    pub fn watched(self) -> Self {
+        Self {
+            player_swarm: None,
+            outcomes: match self.outcomes {
+                OutcomeMode::PlayerRelative => OutcomeMode::SwarmRelative,
+                mode => mode,
+            },
+            ..self
+        }
+    }
+
     pub fn outcome_label(self, outcome: MatchOutcome) -> Option<String> {
         match outcome {
             MatchOutcome::InProgress => None,

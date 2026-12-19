@@ -43,7 +43,8 @@ impl DefenderTargets {
     }
 
     /// Raise or lower the target of `swarm` by `step`, never below zero.
-    pub fn step(&mut self, swarm: SwarmId, raise: bool, step: u32, start: u32) {
+    /// Returns the new target.
+    pub fn step(&mut self, swarm: SwarmId, raise: bool, step: u32, start: u32) -> u32 {
         let current = self.get(swarm).unwrap_or(start);
         let next = if raise {
             current.saturating_add(step)
@@ -51,6 +52,7 @@ impl DefenderTargets {
             current.saturating_sub(step)
         };
         self.set(swarm, next);
+        next
     }
 }
 

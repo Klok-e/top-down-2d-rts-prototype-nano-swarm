@@ -28,6 +28,7 @@ use crate::{
     navigation::Obstacle,
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     resources::{ResourceDeposit, ResourceLedger, Stockpile, StockpileRole, buffered_minerals},
+    session_lifecycle::SessionLocal,
     terrain::RockFormation,
 };
 
@@ -121,6 +122,10 @@ impl StrategicController {
         }
     }
 
+    pub(crate) fn kind(&self) -> &ControllerKind {
+        &self.kind
+    }
+
     /// The scripted plan in control, if any.
     pub fn plan(&self) -> Option<Plan> {
         match &self.kind {
@@ -155,6 +160,17 @@ impl StrategicController {
         self.last_decision
             .is_none_or(|last| tick < last || tick - last >= DECISION_PERIOD_TICKS)
     }
+}
+
+/// The controller of `swarm` when an outside driver chooses its edits.
+pub(crate) fn outside_controller(
+    world: &mut World,
+    swarm: SwarmId,
+) -> Option<Mut<'_, StrategicController>> {
+    world
+        .query::<&mut StrategicController>()
+        .iter_mut(world)
+        .find(|controller| controller.owner() == swarm && controller.is_outside())
 }
 
 pub struct StrategicControllerPlugin;
@@ -306,8 +322,9 @@ fn strategic_claim_system(
     reachability: Res<SwarmReachabilityMap>,
     time: Res<Time<Fixed>>,
     mut telemetry: ResMut<ControllerTelemetry>,
-    mut income: Local<IncomeHistory>,
+    mut income: SessionLocal<IncomeHistory>,
 ) {
+    let income = income.of_session();
     let tick = (time.elapsed_secs_f64() * crate::SIMULATION_HZ).round() as u64;
     let owners: BTreeMap<Entity, SwarmId> =
         swarms.iter().map(|(entity, id, _)| (entity, *id)).collect();
