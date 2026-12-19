@@ -1086,12 +1086,16 @@ impl Plugin for PlannedStructurePlugin {
             .add_observer(crate::resources::forget_held_minerals::<PlannedStructure>)
             .add_systems(
                 FixedUpdate,
-                crate::structure_overlay::animate_cancelled_plans_system,
+                crate::structure_overlay::animate_cancelled_plans_system
+                    .after_ignore_deferred(crate::ai::move_action_system)
+                    .before_ignore_deferred(crate::nanobot::defender_engagement_system),
             )
             .add_systems(
                 FixedUpdate,
                 release_stale_planned_workers_system
                     .after(crate::nanobot::NanobotSimulationSet::Movement)
+                    .before(crate::strategic_runtime::StrategicControllerSet)
+                    .before(StructureGroundSet)
                     .before(crate::nanobot::RegionalAllocationSet::Project),
             )
             .add_systems(

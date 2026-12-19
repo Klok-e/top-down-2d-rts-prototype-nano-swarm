@@ -631,7 +631,9 @@ impl Plugin for CombatPlugin {
                 FixedUpdate,
                 defender_combat_system
                     .in_set(crate::nanobot::NanobotSimulationSet::Combat)
-                    .after(crate::nanobot::RegionalAllocationSet::Acquire),
+                    .after(crate::nanobot::RegionalAllocationSet::Acquire)
+                    .after_ignore_deferred(crate::nanobot::filament_planning_system)
+                    .after_ignore_deferred(crate::nanobot::gather::source_stockpile_demand_system),
             );
     }
 }

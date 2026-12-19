@@ -8,9 +8,9 @@ use crate::{
     nanobot::{
         Attacks, AutomaticClaims, Cargo, DefenderPosture, DefenderTargets, DefenderUpkeep,
         Filament, GarrisonPost, GatherQuotas, HaulQuotas, Health, HeldGround, MatchOutcome,
-        Nanobot, NanobotType, OwnerSwarm, PlannedStructure, ProductionFacility, Strongholds,
-        Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId, SwarmMember,
-        border_cells, claimed_cells, pending_cells, world_to_cell,
+        Nanobot, NanobotType, OwnerSwarm, PendingClaims, PlannedStructure, ProductionFacility,
+        Strongholds, Structure, Swarm, SwarmEliminationSet, SwarmEliminationState, SwarmId,
+        SwarmMember, border_cells, claimed_cells, pending_cells, world_to_cell,
     },
     perf::{HitchEpisodeSummary, HitchRecorderPlugin},
     reachability::SwarmReachabilityMap,
@@ -263,6 +263,12 @@ pub struct SwarmSample {
     pub claimed_cells: u64,
     #[serde(default)]
     pub pending_cells: u64,
+    /// Of the controller's pending claims the swarm is not growing into, those
+    /// that wait for the claims before them and those wire cannot reach.
+    #[serde(default)]
+    pub waiting_claims: u64,
+    #[serde(default)]
+    pub blocked_claims: u64,
     /// Claims the swarm made for itself since the match began, and its idle
     /// Workers at its latest Filament planning review.
     #[serde(default)]
@@ -473,7 +479,7 @@ impl BattleRun {
     ) -> Self {
         Self {
             summary: BattleSummary {
-                schema_version: 27,
+                schema_version: 28,
                 scenario: scenario_name.into(),
                 seed: config.seed,
                 timestep_seconds,
@@ -630,6 +636,8 @@ fn sample_json(sample: &BattleSample) -> serde_json::Value {
                 "withering_filaments": s.withering_filaments,
                 "claimed_cells": s.claimed_cells,
                 "pending_cells": s.pending_cells,
+                "waiting_claims": s.waiting_claims,
+                "blocked_claims": s.blocked_claims,
                 "automatic_claims": s.automatic_claims,
                 "idle_workers": s.idle_workers,
                 "defender_target": s.defender_target,
@@ -855,6 +863,10 @@ fn snapshot(world: &mut World, run: &mut BattleRun) -> BattleSample {
             let cells = ground.held_cells(swarm_id);
             swarm.held_cells = cells.len() as u64;
             swarm.cut_off_cells = cells.iter().filter(|(_, cut_off)| *cut_off).count() as u64;
+        }
+        if let Some(claims) = world.get_resource::<PendingClaims>() {
+            swarm.waiting_claims = claims.waiting(swarm_id).len() as u64;
+            swarm.blocked_claims = claims.blocked(swarm_id).len() as u64;
         }
         if let Some(automatic) = world.get_resource::<AutomaticClaims>() {
             swarm.automatic_claims = u64::from(automatic.made(swarm_id));

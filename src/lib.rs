@@ -39,6 +39,7 @@ pub mod terrain_presentation;
 pub mod tuning;
 pub mod ui;
 mod user_config;
+pub mod watch;
 pub mod zones;
 
 use ai::AiPlugin;
@@ -228,9 +229,12 @@ fn build_app_with_logging(
             .add_plugins(ui::scenario_menu::ScenarioMenuPlugin)
             .add_plugins(ZonesPlugin::default());
     }
-    app.add_plugins(session_lifecycle::SessionLifecyclePlugin)
-        .add_plugins(replay::ReplayPlugin)
-        .add_plugins(NanobotPlugin::default());
+    app.add_plugins((
+        session_lifecycle::SessionLifecyclePlugin,
+        watch::WatchPlugin,
+        replay::ReplayPlugin,
+    ))
+    .add_plugins(NanobotPlugin::default());
     if renders {
         app.add_plugins((NanobotPresentationPlugin, growth::GrowthPlugin));
     }
@@ -303,7 +307,8 @@ pub fn run() {
 pub const SIMULATION_HZ: f64 = 60.0;
 
 /// Maximum simulation steps consumed by one rendered frame. Capping catch-up
-/// prevents an overloaded frame from causing a self-sustaining lag spiral.
+/// prevents an overloaded frame from causing a self-sustaining lag spiral. A
+/// watched session raises it with its speed ([`watch`]).
 pub const MAX_SIMULATION_STEPS_PER_FRAME: u32 = 4;
 
 /// Canonical fixed clock shared by runtime and deterministic tests.

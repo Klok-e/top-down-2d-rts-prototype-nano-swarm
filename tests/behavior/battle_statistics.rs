@@ -164,7 +164,7 @@ fn battle_stats_serve_one_compact_summary_of_the_whole_hitch_episode() {
             "nanobots": 2,
         })
     );
-    assert_eq!(payload["summary"]["schema_version"], 27);
+    assert_eq!(payload["summary"]["schema_version"], 28);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn effective_damage_is_cumulative_and_freezes_at_match_end() {
 
     let payload = stats(&mut app);
     let row = swarm_row(payload["samples"].as_array().unwrap().last().unwrap(), 0);
-    assert_eq!(payload["summary"]["schema_version"], 27);
+    assert_eq!(payload["summary"]["schema_version"], 28);
     assert_eq!(row["effective_damage_total"], 22);
     assert_eq!(row["effective_damage_nanobots"], 17);
     assert_eq!(row["effective_damage_structures"], 5);
@@ -1043,7 +1043,7 @@ fn battle_stats_samples_use_typed_json_with_null_for_empty_cells() {
         row["fixed_tick"],
         swarm_row(&payload["samples"][0], 1)["fixed_tick"]
     );
-    assert_eq!(payload["summary"]["schema_version"], 27);
+    assert_eq!(payload["summary"]["schema_version"], 28);
 }
 
 #[test]
@@ -1465,7 +1465,14 @@ fn ground_samples_count_cells_filaments_claims_and_stronghold_defenders_per_swar
     common::spawn_filament(&mut app, opponent, nav_cell_center(IVec2::new(9, 8)));
     {
         let mut grid = app.world_mut().resource_mut::<ClaimGrid>();
-        for cell in [IVec2::ZERO, IVec2::X, IVec2::new(2, 0)] {
+        // (2, 0) grows, (3, 0) waits for it and (3, 2) is out of reach.
+        for cell in [
+            IVec2::ZERO,
+            IVec2::X,
+            IVec2::new(2, 0),
+            IVec2::new(3, 0),
+            IVec2::new(3, 2),
+        ] {
             grid.claim(cell, SwarmId::PLAYER);
         }
     }
@@ -1476,8 +1483,10 @@ fn ground_samples_count_cells_filaments_claims_and_stronghold_defenders_per_swar
     assert_eq!(row["cut_off_cells"], 0);
     assert_eq!(row["filaments"], 3);
     assert_eq!(row["withering_filaments"], 0);
-    assert_eq!(row["claimed_cells"], 3);
-    assert_eq!(row["pending_cells"], 1);
+    assert_eq!(row["claimed_cells"], 5);
+    assert_eq!(row["pending_cells"], 3);
+    assert_eq!(row["waiting_claims"], 1);
+    assert_eq!(row["blocked_claims"], 1);
 
     let posted = common::spawn_defender_at(&mut app, common::cell_world_center(IVec2::ZERO));
     app.world_mut()

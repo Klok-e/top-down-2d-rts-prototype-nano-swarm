@@ -114,21 +114,6 @@ fn block(app: &mut App, cell: IVec2) {
     ));
 }
 
-/// Replace every planned Filament with a completed one.
-fn build_planned(app: &mut App, owner: Entity) {
-    let world = app.world_mut();
-    let plans = world
-        .query::<(Entity, &PlannedStructure, &Transform)>()
-        .iter(world)
-        .filter(|(_, plan, _)| plan.kind == PlannedKind::Filament)
-        .map(|(entity, _, transform)| (entity, transform.translation.truncate()))
-        .collect::<Vec<_>>();
-    for (plan, position) in plans {
-        app.world_mut().despawn(plan);
-        common::spawn_filament(app, owner, position);
-    }
-}
-
 #[test]
 fn growth_lays_one_path_from_live_filaments_to_the_claims_growth_point() {
     let mut app = planning_app();
@@ -214,7 +199,7 @@ fn the_same_scene_built_twice_lays_identical_filaments() {
         let swarm = player(&mut app, block);
         for _ in 0..4 {
             settle(&mut app);
-            build_planned(&mut app, swarm);
+            common::build_planned_filaments(&mut app, swarm);
         }
         settle(&mut app);
         let world = app.world_mut();
@@ -266,7 +251,7 @@ fn every_uncontested_candidate_grows_in_the_same_review_and_is_held_without_wait
     );
     assert_eq!(growing(&app), [FAR_EAST, NORTH, corner]);
 
-    build_planned(&mut app, swarm);
+    common::build_planned_filaments(&mut app, swarm);
     settle(&mut app);
     for cell in [NORTH, corner, FAR_EAST] {
         assert!(
@@ -571,7 +556,7 @@ fn a_group_cut_off_beside_live_ground_is_rejoined_by_the_cheapest_path_before_an
         vec![IVec2::new(9, 4)],
         "one piece joins it to the row"
     );
-    build_planned(&mut app, swarm);
+    common::build_planned_filaments(&mut app, swarm);
     settle(&mut app);
     assert!(
         app.world().resource::<HeldGround>().is_live(piece),

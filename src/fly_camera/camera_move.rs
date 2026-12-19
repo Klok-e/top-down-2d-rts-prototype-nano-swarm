@@ -1,8 +1,14 @@
-use bevy::{input::ButtonInput, prelude::*, window::PrimaryWindow};
+use std::time::Duration;
+
+use bevy::{input::ButtonInput, prelude::*, time::Real, window::PrimaryWindow};
 
 use crate::{DEFAULT_CAMERA_ZOOM, scenario::clamp_to_map, ui::UiHandling};
 
 use super::CameraZoom2d;
+
+/// The longest frame the camera moves for, so that a stall does not throw it
+/// across the map.
+const MAX_FRAME_TIME: Duration = Duration::from_millis(67);
 
 /// Pan settings and opening position for a 2D strategy camera.
 #[derive(Component)]
@@ -191,7 +197,7 @@ pub(super) fn move_camera_to(transform: &mut Transform, position: Vec2) -> Vec2 
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn camera_2d_movement_system(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keyboard_input: Res<ButtonInput<KeyCode>>,
     mouse_input: Option<Res<ButtonInput<MouseButton>>>,
     primary_window: Query<&Window, With<PrimaryWindow>>,
@@ -304,7 +310,8 @@ pub fn camera_2d_movement_system(
         } else {
             options.accel
         };
-        let dt = time.delta_secs();
+        // The camera keeps its pace whatever the match's speed, paused included.
+        let dt = time.delta().min(MAX_FRAME_TIME).as_secs_f32();
         options.velocity = options
             .velocity
             .move_towards(direction * options.max_speed, rate * dt);

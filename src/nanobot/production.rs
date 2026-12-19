@@ -914,7 +914,9 @@ impl Plugin for ProductionPlugin {
                 (
                     production_facility_pick_target_system
                         .before(crate::nanobot::RegionalAllocationSet::Acquire),
-                    production_facility_work_system,
+                    production_facility_work_system
+                        .after_ignore_deferred(facility_delivery_window_system)
+                        .before_ignore_deferred(crate::nanobot::RegionalAllocationSet::Acquire),
                     observe_expansion_supply
                         .after(super::gather::worker_gather_delivery_system)
                         .after(super::haul::hauler_delivery_system)

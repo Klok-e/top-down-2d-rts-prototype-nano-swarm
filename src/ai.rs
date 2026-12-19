@@ -1,14 +1,14 @@
 use bevy::{
     math::vec2,
     prelude::{
-        ChildOf, Commands, Component, Entity, FixedUpdate, IVec2, Plugin, Query, Transform, Vec2,
-        With, Without,
+        ChildOf, Commands, Component, Entity, FixedUpdate, IVec2, IntoScheduleConfigs, Plugin,
+        Query, Transform, Vec2, With, Without,
     },
 };
 
 use crate::{
     ZONE_BLOCK_SIZE,
-    nanobot::{DirectMovementComponent, Nanobot},
+    nanobot::{DirectMovementComponent, Nanobot, defender_engagement_system},
 };
 
 #[derive(Debug, Component, Default)]
@@ -179,12 +179,19 @@ pub struct AiPlugin;
 
 impl Plugin for AiPlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
-        app.add_systems(FixedUpdate, idle_behaviour_system)
-            .add_systems(FixedUpdate, gather_behaviour_system)
-            .add_systems(FixedUpdate, build_behaviour_system)
-            .add_systems(FixedUpdate, move_action_system)
-            .add_systems(FixedUpdate, gather_action_system)
-            .add_systems(FixedUpdate, build_action_system)
-            .add_systems(FixedUpdate, decision_system);
+        app.add_systems(
+            FixedUpdate,
+            (
+                decision_system,
+                build_action_system,
+                idle_behaviour_system,
+                gather_behaviour_system,
+                build_behaviour_system,
+                gather_action_system,
+                move_action_system,
+            )
+                .chain_ignore_deferred()
+                .before_ignore_deferred(defender_engagement_system),
+        );
     }
 }

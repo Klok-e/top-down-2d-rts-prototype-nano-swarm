@@ -103,6 +103,8 @@ pub struct ClaimGrid {
     /// The revision at which the session began, so that claims are ordered by
     /// the same numbers in every session.
     session_start: u64,
+    /// The revision of each swarm's latest edit to its own claims.
+    swarm_revisions: HashMap<SwarmId, u64>,
     /// The revision that made each current claim, which orders claims.
     claims: HashMap<(SwarmId, IVec2), Claim>,
     /// Cells whose claim a swarm's controller released: refused to that
@@ -128,6 +130,7 @@ impl ClaimGrid {
             height: height.max(0),
             revision: 0,
             session_start: 0,
+            swarm_revisions: HashMap::new(),
             claims: HashMap::new(),
             refused: HashSet::new(),
             cells: vec![ClaimCell::default(); size],
@@ -159,6 +162,15 @@ impl ClaimGrid {
     /// Monotonic revision of externally visible cell state.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The revision at which `swarm`'s claims, or the cells refused to it, last
+    /// changed. Another swarm's edits leave it alone.
+    pub fn revision_of(&self, swarm: SwarmId) -> u64 {
+        self.swarm_revisions
+            .get(&swarm)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The order in which a current claim is served: its class first, then
@@ -227,7 +239,7 @@ impl ClaimGrid {
             if was_empty {
                 self.insert_active(point);
             }
-            self.mark_dirty(point);
+            self.mark_dirty(point, swarm);
             self.claims.insert(
                 (swarm, point),
                 Claim {
@@ -307,7 +319,7 @@ impl ClaimGrid {
             if self.cells[idx].is_empty() {
                 self.remove_active(point);
             }
-            self.mark_dirty(point);
+            self.mark_dirty(point, swarm);
             self.claims.remove(&(swarm, point));
             self.refused.insert((swarm, point));
         }
@@ -396,8 +408,9 @@ impl ClaimGrid {
         }
     }
 
-    fn mark_dirty(&mut self, point: IVec2) {
+    fn mark_dirty(&mut self, point: IVec2, editor: SwarmId) {
         self.revision = self.revision.saturating_add(1);
+        self.swarm_revisions.insert(editor, self.revision);
         self.render_dirty.insert(point);
         self.projection_dirty.insert(point);
     }
@@ -452,6 +465,19 @@ mod tests {
         grid.release(first, A);
         grid.claim(first, A);
         assert!(grid.claim_order(A, first) > grid.claim_order(A, second));
+    }
+
+    #[test]
+    fn a_swarms_revision_follows_its_own_edits_alone() {
+        let mut grid = ClaimGrid::new(4, 4);
+        let cell = IVec2::new(1, 1);
+        grid.claim(cell, A);
+        let before = grid.revision_of(A);
+        grid.claim(cell, B);
+        grid.release(cell, B);
+        assert_eq!(grid.revision_of(A), before);
+        grid.release(cell, A);
+        assert!(grid.revision_of(A) > before);
     }
 
     #[test]

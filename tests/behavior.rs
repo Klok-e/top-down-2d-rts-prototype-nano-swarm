@@ -12,6 +12,8 @@ mod actionable_projection;
 mod automatic_claims;
 #[path = "behavior/automatic_construction_issue34.rs"]
 mod automatic_construction_issue34;
+#[path = "behavior/blocked_claims.rs"]
+mod blocked_claims;
 #[path = "behavior/brush_policy.rs"]
 mod brush_policy;
 #[path = "behavior/build_cost.rs"]
@@ -206,7 +208,11 @@ mod claims_on_hostile_ground;
 mod defender_target;
 #[path = "behavior/garrisons.rs"]
 mod garrisons;
+#[path = "behavior/schedule_order.rs"]
+mod schedule_order;
 #[path = "behavior/stronghold_buttons.rs"]
 mod stronghold_buttons;
 #[path = "behavior/strongholds.rs"]
 mod strongholds;
+#[path = "behavior/watch_speed.rs"]
+mod watch_speed;

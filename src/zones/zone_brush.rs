@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::Asset,
@@ -16,7 +16,7 @@ use bevy::{
 use crate::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimAction, ClaimCell, ClaimGrid},
-    nanobot::{HeldGround, MatchOutcome, SwarmId},
+    nanobot::{HeldGround, MatchOutcome, PendingClaims, SwarmId},
     reachability::{ClaimWriteError, SwarmReachabilityMap, apply_claim},
     session::SessionRules,
     tuning::{ClaimLookTuning, Tuning},
@@ -53,12 +53,16 @@ pub struct ZoneMaterial {
     /// Holder of each held cell by storage index, so that each row of claims
     /// is drawn against its own swarm's ground.
     held: HashMap<usize, SwarmId>,
+    /// Storage indices of the player's claims that wire cannot reach.
+    blocked: HashSet<usize>,
 }
 
 /// Shader bits above the two claim rows: the first row's swarm holds the
-/// cell, or (for a spectator) a swarm of the second row does.
+/// cell, or (for a spectator) a swarm of the second row does, and wire cannot
+/// reach the first row's claim.
 const FIRST_HOLDS: u32 = 1 << 2;
 const SECOND_HOLDS: u32 = FIRST_HOLDS << 1;
+const FIRST_BLOCKED: u32 = SECOND_HOLDS << 1;
 
 impl ZoneMaterial {
     pub fn new(width: u32, height: u32, buffers: &mut Assets<ShaderStorageBuffer>) -> ZoneMaterial {
@@ -77,6 +81,7 @@ impl ZoneMaterial {
             playable: crate::scenario::playable_area(),
             viewer: Some(SwarmId::PLAYER),
             held: HashMap::new(),
+            blocked: HashSet::new(),
         }
     }
 
@@ -121,6 +126,18 @@ impl ZoneMaterial {
         changed
     }
 
+    /// Mark `cells`, the viewer's claims that wire cannot reach. Returns whether
+    /// anything changed.
+    pub fn show_blocked(&mut self, cells: impl IntoIterator<Item = IVec2>) -> bool {
+        let blocked = cells
+            .into_iter()
+            .filter_map(|point| self.index(point))
+            .collect::<HashSet<_>>();
+        let changed = blocked != self.blocked;
+        self.blocked = blocked;
+        changed
+    }
+
     fn held_bits(&self, index: usize) -> u32 {
         let Some(&holder) = self.held.get(&index) else {
             return 0;
@@ -152,6 +169,9 @@ impl ZoneMaterial {
             .collect::<Vec<_>>();
         for &index in self.held.keys() {
             packed[index] |= self.held_bits(index);
+        }
+        for &index in &self.blocked {
+            packed[index] |= FIRST_BLOCKED;
         }
         buffers
             .get_mut(&self.zone_map)
@@ -228,7 +248,7 @@ pub enum ClaimError {
     SpectatorOnly,
     #[error("claim cell is outside the map")]
     OutOfBounds,
-    #[error("claim cell is outside the swarm-reachable map")]
+    #[error("rock: it cannot be claimed")]
     Unreachable,
     #[error("claim cell is held by another swarm")]
     HeldByAnother,
@@ -259,9 +279,10 @@ pub fn apply_player_claim(
 }
 
 /// Drains render-dirty cells from [`ClaimGrid`] and mirrors what the session's
-/// viewer sees of them, with whether each row's swarm holds the cell, into the
-/// [`ZoneMaterial`] GPU buffer, rebuilding every cell when the viewer changes. Projection dirty state remains available to
-/// simulation consumers.
+/// viewer sees of them, with whether each row's swarm holds the cell and which
+/// of a player's claims are blocked, into the [`ZoneMaterial`] GPU buffer,
+/// rebuilding every cell when the viewer changes. Projection dirty state
+/// remains available to simulation consumers.
 pub fn mirror_claims_to_zone_material_system(
     mut zone_mats: ResMut<Assets<ZoneMaterial>>,
     mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
@@ -269,6 +290,7 @@ pub fn mirror_claims_to_zone_material_system(
     mut claim_grid: ResMut<ClaimGrid>,
     rules: Res<SessionRules>,
     held_ground: Option<Res<HeldGround>>,
+    pending_claims: Option<Res<PendingClaims>>,
 ) {
     let Ok(handle) = zone_handle.single() else {
         return;
@@ -279,7 +301,8 @@ pub fn mirror_claims_to_zone_material_system(
         .get(&handle.handle)
         .is_some_and(|material| material.viewer != viewer);
     let held_ground = held_ground.filter(|ground| ground.is_changed());
-    if dirty.is_empty() && !viewer_changed && held_ground.is_none() {
+    let pending_claims = pending_claims.filter(|claims| claims.is_changed() || viewer_changed);
+    if dirty.is_empty() && !viewer_changed && held_ground.is_none() && pending_claims.is_none() {
         return;
     }
     let material = zone_mats
@@ -288,7 +311,11 @@ pub fn mirror_claims_to_zone_material_system(
     let held_changed = held_ground.is_some_and(|ground| {
         material.show_held(ground.cells().map(|(cell, held)| (cell, held.holder)))
     });
-    if dirty.is_empty() && !viewer_changed && !held_changed {
+    let blocked_changed = pending_claims.is_some_and(|claims| {
+        let blocked = viewer.map_or(&[][..], |player| claims.blocked(player));
+        material.show_blocked(blocked.iter().map(|claim| claim.cell))
+    });
+    if dirty.is_empty() && !viewer_changed && !held_changed && !blocked_changed {
         return;
     }
     if viewer_changed {
@@ -515,6 +542,29 @@ mod tests {
             shown(&material, &buffers, held_claim),
             (rows(true, false), (true, false))
         );
+    }
+
+    #[test]
+    fn a_blocked_claim_is_marked_for_the_player_until_it_is_blocked_no_more() {
+        let (blocked, waiting) = (IVec2::new(-1, 0), IVec2::new(1, 0));
+        let mut grid = ClaimGrid::new(6, 6);
+        grid.claim(blocked, SwarmId::PLAYER);
+        grid.claim(waiting, SwarmId::PLAYER);
+        let mut buffers = Assets::<ShaderStorageBuffer>::default();
+        let mut material = ZoneMaterial::new(6, 6, &mut buffers);
+        material.rebuild(&grid, Some(SwarmId::PLAYER));
+        let mut marked = |material: &ZoneMaterial| {
+            material.upload(&mut buffers);
+            [blocked, waiting].map(|cell| {
+                material.uploaded_at(&buffers, cell).unwrap() & shader_constant("FIRST_BLOCKED")
+                    != 0
+            })
+        };
+        assert!(material.show_blocked([blocked]));
+        assert_eq!(marked(&material), [true, false]);
+        assert!(!material.show_blocked([blocked]), "nothing changed");
+        assert!(material.show_blocked([]));
+        assert_eq!(marked(&material), [false, false]);
     }
 
     #[test]

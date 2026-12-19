@@ -119,6 +119,7 @@ fn process_start_requests(world: &mut World) {
     world.remove_resource::<SwarmReachabilityMap>();
     world.resource_mut::<SessionGeneration>().0 += 1;
 
+    crate::watch::end_session(world);
     // The real clock and agent transport clock remain process-scoped.
     let timestep = world.resource::<Time<Fixed>>().timestep();
     world.insert_resource(Time::<Fixed>::from_duration(timestep));
@@ -153,8 +154,19 @@ fn populate_session(
         selection.error = None;
     }
     let ai_battle = world.resource::<crate::ai_battle::AiBattleConfig>().clone();
-    let replay = world.contains_resource::<crate::replay::ReplayPlayback>();
-    world.insert_resource::<SessionRules>(crate::scenario::session_rules(scenario, replay));
+    let replay = world
+        .get_resource::<crate::replay::ReplayPlayback>()
+        .map(|playback| playback.file().end_tick);
+    world.insert_resource::<SessionRules>(crate::scenario::session_rules(
+        scenario,
+        replay.is_some(),
+    ));
+    if scenario == Scenario::AiBattle || replay.is_some() {
+        world.insert_resource(crate::watch::WatchedSession);
+    }
+    if let Some(end_tick) = replay {
+        world.insert_resource(crate::watch::MatchLength(end_tick));
+    }
     world.insert_resource(crate::strategic_runtime::ControllerTelemetry::default());
     let mut state = SystemState::<(
         Commands,

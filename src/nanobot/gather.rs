@@ -1637,8 +1637,9 @@ impl Plugin for GatherPlugin {
             FixedUpdate,
             (
                 source_stockpile_demand_system
+                    .after_ignore_deferred(crate::nanobot::filament_planning_system)
                     .before(crate::nanobot::production::production_facility_auto_creation_system),
-                worker_gather_arrive_system,
+                worker_gather_arrive_system.after(crate::nanobot::NanobotSimulationSet::Combat),
                 worker_gather_extract_system,
                 worker_gather_reroute_system,
                 worker_gather_carry_assign_system,

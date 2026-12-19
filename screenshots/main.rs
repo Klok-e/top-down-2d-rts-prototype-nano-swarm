@@ -26,6 +26,7 @@ use std::path::Path;
 use libtest_mimic::{Arguments, Conclusion, Failed, Trial};
 
 mod background_terrain;
+mod blocked_claims;
 mod border_garrisons;
 mod brush_feedback;
 mod build_zone_placement;
@@ -57,6 +58,7 @@ mod smoke;
 mod stronghold_controls;
 mod t31_look;
 mod tuning_panel;
+mod watch_speed;
 mod zone_binary_overlay;
 
 use harness::{TestContext, TestFlow, regression, run_screenshot_test};
@@ -268,6 +270,17 @@ fn main() -> std::process::ExitCode {
             run_with_validation(growth::growth, growth::compose_strip)
         })
         .with_ignored_flag(true),
+        Trial::test("watch_speed", || {
+            harness::run_screenshot_test_for_scenario(
+                watch_speed::watch_speed,
+                top_down_2d_rts_prototype_nano_swarm::scenario_selection::Scenario::AiBattle,
+            )
+            .map(|_| ())
+            .map_err(Failed::from)
+        })
+        .with_ignored_flag(true),
+        Trial::test("blocked_claims", || run(blocked_claims::blocked_claims))
+            .with_ignored_flag(true),
         Trial::test("growth_at_once", || run(growth_at_once::growth_at_once))
             .with_ignored_flag(true),
         Trial::test("long_match_ground", || {
