@@ -9,6 +9,12 @@ use super::{
     nav_cells_in, stands_in,
 };
 
+/// Lines searched for in one review. A search may cross the whole map, so their
+/// number bounds the review's cost however many claims are blocked; four serve
+/// as many separate ways at once as a swarm commonly has idle Workers for. The
+/// first line always gives a cell to claim, so every review makes progress.
+const SEARCHES_A_REVIEW: usize = 4;
+
 pub(super) type BlockedReasons = HashMap<IVec2, BlockedReason>;
 
 /// What the Claim Grid cells are to a swarm whose claims need a way.
@@ -18,7 +24,8 @@ pub(super) struct WayGround<'g> {
     pub own: &'g dyn Fn(IVec2) -> bool,
     /// Cells the swarm may claim for itself.
     pub free: &'g dyn Fn(IVec2) -> bool,
-    /// Those, and the ones it may not because its controller released them.
+    /// Those, and the ones it may not because its controller released them, held
+    /// by its withering wire or not.
     pub free_or_released: &'g dyn Fn(IVec2) -> bool,
 }
 
@@ -181,7 +188,8 @@ pub(super) struct Ways {
 }
 
 /// Find ways for wire to `blocked`, the nearest claim first, until they give
-/// `count` cells to claim or every claim is seen to. A way gives its first cell,
+/// `count` cells to claim, every claim is seen to or the review's searches are
+/// used up; later reviews see to the rest. A way gives its first cell,
 /// when that cell is beside live ground; the way counts as open for the claims
 /// after it, so claims that can share it do.
 pub(super) fn open_ways(
@@ -200,7 +208,10 @@ pub(super) fn open_ways(
     };
     let mut claims = Vec::new();
     let mut left = blocked.to_vec();
-    while !left.is_empty() && claims.len() < count {
+    for _ in 0..SEARCHES_A_REVIEW {
+        if left.is_empty() || claims.len() == count {
+            break;
+        }
         let Some(line) = line_to_nearest(map, &reach, &left, ground) else {
             let closed = closed_reasons(map, &reach, &left, ground);
             return Ways { claims, closed };
@@ -222,28 +233,100 @@ pub(super) fn open_ways(
 }
 
 /// Why no line of free cells leads to each of `blocked`: whether one would if
-/// the released cells were free too.
+/// the released cells were free too. One flood out of the claims answers for
+/// all of them, so the cost does not grow with their number.
 fn closed_reasons(
     map: &CellMap,
     reach: &Reach,
     blocked: &[IVec2],
     ground: WayGround,
 ) -> BlockedReasons {
-    let with_released = WayGround {
-        free: ground.free_or_released,
-        ..ground
+    let passable = |cell| (ground.own)(cell) || (ground.free_or_released)(cell);
+    let rule = PathRule {
+        new: &passable,
+        reuse: &passable,
     };
     let mut reasons = blocked
         .iter()
         .map(|&claim| (claim, BlockedReason::WalledIn))
         .collect::<BlockedReasons>();
-    let mut left = blocked.to_vec();
-    while let Some(line) = line_to_nearest(map, reach, &left, with_released) {
-        // Claims the same own cells join share the way.
-        let group = joined_cells(&[line.claim], ground.own);
-        for claim in left.extract_if(.., |claim| group.contains(claim)) {
-            reasons.insert(claim, BlockedReason::WayReleased);
+    let mut seen = HashSet::<IVec2>::new();
+    for seed in blocked.iter().flat_map(|&claim| nav_cells_in(claim)) {
+        let mut queue = vec![seed];
+        let mut entered = HashSet::<IVec2>::new();
+        let mut open = false;
+        while let Some(nav) = queue.pop() {
+            if seen.contains(&nav) || map.step_cost(&rule, nav).is_none() {
+                continue;
+            }
+            seen.insert(nav);
+            entered.insert(stands_in(nav));
+            open |= reach.is_beside(nav);
+            queue.extend(EDGE_NEIGHBOURS.iter().map(|step| nav + *step));
+        }
+        if open {
+            for (claim, reason) in &mut reasons {
+                if entered.contains(claim) {
+                    *reason = BlockedReason::WayReleased;
+                }
+            }
         }
     }
     reasons
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// Open ground with live wire in cell (0, 0), which is all the swarm holds,
+    /// and forty claims no two of which share an edge.
+    #[test]
+    fn many_scattered_claims_cost_a_bounded_number_of_searches_a_review() {
+        let occupied = HashSet::default();
+        let map = CellMap {
+            occupied: &occupied,
+            planned: default(),
+            own_lines: default(),
+            terrain: &[],
+            terrain_clear: default(),
+        };
+        let blocked = (3..8)
+            .flat_map(|y| (0..8).map(move |x| IVec2::new(2 * x + y % 2, y)))
+            .collect::<Vec<_>>();
+        assert_eq!(blocked.len(), 40);
+        let held = Explored {
+            cost: default(),
+            previous: default(),
+            best: None,
+        };
+        let live_wire = HashSet::from_iter([IVec2::new(3, 3)]);
+        let own = |cell| cell == IVec2::ZERO || blocked.contains(&cell);
+        // A search asks once whether a cell is free.
+        let probe = IVec2::new(0, 1);
+        let searches = Cell::new(0);
+        let free = |cell: IVec2| {
+            searches.set(searches.get() + u32::from(cell == probe));
+            (cell - IVec2::new(8, 4)).abs().max_element() < 16
+        };
+        let ways = open_ways(
+            &map,
+            Reach::new(&held, &live_wire),
+            &blocked,
+            WayGround {
+                own: &own,
+                free: &free,
+                free_or_released: &free,
+            },
+            &|cell| cell.abs().element_sum() == 1,
+            40,
+        );
+        assert!(!ways.claims.is_empty());
+        assert!(
+            (1..=SEARCHES_A_REVIEW as u32).contains(&searches.get()),
+            "{} searches",
+            searches.get()
+        );
+    }
 }

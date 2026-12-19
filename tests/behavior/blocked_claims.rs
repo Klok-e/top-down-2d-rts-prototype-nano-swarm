@@ -8,8 +8,8 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ZONE_BLOCK_SIZE,
     claim::{ClaimClass, ClaimGrid},
     nanobot::{
-        BlockedReason, GrowingCells, HeldGroundPlugin, MaintenancePlugin, PendingClaims, SwarmId,
-        configure_structure_lifecycle,
+        BlockedReason, GrowingCells, HeldGround, HeldGroundPlugin, MaintenancePlugin,
+        PendingClaims, SwarmId, configure_structure_lifecycle,
     },
 };
 
@@ -187,10 +187,10 @@ fn the_swarm_opens_a_way_to_a_claim_that_touches_its_ground_only_by_a_corner() {
     let (mut app, swarm) = swarm_on(&NOTCHED, 1);
     common::claim_cells(&mut app, PLAYER, [cell(1, 2)]);
     review(&mut app);
-    let way = automatic(&app);
-    assert!(
-        way == [cell(1, 1)] || way == [cell(0, 2)],
-        "one of the two cells beside both: {way:?}"
+    assert_eq!(
+        automatic(&app),
+        [cell(1, 1)],
+        "of the two cells beside both, which cost the same, the lower row"
     );
     common::build_planned_filaments(&mut app, swarm);
     review(&mut app);
@@ -232,11 +232,9 @@ fn the_way_to_the_nearest_blocked_claim_is_opened_first() {
 fn a_claim_walled_in_by_rock_stays_blocked_and_the_swarm_claims_elsewhere() {
     let (mut app, _) = swarm_on(&NOTCHED, 1);
     let walled = cell(1, 0);
-    common::spawn_rock_rectangle(
-        &mut app,
-        common::cell_world_center(walled),
-        Vec2::splat(300.0),
-    );
+    for beside in [cell(0, 0), cell(2, 0), cell(1, 1), cell(1, -1)] {
+        close_edge(&mut app, walled, beside);
+    }
     common::claim_cells(&mut app, PLAYER, [walled]);
     review(&mut app);
     assert_eq!(reasons(&app), [(walled, BlockedReason::WalledIn)]);
@@ -267,6 +265,45 @@ fn a_claim_whose_only_way_is_a_released_cell_stays_blocked_and_the_cell_is_not_c
     review(&mut app);
     assert!(growing(&app).contains(&way));
     assert_eq!(waiting(&app), [claim]);
+}
+
+#[test]
+fn a_claim_whose_only_way_is_a_held_cell_the_controller_released_says_so_while_its_wire_withers() {
+    let way = cell(1, 1);
+    let held = NOTCHED.into_iter().chain([way]).collect::<Vec<_>>();
+    let (mut app, _) = swarm_on(&held, 1);
+    let claim = cell(1, 0);
+    for beside in [cell(0, 0), cell(2, 0), cell(1, -1)] {
+        close_edge(&mut app, claim, beside);
+    }
+    common::claim_cells(&mut app, PLAYER, [claim]);
+    app.world_mut()
+        .resource_mut::<ClaimGrid>()
+        .release(way, PLAYER);
+    review(&mut app);
+    assert!(app.world().resource::<HeldGround>().is_held_by(way, PLAYER));
+    assert_eq!(reasons(&app), [(claim, BlockedReason::WayReleased)]);
+}
+
+#[test]
+fn forty_scattered_blocked_claims_all_get_their_way_opened_over_time() {
+    let (mut app, swarm) = swarm_on(&[cell(0, 0)], 40);
+    let scattered = (-5..=5)
+        .flat_map(|y| (-5..=5).map(move |x| cell(x, y)))
+        .filter(|at| (at.x + at.y) % 2 == 0 && *at != cell(0, 0))
+        .take(40)
+        .collect::<Vec<_>>();
+    common::claim_cells(&mut app, PLAYER, scattered.iter().copied());
+    review(&mut app);
+    assert_eq!(blocked(&app).len() + waiting(&app).len(), 40);
+    for _ in 0..20 {
+        common::build_planned_filaments(&mut app, swarm);
+        review(&mut app);
+    }
+    let ground = app.world().resource::<HeldGround>();
+    for claim in scattered {
+        assert!(ground.is_held_by(claim, PLAYER), "{claim} is reached");
+    }
 }
 
 #[test]

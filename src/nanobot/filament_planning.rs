@@ -63,7 +63,8 @@ use super::{
 };
 
 const REVIEW_PERIOD: Duration = Duration::from_millis(100);
-/// How long a search for ways to blocked claims stands while no claim changes.
+/// How long a search for ways to blocked claims stands while the swarm's claims
+/// do not change.
 const WAY_SEARCH_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(SystemParam)]
@@ -146,7 +147,8 @@ pub struct FilamentPlanning {
 /// A search for ways to a swarm's blocked claims.
 struct WaySearch {
     at: Duration,
-    /// The claims it was made with: the grid's revision and the blocked ones.
+    /// The claims it was made with: the swarm's own revision of the grid and the
+    /// blocked ones.
     revision: u64,
     blocked: Vec<IVec2>,
     /// The claims it found no way to, and why.
@@ -154,7 +156,8 @@ struct WaySearch {
 }
 
 impl WaySearch {
-    /// Whether searching again would find nothing new: no claim changed since,
+    /// Whether searching again would find nothing new: the swarm's claims are
+    /// as they were,
     /// and it is not yet time to look whether ground or structures did.
     fn still_holds(&self, now: Duration, revision: u64, blocked: &[IVec2]) -> bool {
         self.revision == revision
@@ -809,16 +812,17 @@ pub fn filament_planning_system(
                     && !claimed(cell)
                     && reaches(cell)
             };
+            let released_and_held =
+                |cell| grid.is_refused(cell, swarm) && ground.is_held_by(cell, swarm);
             let claimable = |cell: IVec2| !grid.is_refused(cell, swarm) && clear(cell);
             // First the next cell on the way to each of the controller's
             // blocked claims, nearest claim first, then the cells the swarm
             // chooses for itself. Each claim counts for the next.
             let search_is_due = idle > 0
                 && !blocked.is_empty()
-                && planning
-                    .way_searches
-                    .get(&swarm)
-                    .is_none_or(|search| !search.still_holds(now, grid.revision(), &blocked));
+                && planning.way_searches.get(&swarm).is_none_or(|search| {
+                    !search.still_holds(now, grid.revision_of(swarm), &blocked)
+                });
             if search_is_due {
                 let ways = open_ways(
                     &map,
@@ -827,7 +831,7 @@ pub fn filament_planning_system(
                     WayGround {
                         own: &reusable,
                         free: &claimable,
-                        free_or_released: &clear,
+                        free_or_released: &|cell| clear(cell) || released_and_held(cell),
                     },
                     &|cell| beside_live_ground(cell, &live_ground),
                     idle as usize,
@@ -835,7 +839,7 @@ pub fn filament_planning_system(
                 *automatic_claims.borrow_mut() = ways.claims;
                 let search = WaySearch {
                     at: now,
-                    revision: grid.revision(),
+                    revision: grid.revision_of(swarm),
                     blocked: blocked.clone(),
                     closed: ways.closed,
                 };
