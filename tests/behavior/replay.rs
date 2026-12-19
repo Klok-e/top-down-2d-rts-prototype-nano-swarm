@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use top_down_2d_rts_prototype_nano_swarm::{
     agent_control::{AgentCommand, AgentControlCorePlugin, AgentRequest, RequestId},
     claim::{ClaimAction, ClaimClass, ClaimGrid},
-    nanobot::{DefenderTargets, SwarmId},
+    nanobot::{DefenderTargets, MatchOutcome, SwarmId},
     replay::{self, MatchRecorder, OrderSource, ReplayFile, ReplayPlayback, ReplaySettings},
     session::SessionRules,
     tuning::{Tuning, TuningStore},
@@ -346,5 +346,50 @@ fn an_order_is_logged_with_its_tick_and_source_even_when_the_claim_was_already_t
             (10, OrderSource::AgentControl, Order::Claim(cell)),
             (10, OrderSource::Player, Order::DefenderTarget(30)),
         ]
+    );
+}
+
+#[test]
+fn a_match_that_ends_is_saved_once_with_its_outcome_and_recorded_no_further() {
+    let directory = Directory::new("outcome");
+    let spec = MatchSpec {
+        seed: 0,
+        setup: None,
+        orders: vec![
+            (40, Order::DefenderTarget(20)),
+            (80, Order::DefenderTarget(90)),
+        ],
+    };
+    let mut run = record(&directory, &spec);
+    let replays = directory.0.join("replays");
+    {
+        let mut settings = run.app().world_mut().resource_mut::<ReplaySettings>();
+        settings.directory = Some(replays.clone());
+        settings.save_at_outcome = true;
+    }
+    run.advance_to(70);
+    run.app()
+        .world_mut()
+        .insert_resource(MatchOutcome::Winner(SwarmId::PLAYER));
+    run.advance_to(130);
+
+    let files = std::fs::read_dir(&replays)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect::<Vec<_>>();
+    let [path] = &files[..] else {
+        panic!("one match, one file: {files:?}");
+    };
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.ends_with("-standard.nsreplay.json"), "{name}");
+    let file = ReplayFile::load(path).unwrap();
+    assert_eq!(file.outcome.as_deref(), Some("victory"));
+    assert_eq!(file.end_tick, 71);
+    assert_eq!(file.checksums.last().unwrap().tick, 71);
+    assert_eq!(file.orders.len(), 1);
+    assert_eq!(
+        saved(&directory, &mut run),
+        file,
+        "nothing is recorded after it"
     );
 }
