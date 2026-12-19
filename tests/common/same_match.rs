@@ -393,9 +393,10 @@ impl Run {
             .map(|(id, transform, ..)| (id.value(), transform.translation.truncate()))
             .collect::<Vec<_>>();
         subjects.sort_unstable_by_key(|(id, _)| *id);
-        let subject = (!subjects.is_empty())
-            .then(|| subjects[random as usize % subjects.len()].1)
-            .unwrap_or_default();
+        let subject = match subjects.len() {
+            0 => Vec2::ZERO,
+            count => subjects[random as usize % count].1,
+        };
         let zoom = match choice {
             0 => 20.0,
             1 => 5.0,
