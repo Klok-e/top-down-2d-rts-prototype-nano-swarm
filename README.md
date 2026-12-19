@@ -38,11 +38,13 @@ cargo run --release -- --scenario ai-battle --headless --unbounded --seed 42
 
 See [AI Battle](docs/ai-battle.md) for statistics fields, end-of-battle behavior, and comparison guidance.
 
-Watch a recorded match. Every match is recorded. It is saved to `replays/` in the game's configuration directory (`~/.config/nano-swarm`) when it ends with a winner and, once it has run for a minute, when you start another match or quit. The game simulates it again at any speed of an AI Battle, with your camera and no control of either swarm, and tells you if it no longer plays as recorded, as after a change of the game's rules:
+Watch a recorded match. Every match is recorded. It is saved to `replays/` in the game's configuration directory (`~/.config/nano-swarm`) when it ends with a winner and, once it has run for a minute, when you start another match or quit. Press **ESC** and choose **Watch replay** for the list of saved replays, newest first, or **Save replay** to save the match so far. A replay recorded by another build is marked and can still be watched. At a replay's end, ESC offers **Watch again**. The game simulates the match again at any speed of an AI Battle, with your camera and no control of either swarm, and tells you if it no longer plays as recorded, as after a change of the game's rules:
 
 ```bash
 cargo run -- --replay ~/.config/nano-swarm/replays/FILE.nsreplay.json
 ```
+
+The command above plays one file at launch. `--replay-dir DIR` adds the replays in another directory to the menu's list.
 
 Run with GPU-backed offscreen rendering and no desktop window:
 

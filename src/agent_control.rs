@@ -2482,7 +2482,20 @@ mod tests {
                 command: AgentCommand::MenuToggle,
             }
         );
-        for removed in ["menu.open", "menu.resume"] {
+        for (name, button) in [
+            ("menu.replay.1", ProtocolButton::MenuReplay(0)),
+            ("menu.replay.10", ProtocolButton::MenuReplay(9)),
+            ("menu.watch_again", ProtocolButton::MenuWatchAgain),
+        ] {
+            assert_eq!(ProtocolButton::try_from(name.to_string()), Ok(button));
+            assert_eq!(String::from(button), name);
+        }
+        for removed in [
+            "menu.open",
+            "menu.resume",
+            "menu.replay.0",
+            "menu.replay.11",
+        ] {
             let line =
                 format!(r#"{{"id":8,"method":"button.press","params":{{"button":"{removed}"}}}}"#);
             assert!(matches!(

@@ -140,7 +140,11 @@ impl ReplayFile {
             .truncate(true)
             .write(true)
             .open(&temporary)
-            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                // A power cut must not leave the name with an empty file.
+                file.sync_all()
+            })
             .and_then(|()| fs::rename(&temporary, path));
         if result.is_err() {
             let _ = fs::remove_file(&temporary);

@@ -674,6 +674,9 @@ mod tests {
     fn a_replay_takes_the_match_from_its_file_alone() {
         let options = RuntimeOptions::parse(["--headless", "--replay", "match.json"]).unwrap();
         assert_eq!(options.replay, Some(PathBuf::from("match.json")));
+        let options =
+            RuntimeOptions::parse(["--replay", "match.json", "--replay-dir", "kept"]).unwrap();
+        assert_eq!(options.replay_dir, Some(PathBuf::from("kept")));
         for (flag, value) in [
             ("--scenario", "standard"),
             ("--seed", "3"),

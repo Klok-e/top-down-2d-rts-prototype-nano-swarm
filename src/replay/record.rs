@@ -1,12 +1,17 @@
 //! Recording: the log of the match being played, its checksums, and saving it.
 
-use std::path::PathBuf;
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
 
 use bevy::prelude::*;
 
 use super::{
     ChecksumMark, Controller, FORMAT, LoggedOrder, MatchOrder, OrderRefusal, OrderSource,
-    ReplayFile, ReplayPlayback, ReplaySettings, SHORTEST_UNFINISHED, file::Seat, local_time,
+    ReplayFile, ReplayPlayback, ReplaySettings, SHORTEST_UNFINISHED, file::Seat,
+    library::EXTENSION, local_time,
 };
 use crate::{
     ai_battle::AiBattleConfig,
@@ -195,6 +200,7 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
         replay.checksums.push(mark(world, replay.end_tick));
     }
     let failed = |message: String| ("replay_failed", message);
+    let named_here = path.is_none();
     let path = match path {
         Some(path) => path,
         None => {
@@ -204,20 +210,18 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
                 .clone()
                 .ok_or_else(|| failed("no directory for replays is available".into()))?;
             let scenario = replay.scenario.definition().rules.scenario_name;
-            let stem = format!("{}-{scenario}", file_time());
-            (1..)
-                .map(|copy| match copy {
-                    1 => directory.join(format!("{stem}.nsreplay.json")),
-                    _ => directory.join(format!("{stem}-{copy}.nsreplay.json")),
-                })
-                .find(|path| !path.exists())
-                .expect("some copy number is free")
+            new_file(&directory, &format!("{}-{scenario}", file_time())).map_err(|error| {
+                failed(format!("cannot write to {}: {error}", directory.display()))
+            })?
         }
     };
     let path = std::path::absolute(&path).unwrap_or(path);
-    let bytes = replay
-        .write(&path)
-        .map_err(|error| failed(format!("cannot write {}: {error}", path.display())))?;
+    let bytes = replay.write(&path).map_err(|error| {
+        if named_here {
+            let _ = fs::remove_file(&path);
+        }
+        failed(format!("cannot write {}: {error}", path.display()))
+    })?;
     Ok(SavedReplay {
         path,
         bytes,
@@ -225,6 +229,25 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
         checksums: replay.checksums.len(),
         end_tick: replay.end_tick,
     })
+}
+
+/// Create an empty replay file called `stem` in `directory`, with a number after
+/// it when the name is taken: another game may save the same scenario in the
+/// same second.
+fn new_file(directory: &Path, stem: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(directory)?;
+    let mut copy = 1;
+    loop {
+        let path = match copy {
+            1 => directory.join(format!("{stem}{EXTENSION}")),
+            _ => directory.join(format!("{stem}-{copy}{EXTENSION}")),
+        };
+        match File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => copy += 1,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// The local date and time for a file name.
@@ -239,4 +262,30 @@ fn file_time() -> String {
         now.tm_min,
         now.tm_sec
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_that_save_in_the_same_second_each_get_a_file_of_their_own() {
+        let directory =
+            std::env::temp_dir().join(format!("nano-swarm-new-file-{}", std::process::id()));
+        let mut paths = std::thread::scope(|scope| {
+            let savers = (0..8)
+                .map(|_| scope.spawn(|| new_file(&directory, "now-standard").unwrap()))
+                .collect::<Vec<_>>();
+            savers
+                .into_iter()
+                .map(|saver| saver.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 8);
+        assert!(paths.contains(&directory.join("now-standard.nsreplay.json")));
+        assert!(paths.contains(&directory.join("now-standard-8.nsreplay.json")));
+        fs::remove_dir_all(&directory).unwrap();
+    }
 }

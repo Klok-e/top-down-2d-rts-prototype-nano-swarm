@@ -139,7 +139,23 @@ def build_parser() -> argparse.ArgumentParser:
     button = commands.add_parser("button")
     button.add_argument(
         "button",
-        choices=("menu.start", "menu.standard", "menu.sandbox", "menu.ai_battle", "menu.quit", "match.dismiss"),
+        choices=(
+            "menu.start",
+            "menu.standard",
+            "menu.sandbox",
+            "menu.ai_battle",
+            "menu.save_replay",
+            "menu.watch_again",
+            "menu.watch_replay",
+            *(f"menu.replay.{row}" for row in range(1, 11)),
+            "menu.newer_replays",
+            "menu.older_replays",
+            "menu.back",
+            "menu.quit",
+            "match.dismiss",
+        ),
+        metavar="button",
+        help="menu.start, menu.watch_replay, menu.replay.1 to menu.replay.10, match.dismiss and others",
     )
 
     commands.add_parser("menu")
