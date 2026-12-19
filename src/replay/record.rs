@@ -47,15 +47,15 @@ impl MatchRecorder {
     }
 }
 
-/// Start recording the session just populated.
-pub(crate) fn start_session(world: &mut World) {
+/// Start recording the session just populated, unless it plays a replay.
+pub fn start_recording(world: &mut World) {
     if world.contains_resource::<ReplayPlayback>() {
         world.remove_resource::<MatchRecorder>();
         return;
     }
     let mut incomplete = None;
     let mut controllers = world
-        .resource::<SessionRules>()
+        .get_resource_or_init::<SessionRules>()
         .player_swarm
         .map(|swarm| Seat {
             swarm,
@@ -87,15 +87,15 @@ pub(crate) fn start_session(world: &mut World) {
         format: FORMAT,
         code_revision: env!("NANO_SWARM_CODE_REVISION").into(),
         dirty_worktree: env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
-        scenario: world.resource::<ScenarioSelection>().current,
-        layout: world.resource::<AiBattleConfig>().layout,
-        seed: world.resource::<SimulationSeed>().0,
+        scenario: world.get_resource_or_init::<ScenarioSelection>().current,
+        layout: world.get_resource_or_init::<AiBattleConfig>().layout,
+        seed: world.get_resource_or_init::<SimulationSeed>().0,
         controllers,
         end_tick: 0,
         outcome: None,
         orders: Vec::new(),
         checksums: Vec::new(),
-        tuning: world.resource::<Tuning>().clone(),
+        tuning: world.get_resource_or_init::<Tuning>().clone(),
     };
     world.insert_resource(MatchRecorder { replay, incomplete });
 }

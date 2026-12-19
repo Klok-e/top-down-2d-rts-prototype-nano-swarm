@@ -20,6 +20,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     fly_camera::{Camera2dFlyPlugin, CameraZoom2d, FlyCamera2d},
     nanobot::SwarmId,
     reachability::SwarmReachabilityMap,
+    replay::MatchOrder,
     session::SessionRules,
     tuning::{Tuning, TuningRevision, TuningStore},
     ui::{
@@ -31,6 +32,9 @@ use top_down_2d_rts_prototype_nano_swarm::{
     },
     zones::zone_brush_system,
 };
+
+#[path = "../common/mod.rs"]
+mod common;
 
 struct StoreDirectory(PathBuf);
 impl StoreDirectory {
@@ -152,6 +156,7 @@ fn saved(directory: &StoreDirectory, key: &str) -> f64 {
 fn tuning_panel_commits_each_valid_text_event_and_steps_seconds_without_pausing() {
     let directory = StoreDirectory::new();
     let mut app = editor_app(&directory);
+    common::record_orders(&mut app);
     key(&mut app, KeyCode::F2, None);
     let ticks = app.world().resource::<SimulatedTicks>().0;
     click_group(&mut app, "production");
@@ -164,6 +169,13 @@ fn tuning_panel_commits_each_valid_text_event_and_steps_seconds_without_pausing(
     assert_eq!(saved(&directory, "production.cost_per_bot"), 52.0);
     key(&mut app, KeyCode::ArrowUp, None);
     assert_eq!(saved(&directory, "production.cost_per_bot"), 53.0);
+    assert_eq!(
+        common::logged_orders(&app),
+        [5.0, 52.0, 53.0].map(|value| MatchOrder::Tuning {
+            key: "production.cost_per_bot".into(),
+            value
+        })
+    );
     click_field(&mut app, "production.ticks_per_bot");
     key(&mut app, KeyCode::ArrowUp, None);
     assert!(

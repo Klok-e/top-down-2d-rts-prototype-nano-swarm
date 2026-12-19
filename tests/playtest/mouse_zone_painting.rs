@@ -10,12 +10,13 @@ use bevy::{
 };
 use top_down_2d_rts_prototype_nano_swarm::{
     MAP_HEIGHT, MAP_WIDTH, ZONE_BLOCK_SIZE,
-    claim::ClaimGrid,
+    claim::{ClaimClass, ClaimGrid},
     fly_camera::{CameraZoom2d, FlyCamera2d, camera_2d_movement_system},
     materials::{BackgroundMaterial, update_paint_grid},
     nanobot::{MatchOutcome, SwarmId, world_to_cell},
     navigation::{Navigation, Obstacle, RouteOutcome},
     reachability::SwarmReachabilityMap,
+    replay::MatchOrder,
     session::SessionRules,
     ui::{UiHandling, check_ui_interaction},
     zones::{
@@ -429,6 +430,38 @@ fn scripted_right_click_releases_the_claim_and_clears_the_overlay_at_the_cursor(
     assert_eq!(
         zone_cell(&app, material_entity, IVec2::new(0, 0)),
         ZonePointData::default()
+    );
+}
+
+/// The brush edits the cell under it again every frame, and a claim the swarm
+/// made by itself becomes the player's without changing who claims the cell: a
+/// replay needs that order, once.
+#[test]
+fn a_held_button_logs_one_order_a_cell_and_one_on_a_cell_the_swarm_already_claims_by_itself() {
+    let mut app = build_app();
+    let window = spawn_window(&mut app);
+    set_cursor(&mut app, window, Vec2::new(640.0, 360.0));
+    spawn_camera(&mut app, Vec2::ZERO);
+    let cell = IVec2::ZERO;
+    app.world_mut().resource_mut::<ClaimGrid>().claim_as(
+        cell,
+        SwarmId::PLAYER,
+        ClaimClass::Automatic,
+    );
+    common::record_orders(&mut app);
+
+    for button in [MouseButton::Left, MouseButton::Right] {
+        press_mouse(&mut app, button);
+        for _ in 0..3 {
+            app.update();
+        }
+        clear_mouse(&mut app);
+        app.update();
+    }
+
+    assert_eq!(
+        common::logged_orders(&app),
+        [MatchOrder::Claim(cell), MatchOrder::Release(cell)]
     );
 }
 

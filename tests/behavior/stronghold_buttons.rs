@@ -13,6 +13,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     claim::ClaimGrid,
     nanobot::{Attacks, HeldGround, MatchOutcome, StrongholdMember, Strongholds, SwarmId},
     reachability::SwarmReachabilityMap,
+    replay::MatchOrder,
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     tuning::Tuning,
@@ -187,8 +188,13 @@ fn the_buttons_are_made_at_startup_and_reused() {
 #[test]
 fn clicking_a_strongholds_button_clears_its_share_and_so_its_attack() {
     let mut app = scene();
+    common::record_orders(&mut app);
     let pill = shown(&mut app)[0].0;
     click(&mut app, pill);
+    assert_eq!(
+        common::logged_orders(&app),
+        [MatchOrder::ClearStronghold(WEST)]
+    );
     let world = app.world();
     assert!(world.resource::<Strongholds>().get(PLAYER, WEST).is_none());
     assert!(
@@ -211,8 +217,14 @@ fn shown_swarms(app: &mut App) -> Vec<SwarmId> {
 #[test]
 fn clicking_an_attacks_button_cancels_it_and_keeps_the_stronghold() {
     let mut app = scene();
+    common::record_orders(&mut app);
+    let attacked = shown(&mut app)[1].3;
     let pill = shown(&mut app)[1].0;
     click(&mut app, pill);
+    assert_eq!(
+        common::logged_orders(&app),
+        [MatchOrder::CancelAttack(attacked)]
+    );
     let world = app.world();
     assert!(
         world

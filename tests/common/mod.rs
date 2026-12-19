@@ -1109,3 +1109,19 @@ pub fn hold_cell(app: &mut App, owner: Entity, cell: IVec2) -> Entity {
         .as_ivec2();
     spawn_filament(app, owner, nav_cell_center(corner + IVec2::ONE))
 }
+
+/// Record the orders given to `app` from now on.
+pub fn record_orders(app: &mut App) {
+    top_down_2d_rts_prototype_nano_swarm::replay::start_recording(app.world_mut());
+}
+
+/// The orders logged since [`record_orders`].
+pub fn logged_orders(app: &App) -> Vec<top_down_2d_rts_prototype_nano_swarm::replay::MatchOrder> {
+    app.world()
+        .resource::<top_down_2d_rts_prototype_nano_swarm::replay::MatchRecorder>()
+        .replay()
+        .orders
+        .iter()
+        .map(|order| order.order.clone())
+        .collect()
+}

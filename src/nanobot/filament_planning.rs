@@ -566,10 +566,11 @@ pub fn filament_planning_system(
 ) {
     let planning = planning.of_session();
     let now = time.elapsed();
-    if let Some(last_review) = planning.last_review {
-        if now - last_review < REVIEW_PERIOD {
-            return;
-        }
+    if planning
+        .last_review
+        .is_some_and(|last_review| now - last_review < REVIEW_PERIOD)
+    {
+        return;
     }
     planning.last_review = Some(now);
     let empty_ground = HeldGround::default();

@@ -663,6 +663,31 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_takes_the_match_from_its_file_alone() {
+        let options = RuntimeOptions::parse(["--headless", "--replay", "match.json"]).unwrap();
+        assert_eq!(options.replay, Some(PathBuf::from("match.json")));
+        for (flag, value) in [
+            ("--scenario", "standard"),
+            ("--seed", "3"),
+            ("--tuning-file", "other.ron"),
+            ("--policy", "policy.onnx"),
+        ] {
+            assert_eq!(
+                RuntimeOptions::parse(["--replay", "match.json", flag, value]),
+                Err(RuntimeOptionsError::ReplayConflict { flag })
+            );
+        }
+        let missing = RuntimeOptions {
+            replay: Some(PathBuf::from("no-such-replay.json")),
+            ..RuntimeOptions::default()
+        };
+        assert!(matches!(
+            build_runtime_app(missing, None),
+            Err(RuntimeBuildError::Replay(error)) if error.contains("no-such-replay.json")
+        ));
+    }
+
+    #[test]
     fn help_is_parsed_without_starting_a_runtime() {
         assert_eq!(RuntimeCommand::parse(["--help"]), Ok(RuntimeCommand::Help));
     }

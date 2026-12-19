@@ -13,6 +13,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         DefenderTargets, GarrisonPost, HeldGround, HeldGroundPlugin, NanobotType, PopulationDemand,
         PopulationDemandPlugin, SwarmId, SwarmMember, garrisoned_cells,
     },
+    replay::MatchOrder,
     scenario_selection::{Scenario, ScenarioSelection},
     session::SessionRules,
     session_lifecycle::StartScenario,
@@ -196,6 +197,7 @@ fn press(app: &mut App, keys: &[KeyCode]) {
 #[test]
 fn equals_and_minus_change_the_players_target_by_ten_and_with_shift_by_fifty() {
     let mut app = keyboard_app();
+    common::record_orders(&mut app);
     press(&mut app, &[KeyCode::Equal]);
     assert_eq!(target(&app, SwarmId::PLAYER), Some(26));
     press(&mut app, &[KeyCode::Equal, KeyCode::ShiftLeft]);
@@ -208,6 +210,11 @@ fn equals_and_minus_change_the_players_target_by_ten_and_with_shift_by_fifty() {
     assert_eq!(target(&app, SwarmId::PLAYER), Some(26));
     press(&mut app, &[KeyCode::NumpadSubtract]);
     assert_eq!(target(&app, SwarmId::PLAYER), Some(16));
+    assert_eq!(
+        common::logged_orders(&app),
+        [26, 76, 66, 16, 26, 16].map(MatchOrder::DefenderTarget),
+        "a replay is given every press"
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
         allocation::SHARES,
     },
     reachability::SwarmReachabilityMap,
+    replay::MatchOrder,
     session::SessionRules,
     session_lifecycle::SessionGeneration,
     tuning::Tuning,
@@ -314,6 +315,7 @@ fn each_segment_does_what_it_shows() {
 
     // Reset takes the share away.
     let mut scene = start();
+    common::record_orders(&mut scene.app);
     scene.open_menu();
     scene.pick(0);
     assert_eq!(scene.share(HELD[0]), Some(5));
@@ -322,6 +324,16 @@ fn each_segment_does_what_it_shows() {
     scene.open_menu();
     scene.pick(5);
     assert_eq!(scene.share(HELD[0]), None);
+    assert_eq!(
+        common::logged_orders(&scene.app),
+        [
+            MatchOrder::Stronghold {
+                cell: HELD[0],
+                share: 5
+            },
+            MatchOrder::ClearStronghold(HELD[0]),
+        ]
+    );
 
     // Releasing elsewhere changes nothing.
     let mut scene = start();
@@ -535,6 +547,7 @@ fn a_cell_that_is_no_target_is_judged_before_any_defender_is_counted() {
 #[test]
 fn after_the_attack_icon_the_next_click_on_a_hostile_cell_orders_the_attack_and_paints_nothing() {
     let mut scene = targeting();
+    common::record_orders(&mut scene.app);
     scene.release(MouseButton::Left);
     scene.frames(2);
     assert_eq!(
@@ -577,6 +590,13 @@ fn after_the_attack_icon_the_next_click_on_a_hostile_cell_orders_the_attack_and_
     assert!(
         !scene.claimed(HELD[0]),
         "the ordering click painted nothing"
+    );
+    assert_eq!(
+        common::logged_orders(&scene.app),
+        [MatchOrder::Attack {
+            from: HELD[0],
+            target: HOSTILE
+        }]
     );
 }
 

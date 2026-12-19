@@ -186,7 +186,7 @@ fn populate_session(
     world.flush();
     crate::strategic_runtime::warm_policies(world);
     crate::battle_statistics::start_session(world);
-    crate::replay::start_session(world);
+    crate::replay::start_recording(world);
     Ok(())
 }
 

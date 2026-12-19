@@ -16,10 +16,9 @@ mod record;
 pub use file::{ChecksumMark, Controller, FORMAT, LoggedOrder, ReplayFile};
 pub use order::{MatchOrder, OrderRefusal, OrderSource, apply_order, give_order};
 pub use playback::{ReplayPlayback, install};
-pub use record::{MatchRecorder, SavedReplay, save};
+pub use record::{MatchRecorder, SavedReplay, save, start_recording};
 
 pub(crate) use playback::leave;
-pub(crate) use record::start_session;
 
 use std::path::PathBuf;
 
