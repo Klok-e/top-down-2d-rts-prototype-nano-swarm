@@ -77,6 +77,18 @@ fn modes_that_must_not_matter() -> Vec<Mode> {
             Render::Off,
         ),
         Mode::new(
+            "watched at 4x",
+            Pacing::Watched(4),
+            Churn::None,
+            Render::Off,
+        ),
+        Mode::new(
+            "watched at 16x",
+            Pacing::Watched(16),
+            Churn::None,
+            Render::Off,
+        ),
+        Mode::new(
             "irregular frames",
             Pacing::Irregular(11),
             Churn::None,

@@ -210,3 +210,5 @@ mod garrisons;
 mod stronghold_buttons;
 #[path = "behavior/strongholds.rs"]
 mod strongholds;
+#[path = "behavior/watch_speed.rs"]
+mod watch_speed;

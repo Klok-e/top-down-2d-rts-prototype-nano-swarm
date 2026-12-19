@@ -3,6 +3,7 @@ pub mod consts;
 mod defender_target_keys;
 mod fps_count;
 pub mod match_banner;
+pub mod match_clock;
 pub mod scenario_menu;
 mod status_panel;
 mod stronghold_controls;
@@ -31,6 +32,7 @@ use self::{
     defender_target_keys::defender_target_keys_system,
     fps_count::fps_ui_system,
     match_banner::{setup_match_banner, update_match_banner_system},
+    match_clock::{setup_match_clock, update_match_clock},
     status_panel::{setup_status_panel, update_status_panel_system},
     stronghold_controls::{
         setup_stronghold_controls, stronghold_pill_click_system, update_radial_menu,
@@ -54,6 +56,7 @@ impl Plugin for NanoswarmUiSetupPlugin {
                     setup_ui_system,
                     setup_status_panel,
                     setup_match_banner,
+                    setup_match_clock,
                     setup_stronghold_controls,
                 )
                     .chain(),
@@ -66,7 +69,7 @@ impl Plugin for NanoswarmUiSetupPlugin {
                     .run_if(resource_exists::<DefenderTargets>.and(resource_exists::<Tuning>)),
             )
             .add_systems(Update, update_status_panel_system)
-            .add_systems(Update, update_match_banner_system)
+            .add_systems(Update, (update_match_banner_system, update_match_clock))
             .add_systems(Update, stronghold_pill_click_system)
             .add_systems(
                 PostUpdate,

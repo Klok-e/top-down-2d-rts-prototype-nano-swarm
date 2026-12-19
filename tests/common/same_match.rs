@@ -34,6 +34,7 @@ use top_down_2d_rts_prototype_nano_swarm::{
     scenario_selection::{Scenario, ScenarioSelection},
     session::SimulationSeed,
     sim_checksum::{CategoryChecksum, SimChecksum, nanobot_fields, sim_checksum},
+    watch::{WatchSpeed, WatchedSession},
 };
 
 /// An order of the player's swarm, given between two fixed ticks.
@@ -96,6 +97,9 @@ pub fn apply_order(world: &mut World, order: Order) {
 pub enum Pacing {
     /// Every frame advances this many fixed ticks (1 to 4).
     Ticks(u32),
+    /// Every frame lasts one fixed tick of a session watched at this speed, so it
+    /// runs that many ticks.
+    Watched(u32),
     /// Frames of a changing length from a fifth of a tick to nearly four,
     /// from this seed.
     Irregular(u64),
@@ -199,6 +203,11 @@ impl Run {
         app.cleanup();
         // The first update starts the clock and the session.
         app.update();
+        if let Pacing::Watched(rate) = mode.pacing {
+            app.insert_resource(WatchedSession);
+            assert!(app.world_mut().resource_mut::<WatchSpeed>().run_at(rate));
+            app.update();
+        }
         if let Some(setup) = spec.setup {
             setup(app.world_mut());
         }
@@ -206,7 +215,7 @@ impl Run {
         orders.sort_by_key(|(tick, _)| *tick);
         let random = match mode.pacing {
             Pacing::Irregular(seed) => seed,
-            Pacing::Ticks(_) => 0,
+            Pacing::Ticks(_) | Pacing::Watched(_) => 0,
         } ^ match mode.churn {
             Churn::Entities(seed) | Churn::EntitiesAndMarks(seed) => seed,
             Churn::None => 0,
@@ -267,9 +276,14 @@ impl Run {
             let time = self.app.world().resource::<Time<Fixed>>();
             (time.timestep(), time.overstep())
         };
-        let remaining = timestep * (stop - self.ticks()) as u32 - overstep;
+        let rate = match self.mode.pacing {
+            Pacing::Watched(rate) => rate,
+            _ => 1,
+        };
+        let remaining = (timestep * (stop - self.ticks()) as u32 - overstep) / rate;
         let wanted = match self.mode.pacing {
             Pacing::Ticks(count) => timestep * count,
+            Pacing::Watched(_) => timestep,
             Pacing::Irregular(_) => {
                 let fifths = 1 + self.next_random() % 19;
                 timestep.mul_f64(fifths as f64 / 5.0)
