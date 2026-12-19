@@ -1,12 +1,13 @@
 //! Permanent terrain footprints shared by movement and construction.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use bevy::{
     ecs::{lifecycle::HookContext, world::DeferredWorld},
     platform::collections::HashMap,
     prelude::*,
 };
+use indexmap::IndexMap;
 
 use crate::navigation::Obstacle;
 
@@ -67,7 +68,8 @@ fn unindex_rock(mut world: DeferredWorld, context: HookContext) {
 /// Bucketed rock rectangles and circles with answers identical to scanning all of them.
 #[derive(Default, Clone)]
 pub(crate) struct RockIndex {
-    rocks: BTreeMap<Entity, Obstacle>,
+    /// In the order they were placed.
+    rocks: IndexMap<Entity, Obstacle>,
     buckets: HashMap<IVec2, Vec<IndexedRock>>,
     global: Vec<IndexedRock>,
 }
@@ -132,7 +134,7 @@ impl RockIndex {
     }
 
     fn remove(&mut self, entity: Entity) {
-        let Some(shape) = self.rocks.remove(&entity) else {
+        let Some(shape) = self.rocks.shift_remove(&entity) else {
             return;
         };
         let (low, high) = shape.reach_box();
@@ -154,9 +156,10 @@ impl RockIndex {
         }
     }
 
-    /// Every rock in stable entity order.
+    /// Every rock, the latest placed first: an order each session repeats, as that of
+    /// recycled entities would not.
     pub(crate) fn all(&self) -> impl Iterator<Item = Obstacle> + '_ {
-        self.rocks.values().copied()
+        self.rocks.values().rev().copied()
     }
 
     /// Whether every rock that could constrain the query box satisfies `accepts`.

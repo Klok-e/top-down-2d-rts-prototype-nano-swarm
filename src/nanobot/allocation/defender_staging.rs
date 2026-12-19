@@ -22,6 +22,7 @@ use crate::{
     },
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
+    session_lifecycle::SessionLocal,
 };
 
 #[derive(Debug, Clone, Copy, Component)]
@@ -152,7 +153,7 @@ pub(super) fn reconcile_defender_staging_system(
     reachability: Option<Res<SwarmReachabilityMap>>,
     mut published: ResMut<DefenderStagingAssignments>,
     // Per Defender, its last search and how many leading candidates failed the geometry test.
-    mut roaming_misses: Local<EntityHashMap<(RoamingSearch, u64)>>,
+    mut roaming_misses: SessionLocal<EntityHashMap<(RoamingSearch, u64)>>,
     ids: Res<SimIds>,
     mut defenders: Query<
         (
@@ -177,6 +178,7 @@ pub(super) fn reconcile_defender_staging_system(
         With<Nanobot>,
     >,
 ) {
+    let roaming_misses = roaming_misses.of_session();
     let assignments = &mut published.by_defender;
     assignments.clear();
     for (

@@ -13,6 +13,7 @@ use crate::{
     claim::ClaimGrid,
     navigation::{CELL_WIDTH, ConnectivityStatus, Navigation, RouteGoal},
     reachability::SwarmReachabilityMap,
+    session_lifecycle::SessionLocal,
     tuning::{Tuning, elapsed_fixed_ticks},
 };
 
@@ -165,7 +166,7 @@ fn retreat_movement(point: Vec2) -> DirectMovementComponent {
 pub fn defender_retreat_system(
     mut commands: Commands,
     mut engagements: ResMut<DefenderEngagements>,
-    mut understrength_ticks: Local<EntityHashMap<u32>>,
+    mut understrength_ticks: SessionLocal<EntityHashMap<u32>>,
     grid: Res<ClaimGrid>,
     held_ground: Option<Res<HeldGround>>,
     navigation: Res<Navigation>,
@@ -189,6 +190,7 @@ pub fn defender_retreat_system(
         With<Nanobot>,
     >,
 ) {
+    let understrength_ticks = understrength_ticks.of_session();
     let tick = elapsed_fixed_ticks(&time);
     let radius = tuning.combat.rout_radius;
     // By the routing Defender as the rule of which hostiles it acts on sees

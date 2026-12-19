@@ -40,6 +40,7 @@ use crate::{
     navigation::{CELL_WIDTH, Obstacle},
     reachability::SwarmReachabilityMap,
     resources::{ResourceDeposit, Stockpile},
+    session_lifecycle::SessionLocal,
     terrain::RockFormation,
     tuning::Tuning,
 };
@@ -561,13 +562,12 @@ pub fn filament_planning_system(
     (reachability, mut automatic): (Option<Res<SwarmReachabilityMap>>, ResMut<AutomaticClaims>),
     ground: Option<Res<HeldGround>>,
     mut growing_cells: Option<ResMut<GrowingCells>>,
-    mut planning: Local<FilamentPlanning>,
+    mut planning: SessionLocal<FilamentPlanning>,
 ) {
+    let planning = planning.of_session();
     let now = time.elapsed();
     if let Some(last_review) = planning.last_review {
-        if now < last_review {
-            *planning = FilamentPlanning::default();
-        } else if now - last_review < REVIEW_PERIOD {
+        if now - last_review < REVIEW_PERIOD {
             return;
         }
     }

@@ -100,6 +100,9 @@ pub struct ClaimGrid {
     width: i32,
     height: i32,
     revision: u64,
+    /// The revision at which the session began, so that claims are ordered by
+    /// the same numbers in every session.
+    session_start: u64,
     /// The revision that made each current claim, which orders claims.
     claims: HashMap<(SwarmId, IVec2), Claim>,
     /// Cells whose claim a swarm's controller released: refused to that
@@ -124,6 +127,7 @@ impl ClaimGrid {
             width: width.max(0),
             height: height.max(0),
             revision: 0,
+            session_start: 0,
             claims: HashMap::new(),
             refused: HashSet::new(),
             cells: vec![ClaimCell::default(); size],
@@ -148,6 +152,7 @@ impl ClaimGrid {
         dirty.extend(self.active_cells.iter().copied());
         *self = Self::new(self.width, self.height);
         self.revision = revision;
+        self.session_start = revision;
         self.render_dirty.extend(dirty);
     }
 
@@ -227,7 +232,7 @@ impl ClaimGrid {
                 (swarm, point),
                 Claim {
                     class,
-                    order: self.revision,
+                    order: self.revision - self.session_start,
                     before_attack: None,
                 },
             );

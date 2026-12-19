@@ -13,6 +13,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::claim::ClaimGrid;
 use crate::navigation::{Navigation, RouteOutcome};
+use crate::session_lifecycle::SessionLocal;
 use crate::tuning::Tuning;
 
 use super::{InteractionRegion, NanobotType, SwarmId};
@@ -47,7 +48,7 @@ pub struct DeliveryPaths {
 #[derive(SystemParam)]
 pub struct SinkPayoff<'w, 's> {
     navigation: Res<'w, Navigation>,
-    paths: Local<'s, DeliveryPaths>,
+    paths: SessionLocal<'w, 's, DeliveryPaths>,
 }
 
 impl SinkPayoff<'_, '_> {
@@ -62,13 +63,14 @@ impl SinkPayoff<'_, '_> {
         facility_transform: &Transform,
     ) -> Option<f32> {
         let revision = self.navigation.revision();
-        if self.paths.revision != Some(revision) {
-            self.paths.costs.clear();
-            self.paths.revision = Some(revision);
+        let paths = self.paths.of_session();
+        if paths.revision != Some(revision) {
+            paths.costs.clear();
+            paths.revision = Some(revision);
         }
         let origin = from.translation.truncate();
         let key = (origin.x.to_bits(), origin.y.to_bits(), facility, swarm);
-        if let Some(cost) = self.paths.costs.get(&key) {
+        if let Some(cost) = paths.costs.get(&key) {
             return *cost;
         }
         let toward = facility_transform.translation.truncate();
@@ -88,7 +90,7 @@ impl SinkPayoff<'_, '_> {
                     RouteOutcome::Unreachable => None,
                 }
             });
-        self.paths.costs.insert(key, cost);
+        paths.costs.insert(key, cost);
         cost
     }
 }
