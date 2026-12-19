@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use bevy::{
-    ecs::system::SystemParam,
+    ecs::{change_detection::Tick, system::SystemParam},
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
@@ -301,13 +301,78 @@ pub(crate) struct GroundInputs<'w, 's> {
     >,
 }
 
+/// Everything [`GroundInputs::compute`] reads, so equal keys give equal ground.
+#[derive(PartialEq)]
+struct GroundKey {
+    /// When held ground last changed: the previous holders and live Filaments.
+    ground: Tick,
+    claims: u64,
+    filaments: Vec<(Entity, Vec2, Vec2, Option<SwarmId>, bool)>,
+    structures: Vec<(Vec2, Option<SwarmId>)>,
+}
+
+/// The latest computed ground, kept while nothing it was computed from changes: in most
+/// ticks no Filament, structure or claim does.
+#[derive(Resource, Default)]
+pub(crate) struct GroundCache {
+    latest: Option<(GroundKey, Computed)>,
+    /// The latest tick published this ground and found nothing to change, so another tick
+    /// with the same inputs finds nothing either.
+    settled: bool,
+}
+
+impl GroundCache {
+    /// The ground for the inputs as they stand, and whether it is settled.
+    fn refresh(
+        &mut self,
+        ground: &HeldGround,
+        changed: Tick,
+        inputs: &GroundInputs,
+    ) -> (&Computed, bool) {
+        let key = inputs.key(changed);
+        if self.latest.as_ref().is_none_or(|(known, _)| *known != key) {
+            self.settled = false;
+            self.latest = Some((key, inputs.compute(ground, &HashSet::new())));
+        }
+        let (_, computed) = self.latest.as_ref().expect("the ground was computed");
+        (computed, self.settled)
+    }
+}
+
 /// The held cells and live Filaments of one fixed tick.
+#[derive(Clone)]
 struct Computed {
     cells: HashMap<IVec2, HeldCell>,
     live: HashSet<Entity>,
 }
 
 impl GroundInputs<'_, '_> {
+    fn key(&self, ground: Tick) -> GroundKey {
+        let swarm = |owner: &OwnerSwarm| self.swarms.get(owner.0).ok().copied();
+        GroundKey {
+            ground,
+            claims: self.grid.revision(),
+            filaments: self
+                .filaments
+                .iter()
+                .map(|(entity, transform, owner, condition)| {
+                    (
+                        entity,
+                        transform.translation.truncate(),
+                        transform.scale.truncate(),
+                        swarm(owner),
+                        condition.is_operational(),
+                    )
+                })
+                .collect(),
+            structures: self
+                .structures
+                .iter()
+                .map(|(transform, owner)| (transform.translation.truncate(), swarm(owner)))
+                .collect(),
+        }
+    }
+
     fn compute(&self, ground: &HeldGround, removed: &HashSet<Entity>) -> Computed {
         let mut qualifying = HashMap::<IVec2, BTreeSet<SwarmId>>::new();
         for (entity, transform, owner, _) in &self.filaments {
@@ -450,8 +515,15 @@ fn cell_of(transform: &Transform) -> IVec2 {
 }
 
 /// Refresh Maintenance's view after claim edits, without counting a second tick.
-pub(crate) fn refresh_withering_system(ground: Res<HeldGround>, mut inputs: GroundInputs) {
-    let computed = inputs.compute(&ground, &HashSet::new());
+pub(crate) fn refresh_withering_system(
+    ground: Res<HeldGround>,
+    mut cache: ResMut<GroundCache>,
+    mut inputs: GroundInputs,
+) {
+    let (computed, settled) = cache.refresh(&ground, ground.last_changed(), &inputs);
+    if settled {
+        return;
+    }
     for (entity, _, owner, mut condition) in &mut inputs.filaments {
         if inputs.swarms.get(owner.0).is_ok() {
             let withering = !computed.live.contains(&entity);
@@ -466,10 +538,15 @@ pub(crate) fn held_ground_system(
     mut commands: Commands,
     mut ground: ResMut<HeldGround>,
     tuning: Res<Tuning>,
+    mut cache: ResMut<GroundCache>,
     mut inputs: GroundInputs,
 ) {
     let mut removed = HashSet::new();
-    let mut next = inputs.compute(&ground, &removed);
+    let (next, settled) = cache.refresh(&ground, ground.last_changed(), &inputs);
+    if settled {
+        return;
+    }
+    let mut next = next.clone();
     // Expiration can uncover a new largest group. Recompute only when a
     // Filament disappears, and advance the counters once, after the result.
     loop {
@@ -512,6 +589,11 @@ pub(crate) fn held_ground_system(
             next_withering.insert(entity, withering.get(&entity).map_or(1, |ticks| ticks + 1));
         }
     }
+    cache.settled = removed.is_empty()
+        && next_withering.is_empty()
+        && withering.is_empty()
+        && *cells == next.cells
+        && *live == next_live;
     *withering = next_withering;
     if *cells != next.cells || *live != next_live {
         *cells = next.cells;
@@ -556,6 +638,7 @@ impl Plugin for HeldGroundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tuning>()
             .init_resource::<HeldGround>()
+            .init_resource::<GroundCache>()
             .init_resource::<super::GrowingCells>()
             .init_resource::<super::PendingClaims>()
             .init_resource::<super::AutomaticClaims>()
