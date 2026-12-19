@@ -14,10 +14,12 @@ use top_down_2d_rts_prototype_nano_swarm::{
     ai_battle::AiBattleLayout,
     battle_statistics::BattleStatisticsConfig,
     claim::{ClaimAction, ClaimClass, ClaimGrid},
+    fly_camera::FlyCamera2d,
     nanobot::{DefenderTargets, MatchOutcome, SwarmId},
     replay::{self, MatchRecorder, OrderSource, ReplayFile, ReplayPlayback, ReplaySettings},
     scenario_selection::Scenario,
     session::SessionRules,
+    session_lifecycle::StartReplay,
     tuning::{Tuning, TuningStore},
     ui::{
         NanoswarmUiSetupPlugin,
@@ -625,6 +627,51 @@ fn starting_a_scenario_during_a_replay_leaves_it_and_records_the_new_match() {
     assert_eq!(recorded.orders.len(), 1);
 }
 
+/// The camera follows the tuning of the session in play, as after an edit.
+#[test]
+fn a_replays_tuning_reaches_the_camera_and_leaves_it_with_the_replay() {
+    let directory = Directory::new("camera");
+    let mut recording = record(&directory, &short_match());
+    recording.advance_to(60);
+    let mut file = saved(&directory, &mut recording);
+    file.tuning.presentation.camera_max_speed = 123.0;
+    file.orders.push(replay::LoggedOrder {
+        tick: 50,
+        swarm: SwarmId::PLAYER,
+        source: OrderSource::Player,
+        order: Order::Tuning {
+            key: "presentation.camera_max_speed".into(),
+            value: 456.0,
+        },
+    });
+    let mut run = run_with_menu(&directory);
+    let usual = run
+        .app()
+        .world()
+        .resource::<Tuning>()
+        .presentation
+        .camera_max_speed;
+    let camera = run
+        .app()
+        .world_mut()
+        .spawn(FlyCamera2d {
+            max_speed: usual,
+            ..default()
+        })
+        .id();
+    let speed = |run: &mut Run| {
+        let camera = run.app().world().get::<FlyCamera2d>(camera);
+        camera.unwrap().max_speed
+    };
+    run.app().world_mut().write_message(StartReplay(file));
+    update_standing(&mut run);
+    assert_eq!(speed(&mut run), 123.0);
+    run.advance_to(60);
+    assert_eq!(speed(&mut run), 456.0);
+    run.restart(Vec::new());
+    assert_eq!(speed(&mut run), usual);
+}
+
 const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
 
 /// A match played with the simulated mouse and keys of the player.
@@ -1042,6 +1089,14 @@ fn a_replay_that_went_away_is_named_in_the_menu_and_the_session_stays() {
 fn save_replay_in_the_menu_writes_the_match_and_names_the_file_or_the_error() {
     let directory = Directory::new("menu-save");
     let mut run = run_with_menu(&directory);
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::SaveReplay);
+    assert!(
+        menu_lines(&mut run)
+            .iter()
+            .any(|line| line.contains("the match has not begun yet"))
+    );
+    toggle_menu(&mut run);
     run.advance_to(130);
     toggle_menu(&mut run);
     press_menu(&mut run, MenuAction::SaveReplay);

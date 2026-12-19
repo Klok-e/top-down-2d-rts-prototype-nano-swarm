@@ -2,15 +2,16 @@
 //! and tuning group.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::ser::Formatter;
 
-use super::{MatchOrder, OrderSource};
+use super::{MatchOrder, OrderSource, library::EXTENSION};
 use crate::{
     ai_battle::AiBattleLayout, brush_policy::Plan, nanobot::SwarmId, scenario_selection::Scenario,
     tuning::Tuning,
@@ -123,29 +124,62 @@ impl ReplayFile {
         String::from_utf8(text).expect("JSON is UTF-8")
     }
 
-    /// Write the file whole or not at all. Returns its size in bytes.
+    /// Write the file whole or not at all, in place of one that has the name.
+    /// Returns its size in bytes.
     pub fn write(&self, path: &Path) -> io::Result<usize> {
+        self.publish(path, |written| fs::rename(written, path))
+    }
+
+    /// Write the file whole or not at all as `stem` in `directory`, with a number
+    /// after it when the name is taken: another game may save the same scenario in
+    /// the same second. Returns its path and its size in bytes.
+    pub(super) fn write_new(&self, directory: &Path, stem: &str) -> io::Result<(PathBuf, usize)> {
+        let mut path = directory.join(format!("{stem}{EXTENSION}"));
+        let bytes = self.publish(&path.clone(), |written| {
+            for copy in 2.. {
+                match fs::hard_link(written, &path) {
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        path = directory.join(format!("{stem}-{copy}{EXTENSION}"));
+                    }
+                    result => {
+                        result?;
+                        break;
+                    }
+                }
+            }
+            fs::remove_file(written)
+        })?;
+        Ok((path, bytes))
+    }
+
+    /// Write a temporary file beside `path` and let `name` give it its name.
+    fn publish(
+        &self,
+        path: &Path,
+        name: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let text = self.to_text();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut name = path
+        let mut temporary = path
             .file_name()
             .ok_or_else(|| io::Error::other("the path must name a file"))?
             .to_owned();
-        name.push(format!(".{}.tmp", std::process::id()));
-        let temporary = path.with_file_name(name);
-        let result = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)
+        temporary.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = path.with_file_name(temporary);
+        let result = File::create(&temporary)
             .and_then(|mut file| {
                 file.write_all(text.as_bytes())?;
                 // A power cut must not leave the name with an empty file.
                 file.sync_all()
             })
-            .and_then(|()| fs::rename(&temporary, path));
+            .and_then(|()| name(&temporary));
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
         }
@@ -349,6 +383,35 @@ mod tests {
         broken.tuning.combat.attack_interval_ticks = 0;
         let error = ReplayFile::parse(&broken.to_text()).unwrap_err();
         assert!(error.contains("combat.attack_interval_ticks"), "{error}");
+    }
+
+    #[test]
+    fn games_that_save_in_the_same_second_each_get_a_whole_file_of_their_own() {
+        let directory =
+            std::env::temp_dir().join(format!("nano-swarm-write-new-{}", std::process::id()));
+        let replay = replay();
+        let mut paths = std::thread::scope(|scope| {
+            let savers = (0..8)
+                .map(|_| scope.spawn(|| replay.write_new(&directory, "now-standard").unwrap().0))
+                .collect::<Vec<_>>();
+            savers
+                .into_iter()
+                .map(|saver| saver.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 8);
+        for path in &paths {
+            assert_eq!(ReplayFile::load(path), Ok(replay.clone()));
+        }
+        assert!(paths.contains(&directory.join("now-standard.nsreplay.json")));
+        assert_eq!(
+            fs::read_dir(&directory).unwrap().count(),
+            8,
+            "no temporary file is left"
+        );
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

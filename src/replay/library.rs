@@ -1,6 +1,7 @@
 //! The saved replays a viewer can choose from, newest first, a page at a time.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -45,6 +46,11 @@ pub struct ReplaySummary {
 
 impl ReplayLibrary {
     pub fn open<'a>(directories: impl IntoIterator<Item = &'a Path>) -> Self {
+        // One directory may be given by two paths.
+        let directories = directories
+            .into_iter()
+            .filter_map(|directory| directory.canonicalize().ok())
+            .collect::<BTreeSet<_>>();
         let mut files = directories
             .into_iter()
             .filter_map(|directory| fs::read_dir(directory).ok())
@@ -60,7 +66,6 @@ impl ReplayLibrary {
             })
             .collect::<Vec<_>>();
         files.sort_by(|a, b| b.cmp(a));
-        files.dedup();
         let mut library = Self {
             files,
             ..Self::default()
@@ -155,7 +160,7 @@ impl ReplaySummary {
                 }),
             build: if file.from_another_revision() {
                 Some("another build")
-            } else if file.dirty_worktree || super::MODIFIED_BUILD {
+            } else if file.dirty_worktree {
                 Some("modified build")
             } else {
                 None

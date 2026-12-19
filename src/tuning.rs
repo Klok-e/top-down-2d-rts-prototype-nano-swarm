@@ -174,6 +174,20 @@ pub fn set_value(world: &mut World, key: &str, value: f64) -> Result<u64, String
     Ok(revision)
 }
 
+/// Make `tuning` the one the next session starts with, between two sessions: no
+/// edit, so it is neither saved nor journaled.
+pub(crate) fn replace(world: &mut World, tuning: Tuning) {
+    let old = world.get_resource_or_init::<Tuning>().clone();
+    if old == tuning {
+        return;
+    }
+    world.insert_resource(tuning.clone());
+    world.get_resource_or_init::<TuningRevision>().revision += 1;
+    // The session's own state goes with it; the camera and the panel stay.
+    crate::fly_camera::reconcile_camera_tuning(world, &old, &tuning);
+    crate::ui::tuning_panel::forget_edits(world);
+}
+
 pub fn rescale_ticks(value: u32, old_duration: u32, new_duration: u32) -> u32 {
     if old_duration == 0 {
         return value;

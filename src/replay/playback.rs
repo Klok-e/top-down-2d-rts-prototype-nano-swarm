@@ -173,7 +173,7 @@ pub fn install(world: &mut World, file: ReplayFile) {
             Controller::Outside => world.insert_resource(OutsideOpponent),
         }
     }
-    world.insert_resource(file.tuning.clone());
+    crate::tuning::replace(world, file.tuning.clone());
     info!(
         "Playing a replay of {} with {} orders",
         clock(file.end_tick),
@@ -198,7 +198,7 @@ pub(crate) fn leave(world: &mut World) {
     };
     set_seed(world, before.seed);
     world.insert_resource(before.layout);
-    world.insert_resource(before.tuning);
+    crate::tuning::replace(world, before.tuning);
     world.remove_resource::<DefaultController>();
     world.remove_resource::<OutsideOpponent>();
     if let Some(controller) = before.controller {

@@ -115,6 +115,15 @@ pub fn edit_value(world: &mut World, key: &str, raw: &str) -> Result<u64, String
     result
 }
 
+/// Drop what is typed in the fields, which show the tuning again.
+pub(crate) fn forget_edits(world: &mut World) {
+    if let Some(mut editor) = world.get_resource_mut::<TuningEditor>() {
+        editor.raw.clear();
+        editor.errors.clear();
+        editor.focused = None;
+    }
+}
+
 /// [`edit_value`] from the panel, logged as an order of the match. The
 /// recorded match sets the tuning of a replay.
 fn edit_by_player(world: &mut World, key: &'static str, raw: &str) {
