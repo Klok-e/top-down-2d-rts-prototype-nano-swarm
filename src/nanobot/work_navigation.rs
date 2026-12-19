@@ -329,7 +329,7 @@ pub fn move_velocity_system(
         .iter()
         .filter_map(|(entity, ..)| (!is_engaged(entity)).then_some(entity))
         .collect();
-    ordered.sort_by_key(|entity| {
+    ordered.sort_by_cached_key(|entity| {
         let approach = approaches.entries.get(entity);
         (
             approach

@@ -116,10 +116,7 @@ impl PhysicalGeometry {
         self.in_bounds(start)
             && self.in_bounds(end)
             && self.rocks.segment_clear(start, end)
-            && self
-                .solids
-                .iter()
-                .all(|shape| shape.segment_clear(start, end))
+            && crate::navigation::segment_clears_all(&self.solids, start, end)
             && self
                 .entry_barriers
                 .iter()
