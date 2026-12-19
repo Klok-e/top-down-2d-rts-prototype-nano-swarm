@@ -53,8 +53,8 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 13;
-pub const SUPPORTED_METHODS: [&str; 24] = [
+pub const AGENT_PROTOCOL_VERSION: u32 = 14;
+pub const SUPPORTED_METHODS: [&str; 25] = [
     "session.hello",
     "state.get",
     "state.checksum",
@@ -62,6 +62,7 @@ pub const SUPPORTED_METHODS: [&str; 24] = [
     "battle.stats",
     "button.press",
     "menu.toggle",
+    "watch.speed",
     "tuning.get",
     "tuning.set",
     "tuning.toggle",
@@ -126,6 +127,11 @@ pub enum AgentCommand {
         button: ProtocolButton,
     },
     MenuToggle,
+    /// Report a watched session's speed, after setting it when `speed` is given:
+    /// zero pauses.
+    WatchSpeed {
+        speed: Option<u32>,
+    },
     TuningGet,
     TuningSet {
         key: String,
@@ -791,6 +797,35 @@ fn execute_agent_command(
                     return AgentResponse::failure(request.id, clock, "invalid_tuning", error);
                 }
             }
+        }
+        AgentCommand::WatchSpeed { speed } => {
+            if !world.contains_resource::<crate::watch::WatchedSession>() {
+                return AgentResponse::failure(
+                    request.id,
+                    clock,
+                    "session_not_watched",
+                    "only an AI Battle or a replay has a speed",
+                );
+            }
+            let mut current = world.resource_mut::<crate::watch::WatchSpeed>();
+            match speed {
+                Some(0) => current.pause(),
+                Some(rate) if !current.run_at(rate) => {
+                    return AgentResponse::failure(
+                        request.id,
+                        clock,
+                        "invalid_speed",
+                        format!("the speed is 0 or one of {:?}", crate::watch::WATCH_SPEEDS),
+                    );
+                }
+                _ => {}
+            }
+            let current = *current;
+            serde_json::json!({
+                "speed": current.rate(),
+                "paused": current.is_paused(),
+                "reached": world.resource::<crate::watch::ReachedSpeed>().get(),
+            })
         }
         AgentCommand::MenuToggle => {
             let Some(mut menu) = world.get_resource_mut::<ScenarioMenu>() else {
@@ -2148,7 +2183,13 @@ struct ScreenshotCaptureParams {
     name: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchSpeedParams {
+    speed: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PerfHitchesParams {
     after_id: Option<u64>,
@@ -2239,6 +2280,17 @@ pub fn parse_request_line(line: &[u8]) -> Result<AgentRequest, ProtocolError> {
                 .map_err(ProtocolError::InvalidJson)?;
             AgentCommand::ButtonPress {
                 button: params.button,
+            }
+        }
+        "watch.speed" => {
+            let params = if request.params.is_null() {
+                WatchSpeedParams::default()
+            } else {
+                serde_json::from_value::<WatchSpeedParams>(request.params)
+                    .map_err(ProtocolError::InvalidJson)?
+            };
+            AgentCommand::WatchSpeed {
+                speed: params.speed,
             }
         }
         "menu.toggle" => {
@@ -2886,7 +2938,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 13);
+        assert_eq!(result["protocol_version"], 14);
         assert!(
             result["methods"]
                 .as_array()

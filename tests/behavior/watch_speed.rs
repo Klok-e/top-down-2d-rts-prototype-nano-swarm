@@ -122,3 +122,32 @@ fn an_ai_battle_is_watched_and_the_match_played_after_it_starts_at_1x() {
     app.update();
     assert_eq!(ticks(&app) - before, 1);
 }
+
+#[test]
+fn agent_control_sets_the_speed_of_a_watched_session_and_of_no_other() {
+    use top_down_2d_rts_prototype_nano_swarm::agent_control::{
+        AgentControlCorePlugin, parse_request_line,
+    };
+    let ask = |watched: bool, speed: u32| {
+        let mut app = app(watched);
+        let (control, plugin) = AgentControlCorePlugin::channel(4);
+        app.add_plugins(plugin);
+        let line = format!(r#"{{"id":1,"method":"watch.speed","params":{{"speed":{speed}}}}}"#);
+        let reply = control
+            .submit(parse_request_line(line.as_bytes()).unwrap())
+            .unwrap();
+        app.update();
+        let response = reply.recv().unwrap();
+        match response.error {
+            Some(error) => error.code.to_string(),
+            None => {
+                let result = response.result.unwrap();
+                format!("{} {}", result["speed"], result["paused"])
+            }
+        }
+    };
+    assert_eq!(ask(true, 8), "8 false");
+    assert_eq!(ask(true, 0), "1 true");
+    assert_eq!(ask(true, 3), "invalid_speed");
+    assert_eq!(ask(false, 8), "session_not_watched");
+}

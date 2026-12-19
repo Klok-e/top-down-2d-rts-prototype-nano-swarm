@@ -12,6 +12,14 @@ _Avoid_: Saved game, map only
 A spectator scenario in which two swarms governed by the Strategic Controller battle from balanced Standard or Flanks starts, exercising shared nanobot autonomy without a player's claims. It reveals economy, combat, finishing, geographic sensitivity, and regressions without comparing controller policies; the first Swarm Elimination ends the battle and its statistics collection, even if the simulation continues afterward.
 _Avoid_: Controller comparison, scripted-policy benchmark, player-versus-AI match
 
+**Watched Session**:
+A session nobody plays, an AI Battle or a replay, which its viewer can pause or run at 2, 4, 8 or 16 times the speed of a played match. The speed decides when fixed ticks run, never what they do, so the match is the same at every speed. Where the machine cannot keep up, the match slows evenly and the Match Clock shows the speed it reaches.
+_Avoid_: Spectator mode, fast-forward
+
+**Match Clock**:
+The simulated time of the current match in minutes and seconds, shown at the top right in every session, with the speed beside it in a Watched Session.
+_Avoid_: Timer, wall-clock time
+
 **Swarm**:
 The full population of nanobots belonging to one side, steered by a player or an automatic controller. It has no fixed subgroups; its claims create work that eligible nanobots assign themselves to.
 _Avoid_: Group, squad, unit group

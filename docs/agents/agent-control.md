@@ -130,6 +130,7 @@ Screenshot capture is asynchronous. A request received before any render submiss
 | `state.get` | optional `cell_offset`, optional `cell_limit`, optional `map_revision`, optional boolean `details` | Sparse game-state snapshot page |
 | `state.checksum` | none | The simulation's checksum at the current fixed tick: `tick`, `total` and one `value` and `records` count for each of `nanobots`, `structures`, `planned_structures`, `filaments`, `held_ground`, `claims`, `stockpiles`, `deposits`, `army`, `defender_targets`, `upkeep` and `outcome`, values as 16 hexadecimal digits |
 | `button.press` | `button` | Activates a stable real UI button |
+| `watch.speed` | optional `speed` (1, 2, 4, 8, 16, or 0 to pause) | Sets the speed of a watched session (an AI Battle or a replay) when given, and returns `speed`, `paused` and `reached`, the simulated seconds for each real one over the last second (null until a second has passed at this speed). Refused with `session_not_watched` or `invalid_speed`. A paused session runs no fixed tick, so a `frame.wait` with `fixed_ticks` does not complete |
 | `menu.toggle` | none | Opens or closes the scenario menu, like Escape |
 | `tuning.get` | none | Revision, field metadata and values, editor state |
 | `tuning.set` | `key`, numeric `value` | Applied key, value, and revision |
@@ -200,7 +201,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 13.
+`session.hello` reports protocol version 14.
 
 `state.get` returns:
 

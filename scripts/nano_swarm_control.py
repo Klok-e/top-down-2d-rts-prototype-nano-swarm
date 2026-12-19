@@ -140,6 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     commands.add_parser("menu")
+    speed = commands.add_parser("speed")
+    speed.add_argument("speed", type=int, nargs="?", help="1, 2, 4, 8 or 16; 0 pauses; left out, only reports")
     commands.add_parser("tuning-get")
     tuning_set = commands.add_parser("tuning-set")
     tuning_set.add_argument("key")
@@ -232,6 +234,8 @@ def command_request(args: argparse.Namespace) -> tuple[str, dict | None]:
         return "battle.stats", params or None
     if args.command == "button":
         return "button.press", {"button": args.button}
+    if args.command == "speed":
+        return "watch.speed", None if args.speed is None else {"speed": args.speed}
     if args.command == "menu":
         return "menu.toggle", None
     if args.command == "tuning-get":
