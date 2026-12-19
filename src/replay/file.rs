@@ -108,6 +108,11 @@ impl ReplayFile {
         Ok(replay)
     }
 
+    /// Whether another code revision recorded the file.
+    pub fn from_another_revision(&self) -> bool {
+        self.code_revision != env!("NANO_SWARM_CODE_REVISION")
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = Vec::new();
         let mut serializer =

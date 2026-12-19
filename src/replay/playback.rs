@@ -3,20 +3,16 @@
 
 use bevy::prelude::*;
 
-use super::{Controller, ReplayFile, apply_order, clock, record};
+use super::{Controller, MODIFIED_BUILD, ReplayFile, apply_order, clock, record};
 use crate::{
     ai_battle::AiBattleConfig,
     battle_statistics::BattleStatisticsConfig,
     scenario_selection::ScenarioSelection,
     session::SimulationSeed,
     strategic_runtime::{ControllerKind, DefaultController, OutsideOpponent},
-    tuning::{Tuning, TuningStore, fixed_tick},
+    tuning::{Tuning, fixed_tick},
     watch::WatchSpeed,
 };
-
-/// Whether uncommitted changes went into this build: its revision does not say
-/// which rules it plays by.
-const MODIFIED_BUILD: bool = matches!(env!("NANO_SWARM_DIRTY_WORKTREE").as_bytes(), b"true");
 
 /// The replay the session plays.
 #[derive(Resource, Debug)]
@@ -65,11 +61,6 @@ impl ReplayPlayback {
         self.refused_orders
     }
 
-    /// Whether another code revision recorded the file.
-    pub fn from_another_revision(&self) -> bool {
-        self.file.code_revision != env!("NANO_SWARM_CODE_REVISION")
-    }
-
     /// What the checksums said, and of how many.
     fn verdict(&self) -> String {
         let (compared, total) = (self.compared, self.file.checksums.len());
@@ -100,7 +91,7 @@ impl ReplayPlayback {
             1 => lines.push("1 recorded order was refused".into()),
             count => lines.push(format!("{count} recorded orders were refused")),
         }
-        if self.from_another_revision() {
+        if self.file.from_another_revision() {
             lines.push("Recorded by another version of the game".into());
         }
         if self.file.dirty_worktree {
@@ -144,14 +135,32 @@ fn set_seed(world: &mut World, seed: SimulationSeed) {
     world.insert_resource(seed);
 }
 
+/// What the sessions of the process start from, put aside while a replay's
+/// file gives it.
+#[derive(Resource, Debug)]
+struct PutAside {
+    seed: SimulationSeed,
+    layout: AiBattleConfig,
+    controller: Option<DefaultController>,
+    outside_opponent: Option<OutsideOpponent>,
+    tuning: Tuning,
+}
+
 /// Make the session that starts next play `file`.
 pub fn install(world: &mut World, file: ReplayFile) {
+    let put_aside = PutAside {
+        seed: *world.get_resource_or_init::<SimulationSeed>(),
+        layout: world.get_resource_or_init::<AiBattleConfig>().clone(),
+        controller: world.remove_resource(),
+        outside_opponent: world.remove_resource(),
+        tuning: world.get_resource_or_init::<Tuning>().clone(),
+    };
+    world.insert_resource(put_aside);
     world.get_resource_or_init::<ScenarioSelection>().current = file.scenario;
     set_seed(world, SimulationSeed(file.seed));
     world.insert_resource(AiBattleConfig {
         layout: file.layout,
     });
-    world.remove_resource::<OutsideOpponent>();
     for seat in &file.controllers {
         match seat.controller {
             Controller::Player => {}
@@ -162,39 +171,38 @@ pub fn install(world: &mut World, file: ReplayFile) {
         }
     }
     world.insert_resource(file.tuning.clone());
-    let playback = ReplayPlayback::new(file);
     info!(
         "Playing a replay of {} with {} orders",
-        clock(playback.file.end_tick),
-        playback.file.orders.len()
+        clock(file.end_tick),
+        file.orders.len()
     );
-    if playback.from_another_revision() {
+    if file.from_another_revision() {
         warn!(
             "The replay was recorded by revision {}; this is {}, so the match may diverge",
-            playback.file.code_revision,
+            file.code_revision,
             env!("NANO_SWARM_CODE_REVISION")
         );
     }
-    world.insert_resource(playback);
+    world.insert_resource(ReplayPlayback::new(file));
 }
 
 /// Put back what [`install`] changed, so that the next session is an ordinary
 /// one. Does nothing when no replay plays.
 pub(crate) fn leave(world: &mut World) {
-    if world.remove_resource::<ReplayPlayback>().is_none() {
+    world.remove_resource::<ReplayPlayback>();
+    let Some(before) = world.remove_resource::<PutAside>() else {
         return;
-    }
-    set_seed(world, SimulationSeed::default());
-    world.insert_resource(AiBattleConfig::default());
-    world.remove_resource::<OutsideOpponent>();
+    };
+    set_seed(world, before.seed);
+    world.insert_resource(before.layout);
+    world.insert_resource(before.tuning);
     world.remove_resource::<DefaultController>();
-    let saved = world
-        .get_resource::<TuningStore>()
-        .map(|store| TuningStore::load(store.path()));
-    match saved {
-        Some(Ok((_, tuning))) => world.insert_resource::<Tuning>(tuning),
-        Some(Err(error)) => warn!("The replay's tuning stays: {error}"),
-        None => {}
+    world.remove_resource::<OutsideOpponent>();
+    if let Some(controller) = before.controller {
+        world.insert_resource(controller);
+    }
+    if let Some(outside) = before.outside_opponent {
+        world.insert_resource(outside);
     }
 }
 

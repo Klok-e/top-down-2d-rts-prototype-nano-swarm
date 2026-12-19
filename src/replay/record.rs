@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{
     ChecksumMark, Controller, FORMAT, LoggedOrder, MatchOrder, OrderRefusal, OrderSource,
-    ReplayFile, ReplayPlayback, ReplaySettings, SHORTEST_UNFINISHED, file::Seat,
+    ReplayFile, ReplayPlayback, ReplaySettings, SHORTEST_UNFINISHED, file::Seat, local_time,
 };
 use crate::{
     ai_battle::AiBattleConfig,
@@ -86,7 +86,7 @@ pub fn start_recording(world: &mut World) {
     let replay = ReplayFile {
         format: FORMAT,
         code_revision: env!("NANO_SWARM_CODE_REVISION").into(),
-        dirty_worktree: env!("NANO_SWARM_DIRTY_WORKTREE") == "true",
+        dirty_worktree: super::MODIFIED_BUILD,
         scenario: world.get_resource_or_init::<ScenarioSelection>().current,
         layout: world.get_resource_or_init::<AiBattleConfig>().layout,
         seed: world.get_resource_or_init::<SimulationSeed>().0,
@@ -204,7 +204,7 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
                 .clone()
                 .ok_or_else(|| failed("no directory for replays is available".into()))?;
             let scenario = replay.scenario.definition().rules.scenario_name;
-            let stem = format!("{}-{scenario}", local_time());
+            let stem = format!("{}-{scenario}", file_time());
             (1..)
                 .map(|copy| match copy {
                     1 => directory.join(format!("{stem}.nsreplay.json")),
@@ -228,24 +228,15 @@ pub fn save(world: &mut World, path: Option<PathBuf>) -> Result<SavedReplay, Ord
 }
 
 /// The local date and time for a file name.
-fn local_time() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as libc::time_t);
-    let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: both pointers are valid for the call, and a zeroed `tm` is a
-    // valid value should the conversion fail.
-    let parts = unsafe {
-        libc::localtime_r(&seconds, parts.as_mut_ptr());
-        parts.assume_init()
-    };
+fn file_time() -> String {
+    let now = local_time(std::time::SystemTime::now());
     format!(
         "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
-        parts.tm_year + 1900,
-        parts.tm_mon + 1,
-        parts.tm_mday,
-        parts.tm_hour,
-        parts.tm_min,
-        parts.tm_sec
+        now.tm_year + 1900,
+        now.tm_mon + 1,
+        now.tm_mday,
+        now.tm_hour,
+        now.tm_min,
+        now.tm_sec
     )
 }

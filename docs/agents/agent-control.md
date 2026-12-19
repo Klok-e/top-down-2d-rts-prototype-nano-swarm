@@ -214,7 +214,7 @@ For an isolated tuning experiment, copy the tracked `config/balance.ron` and lau
 
 ## State Snapshot
 
-`session.hello` reports protocol version 15.
+`session.hello` reports protocol version 16.
 
 `state.get` returns:
 

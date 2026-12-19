@@ -53,7 +53,7 @@ pub const MAX_STATE_CELL_LIMIT: u32 = 10_000;
 const MAX_CONTROL_RESPONSE_DURATION: Duration = Duration::from_secs(310);
 const CONTROL_RESPONSE_POLL_DURATION: Duration = Duration::from_millis(10);
 const MAX_CONTROL_LINE_DURATION: Duration = Duration::from_secs(30);
-pub const AGENT_PROTOCOL_VERSION: u32 = 15;
+pub const AGENT_PROTOCOL_VERSION: u32 = 16;
 pub const SUPPORTED_METHODS: [&str; 27] = [
     "session.hello",
     "state.get",
@@ -91,20 +91,69 @@ pub enum RequestId {
     String(String),
 }
 
+/// A button by the name `button.press` gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub enum ProtocolButton {
-    #[serde(rename = "menu.start")]
     MenuStart,
-    #[serde(rename = "menu.standard")]
     MenuStandard,
-    #[serde(rename = "menu.sandbox")]
     MenuSandbox,
-    #[serde(rename = "menu.ai_battle")]
     MenuAiBattle,
-    #[serde(rename = "menu.quit")]
+    MenuWatchReplays,
+    /// This row of the list of replays, from 0.
+    MenuReplay(usize),
+    MenuNewerReplays,
+    MenuOlderReplays,
+    MenuBack,
     MenuQuit,
-    #[serde(rename = "match.dismiss")]
     MatchDismiss,
+}
+
+impl ProtocolButton {
+    const NAMED: [(Self, &str); 10] = [
+        (Self::MenuStart, "menu.start"),
+        (Self::MenuStandard, "menu.standard"),
+        (Self::MenuSandbox, "menu.sandbox"),
+        (Self::MenuAiBattle, "menu.ai_battle"),
+        (Self::MenuWatchReplays, "menu.watch_replay"),
+        (Self::MenuNewerReplays, "menu.newer_replays"),
+        (Self::MenuOlderReplays, "menu.older_replays"),
+        (Self::MenuBack, "menu.back"),
+        (Self::MenuQuit, "menu.quit"),
+        (Self::MatchDismiss, "match.dismiss"),
+    ];
+    /// What precedes the number of a row of the list of replays, from 1.
+    const REPLAY: &str = "menu.replay.";
+}
+
+impl From<ProtocolButton> for String {
+    fn from(button: ProtocolButton) -> Self {
+        if let ProtocolButton::MenuReplay(row) = button {
+            return format!("{}{}", ProtocolButton::REPLAY, row + 1);
+        }
+        ProtocolButton::NAMED
+            .iter()
+            .find(|(named, _)| *named == button)
+            .map(|(_, name)| name.to_string())
+            .expect("every other button has a name")
+    }
+}
+
+impl TryFrom<String> for ProtocolButton {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        if let Some(row) = name.strip_prefix(Self::REPLAY)
+            && let Ok(row @ 1..=crate::replay::REPLAYS_A_PAGE) = row.parse::<usize>()
+        {
+            return Ok(Self::MenuReplay(row - 1));
+        }
+        Self::NAMED
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(button, _)| *button)
+            .ok_or_else(|| format!("unknown button: {name}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1557,6 +1606,9 @@ fn resolve_button(world: &mut World, button: ProtocolButton) -> Result<Entity, &
         if !menu_open {
             return Err("open the menu first");
         }
+        if !world.resource::<ScenarioMenu>().offers(action) {
+            return Err("the menu does not offer this button now");
+        }
         world
             .query::<(Entity, &MenuAction)>()
             .iter(world)
@@ -1877,8 +1929,13 @@ impl ProtocolButton {
             Self::MenuStandard => MenuAction::Select(Scenario::Standard),
             Self::MenuSandbox => MenuAction::Select(Scenario::Sandbox),
             Self::MenuAiBattle => MenuAction::Select(Scenario::AiBattle),
+            Self::MenuWatchReplays => MenuAction::WatchReplays,
+            Self::MenuReplay(row) => MenuAction::Replay(row),
+            Self::MenuNewerReplays => MenuAction::NewerReplays,
+            Self::MenuOlderReplays => MenuAction::OlderReplays,
+            Self::MenuBack => MenuAction::Back,
             Self::MenuQuit => MenuAction::Quit,
-            _ => return None,
+            Self::MatchDismiss => return None,
         })
     }
 }
@@ -2829,7 +2886,7 @@ mod tests {
 
         assert!(response.ok);
         let result = response.result.unwrap();
-        assert_eq!(result["protocol_version"], 15);
+        assert_eq!(result["protocol_version"], 16);
         assert!(
             result["methods"]
                 .as_array()

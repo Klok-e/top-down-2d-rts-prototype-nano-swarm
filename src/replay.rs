@@ -9,11 +9,13 @@
 //! [ADR 0087]: ../docs/adr/0087-a-replay-is-the-orders-of-a-match.md
 
 mod file;
+mod library;
 mod order;
 mod playback;
 mod record;
 
 pub use file::{ChecksumMark, Controller, FORMAT, LoggedOrder, ReplayFile};
+pub use library::{REPLAYS_A_PAGE, ReplayLibrary, ReplayRow, ReplaySummary};
 pub use order::{MatchOrder, OrderRefusal, OrderSource, apply_order, give_order};
 pub use playback::{ReplayPlayback, install};
 pub use record::{MatchRecorder, SavedReplay, save, start_recording};
@@ -45,6 +47,8 @@ pub struct ReplaySettings {
     pub mark_every: u64,
     /// Where a replay goes when its saver names no path.
     pub directory: Option<PathBuf>,
+    /// Another directory whose replays the menu lists.
+    pub extra_directory: Option<PathBuf>,
     /// Save every match that ends: at its outcome or, once it has run for
     /// [`SHORTEST_UNFINISHED`], when its session ends without one.
     pub save_by_itself: bool,
@@ -55,6 +59,7 @@ impl Default for ReplaySettings {
         Self {
             mark_every: MARK_EVERY,
             directory: crate::user_config::directory().map(|root| root.join("replays")),
+            extra_directory: None,
             save_by_itself: false,
         }
     }
@@ -83,6 +88,24 @@ impl Plugin for ReplayPlugin {
         let mut order = app.world_mut().resource_mut::<FixedMainScheduleOrder>();
         order.insert_before(FixedFirst, BeforeTick);
         order.insert_after(FixedLast, AfterTick);
+    }
+}
+
+/// Whether uncommitted changes went into this build: its revision does not say
+/// which rules it plays by.
+const MODIFIED_BUILD: bool = matches!(env!("NANO_SWARM_DIRTY_WORKTREE").as_bytes(), b"true");
+
+/// `at` by the clock and calendar of this machine.
+fn local_time(at: std::time::SystemTime) -> libc::tm {
+    let seconds = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as libc::time_t);
+    let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both pointers are valid for the call, and a zeroed `tm` is a
+    // valid value should the conversion fail.
+    unsafe {
+        libc::localtime_r(&seconds, parts.as_mut_ptr());
+        parts.assume_init()
     }
 }
 

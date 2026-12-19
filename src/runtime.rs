@@ -116,6 +116,7 @@ Options:\n\
     --seed <INTEGER>   Battle starting seed (default: 0)\n\
     --layout <NAME>   Select standard or flanks for AI Battle\n\
     --replay <PATH>    Watch a recorded match\n\
+    --replay-dir <DIR> List the replays in this directory too in the menu\n\
     --unbounded       Run headless simulation without frame pacing (a frozen battle is still throttled)\n\
     -h, --help         Print help\n\
 \n\
@@ -143,6 +144,8 @@ pub struct RuntimeOptions {
     pub ai_battle: AiBattleConfig,
     /// Play this recorded match instead of starting one.
     pub replay: Option<PathBuf>,
+    /// Another directory whose replays the menu lists.
+    pub replay_dir: Option<PathBuf>,
 }
 
 impl Default for RuntimeOptions {
@@ -161,6 +164,7 @@ impl Default for RuntimeOptions {
             seed: 0,
             ai_battle: AiBattleConfig::default(),
             replay: None,
+            replay_dir: None,
         }
     }
 }
@@ -262,7 +266,7 @@ impl RuntimeOptions {
                 "--unbounded" => options.unbounded = true,
                 "--outside-opponent" => options.outside_opponent = true,
                 flag @ ("--scenario" | "--seed" | "--layout" | "--tuning-file" | "--policy"
-                | "--max-ticks" | "--replay") => {
+                | "--max-ticks" | "--replay" | "--replay-dir") => {
                     let value = args
                         .next()
                         .ok_or_else(|| RuntimeOptionsError::MissingValue(flag.to_string()))?;
@@ -283,6 +287,7 @@ impl RuntimeOptions {
                         "--tuning-file" => options.tuning_file = PathBuf::from(value),
                         "--policy" => options.policy = Some(PathBuf::from(value)),
                         "--replay" => options.replay = Some(PathBuf::from(value)),
+                        "--replay-dir" => options.replay_dir = Some(PathBuf::from(value)),
                         "--seed" => {
                             options.seed = value
                                 .parse()
@@ -459,6 +464,9 @@ pub fn build_runtime_app(
         simulation_only: options.simulation_only,
         max_ticks: options.max_ticks,
     });
+    app.world_mut()
+        .resource_mut::<ReplaySettings>()
+        .extra_directory = options.replay_dir;
     if let Some(replay) = replay {
         replay::install(app.world_mut(), replay);
     }

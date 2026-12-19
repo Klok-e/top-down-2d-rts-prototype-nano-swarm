@@ -11,13 +11,18 @@ use std::{path::PathBuf, time::Duration};
 use top_down_2d_rts_prototype_nano_swarm::{
     agent_control::{AgentCommand, AgentControlCorePlugin, AgentRequest, RequestId},
     ai::get_world_from_zone,
+    ai_battle::AiBattleLayout,
     battle_statistics::BattleStatisticsConfig,
     claim::{ClaimAction, ClaimClass, ClaimGrid},
     nanobot::{DefenderTargets, MatchOutcome, SwarmId},
     replay::{self, MatchRecorder, OrderSource, ReplayFile, ReplayPlayback, ReplaySettings},
+    scenario_selection::Scenario,
     session::SessionRules,
     tuning::{Tuning, TuningStore},
-    ui::NanoswarmUiSetupPlugin,
+    ui::{
+        NanoswarmUiSetupPlugin,
+        scenario_menu::{MenuAction, MenuRoot, ScenarioMenu, ScenarioMenuPlugin},
+    },
     watch::{WatchSpeed, WatchedSession},
     zones::{BrushFeedback, StrongholdGesture, stronghold_gesture_system, zone_brush_system},
 };
@@ -580,16 +585,17 @@ fn starting_a_scenario_during_a_replay_leaves_it_and_records_the_new_match() {
     file.tuning.combat.base_attack = 44.0;
     let viewer = directory.0.join("viewer.ron");
     let store = TuningStore::new(&viewer);
-    store.save(&Tuning::default()).unwrap();
     let replays = directory.0.join("replays");
     let mut run = Run::start(
         Mode::reference(),
         &MatchSpec {
+            seed: 3,
             orders: Vec::new(),
             ..spec
         },
         |app| {
-            app.insert_resource(store);
+            app.insert_resource(store)
+                .insert_resource(Tuning::default());
             replay::install(app.world_mut(), file);
             let mut settings = app.world_mut().resource_mut::<ReplaySettings>();
             settings.directory = Some(replays.clone());
@@ -608,9 +614,13 @@ fn starting_a_scenario_during_a_replay_leaves_it_and_records_the_new_match() {
         world.resource::<SessionRules>().player_swarm,
         Some(SwarmId::PLAYER)
     );
-    assert_eq!(world.resource::<BattleStatisticsConfig>().seed, 0);
+    assert_eq!(world.resource::<BattleStatisticsConfig>().seed, 3);
     let recorded = world.resource::<MatchRecorder>().replay();
-    assert_eq!((recorded.seed, recorded.end_tick), (0, 130));
+    assert_eq!(
+        (recorded.seed, recorded.end_tick),
+        (3, 130),
+        "a match after a replay starts from what the process was launched with"
+    );
     assert_eq!(recorded.tuning, Tuning::default());
     assert_eq!(recorded.orders.len(), 1);
 }
@@ -765,4 +775,262 @@ fn a_match_played_by_mouse_and_keys_plays_again_from_its_file() {
     );
     let mut played = play(&directory, &file, None);
     assert_every_checksum_matched(&mut played, &file);
+}
+
+/// A game with the Escape menu, whose replays are in `directory`.
+fn run_with_menu(directory: &Directory) -> Run {
+    let spec = MatchSpec {
+        seed: 5,
+        setup: None,
+        orders: Vec::new(),
+    };
+    Run::start(Mode::reference(), &spec, |app| {
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins(ScenarioMenuPlugin)
+            .insert_resource(TuningStore::new(directory.0.join("balance.ron")));
+        let mut settings = app.world_mut().resource_mut::<ReplaySettings>();
+        settings.directory = Some(directory.0.clone());
+        settings.mark_every = 60;
+    })
+}
+
+fn update_standing(run: &mut Run) {
+    run.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    run.app().update();
+}
+
+fn toggle_menu(run: &mut Run) {
+    run.app()
+        .world_mut()
+        .resource_mut::<ScenarioMenu>()
+        .toggle();
+    update_standing(run);
+}
+
+/// Press a button of the menu, which shows it, for one frame.
+fn press_menu(run: &mut Run, action: MenuAction) {
+    let world = run.app().world_mut();
+    assert!(
+        world.resource::<ScenarioMenu>().offers(action),
+        "{action:?} is offered"
+    );
+    let button = world
+        .query::<(Entity, &MenuAction)>()
+        .iter(world)
+        .find_map(|(entity, of)| (*of == action).then_some(entity))
+        .unwrap();
+    world.entity_mut(button).insert(Interaction::Pressed);
+    update_standing(run);
+    run.app()
+        .world_mut()
+        .entity_mut(button)
+        .insert(Interaction::None);
+}
+
+/// The texts of the menu in view, top to bottom, a line for each button or label.
+fn menu_lines(run: &mut Run) -> Vec<String> {
+    fn collect(world: &World, entity: Entity, texts: &mut Vec<String>) {
+        if world
+            .get::<Node>(entity)
+            .is_some_and(|node| node.display == Display::None)
+        {
+            return;
+        }
+        if let Some(text) = world.get::<Text>(entity) {
+            texts.push(text.0.clone());
+        }
+        let Some(children) = world.get::<Children>(entity) else {
+            return;
+        };
+        if world.get::<Button>(entity).is_some() {
+            let mut cells = Vec::new();
+            for child in children {
+                collect(world, *child, &mut cells);
+            }
+            cells.retain(|cell| !cell.is_empty());
+            texts.push(cells.join(" | "));
+        } else {
+            for child in children {
+                collect(world, *child, texts);
+            }
+        }
+    }
+    let world = run.app().world_mut();
+    let root = world
+        .query_filtered::<Entity, With<MenuRoot>>()
+        .single(world)
+        .unwrap();
+    let mut texts = Vec::new();
+    collect(world, root, &mut texts);
+    texts
+}
+
+/// Writes `text` as a replay last written `minutes` after a fixed time.
+fn put_file(directory: &Directory, name: &str, minutes: u64, text: &str) {
+    let path = directory.0.join(format!("{name}.nsreplay.json"));
+    std::fs::write(&path, text).unwrap();
+    std::fs::File::options()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_750_000_000 + 60 * minutes))
+        .unwrap();
+}
+
+fn short_match() -> MatchSpec {
+    MatchSpec {
+        seed: 9,
+        setup: None,
+        orders: vec![
+            (20, Order::Claim(IVec2::new(1, 0))),
+            (90, Order::DefenderTarget(30)),
+        ],
+    }
+}
+
+#[test]
+fn the_menu_lists_the_saved_replays_newest_first_with_what_each_holds() {
+    let source = Directory::new("list-source");
+    let mut recording = record(&source, &short_match());
+    recording.advance_to(100);
+    let played = saved(&source, &mut recording);
+    let directory = Directory::new("list");
+    put_file(&directory, "oldest", 0, "{\"format\": 1");
+    put_file(
+        &directory,
+        "won",
+        1,
+        &ReplayFile {
+            code_revision: "abc".into(),
+            end_tick: 25 * 3600 + 60,
+            outcome: Some("victory".into()),
+            ..played.clone()
+        }
+        .to_text(),
+    );
+    put_file(&directory, "later-format", 2, "{\"format\": 9}");
+    put_file(
+        &directory,
+        "battle",
+        3,
+        &ReplayFile {
+            scenario: Scenario::AiBattle,
+            layout: AiBattleLayout::Flanks,
+            controllers: vec![played.controllers[1].clone(), played.controllers[1].clone()],
+            outcome: Some("swarm_1_wins".into()),
+            ..played.clone()
+        }
+        .to_text(),
+    );
+    put_file(&directory, "newest", 4, &played.to_text());
+    std::fs::write(directory.0.join("notes.txt"), "no replay").unwrap();
+
+    let mut run = run_with_menu(&directory);
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::WatchReplays);
+
+    let lines = menu_lines(&mut run);
+    assert_eq!(&lines[..2], ["Watch replay", "1 to 5 of 5, newest first"]);
+    for (line, parts) in lines[2..7].iter().zip([
+        &[
+            "Standard | 0:01 | Player vs Expand plan | unfinished",
+            "newest",
+        ][..],
+        &[
+            "AI Battle, Flanks | 0:01 | Expand plan vs Expand plan | swarm 1 wins",
+            "battle",
+        ],
+        &[
+            "cannot be played: replay format 9 is not supported",
+            "later-format",
+        ],
+        &["25:01 | Player vs Expand plan | victory | another build | won"],
+        &["cannot be played: not a replay", "oldest"],
+    ]) {
+        for part in parts {
+            assert!(line.contains(part), "{part:?} in {line:?}");
+        }
+    }
+    assert!(!lines[2].contains("another build"), "{:?}", lines[2]);
+    assert_eq!(lines[7..], ["Back"]);
+    let menu = run.app().world().resource::<ScenarioMenu>();
+    let offered = (0..6)
+        .filter(|row| menu.offers(MenuAction::Replay(*row)))
+        .collect::<Vec<_>>();
+    assert_eq!(offered, [0, 1, 3], "a broken file cannot be chosen");
+
+    press_menu(&mut run, MenuAction::Back);
+    assert!(menu_lines(&mut run).contains(&"Start selected scenario".to_string()));
+}
+
+#[test]
+fn the_list_of_replays_turns_its_pages_and_holds_an_extra_directory() {
+    let directory = Directory::new("pages");
+    let extra = Directory::new("pages-extra");
+    for index in 0..13 {
+        put_file(&directory, &format!("file-{index}"), 2 * index, "{}");
+    }
+    put_file(&extra, "elsewhere", 23, "{}");
+    let mut run = run_with_menu(&directory);
+    run.app()
+        .world_mut()
+        .resource_mut::<ReplaySettings>()
+        .extra_directory = Some(extra.0.clone());
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::WatchReplays);
+    let lines = menu_lines(&mut run);
+    assert_eq!(lines[1], "1 to 10 of 14, newest first");
+    assert!(lines[2].ends_with("file-12"), "{lines:?}");
+    assert!(lines[3].ends_with("elsewhere"), "{lines:?}");
+    assert_eq!(lines[12..], ["Back", "Older"]);
+
+    press_menu(&mut run, MenuAction::OlderReplays);
+    let lines = menu_lines(&mut run);
+    assert_eq!(lines[1], "11 to 14 of 14, newest first");
+    assert!(lines[5].ends_with("file-0"), "{lines:?}");
+    assert_eq!(lines[6..], ["Back", "Newer"]);
+
+    press_menu(&mut run, MenuAction::NewerReplays);
+    assert_eq!(menu_lines(&mut run)[1], "1 to 10 of 14, newest first");
+}
+
+#[test]
+fn choosing_a_row_leaves_the_session_and_plays_that_file() {
+    let directory = Directory::new("choose");
+    let mut recording = record(&directory, &short_match());
+    recording.advance_to(400);
+    let file = saved(&directory, &mut recording);
+    let mut run = run_with_menu(&directory);
+    run.advance_to(50);
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::WatchReplays);
+    press_menu(&mut run, MenuAction::Replay(0));
+
+    assert!(!run.app().world().resource::<ScenarioMenu>().open);
+    assert!(run.app().world().contains_resource::<WatchedSession>());
+    assert_eq!(run.ticks(), 0, "the recorded match starts afresh");
+    run.advance_to(file.end_tick);
+    assert_every_checksum_matched(&mut run, &file);
+}
+
+#[test]
+fn a_replay_that_went_away_is_named_in_the_menu_and_the_session_stays() {
+    let directory = Directory::new("gone");
+    let mut recording = record(&directory, &short_match());
+    recording.advance_to(60);
+    saved(&directory, &mut recording);
+    let mut run = run_with_menu(&directory);
+    run.advance_to(10);
+    toggle_menu(&mut run);
+    press_menu(&mut run, MenuAction::WatchReplays);
+    std::fs::remove_file(directory.0.join("match.nsreplay.json")).unwrap();
+    press_menu(&mut run, MenuAction::Replay(0));
+    assert!(
+        menu_lines(&mut run)
+            .iter()
+            .any(|line| line.contains("cannot read") && line.contains("match.nsreplay.json"))
+    );
+    assert!(!run.app().world().contains_resource::<ReplayPlayback>());
+    assert_eq!(run.ticks(), 10);
 }

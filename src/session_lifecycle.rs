@@ -22,6 +22,10 @@ use crate::{
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartScenario(pub Scenario);
 
+/// Leave the session and play this file as `--replay` does.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct StartReplay(pub crate::replay::ReplayFile);
+
 /// Changes whenever a fresh session replaces the simulation state.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionGeneration(pub u64);
@@ -56,6 +60,7 @@ impl Plugin for SessionLifecyclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SessionGeneration>()
             .add_message::<StartScenario>()
+            .add_message::<StartReplay>()
             .register_required_components::<Nanobot, SessionEntity>()
             .register_required_components::<Swarm, SessionEntity>()
             .register_required_components::<PlannedStructure, SessionEntity>()
@@ -95,12 +100,24 @@ fn process_start_requests(world: &mut World) {
         .resource_mut::<Messages<StartScenario>>()
         .drain()
         .last();
-    let Some(StartScenario(scenario)) = request else {
+    let replay = world
+        .resource_mut::<Messages<StartReplay>>()
+        .drain()
+        .last()
+        .map(|StartReplay(file)| file);
+    let Some(scenario) = replay
+        .as_ref()
+        .map(|file| file.scenario)
+        .or(request.map(|StartScenario(scenario)| scenario))
+    else {
         return;
     };
     world.flush();
     crate::replay::save_unfinished(world);
     crate::replay::leave(world);
+    if let Some(file) = replay {
+        crate::replay::install(world, file);
+    }
     let entities: Vec<_> = world
         .query_filtered::<Entity, With<SessionEntity>>()
         .iter(world)
