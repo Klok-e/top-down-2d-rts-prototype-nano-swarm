@@ -1,6 +1,6 @@
 //! Workload-derived total population demand.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::work_access::{WorkAccess, WorkReachability};
 use crate::resources::Stockpile;
@@ -196,7 +196,7 @@ pub fn population_demand_system(
         }
     }
     let mut backlogs = HashMap::<SwarmId, Backlog>::new();
-    let live_swarms = territory.swarms().collect::<HashSet<_>>();
+    let live_swarms = territory.swarms().collect::<BTreeSet<_>>();
     for (_, opportunities) in projection.iter_regions() {
         for opportunity in opportunities {
             let owners = opportunity

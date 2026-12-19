@@ -236,6 +236,38 @@ fn funded_cycles_count_as_coverage_for_other_facilities() {
     assert!(!idle.serves_demand());
 }
 
+/// A component added to a facility moves it behind the other in every query.
+#[test]
+fn the_facility_spawned_first_takes_the_last_wanted_type_whatever_the_query_order() {
+    #[derive(Component)]
+    struct Cosmetic;
+
+    let mut app = common::sim_app_with_production();
+    app.world_mut()
+        .resource_mut::<Tuning>()
+        .combat
+        .defender_target_start = 1;
+    let swarm = common::spawn_swarm_at(&mut app, Vec2::ZERO);
+    let [first, second] = [0.0, 100.0].map(|x| {
+        let facility = common::spawn_facility_at(&mut app, swarm, Vec2::new(x, 0.0));
+        common::fill_facility_input(&mut app, facility);
+        facility
+    });
+    app.world_mut().entity_mut(first).insert(Cosmetic);
+    app.update();
+
+    let target = |facility| {
+        app.world()
+            .get::<ProductionFacility>(facility)
+            .unwrap()
+            .current_target
+    };
+    assert_eq!(
+        [target(first), target(second)],
+        [Some(NanobotType::Defender), None]
+    );
+}
+
 #[test]
 fn empty_hopper_retries_after_delivery_without_block_state() {
     let mut app = common::sim_app_with_production();
