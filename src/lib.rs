@@ -292,6 +292,8 @@ fn build_app_with_logging(
             .add_systems(Startup, setup_things_startup.pipe(error_handler))
             .add_systems(PostUpdate, update_main_camera_bloom);
     }
+    #[cfg(feature = "system-times")]
+    perf::system_times::install(&mut app);
     #[cfg(feature = "perf-trace")]
     if app.is_plugin_added::<LogPlugin>() {
         perf::trace_main_world_frames(&mut app);
