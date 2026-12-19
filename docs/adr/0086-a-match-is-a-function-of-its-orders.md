@@ -32,11 +32,13 @@ Proven over the 58-order Standard match of 25 simulated minutes (90,000 ticks), 
 | the reference again | agrees at every mark |
 | simulation only, four ticks a frame, cosmetic entities coming and going | agrees at every mark |
 | simulation only, irregular frames of a fifth of a tick to nearly four, cosmetic entities | agrees at every mark |
-| rendered offscreen, one tick a frame, a frame drawn in 30 | agrees at every mark |
-| rendered, irregular frames, cosmetic entities, a frame drawn in 7 | agrees at every mark |
-| rendered, two ticks a frame, cosmetic entities, a screenshot every 90 frames | agrees at every mark |
+| rendered offscreen, one tick a frame, a frame drawn in 30 | agrees at every mark, compared with the simulation alone for 10 minutes |
+| rendered, irregular frames, cosmetic entities, a frame drawn in 7 | agrees with the rendered run above at every mark |
+| rendered, two ticks a frame, cosmetic entities, a screenshot every 90 frames | agrees with that rendered run at every mark |
+| rendered, irregular frames, the camera jumping between the whole map and a close view every 30 frames | agrees at every mark |
+| simulation only, cosmetic components added to and removed from Nanobots and structures between frames, which changes the order queries visit them in | agrees at every mark |
 
-The simulation alone and a drawn match agree with each other too, so a replay is exact whichever kind of app plays it. The short comparison (two armies in contact, 1,500 ticks, a mark every tick when run with `SAME_MATCH_MARK_EVERY=1`) also agrees with cosmetic components added to and removed from Nanobots and structures between frames. The same long run with that mode, which moves entities between archetypes and so changes the order queries visit them in, does not yet agree: the loops it still reveals are listed in the maintenance log.
+The simulation alone and a drawn match agree with each other too, so a replay is exact whichever kind of app plays it. The short comparison (two armies in contact, 1,500 ticks, a mark every tick when run with `SAME_MATCH_MARK_EVERY=1`) agrees in every mode too.
 
 ## Consequences
 
